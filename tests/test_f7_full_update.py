@@ -261,6 +261,136 @@ def test_f7_precheck_matches_real_submodule_instruction_refresh(tmp_path: Path, 
         assert prediction["predicted"]["on_disk_bytes"] > 0
 
 
+# A consumer-owned, keyed rule placed between the update-intent heading and the
+# risk-levels heading: the shape lecroy-vse-toolkit had when F-7 deleted its rule.
+_CONSUMER_RULE_IN_UPDATE_RANGE = (
+    "## Product State Authority Rule\n"
+    "<!-- governance:key=product_state_authority -->\n\n"
+    "- Resolve product state from PLAN.md before handoff memory.\n"
+)
+_CONSUMER_AGENTS_WITH_RULE_IN_UPDATE_RANGE = (
+    "# Consumer\n\n"
+    "## AI Governance Update Intent Rule\n\n"
+    "STALE_UPDATE_INTENT_TEXT\n\n"
+    "## AI Governance Memory Workflow Router\n"
+    "<!-- governance:key=memory_workflow -->\n"
+    "- Canonical writer signal: `governance_tools.memory_record` / `memory_record.py`.\n\n"
+    + _CONSUMER_RULE_IN_UPDATE_RANGE
+    + "\n## Repo-Specific Risk Levels\n\n- L1: docs only\n"
+)
+
+
+def _commit_consumer_agents(repo: Path) -> bytes:
+    agents = repo / "AGENTS.md"
+    _write(agents, _CONSUMER_AGENTS_WITH_RULE_IN_UPDATE_RANGE)
+    _git(repo, "add", "AGENTS.md")
+    _git(repo, "commit", "-m", "consumer instructions")
+    return agents.read_bytes()
+
+
+def test_f7_apply_keeps_consumer_rule_in_update_range_and_backs_up_first(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Regression: F-7 apply deleted a consumer rule and still reported success.
+
+    Observed 2026-11-16 on lecroy-vse-toolkit: the instruction refresh replaced
+    everything from the update-intent heading to the risk-levels heading, so
+    `## Product State Authority Rule` vanished under `full_update_completed`.
+    The only AGENTS.md backup came from the hook installer, after the refresh,
+    so it did not hold the deleted text either.
+    """
+    repo, checkout, _before, target, _latest = _make_f7_target_fixture(tmp_path, monkeypatch)
+    agents = repo / "AGENTS.md"
+    original = _commit_consumer_agents(repo)
+
+    entry: dict[str, object] = {}
+    real_update = f7_full_update.update_governance_submodule
+
+    def observe_first_mutation(**kwargs):
+        # The updater makes the run's first write; record what exists before it.
+        entry["agents"] = agents.read_bytes()
+        entry["backups"] = {path.name: path.read_bytes() for path in repo.glob("AGENTS.md.bak.*")}
+        return real_update(**kwargs)
+
+    monkeypatch.setattr(f7_full_update, "update_governance_submodule", observe_first_mutation)
+
+    result = run_f7_full_update(
+        repo_root=repo, framework_root=checkout, apply=True, target_ref=target,
+    )
+
+    assert result.ok, result.errors
+    text = agents.read_text(encoding="utf-8")
+    # Silent deletion fails here.
+    assert text.count(_CONSUMER_RULE_IN_UPDATE_RANGE) == 1
+    # The refresh did run: the framework section is the target's text.
+    assert "Use F-7." in text
+    assert "STALE_UPDATE_INTENT_TEXT" not in text
+    assert any(
+        "agents-consumer-section:" in warning and "## Product State Authority Rule" in warning
+        for warning in result.warnings
+    ), result.warnings
+
+    # The backup existed, holding the untouched file, before the first mutation.
+    assert entry["agents"] == original
+    assert list(entry["backups"].values()) == [original]
+    (backup_name,) = entry["backups"]
+    assert [path.name for path in repo.glob("AGENTS.md.bak.*")] == [backup_name]
+    assert (repo / backup_name).read_bytes() == original
+    assert any(
+        backup_name in warning and "kept a backup at" in warning for warning in result.warnings
+    ), result.warnings
+    assert result.details["agents_pre_apply_backup"].endswith(backup_name)
+    # The installer is told, so it does not take a second, later copy.
+    install_kwargs = f7_full_update.install_governance_hooks.call_args.kwargs
+    assert "AGENTS.md" in install_kwargs["backed_up_by_caller"]
+
+
+def test_f7_apply_that_leaves_agents_unchanged_leaves_no_backup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo, checkout, _before, target, _latest = _make_f7_target_fixture(tmp_path, monkeypatch)
+    _commit_consumer_agents(repo)
+    first = run_f7_full_update(repo_root=repo, framework_root=checkout, apply=True, target_ref=target)
+    assert first.ok, first.errors
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "commit first apply")
+    settled = (repo / "AGENTS.md").read_bytes()
+    backups_before = {path.name: path.read_bytes() for path in repo.glob("AGENTS.md.bak.*")}
+
+    second = run_f7_full_update(repo_root=repo, framework_root=checkout, apply=True, target_ref=target)
+
+    assert second.ok, second.errors
+    assert (repo / "AGENTS.md").read_bytes() == settled
+    assert {path.name: path.read_bytes() for path in repo.glob("AGENTS.md.bak.*")} == backups_before
+    assert "agents_pre_apply_backup" not in second.details
+    assert not any("kept a backup at" in warning for warning in second.warnings), second.warnings
+
+
+def test_f7_apply_refuses_before_any_write_when_agents_backup_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo, checkout, before_head, target, _latest = _make_f7_target_fixture(tmp_path, monkeypatch)
+    original = _commit_consumer_agents(repo)
+
+    def no_space(_repo_root):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(f7_full_update, "_backup_agents_before_apply", no_space)
+    updater = mock.Mock(side_effect=AssertionError("updater must not run without a backup"))
+    monkeypatch.setattr(f7_full_update, "update_governance_submodule", updater)
+
+    result = run_f7_full_update(repo_root=repo, framework_root=checkout, apply=True, target_ref=target)
+
+    assert result.ok is False
+    assert result.f7_final_status == "blocked"
+    assert any("could not back up AGENTS.md before apply" in error for error in result.errors)
+    updater.assert_not_called()
+    f7_full_update.install_governance_hooks.assert_not_called()
+    assert (repo / "AGENTS.md").read_bytes() == original
+    assert _git(checkout, "rev-parse", "HEAD") == before_head
+    assert _git(repo, "status", "--porcelain") == ""
+
+
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
 def test_f7_precheck_predicts_complete_external_apply(tmp_path: Path, newline: bytes) -> None:
     framework, repo = tmp_path / "framework", tmp_path / "consumer"
@@ -319,11 +449,14 @@ def test_f7_precheck_matches_partial_instruction_refresh_and_install(tmp_path: P
     _git(repo, "add", "AGENTS.md")
     _git(repo, "commit", "-m", "consumer instructions")
 
-    def install_surfaces(consumer: Path, framework: Path):
+    def install_surfaces(consumer: Path, framework: Path, *, backed_up_by_caller=()):
         from governance_tools.hook_installer import _apply_agent_contract_surfaces
 
         changed, errors = [], []
-        _apply_agent_contract_surfaces(consumer, framework, installed=[], changed=changed, backups=[], errors=errors)
+        _apply_agent_contract_surfaces(
+            consumer, framework, installed=[], changed=changed, backups=[], errors=errors,
+            backed_up_by_caller=backed_up_by_caller,
+        )
         return mock.Mock(ok=not errors, changed_files=changed, backups=[], errors=errors, warnings=[])
 
     # Local instruction errors live in the backend stage report, while its
@@ -1528,7 +1661,7 @@ def test_instruction_budget_in_both_backends(
     monkeypatch.setattr(f7_full_update, "_copilot_hook_post_install_errors", lambda *_args: [])
     monkeypatch.setattr(
         f7_full_update, "install_governance_hooks",
-        lambda *_args: mock.Mock(ok=True, changed_files=[], backups=[], errors=[], warnings=[]),
+        lambda *_args, **_kwargs: mock.Mock(ok=True, changed_files=[], backups=[], errors=[], warnings=[]),
     )
     backend = _update_result(repo, ok=True)
     backend.mode = "apply" if apply else "dry_run"

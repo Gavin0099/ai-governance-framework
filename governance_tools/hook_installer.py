@@ -21,7 +21,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Sequence
+from typing import Collection, Sequence
 
 from governance_tools.composed_hook import (
     MARKER, CompositionError, _git_environment, atomic_write_hook, declared_fragment, expected_hook,
@@ -634,6 +634,7 @@ def _apply_agent_contract_surfaces(
     backups: list[str],
     errors: list[str],
     targets: Sequence[tuple[Path, str]] = AGENT_CONTRACT_TARGETS,
+    backed_up_by_caller: Collection[str] = (),
 ) -> dict[str, str]:
     """Install the agent contract into the selected instruction files.
 
@@ -644,7 +645,13 @@ def _apply_agent_contract_surfaces(
 
     These files belong to the consumer, so the contract goes in as a managed
     block and everything outside it is preserved.
+
+    ``backed_up_by_caller`` names repo-relative files the caller copied aside
+    before its own first write. They get no copy here: this one would hold the
+    caller's edits rather than the original, and could replace the caller's
+    backup when both land in the same second.
     """
+    skip_backup = {Path(name).as_posix() for name in backed_up_by_caller}
     source = framework_root / AGENT_CONTRACT_TEMPLATE_REL
     modes: dict[str, str] = {}
     if not source.is_file():
@@ -673,7 +680,7 @@ def _apply_agent_contract_surfaces(
             modes[surface] = mode
             continue
 
-        if existing is not None and mode == "appended":
+        if existing is not None and mode == "appended" and target_rel.as_posix() not in skip_backup:
             _backup_file(target, backups)
 
         if _write_bytes_if_changed(target, merged.encode("utf-8")):
@@ -774,6 +781,7 @@ def _apply_copilot_surface(
     backups: list[str],
     errors: list[str],
     preserve_agent_docs: bool = False,
+    backed_up_by_caller: Collection[str] = (),
 ) -> str | None:
     mode = _apply_copilot_instructions(
         repo_root,
@@ -799,6 +807,7 @@ def _apply_copilot_surface(
             changed=changed,
             backups=backups,
             errors=errors,
+            backed_up_by_caller=backed_up_by_caller,
         )
     return mode
 
@@ -1035,6 +1044,7 @@ def install_governance_hooks(
     repository_identities: Sequence[str] | None = None,
     dry_run: bool = False,
     codex_lifecycle: bool = False,
+    backed_up_by_caller: Collection[str] = (),
 ) -> HookInstallApplyResult:
     repo_root = repo_root.resolve()
     framework_root = framework_root.resolve()
@@ -1164,6 +1174,7 @@ def install_governance_hooks(
             changed=changed,
             backups=backups,
             errors=errors,
+            backed_up_by_caller=backed_up_by_caller,
         )
 
     # Full and hooks-only installs deploy the default self-smoke pre-push.
