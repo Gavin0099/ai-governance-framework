@@ -4,6 +4,14 @@
 owner-facing reports, routers, risk levels, forbidden behaviours and delivery
 constraints. This file carries rules needed from the first turn.
 
+At startup, follow [Every Session in AGENTS.md](AGENTS.md#every-session). After a
+context reset, compaction, or native resume, verify the current Git worktree
+and reload [SYSTEM_PROMPT.md §2.2.1](governance/SYSTEM_PROMPT.md#221-context-reset--compaction-recovery).
+Recheck the current `PLAN.md` boundary as applicable and confirm the active
+task, checkpoint, and next step using the sources that section specifies for
+your role. Complete those checks and measure pressure before a full
+`[Governance Contract]` or action.
+
 ## Engineering Explanation
 
 For status, review, diagnosis, completion, or a plain explanation, explain the

@@ -141,11 +141,36 @@ def test_context_reset_recovers_current_authority_without_replaying_history(surf
         assert "LOADED" in recovery and "prior contract" in recovery
 
     normalized = " ".join(recovery.split())
-    assert "reload `governance/SYSTEM_PROMPT.md` before" in normalized
+    assert "native resume" in normalized
+    assert "verify the current Git worktree" in normalized
+    assert "reload `governance/SYSTEM_PROMPT.md`" in normalized
     assert "[Governance Contract]" in recovery
     assert "re-anchor active task/checkpoint" in normalized
-    assert "re-verify current `PLAN.md` boundary" in normalized
-    assert "without full historical logs" in normalized
+    if surface == "AGENTS.md":
+        assert "§2.2.1" in normalized
+        assert "verify current `PLAN.md` scope" in normalized
+        assert "measure pressure before a full `[Governance Contract]` or action" in normalized
+    else:
+        assert "re-verify current `PLAN.md` boundary" in normalized
+        assert "next step" in normalized and "stale, belongs to a different worktree" in normalized
+        assert "without full historical logs" in normalized
+        assert (
+            "Before emitting a full `[Governance Contract]` or acting, complete the "
+            "re-anchoring for your role and the §2.7 memory pressure check"
+        ) in normalized
+
+
+def test_claude_entry_routes_startup_and_native_resume_to_current_sources():
+    startup = _text("CLAUDE.md").partition("## Engineering Explanation")[0]
+    entry = " ".join(startup.split())
+
+    assert "AGENTS.md#every-session" in entry
+    assert "context reset, compaction, or native resume" in entry
+    assert "verify the current Git worktree" in entry
+    assert "governance/SYSTEM_PROMPT.md#221-context-reset--compaction-recovery" in entry
+    assert "current `PLAN.md` boundary" in entry
+    assert "active task, checkpoint, and next step" in entry
+    assert "measure pressure before a full `[Governance Contract]` or action" in entry
 
 
 def test_startup_selection_preserves_owner_and_closeout_obligations():
