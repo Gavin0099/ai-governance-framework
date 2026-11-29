@@ -325,7 +325,7 @@ def test_unknown_spend_event_reports_the_closed_state_it_created():
     assert event["exhausted"] is True
     assert event["call_count"] == 1
     assert event["unknown_spend_calls"] == 1
-    assert event == {**event, **guard.snapshot()["audit_log"][-1]}
+    assert event == guard.snapshot()["audit_log"][-1]
 
 
 def test_exhausted_guard_reports_no_budget_remaining():
@@ -356,6 +356,9 @@ def test_exhausted_guard_reports_no_premium_requests_remaining():
     assert snapshot["exhausted"] is True
     assert snapshot["remaining_premium_requests"] == 0.0
     assert snapshot["spent_premium_requests"] == 1.0
+    # An unconfigured cap stays None: "no cap set" is not "nothing left".
+    assert snapshot["remaining_usd"] is None
+    assert snapshot["max_usd"] is None
 
 
 def test_unaccountable_call_is_visible_in_snapshot_totals():
