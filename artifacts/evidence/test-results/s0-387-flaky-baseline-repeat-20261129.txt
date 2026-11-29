@@ -1,0 +1,18 @@
+run 1: FAIL (1 failed, 5 passed in 0.22s) failed=test_zero_max_age_keeps_fresh_file_boundary
+run 2: PASS (6 passed in 0.23s)
+run 3: FAIL (2 failed, 4 passed in 0.24s) failed=test_fresh_required_memory_files_pass,test_zero_max_age_keeps_fresh_file_boundary
+run 4: FAIL (1 failed, 5 passed in 0.25s) failed=test_zero_max_age_keeps_fresh_file_boundary
+run 5: FAIL (2 failed, 4 passed in 0.24s) failed=test_fresh_required_memory_files_pass,test_zero_max_age_keeps_fresh_file_boundary
+run 6: FAIL (2 failed, 4 passed in 0.24s) failed=test_fresh_required_memory_files_pass,test_zero_max_age_keeps_fresh_file_boundary
+run 7: FAIL (1 failed, 5 passed in 0.23s) failed=test_zero_max_age_keeps_fresh_file_boundary
+run 8: PASS (6 passed in 0.23s)
+run 9: FAIL (2 failed, 4 passed in 0.23s) failed=test_fresh_required_memory_files_pass,test_zero_max_age_keeps_fresh_file_boundary
+run 10: PASS (6 passed in 0.23s)
+run 11: PASS (6 passed in 0.24s)
+run 12: PASS (6 passed in 0.24s)
+target=tests/test_memory_freshness_guard.py
+HEAD=b74a3f70aadf97a698362dec57bc023f03f31b10
+python=3.12.10 platform=win32
+pass=5 fail=7 of 12
+flaky_test=test_fresh_required_memory_files_pass failed_in=4/12
+flaky_test=test_zero_max_age_keeps_fresh_file_boundary failed_in=7/12
