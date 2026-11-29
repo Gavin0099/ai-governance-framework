@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- S0 closed: PR #391 merged at f067a5ed with post-merge CI run 46258828946 success; the five-pass review chain is now fully recorded including pass 5 APPROVED at 7842bf47 and the R1 correction; next P0 work is B5 and D3. <!-- memory_record_projection:active-task-summary:fac356c196fd53592fa6628674747d502567be95f956a80f4fb34e5c84bda896 -->
+- D3 taken over after the originating agent hit a quota limit: independent review returned CHANGES_REQUESTED on 4c07ffb3 for a fail-open ledger that lost paid calls, reproduced and fixed at 472e4c71 with 70 tests and four killed mutations; the guard still has zero call sites, so the budget-control gap is not closed and D3 must not be recorded as done. <!-- memory_record_projection:active-task-summary:eb67680ed722f9859027659ed863307e4a73cbf842fa363b0970c8b4d2d0b29e -->
