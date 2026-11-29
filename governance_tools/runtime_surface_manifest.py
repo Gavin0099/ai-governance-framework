@@ -83,6 +83,19 @@ KNOWN_ADAPTERS: dict[str, dict[str, Any]] = {
             "session identity before delegating to canonical session boundaries."
         ),
     },
+    "antigravity": {
+        "supported_events": ["session_start"],
+        "normalizer_path": "runtime_hooks/adapters/antigravity/session_start.py",
+        "runner_path": "runtime_hooks/adapters/antigravity/session_start.py",
+        "contract_dependency": [
+            "runtime_hooks/ADAPTER_CONTRACT.md",
+            "runtime_hooks/core/memory_delivery.py",
+        ],
+        "notes": (
+            "Minimal Antigravity SessionStart identity adapter with default-off "
+            "opt-in memory delivery; does not claim verified native runtime integration."
+        ),
+    },
 }
 
 KNOWN_RUNTIME_ENTRYPOINTS: dict[str, dict[str, Any]] = {
