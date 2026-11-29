@@ -285,6 +285,79 @@ def test_extractor_returning_non_mapping_fails_closed():
     assert guard.snapshot()["exhausted"] is True
 
 
+def test_base_exception_from_extractor_still_fails_closed():
+    """BaseException is caught deliberately: a Ctrl-C after payment loses the
+    same money as an extractor raising, so narrowing this to Exception would
+    reopen the hole. The original exception must reach the caller unchanged.
+    """
+    for sentinel in (KeyboardInterrupt(), SystemExit(), BaseException()):
+        guard = ExperimentBudgetGuard(max_usd=1.0)
+        paid = Mock(return_value="fixture")
+
+        def extractor(_result, exc=sentinel):
+            raise exc
+
+        with pytest.raises(BaseException) as raised:
+            guard.run_guarded(paid, estimated_usd=0.5, extract_actual=extractor)
+        assert raised.value is sentinel
+        assert paid.call_count == 1
+        assert guard.unknown_spend_calls == 1
+        assert guard.snapshot()["exhausted"] is True
+
+        later = Mock()
+        with pytest.raises(BudgetExceededError):
+            guard.run_guarded(later, estimated_usd=0.0)
+        assert later.call_count == 0
+
+
+def test_unknown_spend_event_reports_the_closed_state_it_created():
+    """The event is built after the counters move, so it is self-consistent.
+
+    An event saying the guard is still open, on the very call that closed it,
+    would make the audit trail disagree with the guard.
+    """
+    guard = ExperimentBudgetGuard(max_usd=1.0)
+    paid = Mock(return_value="fixture")
+    with pytest.raises(ValueError):
+        guard.run_guarded(paid, estimated_usd=0.5, label="arm-b",
+                          extract_actual=lambda _: {"actual_usd": float("nan")})
+    event = guard.audit_log[-1]
+    assert event["exhausted"] is True
+    assert event["call_count"] == 1
+    assert event["unknown_spend_calls"] == 1
+    assert event == {**event, **guard.snapshot()["audit_log"][-1]}
+
+
+def test_exhausted_guard_reports_no_budget_remaining():
+    """A closed guard must not report a positive remainder in its snapshot."""
+    guard = ExperimentBudgetGuard(max_usd=10.0)
+    guard.record_spend(actual_usd=2.0, label="known")
+    assert guard.snapshot()["remaining_usd"] == 8.0
+    paid = Mock(return_value="fixture")
+    with pytest.raises(ValueError):
+        guard.run_guarded(paid, estimated_usd=1.0, label="unknown",
+                          extract_actual=lambda _: {"actual_usd": float("nan")})
+    snapshot = guard.snapshot()
+    assert snapshot["exhausted"] is True
+    assert snapshot["remaining_usd"] == 0.0
+    assert snapshot["spent_usd"] == 2.0
+    assert guard.audit_log[-1]["remaining_usd"] == 0.0
+
+
+def test_exhausted_guard_reports_no_premium_requests_remaining():
+    guard = ExperimentBudgetGuard(max_premium_requests=5.0)
+    guard.record_spend(actual_premium_requests=1.0, label="known")
+    assert guard.snapshot()["remaining_premium_requests"] == 4.0
+    paid = Mock(return_value="fixture")
+    with pytest.raises(ValueError):
+        guard.run_guarded(paid, estimated_premium_requests=1.0,
+                          extract_actual=lambda _: {"actual_premium_requests": -1.0})
+    snapshot = guard.snapshot()
+    assert snapshot["exhausted"] is True
+    assert snapshot["remaining_premium_requests"] == 0.0
+    assert snapshot["spent_premium_requests"] == 1.0
+
+
 def test_unaccountable_call_is_visible_in_snapshot_totals():
     """The audit trail keeps the unknown-spend call recoverable, not erased."""
     guard = ExperimentBudgetGuard(max_usd=10.0)

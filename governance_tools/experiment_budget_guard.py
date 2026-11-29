@@ -115,9 +115,18 @@ class ExperimentBudgetGuard:
             "spent_premium_requests": self.spent_premium_requests,
             "call_count": self.call_count,
             "unknown_spend_calls": self.unknown_spend_calls,
-            "remaining_usd": None if usd_cap is None else max(0.0, usd_cap - self.spent_usd),
+            # An unaccountable call closes the guard, so nothing remains to
+            # spend even though the recorded spend is still below the cap.
+            # Reporting a positive remainder here would be a dishonest number
+            # in a persisted snapshot (METRIC_INTERPRETABILITY_CONTRACT.md).
+            "remaining_usd": (
+                None if usd_cap is None
+                else 0.0 if self.unknown_spend_calls
+                else max(0.0, usd_cap - self.spent_usd)
+            ),
             "remaining_premium_requests": (
                 None if premium_cap is None
+                else 0.0 if self.unknown_spend_calls
                 else max(0.0, premium_cap - self.spent_premium_requests)
             ),
             "exhausted": (
@@ -229,7 +238,14 @@ class ExperimentBudgetGuard:
         return dict(actual)
 
     def _fail_closed_on_unknown_spend(self, label: str, exc: BaseException) -> None:
-        """Count an unaccountable completed call and exhaust the budget."""
+        """Count an unaccountable completed call and exhaust the budget.
+
+        Runs inside an ``except BaseException`` block, so it must never do I/O
+        or block: a KeyboardInterrupt arriving here would then be trapped in a
+        blocking call. Persist ``snapshot()`` from the runner, not from here.
+        The counters are incremented before the audit append so the guard is
+        already closed even if appending the event fails.
+        """
         self._call_count += 1
         self._unknown_spend_calls += 1
         self._audit_log.append({
