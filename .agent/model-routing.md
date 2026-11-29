@@ -21,6 +21,9 @@ For example, checking a commit SHA is T0 even during an L2 work item.
 | --- | --- | --- |
 | Codex Desktop native subagent, OpenAI | `gpt-6.2-sol` / `max` | Advertised by the native dispatch tool. Use within the current task's explicit model and role authorization. This availability provides no general engineering qualification. |
 | Codex CLI 0.163.0, OpenAI | `gpt-6.1-sol` / `medium` or `max` | Historical D2 fixture evidence. Both efforts passed the two bounded Python fixtures. Applicability to routine work or Desktop subagents is unverified. |
+| Claude Code, Anthropic | Native model alias `haiku` | T1 candidate for a source-checked read-only audit. The archived Haiku 4.5 run passed 5/5. On the bounded T2 fixture it passed 6/6, cost $0.1543 and took 95.49 s. |
+| Claude Code, Anthropic | Native model alias `sonnet` | T2 candidate for localized implementation with tests. The archived Sonnet 5 run passed the same 6/6, cost $0.2104 and took 29.37 s. Use the task's time and cost constraints when both choices are authorized. |
+| Copilot CLI 1.0.117, native auto routing | `--model auto`, supported `--auto-tier balance` or `intelligence` | Both settings routed the T1 audit to `mai-code-2-flash` (5/5) and the T2 fixture to `gpt-6-luna` (6/6). Use native auto on an authorized flexible route. A task that requires an exact profile still needs that profile. |
 
 Use evidence appropriate to the stage and role when selecting a profile. Check
 platform support, access, tools, and applicable data and usage limits. Prefer

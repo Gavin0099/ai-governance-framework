@@ -600,3 +600,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 472e4c71f412f1e03bc76c33a7a406a233c89797
 - Test evidence: PASS: artifacts/evidence/test-results/d3-budget-guard-failclosed-20261129.json -> exit_code=0 (70 tests). The case that had asserted the defect as correct is inverted, and four cases cover the raising extractor, a colliding key, a non-mapping return and snapshot visibility. Four mutations of the new behaviour were each caught: removing the handler (5 failures), neutralising the exhaust flag (5), not counting the paid call (2), dropping the key check (1).
 - Daily record: memory/2026-11-29.md (memory_record, commit 472e4c71f412f1e03bc76c33a7a406a233c89797)
+
+## CANDIDATE / UNREVIEWED: Antigravity hook cwd did not identify every workspace
+- Root cause: An Antigravity CLI 1.5.20 multi-workspace event reported only the first Git worktree in `cwd`. The adapter validated that directory and supplied its verified memory data to a conversation spanning two worktrees.
+- Fix: Resolve every advertised `workspacePaths` entry to its Git worktree and require that all match the installed worktree before creating a session envelope or delivering memory. This protects new framework delivery at `SessionStart`. Existing conversation history can resume without that event.
+- Fix commit: fd441f3940e43be09481bbba820999dc491da607
+- Test evidence: 148 focused tests passed. The native loopback probe reproduced delivery before the fix and refusal after it. See `artifacts/evidence/test-results/antigravity-a3-workspace-guard-20261129.json` and `docs/status/antigravity-native-stop-and-recovery-2026-11-29.md`.
+- Daily record: memory/2026-11-29.md (memory_record, commit fd441f3940e43be09481bbba820999dc491da607)
