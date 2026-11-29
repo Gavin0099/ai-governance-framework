@@ -66,6 +66,7 @@ _ROOT_BOUND_ENVELOPE_SCHEMA_VERSION = "1.1"
 # github-copilot and github-copilot-vscode from the client the runtime itself recorded for
 # the session (governance_tools/copilot_session_state.py), never from which hook ran first.
 _ROOT_BOUND_SOURCE_BY_PROVIDER = {
+    "antigravity": "antigravity_session_start",
     "codex": "codex_session_start",
     "github-copilot-vscode": "vscode_session_start",
     "claude": "claude_session_start",
