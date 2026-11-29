@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- D3 taken over after the originating agent hit a quota limit: independent review returned CHANGES_REQUESTED on 4c07ffb3 for a fail-open ledger that lost paid calls, reproduced and fixed at 472e4c71 with 70 tests and four killed mutations; the guard still has zero call sites, so the budget-control gap is not closed and D3 must not be recorded as done. <!-- memory_record_projection:active-task-summary:eb67680ed722f9859027659ed863307e4a73cbf842fa363b0970c8b4d2d0b29e -->
+- D3 tranche 1 merged at fbb95590 with post-merge CI run 46270244988 success; the three-pass review chain is now fully recorded and F1, F2 and F4 are closed; the guard still has no call sites and the charged-then-failed hole must be resolved before any wiring slice. <!-- memory_record_projection:active-task-summary:2bf69183df8a7bc70a49b0d4f8059c36d758777e478202e7bf0ba540ad805ee8 -->

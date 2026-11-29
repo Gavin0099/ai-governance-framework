@@ -3,10 +3,10 @@
   "status": "report_only",
   "command": "python -m pytest -q tests/test_experiment_budget_guard.py -p no:cacheprovider",
   "exit_code": 0,
-  "started_at": "2026-11-29T13:45:53Z",
-  "finished_at": "2026-11-29T13:45:54Z",
+  "started_at": "2026-11-29T14:07:26Z",
+  "finished_at": "2026-11-29T14:07:28Z",
   "runner": "pytest-d3-budget-guard-w1w2",
-  "linked_commit": "c76b11a33cff7e7142fd181b34284922a0ab98ed",
+  "linked_commit": "fbb955904f42900f80d0f3fbd546bef741d6e31f",
   "output_artifacts": [
     "artifacts/evidence/test-results/d3-budget-guard-w1w2-20261129.txt.gz"
   ],
@@ -17,6 +17,6 @@
   "raw_output": {
     "bytes": 182,
     "lines": 3,
-    "sha256": "edd519776880fce1cbcf5470fc9798649ab0e70f8864b51cf88ca55c48abf80f"
+    "sha256": "935e197edf1f690a9cdcf2152a7334b4bd38cb175d10dce72f389de717089401"
   }
 }
