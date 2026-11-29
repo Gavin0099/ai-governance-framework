@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shlex
 import stat
 import subprocess
@@ -373,6 +374,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", required=True, choices=("session_start", "session_end"))
     parser.add_argument("--project-root", type=Path, required=True)
+    parser.add_argument("--enable-memory-delivery", action="store_true",
+                        help="Deliver verified memory context (also enabled by AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY=1)")
+    parser.add_argument("--memory-delivery-max-chars", type=int, default=600)
     args = parser.parse_args(argv)
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -380,9 +384,40 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
         if args.event == "session_start":
             result = session_start(payload, args.project_root)
+            additional_context = result["additional_context"]
+            if (args.enable_memory_delivery
+                    or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"):
+                # Optional delivery must never precede or change mandatory identity binding.
+                try:
+                    from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope
+
+                    delivery = build_memory_delivery(args.project_root.resolve(), session_id=None,
+                                                     max_chars=args.memory_delivery_max_chars)
+                    envelope = format_platform_envelope(delivery, "claude_code")
+                    context = envelope.get("hookSpecificOutput", {}).get("additionalContext", "")
+                    inject = delivery["inject"] is True and bool(context)
+                    source = delivery.get("source") or next(
+                        (line[len("source: "):] for line in delivery.get("payload", "").splitlines()
+                         if line.startswith("source: ")), None,
+                    )
+                    result["memory_delivery"] = {
+                        "inject": inject,
+                        "reason": "empty_envelope" if delivery["inject"] is True and not context else delivery["reason"],
+                        "source": source,
+                        "self_cost": delivery.get("self_cost", delivery.get("telemetry", {})),
+                    }
+                    if inject:
+                        additional_context = additional_context + "\n\n" + context
+                except Exception as exc:
+                    # Fail closed to the original read flow, without adding gate authority.
+                    result["memory_delivery"] = {
+                        "inject": False, "reason": f"unexpected_error:{type(exc).__name__}",
+                        "source": None, "self_cost": {},
+                    }
+                print(json.dumps(result), file=sys.stderr)
             # ASCII-only JSON: valid whatever the console code page (e.g. cp950).
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                                     "additionalContext": result["additional_context"]}},
+                                                     "additionalContext": additional_context}},
                              ensure_ascii=True))
         else:
             session_end(payload, args.project_root)
