@@ -1,4 +1,10 @@
-"""Owner-specified D3 regression cases; all paid callables are local mocks."""
+"""D3 budget guard cases; all paid callables are local mocks, so no call costs money.
+
+Behaviour source: governance_tools/experiment_budget_guard.py's documented
+contract (TESTING.md 7.4). These are contract tests, not a reproduction of the
+original overrun incident: that runner is not in this repository, so the
+incident's shape is not evidence available here.
+"""
 
 import builtins
 import importlib
@@ -191,6 +197,7 @@ def test_record_spend_summary_and_overrun_block_next_call():
     assert summary == {
         "max_usd": 1.0, "max_premium_requests": None,
         "spent_usd": 1.25, "spent_premium_requests": 0.5, "call_count": 1,
+        "unknown_spend_calls": 0,
         "remaining_usd": 0.0, "remaining_premium_requests": None, "exhausted": True,
     }
     paid = Mock()
@@ -215,13 +222,83 @@ def test_callable_failure_propagates_without_inventing_spend():
     assert guard.snapshot() == before
 
 
-def test_invalid_extracted_spend_is_rejected():
+def test_invalid_extracted_spend_fails_closed_after_payment():
+    """A completed call whose spend cannot be recorded exhausts the budget.
+
+    The call already cost money, so the guard must not return to a clean state:
+    an unknown amount cannot be shown to fit under the cap.
+    """
     guard = ExperimentBudgetGuard(max_usd=1.0)
     paid = Mock(return_value="fixture")
     with pytest.raises(ValueError):
         guard.run_guarded(paid, extract_actual=lambda _: {"actual_usd": float("nan")})
     assert paid.call_count == 1
-    assert guard.call_count == 0
+    assert guard.call_count == 1
+    assert guard.unknown_spend_calls == 1
+    assert guard.audit_log[-1]["event"] == "unknown_spend"
+    assert guard.snapshot()["exhausted"] is True
+
+    later = Mock()
+    with pytest.raises(BudgetExceededError):
+        guard.run_guarded(later, estimated_usd=0.0)
+    assert later.call_count == 0
+
+
+def test_raising_extractor_fails_closed_and_propagates():
+    """The documented extractor-exception path is the same unknown-spend path."""
+    guard = ExperimentBudgetGuard(max_usd=1.0)
+    failure = KeyError("usd")
+    paid = Mock(return_value={"unexpected": "payload"})
+    with pytest.raises(KeyError) as raised:
+        guard.run_guarded(paid, estimated_usd=0.9, label="arm-a",
+                          extract_actual=lambda result: {"actual_usd": result["usd"]})
+    assert raised.value.args == failure.args
+    assert paid.call_count == 1
+    assert guard.unknown_spend_calls == 1
+    event = guard.audit_log[-1]
+    assert event["event"] == "unknown_spend"
+    assert event["label"] == "arm-a"
+    assert event["error_type"] == "KeyError"
+    assert guard.snapshot()["exhausted"] is True
+
+
+def test_extractor_returning_unexpected_keys_fails_closed():
+    """A stray key is a clear error, not a TypeError from keyword collision."""
+    guard = ExperimentBudgetGuard(max_premium_requests=4.0)
+    paid = Mock(return_value="fixture")
+    with pytest.raises(ValueError, match="unexpected keys: label"):
+        guard.run_guarded(paid, estimated_premium_requests=1.0,
+                          extract_actual=lambda _: {"actual_usd": 0.1, "label": "x"})
+    assert paid.call_count == 1
+    assert guard.unknown_spend_calls == 1
+    assert guard.snapshot()["exhausted"] is True
+
+
+def test_extractor_returning_non_mapping_fails_closed():
+    guard = ExperimentBudgetGuard(max_premium_requests=4.0)
+    paid = Mock(return_value="fixture")
+    with pytest.raises(ValueError, match="must return a dict"):
+        guard.run_guarded(paid, estimated_premium_requests=1.0,
+                          extract_actual=lambda _: ("actual_usd", 1.0))
+    assert paid.call_count == 1
+    assert guard.unknown_spend_calls == 1
+    assert guard.snapshot()["exhausted"] is True
+
+
+def test_unaccountable_call_is_visible_in_snapshot_totals():
+    """The audit trail keeps the unknown-spend call recoverable, not erased."""
+    guard = ExperimentBudgetGuard(max_usd=10.0)
+    guard.record_spend(actual_usd=2.0, label="known")
+    paid = Mock(return_value={"unexpected": "payload"})
+    with pytest.raises(KeyError):
+        guard.run_guarded(paid, estimated_usd=3.0, label="unknown",
+                          extract_actual=lambda result: {"actual_usd": result["usd"]})
+    snapshot = guard.snapshot()
+    assert snapshot["spent_usd"] == 2.0
+    assert snapshot["unknown_spend_calls"] == 1
+    assert snapshot["call_count"] == 2
+    assert snapshot["exhausted"] is True
+    assert [event["event"] for event in snapshot["audit_log"]] == ["spent", "unknown_spend"]
 
 
 def test_finite_estimates_whose_sum_overflows_still_block_before_call():
@@ -254,7 +331,8 @@ def test_invalid_label_is_rejected_without_mutation(method):
     assert guard.snapshot() == before
 
 
-def test_entrypoint_guard_reproduces_accidental_runner_import():
+def test_entrypoint_guard_rejects_runner_executed_through_import():
+    """Constructed case: the named module is hypothetical, not a repo runner."""
     paid = Mock()
     runner = (
         "require_main_entrypoint(__name__)\n"

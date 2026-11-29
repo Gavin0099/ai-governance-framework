@@ -4,6 +4,14 @@ Importing this module never starts an experiment. Scripts must explicitly call
 ``require_main_entrypoint(__name__)`` before their runner code. The guard does
 not reserve estimates or synchronize concurrent calls; actual overruns are
 recorded honestly and block subsequent calls.
+
+When ``run_guarded`` cannot account for a call that already completed -- the
+extractor raises, or returns something ``record_spend`` rejects -- the spend of
+that paid call is unknown. The guard then records an ``unknown_spend`` audit
+event, counts the call, and refuses every later call, because an unknown amount
+cannot be shown to fit under a cap. It never returns to a clean state on that
+path. ``record_spend`` called directly keeps rejecting invalid input atomically;
+only the post-payment path fails closed.
 """
 
 from dataclasses import dataclass
@@ -69,6 +77,7 @@ class ExperimentBudgetGuard:
         self._spent_usd = 0.0
         self._spent_premium_requests = 0.0
         self._call_count = 0
+        self._unknown_spend_calls = 0
         self._audit_log: list[dict] = []
 
     @property
@@ -88,6 +97,11 @@ class ExperimentBudgetGuard:
         return self._call_count
 
     @property
+    def unknown_spend_calls(self) -> int:
+        """Completed calls whose actual spend could not be recorded."""
+        return self._unknown_spend_calls
+
+    @property
     def audit_log(self) -> list[dict]:
         return [dict(event) for event in self._audit_log]
 
@@ -100,13 +114,15 @@ class ExperimentBudgetGuard:
             "spent_usd": self.spent_usd,
             "spent_premium_requests": self.spent_premium_requests,
             "call_count": self.call_count,
+            "unknown_spend_calls": self.unknown_spend_calls,
             "remaining_usd": None if usd_cap is None else max(0.0, usd_cap - self.spent_usd),
             "remaining_premium_requests": (
                 None if premium_cap is None
                 else max(0.0, premium_cap - self.spent_premium_requests)
             ),
             "exhausted": (
-                (usd_cap is not None and self.spent_usd >= usd_cap)
+                self.unknown_spend_calls > 0
+                or (usd_cap is not None and self.spent_usd >= usd_cap)
                 or (premium_cap is not None and self.spent_premium_requests >= premium_cap)
             ),
         }
@@ -169,24 +185,59 @@ class ExperimentBudgetGuard:
     ):
         """Return fn()'s result, accounting only after successful completion.
 
-        extract_actual(result) must return keyword arguments for record_spend
-        (actual_usd and/or actual_premium_requests). Without an extractor both
-        estimates are used. Callable/extractor exceptions propagate unchanged;
-        no actual spend can be inferred from a failed call.
+        extract_actual(result) must return a mapping of actual_usd and/or
+        actual_premium_requests. Without an extractor both estimates are used.
+
+        fn's own exceptions propagate unchanged and account for nothing: no
+        spend can be inferred from a call that did not complete. Once fn has
+        completed, any failure to account for it is handled by
+        _fail_closed_on_unknown_spend -- the error still propagates, but the
+        guard first counts the call, records an unknown_spend audit event, and
+        becomes exhausted, so no later call is admitted.
         """
         self.check_before_call(
             estimated_usd=estimated_usd,
             estimated_premium_requests=estimated_premium_requests, label=label,
         )
         result = fn()
-        actual = (
-            extract_actual(result) if extract_actual is not None else {
-                "actual_usd": estimated_usd,
-                "actual_premium_requests": estimated_premium_requests,
-            }
-        )
-        self.record_spend(**actual, label=label)
+        try:
+            actual = (
+                self._extracted_actual(extract_actual, result)
+                if extract_actual is not None else {
+                    "actual_usd": estimated_usd,
+                    "actual_premium_requests": estimated_premium_requests,
+                }
+            )
+            self.record_spend(**actual, label=label)
+        except BaseException as exc:
+            self._fail_closed_on_unknown_spend(label, exc)
+            raise
         return result
+
+    @staticmethod
+    def _extracted_actual(extract_actual, result) -> dict:
+        """Accept only the two actual-spend keywords, so a stray key is explicit."""
+        actual = extract_actual(result)
+        if not isinstance(actual, dict):
+            raise ValueError("extract_actual must return a dict of actual spend")
+        allowed = {"actual_usd", "actual_premium_requests"}
+        unexpected = sorted(set(actual) - allowed)
+        if unexpected:
+            raise ValueError(
+                "extract_actual returned unexpected keys: " + ", ".join(unexpected)
+            )
+        return dict(actual)
+
+    def _fail_closed_on_unknown_spend(self, label: str, exc: BaseException) -> None:
+        """Count an unaccountable completed call and exhaust the budget."""
+        self._call_count += 1
+        self._unknown_spend_calls += 1
+        self._audit_log.append({
+            "event": "unknown_spend",
+            "label": label if isinstance(label, str) else repr(label),
+            "error_type": type(exc).__name__,
+            **self._totals(),
+        })
 
 
 def require_main_entrypoint(module_name: str, *, allow_direct: bool = False) -> None:
