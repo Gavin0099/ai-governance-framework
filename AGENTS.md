@@ -18,9 +18,10 @@ Use `governance/SYSTEM_PROMPT.md` §2.2, §3.3–3.4:
   task scope or escalation. L1/L2 use §3.3 triggers.
 - Subagents use the parent's explicit brief. MUST NOT re-read long-term/daily
   memory or unrelated governance docs unless explicitly scoped into the task.
-- Context reset/compaction: reload `governance/SYSTEM_PROMPT.md` before
-  `[Governance Contract]`; re-anchor active task/checkpoint and re-verify current
-  `PLAN.md` boundary, without full historical logs.
+- Context reset/compaction or native resume (§2.2.1): verify the current Git
+  worktree, reload `governance/SYSTEM_PROMPT.md`, re-anchor active task/checkpoint,
+  verify current `PLAN.md` scope, and measure pressure before a full
+  `[Governance Contract]` or action.
 
 ## Governance Contract Output (MANDATORY)
 
