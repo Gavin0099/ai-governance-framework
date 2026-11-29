@@ -21,29 +21,29 @@ Delivered as D3 tranche 1 (PR #393, merged at `fbb95590`). The module is a
 library with no call sites; these four gaps are why "the tests pass" does not
 mean the model-experiment budget-control gap is closed.
 
+The [Track D execution report in issue #334](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7253473126)
+reports that an accidental script import reran two Copilot CLI tasks, consuming
+six premium requests against the planned four. The original script and provider
+billing evidence have yet to be independently verified. The reproduction below
+covers overlapping calls in the guard.
+
 ```text
 GAP: ExperimentBudgetGuard.run_guarded accounting for a charged-then-failed call
 REASON: fn() runs outside the accounting try block, because a callable that
   charged and then raised cannot be distinguished from one that never charged
-  without provider-side cost data. Exhausting the guard on every transient
-  failure would make a long experiment unusable: one network blip would end the
-  run. So the honest options are both wrong without a cost signal, and the
-  module documents the current behaviour rather than guessing.
-RISK: a paid call that charges and then raises is accounted for as nothing - no
-  spend, no call count, no audit event - and the next call is admitted. Measured
-  on an isolated copy: two paid attempts against a cap of 1.0 left
-  call_count 0, unknown_spend_calls 0, exhausted False and zero audit events.
-  This is the same money-loss shape as the fail-open defect fixed at `472e4c71`,
-  reached by a different trigger. It is reachable in the recommended wiring
-  target: skill_evaluation_lite_live.py model_call sets a 600-second timeout
-  whose expiry raises after tokens have been consumed, which makes a timed-out
-  run the most likely paid-then-failed event in the exact function the review
-  recommended wiring.
+  without provider-side cost data.
+RISK: a call that charges and then raises leaves no recorded spend, call count,
+  or audit event, so another call can be admitted. In a local simulation, two
+  attempts that raised against a cap of 1.0 left call_count 0,
+  unknown_spend_calls 0, exhausted False, and zero audit events. The exception
+  path is separate from the post-return accounting failure fixed in 472e4c71.
+  The proposed wiring target, skill_evaluation_lite_live.py model_call, raises
+  on a 600-second subprocess timeout. Such a timeout can occur after provider
+  usage. The simulation and the timeout path establish no actual provider
+  charges or frequency of charged failures.
 REMEDIATION: closed when a per-call cost signal from the provider, or an
-  explicit audited reconcile operation, lets a completed-but-failed call be
-  accounted for. MUST BE RESOLVED BEFORE ANY WIRING SLICE: wiring the guard
-  while this is open installs a control with a known money-loss hole on its
-  most likely failure route.
+  explicit audited reconcile operation, lets a call that fails be accounted
+  for if it incurred a charge. MUST BE RESOLVED BEFORE ANY WIRING SLICE.
 ```
 
 ```text
@@ -56,8 +56,8 @@ RISK: a max_usd cap is enforced against numbers the caller invented, and a
   an estimate. A reviewer treating that figure as evidence of real spend would
   be wrong, and nothing in the artifact says so.
 REMEDIATION: closed when a real per-call cost source exists and an extractor
-  reads it. Until then max_premium_requests is the only unit this repository can
-  defend, because one model_call is one request by construction.
+  reads it. A runner can count its own model_call invocations. Provider billing
+  units and USD spend require provider evidence.
 ```
 
 ```text
@@ -78,16 +78,17 @@ GAP: ExperimentBudgetGuard concurrent callers
 REASON: the module disclaims synchronisation by design and reserves nothing at
   check time; no concurrent or async experiment runner exists in this repository
   to write an integration test against.
-RISK: the window between check_before_call and record_spend spans the entire
-  paid call, so concurrent callers each pass the check before any of them
-  records. Measured with eight threads against a cap of 1.0, each paid call
-  taking 50ms to stand in for a model request: eight paid calls were made and
-  the guard afterwards recorded spent 8.0, an eight-fold overrun. The ledger is
-  honest after the fact, but the cap constrained nothing. The overrun scales
-  with concurrency, so a parallel runner would be limited only by its own
-  thread count.
-REMEDIATION: closed when either a reservation protocol (deduct the estimate at
-  check time and settle on completion) or explicit locking is added, together
-  with a concurrent integration test. Until then the guard is only meaningful
-  for sequential runners, which is what its module docstring says it is for.
+RISK: check_before_call reserves nothing. Its decision can become stale before
+  record_spend because fn() runs between the check and accounting. On Windows
+  with CPython 3.12, eight threads each passed the check against a
+  max_premium_requests cap of 1.0 while a 50ms stub stood in for the request.
+  An independent check held the same eight stubs at a barrier until all had
+  entered fn(). Neither run contacted a provider. In the barrier check, spend
+  was 0 before release and 8.0 after accounting, eight times the configured cap.
+  A subsequent ninth call was blocked. The observed factor depends on how many
+  calls overlap and how much each records.
+REMEDIATION: closed when either admission atomically reserves an estimate and
+  settles it on completion, or explicit locking serializes the check, call,
+  and accounting for the same budget, together with a concurrent integration
+  test. Until then the guard is for sequential runners.
 ```
