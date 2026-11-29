@@ -253,15 +253,56 @@ def test_continuing_sources_keep_identity_semantics(
     path = repo / lc.SESSIONS_DIR / CURRENT / "session-envelope.json"
     before = path.read_bytes() if existing else None
     baseline = lc.session_start(_payload(repo, source), repo)
+    if not existing:
+        original_import = builtins.__import__
+
+        def reject_delivery(name, *args, **kwargs):
+            assert name != "runtime_hooks.core.memory_delivery"
+            return original_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", reject_delivery)
     code, stdout, stderr = _invoke(repo, monkeypatch, *opt_in, payload=_payload(repo, source))
     assert code == 0
-    audit = json.loads(stderr)
-    assert (audit["binding"], audit["identity_status"]) == (
-        ("root_bound", "preserved") if existing else ("UNKNOWN", "not_established"))
-    assert audit["memory_delivery"]["inject"] is True
-    assert json.loads(stdout)["hookSpecificOutput"]["additionalContext"].startswith(
-        baseline["additional_context"] + "\n\n[WORKING_STATE_DATA]\n")
+    context = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
+    if existing:
+        audit = json.loads(stderr)
+        assert (audit["binding"], audit["identity_status"]) == ("root_bound", "preserved")
+        assert audit["memory_delivery"]["inject"] is True
+        delivery_clock.assert_called_once_with(repo, session_id=None, max_chars=600)
+        assert context.startswith(baseline["additional_context"] + "\n\n[WORKING_STATE_DATA]\n")
+    else:
+        assert (baseline["binding"], baseline["identity_status"]) == ("UNKNOWN", "not_established")
+        delivery_clock.assert_not_called()
+        assert stderr == ""
+        assert context == baseline["additional_context"]
+        assert "[WORKING_STATE_DATA]" not in stdout
     assert (path.read_bytes() if path.exists() else None) == before
+
+
+def test_stderr_write_failure_preserves_session_start_output(
+    repo, monkeypatch, canonical, delivery_clock, opt_in,
+):
+    lc.session_start(_payload(repo), repo)
+    baseline = lc.session_start(_payload(repo), repo)
+    stdout = io.StringIO()
+    stderr = Mock(spec=io.StringIO)
+    stderr.write.side_effect = OSError("stderr unavailable")
+    with monkeypatch.context() as streams:
+        streams.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(
+            json.dumps(_payload(repo)).encode("utf-8"))))
+        streams.setattr(sys, "stdout", stdout)
+        streams.setattr(sys, "stderr", stderr)
+        code = lc.main(["--event", "session_start", "--project-root", str(repo), *opt_in])
+    assert code == 0
+    stderr.write.assert_called_once()
+    output = json.loads(stdout.getvalue())
+    assert set(output) == {"hookSpecificOutput"}
+    hook = output["hookSpecificOutput"]
+    assert set(hook) == {"hookEventName", "additionalContext"}
+    assert hook["hookEventName"] == "SessionStart"
+    assert hook["additionalContext"].startswith(
+        baseline["additional_context"] + "\n\n[WORKING_STATE_DATA]\n")
+    delivery_clock.assert_called_once_with(repo, session_id=None, max_chars=600)
 
 
 def test_session_end_opt_in_never_imports_delivery(repo, monkeypatch):

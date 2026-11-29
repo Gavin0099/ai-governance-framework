@@ -385,8 +385,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.event == "session_start":
             result = session_start(payload, args.project_root)
             additional_context = result["additional_context"]
-            if (args.enable_memory_delivery
-                    or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"):
+            if (result.get("binding") != "UNKNOWN"
+                    and result.get("identity_status") != "not_established"
+                    and (args.enable_memory_delivery
+                         or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1")):
                 # Optional delivery must never precede or change mandatory identity binding.
                 try:
                     from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope
@@ -414,7 +416,10 @@ def main(argv: list[str] | None = None) -> int:
                         "inject": False, "reason": f"unexpected_error:{type(exc).__name__}",
                         "source": None, "self_cost": {},
                     }
-                print(json.dumps(result), file=sys.stderr)
+                try:
+                    print(json.dumps(result), file=sys.stderr)
+                except OSError:
+                    pass
             # ASCII-only JSON: valid whatever the console code page (e.g. cp950).
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                                      "additionalContext": additional_context}},
