@@ -22,6 +22,8 @@
 | Phase | [A–D completed; E in progress](#phase-overview), validity before expansion. |
 | Full source | [Verbatim pre-restructure PLAN](docs/status/plan-history-2026-11-16-6c7e24c3.md) and [512-unit preservation/authorization map](docs/status/plan-information-architecture-2026-11-16-mapping.md). History is not a planning source. |
 
+The no-native-artifact statement in Limits describes the merged memory wiring baseline. [B5 native evidence](https://github.com/Gavin0099/ai-governance-framework/pull/398) subsequently verified one Windows VS Code fresh-session configuration: the enabled case with a valid source returned the canonical source digest and both controls returned no context. Cross-platform recovery and Consumer outcomes remain open.
+
 The front-door table above answers now / authority / limits. Source IDs Mnnnn refer to original PLAN@6c7e24c3 lines; archive line = original line + 10. Every effective condition is stated here; links supply full provenance, not missing authority. The nine August standing constraints remain **still awaiting owner adjudication; kept in force unchanged**.
 
 ## Current Sprint - 2026-11-17
@@ -2038,6 +2040,8 @@ after #347 merged (44525511); candidate only, effective only when merged, not re
 [source](governance/SOLO_OWNER_MERGE_AUTHORITY_CONTRACT.md#L403-L435)
 
 ## Reconciliation And Evidence Gaps
+
+- Antigravity CLI 1.5.20 can retain an earlier conversation after a worktree change or a PLAN revision without calling SessionStart. Use current-root PLAN and active state to recover scope before acting. The [native lifecycle report](https://github.com/Gavin0099/ai-governance-framework/blob/fd441f3940e43be09481bbba820999dc491da607/docs/status/antigravity-native-stop-and-recovery-2026-11-29.md) distinguishes the fresh-start adapter fix from the remaining resume risk.
 
 ### Decision conflict reconciliation — 2026-11-16
 
