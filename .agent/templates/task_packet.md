@@ -35,6 +35,19 @@ DONE =
 - forbidden_files:
 - loop_mode: lite_loop | full_loop
 
+## routing
+
+- governance_level: L0 | L1 | L2
+- stage and role:
+- capability_tier: T0 | T1 | T2 | T3
+- selected tool or profile (platform, model, effort):
+- reason and supporting reference:
+- authorized fallback, if any:
+- dispatch outcome and evidence reference, including any replacement or hold:
+
+Use one routing entry per stage that needs a decision. See the
+[routing guide](../model-routing.md).
+
 ## non_goals
 
 -

@@ -42,12 +42,33 @@ Escalate to `full_loop` when any of the following apply:
 - failure rollback cost is high
 - dirty worktree isolation is needed
 
+## Dispatch
+
+When preparing a task packet, determine the applicable governance level from
+the existing governance rules. When choosing how to perform each stage, use
+the [routing table and capability registry](../model-routing.md). Run authorized
+deterministic work directly with the existing tools. Record the capability
+tier, selected tool or profile, and reason in the task packet.
+
+For delegated model work, apply an explicitly selected profile through the
+platform's native controls at launch. For stages without a specific profile
+requirement, the existing authorized configuration remains available. The
+Codex Desktop procedure in the routing guide gives the native call and the
+fallback conditions. Keep the task packet's scope, tests, approval conditions,
+and evidence requirements in each handoff.
+
+Route review separately from implementation. Send the review role and the
+fixed target and evidence to an independent reviewer in a fresh context.
+Use the same routing step when advancing a pending reviewer handoff. If a
+route is held, record the blocker in the existing run state and preserve the
+required review.
+
 ## Lite loop
 
 1. Receive or create a task packet.
-2. Main thread directly implements the approved low-risk patch.
+2. Route the work. The main thread directly implements the approved low-risk patch and runs applicable deterministic checks.
 3. Produce a concise implementation packet or summary with artifact paths.
-4. Transfer the patch evidence to reviewer for read-only review.
+4. Route and transfer the patch evidence to an independent reviewer for read-only review.
 5. Poll for a review packet result.
 6. Produce a decision packet.
 7. Stop at `candidate_for_commit` unless human approval authorizes commit preparation.
@@ -55,9 +76,9 @@ Escalate to `full_loop` when any of the following apply:
 ## Full loop
 
 1. Receive or create a task packet.
-2. Dispatch the task packet to the selected implementer or isolated worktree.
+2. Route and dispatch the task packet to the selected implementer or isolated worktree.
 3. Poll for an implementation packet.
-4. If implementation is `DONE` or reviewable `PARTIAL`, transfer the packet to reviewer.
+4. If implementation is `DONE` or reviewable `PARTIAL`, route and transfer the packet to an independent reviewer for read-only review.
 5. Poll for a review packet result.
 6. Produce a decision packet.
 7. Stop at `candidate_for_commit` unless human approval authorizes commit preparation.
