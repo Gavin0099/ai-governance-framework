@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -X utf8 -B -m pytest -q -p no:cacheprovider tests/test_minimum_startup_read_set.py tests/test_agent_core_rules_projection.py tests/test_copilot_instructions_projection.py tests/test_instruction_context_budget.py",
+  "exit_code": 0,
+  "started_at": "2026-11-29T16:13:58Z",
+  "finished_at": "2026-11-29T16:14:25Z",
+  "runner": "c1-windows-powershell",
+  "linked_commit": "acfdc888b8c66e822802bdc3bcd8814360a08dff",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-c1-native-context-recovery-focused-20261130.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}
