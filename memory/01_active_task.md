@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- S0 closeout PR #391 passed a four-pass independent review chain (two CHANGES_REQUESTED on uncited acceptance count and dropped G4 conditions, then APPROVED_WITH_WARNINGS and APPROVED); G4 sequencing provenance and its owner-held rule are now in PLAN; awaiting required checks green and owner merge decision. <!-- memory_record_projection:active-task-summary:fd17ef379c7fdf20f49778d34359778c5ca92b48dc38a9e67e478205b3c96cb4 -->
+- S0 closed: PR #391 merged at f067a5ed with post-merge CI run 46258828946 success; the five-pass review chain is now fully recorded including pass 5 APPROVED at 7842bf47 and the R1 correction; next P0 work is B5 and D3. <!-- memory_record_projection:active-task-summary:fac356c196fd53592fa6628674747d502567be95f956a80f4fb34e5c84bda896 -->
