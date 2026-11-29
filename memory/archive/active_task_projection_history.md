@@ -48,3 +48,21 @@ projection superseded them. History only; not current state.
 - S0 closed: PR #391 merged at f067a5ed with post-merge CI run 46258828946 success; the five-pass review chain is now fully recorded including pass 5 APPROVED at 7842bf47 and the R1 correction; next P0 work is B5 and D3. <!-- memory_record_projection:active-task-summary:fac356c196fd53592fa6628674747d502567be95f956a80f4fb34e5c84bda896 -->
 
 - D3 taken over after the originating agent hit a quota limit: independent review returned CHANGES_REQUESTED on 4c07ffb3 for a fail-open ledger that lost paid calls, reproduced and fixed at 472e4c71 with 70 tests and four killed mutations; the guard still has zero call sites, so the budget-control gap is not closed and D3 must not be recorded as done. <!-- memory_record_projection:active-task-summary:eb67680ed722f9859027659ed863307e4a73cbf842fa363b0970c8b4d2d0b29e -->
+
+- D3 tranche 1 merged at fbb95590 with post-merge CI run 46270244988 success; the three-pass review chain is now fully recorded and F1, F2 and F4 are closed; the guard still has no call sites and the charged-then-failed hole must be resolved before any wiring slice. <!-- memory_record_projection:active-task-summary:2bf69183df8a7bc70a49b0d4f8059c36d758777e478202e7bf0ba540ad805ee8 -->
+
+- PR #395 review (0be27203): CHANGES_REQUESTED; clarify the sequential-only cap bound and distinguish simulated overlap/possible timeout charges from provider billing. D3 is open and the pre-wiring gate still applies. <!-- memory_record_projection:active-task-summary:6ea92ecbd7f0926f5226e3e02a11e4a9338f6a8080a5f0007a61a4962e2816b8 -->
+
+- D3 #395 documentation corrections passed independent review at 5df6b35e. The budget guard remains open and unwired. <!-- memory_record_projection:active-task-summary:2e63417ac633dc2f579266d922d5ff3e2c81e2eed5e42357a6be51629abd7d11 -->
+
+- S1 independent review passed at c41fcd0f for native Orchestrator routing instructions and task packet. <!-- memory_record_projection:active-task-summary:50e9996e42ec30c1e82b0079eab4ceaf5b46881ebe437f985c684981477ea360 -->
+
+- Functional convergence ordering approved in independent review at 4afaaad1. Native and Consumer qualification remain separate gates. <!-- memory_record_projection:active-task-summary:66c6b0fcaee675c71cd45bc4e9807b95d71d776adec50676073b9233aec9bba7 -->
+
+- Antigravity fresh-start workspace guard approved at fd441f39. Native resume can retain stale or different-root state; recover scope using current-root PLAN and active state. <!-- memory_record_projection:active-task-summary:41c6f397b914418b2ad2ebf45185a571a42c614f49a55fabbbd1c5d72268de50 -->
+
+- B5 passed on Windows VS Code 1.148.0 with a controlled canonical source and two native controls (PR #398). <!-- memory_record_projection:active-task-summary:7e2eb6f723a59bab122752eecdbb50f8fd331181339acb7e7244d6eb13d2be9d -->
+
+- Final routing registry reviewed at 0ed80342 (Codex, Claude and native Copilot), and B5 source evidence qualified on the PLAN front page. <!-- memory_record_projection:active-task-summary:22c2e2c5f0232c76ae595c27173f8f9bdc148a9c5aa4aa9f1815491356e34c27 -->
+
+- C1 recovery-order fix and three CLI carrier observations independently reviewed at acfdc888. Full five-platform recovery remains open. <!-- memory_record_projection:active-task-summary:efb3bb68a60be230e28d90a6d4c377b6d49e51d0fe443a60cf74633692aa8732 -->

@@ -558,6 +558,13 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Test evidence: 5 new cases in `tests/test_copilot_lifecycle_bridge.py`, all failing against the base code; 8 related test files 275 passed before the extra refusal cases; a real Copilot CLI new -> resume -> resume run left the envelope bytes unchanged. Not claimed: two independent sessions handing off, and the second `sessionEnd` after a resume still re-running closeout and overwriting the earlier closeout artifact.
 - Daily record: memory/2026-11-05.md (memory_record, commit ace2002cee57e4da4176c1722704df6fed82dbe8)
 
+## CANDIDATE / UNREVIEWED: Native resume could carry stale state into a governance checkpoint (2026-11-30)
+- Root cause: The Claude entry file had no recovery pointer for native resume. The canonical recovery sequence omitted native resume and did not expressly require current-role state and actual memory pressure before the first full Governance Contract.
+- Fix: Link the Claude entry to the canonical recovery procedure. Extend canonical recovery and the AGENTS startup pointer to require the confirmed worktree, current role-specific state and PLAN, and measured memory pressure before a full contract or action.
+- Fix commit: acfdc888b8c66e822802bdc3bcd8814360a08dff
+- Test evidence: 146 focused startup and projection tests passed. Receipt: artifacts/evidence/test-results/receipt-c1-native-context-recovery-focused-20261130.json. The three-CLI loopback probe verified carrier transport. Actual model recovery and transcript isolation were outside its scope.
+- Daily record: memory/2026-11-30.md (memory_record, commit acfdc888b8c66e822802bdc3bcd8814360a08dff)
+
 ## CANDIDATE / UNREVIEWED: F-7 refreshed the framework SHA while leaving stale release metadata
 - Root cause: The submodule updater only compared and wrote adopted_commit, including when already at the target SHA.
 - Fix: Refresh adopted_release from the target checkout when its release metadata is readable. Preserve the prior release when metadata is unavailable.
