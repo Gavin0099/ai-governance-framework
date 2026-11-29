@@ -40,3 +40,5 @@ projection superseded them. History only; not current state.
 - Issue #295 shared reporting guidance passed scoped checks. Natural reports pending. <!-- memory_record_projection:active-task-summary:12c7f08f62b205213da8428c9fd7d259885443c6f35322c817d94f3effe6b13b -->
 
 - Adoption Closure B: pre-commit PyYAML diagnostic validated at 87571f2b. Draft review pending. <!-- memory_record_projection:active-task-summary:359afaef4534262cbf5922e88a4ca1e090d757d6d19f85466a7dcb344fa293ee -->
+
+- PR #387 merged at b74a3f70 (five-predicate contract, post-merge CI run 46246902678 success); opt-in memory-delivery code wiring merged for five platform identities, default-off, Gemini surface unwired; S0 closeout records the review log, PLAN realignment to main@b74a3f70 with the G4-S1/G4-S2 conditions carried into Limits, and remote-CI receipts; no native acceptance run is evidenced in repo for any identity. <!-- memory_record_projection:active-task-summary:f3a6c7aa7622358438d42866a05b11dbfe86b67d86a5bea617c078c6b98b6e36 -->

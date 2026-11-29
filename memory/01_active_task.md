@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- PR #387 merged at b74a3f70 (five-predicate contract, post-merge CI run 46246902678 success); opt-in memory-delivery code wiring merged for five platform identities, default-off, Gemini surface unwired; S0 closeout records the review log, PLAN realignment to main@b74a3f70 with the G4-S1/G4-S2 conditions carried into Limits, and remote-CI receipts; no native acceptance run is evidenced in repo for any identity. <!-- memory_record_projection:active-task-summary:f3a6c7aa7622358438d42866a05b11dbfe86b67d86a5bea617c078c6b98b6e36 -->
+- S0 closeout PR #391 passed a four-pass independent review chain (two CHANGES_REQUESTED on uncited acceptance count and dropped G4 conditions, then APPROVED_WITH_WARNINGS and APPROVED); G4 sequencing provenance and its owner-held rule are now in PLAN; awaiting required checks green and owner merge decision. <!-- memory_record_projection:active-task-summary:fd17ef379c7fdf20f49778d34359778c5ca92b48dc38a9e67e478205b3c96cb4 -->
