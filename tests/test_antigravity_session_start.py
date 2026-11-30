@@ -61,6 +61,38 @@ def assert_bound(repo, sid="session-b"):
     return bound
 
 
+def test_native_start_to_manual_handoff(repo):
+    from governance_tools import manage_agent_closeout as manager
+
+    command = [sys.executable, str(Path(manager.__file__)), "--project-root", str(repo), "--format", "json"]
+    manual = subprocess.run(command + ["print-manual", "--agent", "antigravity"], capture_output=True,
+                            text=True, check=True)
+    assert "handoff --agent antigravity --session-id" in manual.stdout
+    handoff = command + ["handoff", "--agent", "antigravity", "--session-id", "source-id"]
+
+    def run_handoff(expected_code):
+        completed = subprocess.run(handoff, capture_output=True, text=True)
+        assert completed.returncode == expected_code, completed.stderr
+        result = json.loads(completed.stdout)
+        assert result["formal_closeout"] == "NOT_PERSISTED"
+        return result
+
+    assert run_handoff(1)["status"] == "blocked"
+    session_start.run({"conversationId": "source-id", "cwd": str(repo)}, repo)
+    assert "PLAN.md" in run_handoff(1)["message"]
+    (repo / "PLAN.md").write_text("Continue this task only")
+    (repo / "memory").mkdir()
+    (repo / "memory/01_active_task.md").write_text("Current task")
+    result = run_handoff(0)
+    assert result["project_root"] == str(repo)
+    assert result["sources"] == ["PLAN.md", "memory/01_active_task.md"]
+    assert result["status"] == "manual_handoff"
+    assert not (repo / "artifacts/runtime/closeouts").exists()
+    write_session_envelope("other-agent", repo, provider="codex", bound_consumer_root=repo)
+    handoff[-1] = "other-agent"
+    assert run_handoff(1)["status"] == "blocked"
+
+
 @pytest.mark.parametrize("key", ["session_id", "conversation_id", "conversationId"])
 def test_identity_aliases_and_default_off(repo, monkeypatch, capsys, key):
     build = Mock(side_effect=AssertionError("Delivery must stay off"))
@@ -84,6 +116,28 @@ def test_repeated_start_preserves_identity(repo):
     assert session_start.run(payload, repo)["status"] == "preserved"
     assert path.read_bytes() == before
     assert_bound(repo)
+
+
+@pytest.mark.parametrize("event", ["Stop", "PostInvocation", "SessionEnd"])
+def test_another_native_event_cannot_create_a_session(repo, event):
+    with pytest.raises(ValueError, match="Only SessionStart"):
+        session_start.run({"conversationId": "source-id", "cwd": str(repo), "hookEventName": event}, repo)
+    assert not (repo / "artifacts/runtime").exists()
+
+
+def test_native_workspace_only_start_and_unnamed_stop(repo):
+    start_payload = {"conversationId": "source-id", "workspacePaths": [str(repo)]}
+    stop_payload = {**start_payload, "executionNum": 0, "fullyIdle": True,
+                    "terminationReason": "NO_TOOL_CALL"}
+    with pytest.raises(ValueError, match="Only SessionStart"):
+        session_start.run(stop_payload, repo)
+    with pytest.raises(ValueError, match="Only SessionStart"):
+        session_start.run({**start_payload, "toolCall": {"name": "read_file"}, "stepIdx": 0}, repo)
+    assert not (repo / "artifacts/runtime").exists()
+    with pytest.raises(ValueError):
+        session_start.run({**start_payload, "cwd": None}, repo)
+    assert session_start.run(start_payload, repo)["status"] == "created"
+    assert_bound(repo, "source-id")
 
 
 @pytest.mark.parametrize("sid", [None, "", "../escape", "a/b", "CON", 123, "x" * 129])

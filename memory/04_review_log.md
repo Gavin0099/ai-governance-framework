@@ -5108,6 +5108,7 @@ repository diff. The acceptance edit changed both the status block and the
 “Acceptance and Authorization Boundary” section; describing it as metadata-only
 was incorrect. The commit containing this correction is the first durable
 boundary from which future accepted-design edits can be diffed.
+
 <!-- memory_record_projection:review-log:921da1526cc6f0a6b0c204542a41441ea2b20c4a85f9635c4c767cf51f86e8f4 -->
 ### Canonical memory checkpoint — 2026-08-23-01
 
@@ -5765,6 +5766,28 @@ boundary from which future accepted-design edits can be diffed.
 - Record: The owner authorized merge of exact PR #408 head a40243590cf83b955b400388c5465cb16522ae7c. Main merge b196c8c07d60388fe1b39201e3953d202e53b3a9 passed push CI including Canonical Drift Post-Merge Audit (run 46395758224). PR #407 reconciled both branches in dd7ce8f0: seven distinct daily records from the two inputs, with all knowledge-base and review entries and prior active summaries retained. The two CAP0 summaries were replayed through the writer on the incoming active/history sequence. Independent reviewer /root/review approved 051d80962b6adb48264f2bc5e14c578f6bdd0526 using both parent revisions, verified record identities/content and all 45 normalized inventory output lines, and checked PLAN's historical identifiers. The CAP5 planning denominator is six: Codex, Claude Code, Copilot CLI, VS Code Copilot, Gemini CLI and Antigravity. Blocked Gemini remains in the six. Hermes (external executor/observer) and ChatGPT Web (manual closeout) stay in the inventory outside the first-round automation count. CAP4 specifies requested and independently observable effective model/effort per Main or individual dispatch per #401 R0c, using UNKNOWN when unavailable. The CAP2 public delivery fallback discrepancy is reproduced without changing runtime policy or claiming native handoff. New merge authorization for #407 remains owner-held.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-cap0-main408-regressions-20261130.json artifacts/evidence/test-results/receipt-cap0-main408-regressions-20261130.txt artifacts/evidence/test-results/receipt-cap0-cap2-freshness-comparison-20261130.json artifacts/evidence/test-results/receipt-cap0-cap2-freshness-comparison-20261130.txt -> exit_code=0 at 051d80962b6adb48264f2bc5e14c578f6bdd0526. 118 targeted tests and eight controlled time cases passed. With the same R1 active file at +1 microsecond and +2 seconds, the guard accepted and delivery returned future_timestamp/original_read_flow. Both refused at +2 seconds plus 1 microsecond. Separate canonical file and closed_at offsets of +1 microsecond each refused injection. The merge commit carries a report-only mixed-scope observation from importing already-reviewed #408 code and its historical memory together. Its runtime and test blobs match main byte-for-byte.
 - Next action: Complete the review and checks on the published #407 head and present it to the owner for a separate merge decision. CAP1/CAP2 execution requires its own scope.
+- PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:6871ee6abb18b16ac8cd1ef9015ea5863b1637e8291b900e876838065a0c3c15 -->
+### Canonical memory checkpoint — codex-20261130-ba-hook-review
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `6871ee6abb18b16ac8cd1ef9015ea5863b1637e8291b900e876838065a0c3c15`
+- Commit binding: `250093a99e4932ef3fd78516535a0f526fee838d` (bound)
+- Record: Batch A Hook + Memory candidate. Independent reviewer approved 250093a9 after reproducing rejection of unlabeled Antigravity Stop and tool callbacks, valid workspace-only startup, Gemini transport and lifecycle binding, and exact positive/negative age boundaries. Gemini delivery remains opt-in; Antigravity handoff reads same-repo state and reports formal closeout NOT_PERSISTED.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-antigravity-handoff.json -> exit_code=0 (173 tests at 250093a9). artifacts/evidence/test-results/batch-a-hook-memory.json -> exit_code=0 (584 at 96c4e236).
+- Next action: Publish the reviewed Batch A candidate for its separate Owner merge decision.
+- PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7 -->
+### Canonical memory checkpoint — codex-20261130-ba-hook-plan-fidelity
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7`
+- Commit binding: `265f5872b614c64fd7e50279aedb1069005da225` (bound)
+- Record: PR 410 CI exposed five real-PLAN evidence regressions from an added physical row. Both candidates now carry identical PLAN bytes with the full Batch A scope in the original Authority row. Independent reviewer confirmed preserved text, restored downstream line positions, unchanged tests, and approved this exact correction. Combined local Hook/Memory and Agent/Model product checks passed before this PLAN-only follow-up.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-hook-plan-fidelity.json -> exit_code=0 (93 tests at 265f5872). Earlier CI: https://github.com/Gavin0099/ai-governance-framework/actions/runs/46410938334
+- Next action: Verify the updated PR head and CI. Preserve both histories when aligning the second PR after the first separate merge decision.
 - PLAN reconciliation: `updated`
 
 <!-- memory_record_projection:review-log:90ab1aa18876f4fdaf14bbad4a3dab1992f0882473cb576fb3c88ae2b5bfbedf -->

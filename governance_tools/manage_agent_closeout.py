@@ -2152,6 +2152,25 @@ def op_capabilities() -> list[dict[str, Any]]:
     return [a.capability() for a in _ADAPTERS.values()]
 
 
+def _antigravity_handoff(project_root: Path, session_id: str) -> dict[str, Any]:
+    """Point a successor to this worktree's state after an explicitly requested handoff."""
+    from runtime_hooks.core._canonical_closeout import read_session_envelope
+
+    envelope = read_session_envelope(session_id, project_root)
+    result = {"agent": "antigravity", "session_id": session_id, "project_root": str(project_root),
+              "formal_closeout": "NOT_PERSISTED"}
+    if not envelope or envelope.get("schema_version") != "1.1" or envelope.get("provider") != "antigravity":
+        return {**result, "status": "blocked", "message": "A matching root-bound Antigravity session is required."}
+    sources = ["PLAN.md", "memory/01_active_task.md"]
+    for relative in sources:
+        path = project_root / relative
+        if not path.is_file() or path.resolve() != path:
+            return {**result, "status": "blocked", "message": f"Missing or redirected handoff source: {relative}"}
+    return {**result, "status": "manual_handoff", "sources": sources,
+            "message": "Open a fresh session in this worktree. Read PLAN.md and memory/01_active_task.md "
+                       "and confirm the current authorized task before acting."}
+
+
 # ── Output formatting ─────────────────────────────────────────────────────────
 
 def _fmt_status_human(results: list[dict[str, Any]]) -> str:
@@ -2256,7 +2275,11 @@ def main() -> int:
         p.add_argument("--agent", choices=KNOWN_AGENTS + ["all"], required=True)
 
     pm = sub.add_parser("print-manual", help="Print manual closeout instructions for an agent")
-    pm.add_argument("--agent", choices=KNOWN_AGENTS, required=True)
+    pm.add_argument("--agent", choices=[*KNOWN_AGENTS, "antigravity"], required=True)
+
+    handoff = sub.add_parser("handoff", help="Print read-only continuation instructions for a bound session")
+    handoff.add_argument("--agent", choices=["antigravity"], required=True)
+    handoff.add_argument("--session-id", required=True, help="ID of the Antigravity conversation being handed off")
 
     args = parser.parse_args()
     project_root = Path(args.project_root).resolve()
@@ -2279,12 +2302,28 @@ def main() -> int:
         return 0
 
     if args.operation == "print-manual":
+        if args.agent == "antigravity":
+            print("On an explicit handoff, use the conversation ID from Antigravity's SessionStart:\n"
+                  "  python -m governance_tools.manage_agent_closeout --project-root <worktree> "
+                  "--format json handoff --agent antigravity --session-id <conversation-id>\n"
+                  "This prints continuation instructions. Formal closeout remains NOT_PERSISTED. "
+                  "An ordinary Stop is a turn boundary.")
+            return 0
         adapter = get_adapter(args.agent)
         if not adapter:
             print(f"Unknown agent: {args.agent}", file=sys.stderr)
             return 1
         print(adapter.print_manual(framework_root))
         return 0
+
+    if args.operation == "handoff":
+        result = _antigravity_handoff(project_root, args.session_id)
+        if args.format == "json":
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print(f"{result['status']} ({result['project_root']}, session {result['session_id']})\n"
+                  f"{result['message']}\nFormal closeout: {result['formal_closeout']}")
+        return 0 if result["status"] == "manual_handoff" else 1
 
     # install / verify / repair / uninstall
     agents = KNOWN_AGENTS if args.agent == "all" else [args.agent]

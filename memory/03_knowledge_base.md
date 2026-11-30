@@ -643,6 +643,31 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Test evidence: `artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.json`, `test_missing_delivery_calls_fail_instead_of_reporting_empty_wiring`.
 - Daily record: memory/2026-11-30.md (memory_record, commit 748f97a3b06ca266c5d28da05634882d30515fae)
 
+## CANDIDATE / UNREVIEWED: Freshness at a file or session boundary (2026-11-30)
+- Root cause: Rounding age in days before testing a maximum changed the physical expiry boundary. Gemini could also select an exit that predated its matching start.
+- Fix: Share the physical mtime comparison between the guard and delivery. Compare unrounded timestamps, with a two-second future tolerance and a symmetric two-second window for the zero-day case. Validate semantic event times separately and require the exit to follow or equal the bound session start.
+- Fix commit: 96c4e23633cefeebaf3b7dc8f1a9d65939fbc00d
+- Test evidence: `artifacts/evidence/test-results/batch-a-hook-memory.json` (584 passed, including fixed-clock boundaries and Gemini session recovery).
+- Daily record: memory/2026-11-30.md (memory_record, commit 96c4e23633cefeebaf3b7dc8f1a9d65939fbc00d)
+
+## CANDIDATE / UNREVIEWED: Tool callbacks can resemble an Antigravity workspace startup (2026-11-30)
+- Root cause: An Antigravity payload can carry a session and workspace but omit the event label. Tool callbacks can share those fields with SessionStart.
+- Fix: Reject tool-specific markers and stop-shaped payloads before binding the startup envelope. Accept the documented workspace-only startup shape.
+- Fix commit: 250093a99e4932ef3fd78516535a0f526fee838d
+- Test evidence: `artifacts/evidence/test-results/batch-a-antigravity-handoff.json` (173 passed). Rejected events create no startup binding.
+- Daily record: memory/2026-11-30.md (memory_record, commit 250093a99e4932ef3fd78516535a0f526fee838d)
+
+## CANDIDATE / UNREVIEWED: Moving PLAN line anchors invalidates existing evidence (2026-11-30)
+- Root cause: Adding a table row above the sprint inventory moved every downstream line reference. The real-PLAN fidelity tests compared literal evidence ranges and detected the shift.
+- Fix: Put the Batch A authorization in the existing Authority row. The previous authority text, new scope and existing downstream source ranges are preserved.
+- Fix commit: 265f5872b614c64fd7e50279aedb1069005da225
+- Test evidence: `artifacts/evidence/test-results/batch-a-hook-plan-fidelity.json` (93 passed). Five of these tests previously failed with a one-line offset.
+- Daily record: memory/2026-11-30.md (memory_record, commit 265f5872b614c64fd7e50279aedb1069005da225)
+- Additional binding from PR #409 (the same root cause and PLAN correction):
+  - Fix commit: 5101fb8d5fbb1b199a5bd5422746f02a878ac9e3
+  - Test evidence: `artifacts/evidence/test-results/batch-a-agent-plan-fidelity.json` (93 passed). Five of these tests previously failed with a one-line offset.
+  - Daily record: memory/2026-11-30.md (memory_record, commit 5101fb8d5fbb1b199a5bd5422746f02a878ac9e3)
+
 ## CANDIDATE / UNREVIEWED: Packet order can revive an obsolete reviewer approval (2026-11-30)
 - Root cause: Review dispatches can be serialized in any order. Reading the last array element allowed an old approval to mask a newer change request.
 - Fix: Resolve scoped reviews by event chronology. An unreturned or ambiguous latest review leaves the candidate unapproved. Repeated-failure escalation also requires distinct evidence, and model placeholders leave identity unknown.
@@ -656,10 +681,3 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5
 - Test evidence: `artifacts/evidence/test-results/batch-a-review-template.json` (87 focused tests). The public CLI tests exercise both forms, malformed values and a mismatch between the reviewer target and the packet.
 - Daily record: memory/2026-11-30.md (memory_record, commit 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5)
-
-## CANDIDATE / UNREVIEWED: Moving PLAN line anchors invalidates existing evidence (2026-11-30)
-- Root cause: Adding a table row above the sprint inventory moved every downstream line reference. The real-PLAN fidelity tests compared literal evidence ranges and detected the shift.
-- Fix: Put the Batch A authorization in the existing Authority row. The previous authority text, new scope and existing downstream source ranges are preserved.
-- Fix commit: 5101fb8d5fbb1b199a5bd5422746f02a878ac9e3
-- Test evidence: `artifacts/evidence/test-results/batch-a-agent-plan-fidelity.json` (93 passed). Five of these tests previously failed with a one-line offset.
-- Daily record: memory/2026-11-30.md (memory_record, commit 5101fb8d5fbb1b199a5bd5422746f02a878ac9e3)

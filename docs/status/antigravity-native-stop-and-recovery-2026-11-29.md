@@ -75,6 +75,29 @@ If a saved conversation belongs to another repository or conflicts with current
 sources, restart in the confirmed worktree using the authorized current task.
 [Framework context-reset procedure](../../governance/SYSTEM_PROMPT.md#221-context-reset--compaction-recovery)
 
+## Manual continuation in the same worktree
+
+For a fresh Antigravity CLI conversation, register the existing Python adapter
+as a `SessionStart` command in the consumer's `.agents/hooks.json`. Supply
+the absolute script path to `runtime_hooks/adapters/antigravity/session_start.py`
+and `--project-root` followed by the absolute consumer worktree path. Add
+`--enable-memory-delivery` only when opting into verified memory delivery.
+The hook receives the native JSON on stdin. A successful start emits the
+conversation's root-bound envelope under `artifacts/runtime/sessions/`.
+
+When the owner requests a handoff, use that conversation ID to print the
+worktree and sources the successor should read. Run the framework entrypoint
+with the consumer worktree as its explicit target:
+
+```sh
+python -m governance_tools.manage_agent_closeout --project-root "<consumer-worktree>" --format json handoff --agent antigravity --session-id "<conversation-id>"
+```
+
+Pass the output to the successor with the existing task packet. The command
+checks the session envelope and the two project files. It writes no closeout,
+receipt, ownership record or memory. A successful manual handoff leaves formal
+closeout at `NOT_PERSISTED`. A missing or mismatched binding blocks the handoff.
+
 ## Evidence limits
 
 - `python -X utf8 -m pytest tests/test_antigravity_session_start.py tests/test_memory_delivery.py -q --basetemp <fresh-temp-path>` passed 148 tests. It covers verified single-worktree delivery, refusal before mutation for mixed Git worktrees, legacy payloads, and existing fresh versus stale and wrong-repository source checks.

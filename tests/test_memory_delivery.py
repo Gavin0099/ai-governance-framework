@@ -261,6 +261,7 @@ def test_source_precedence_is_checkpoint_then_canonical_then_active(repo: Path) 
 @pytest.mark.parametrize("platform,expected", [
     ("claude_code", {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "payload"}}),
     ("codex", {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "payload"}}),
+    ("gemini", {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "payload"}}),
     ("copilot", {"continue": True, "additionalContext": "payload"}),
     ("vscode_copilot", {"continue": True, "additionalContext": "payload"}),
     ("copilot_cli", {"continue": True, "additionalContext": "payload"}),
@@ -271,7 +272,7 @@ def test_platform_envelopes_match_exact_owner_schemas(platform: str, expected: d
 
 
 @pytest.mark.parametrize("platform,expected", [
-    ("claude_code", {}), ("codex", {}), ("antigravity", {}),
+    ("claude_code", {}), ("codex", {}), ("gemini", {}), ("antigravity", {}),
     ("copilot", {"continue": True}), ("vscode_copilot", {"continue": True}), ("copilot_cli", {"continue": True}),
 ])
 def test_fallback_envelopes_do_not_leak_rejected_payload(platform: str, expected: dict) -> None:
@@ -442,13 +443,37 @@ def test_freshness_boundary_and_override_are_exact(repo: Path) -> None:
     source = _canonical(repo)
     _stamp(source, 30)
     assert _run(repo)["inject"] is True
-    _stamp(source, 30 + 1 / 86400)
-    _rejected(_run(repo), "stale_source")
-    assert _run(repo, max_age_days=31)["inject"] is True
+    # Advance the clock by a microsecond while keeping the mtime on a whole second.
+    later = NOW + timedelta(microseconds=1)
+    _rejected(delivery.build_memory_delivery(repo, now=later), "stale_source")
+    assert delivery.build_memory_delivery(repo, now=later, max_age_days=31)["inject"] is True
 
 
 def test_future_mtime_is_rejected(repo: Path) -> None:
     _stamp(_canonical(repo), -1)
+    _rejected(_run(repo), "future_timestamp")
+
+
+@pytest.mark.parametrize("offset_us,accepted", [(0, True), (1, True), (2_000_000, True), (2_000_001, False)])
+def test_physical_mtime_skew_boundary(repo: Path, offset_us: int, accepted: bool) -> None:
+    path = _canonical(repo)
+    _replace(path, closed_at=(NOW - timedelta(seconds=4)).isoformat())
+    # Use an even whole-second mtime on filesystems with coarse timestamp precision.
+    result = delivery.build_memory_delivery(repo, now=NOW - timedelta(microseconds=offset_us))
+    if accepted:
+        assert _data(result)["source"] == "canonical_closeout"
+    else:
+        _rejected(result, "future_timestamp")
+
+
+@pytest.mark.parametrize("kind", ["canonical", "checkpoint"])
+def test_fresh_mtime_does_not_tolerate_future_semantic_timestamp(repo: Path, kind: str) -> None:
+    future = (NOW + timedelta(microseconds=1)).isoformat()
+    if kind == "canonical":
+        _replace(_canonical(repo), closed_at=future)
+    else:
+        path, _, _ = _checkpoint(repo)
+        _replace(path, exited_at=future)
     _rejected(_run(repo), "future_timestamp")
 
 
