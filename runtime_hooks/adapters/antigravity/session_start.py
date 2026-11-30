@@ -17,6 +17,8 @@ from runtime_hooks.core._bound_session_start import establish_bound_session, git
 def run(payload: dict, project_root: Path) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Expected a SessionStart payload")
+    if any(payload[key] != "SessionStart" for key in ("hookEventName", "hook_event_name") if key in payload):
+        raise ValueError("Only SessionStart may bind an Antigravity conversation")
     if "workspacePaths" in payload:
         workspaces = payload["workspacePaths"]
         expected = project_root.resolve()
