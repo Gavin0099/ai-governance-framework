@@ -1,0 +1,17 @@
+python=3.12.10 platform=Windows-11-10.0.26200-SP0
+run  1: pass  2 passed in 5.36s
+run  2: pass  2 passed in 5.35s
+run  3: pass  2 passed in 5.35s
+run  4: pass  2 passed in 5.30s
+run  5: pass  2 passed in 5.40s
+run  6: pass  2 passed in 5.34s
+run  7: pass  2 passed in 5.31s
+run  8: pass  2 passed in 5.34s
+run  9: pass  2 passed in 5.33s
+run 10: pass  2 passed in 5.39s
+run 11: pass  2 passed in 5.38s
+run 12: pass  2 passed in 5.35s
+run 13: pass  2 passed in 5.37s
+run 14: pass  2 passed in 5.36s
+run 15: pass  2 passed in 5.34s
+runs=15 failures=0
