@@ -57,6 +57,35 @@ Codex Desktop procedure in the routing guide gives the native call and the
 fallback conditions. Keep the task packet's scope, tests, approval conditions,
 and evidence requirements in each handoff.
 
+For the candidate status workflow, use the existing Task Packet's routing
+block and its linked Run State. Run
+`python -m governance_tools.orchestrator_status --task-packet <packet.md>`
+before dispatch and again after controller-observed acknowledgements and results
+are written to the same Run State. The command evaluates the packet, recommends
+the next routing action and reports the review decision candidate. Use the native
+dispatch/poll controls for the actual handoff. A report conveys no execution or
+Git authority.
+
+Record a requested model and effort when explicitly provided. Use `UNKNOWN` for
+unobserved values, including an inherited or default profile whose actual
+settings are unavailable. A dispatch acknowledgement is evidence that the
+carrier accepted the assignment. Independently check the transport identity
+when transcribing a result. Preserve the exact review target, separately
+acknowledged fresh reviewer, and the cited inspected evidence. The controller
+still checks the evidence independently before acting on any review.
+
+An optional `--native-events` file supplies evidence candidates. A controller
+who independently checks the original native capture and the event's binding
+can also pass `--approved-native-sha256` and
+`--approved-native-provenance` out of band. The SHA-256 freezes exact bytes.
+Provenance requires checking the event came from the native transport for the
+run and was captured independently of the agent response. Use this option only
+for that checked capture. The report can then record a matching Codex app-server
+`model/rerouted` destination as verified server-reported model for that turn.
+The event supplies no effective effort and says nothing about turns without
+that event. Use only a compact event excerpt with necessary IDs and model
+metadata. See the [Run State template](../templates/run_state.md).
+
 Route review separately from implementation. Send the review role and the
 fixed target and evidence to an independent reviewer in a fresh context.
 Use the same routing step when advancing a pending reviewer handoff. If a

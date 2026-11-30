@@ -16,6 +16,46 @@
 - stage_owner: main_thread | implementer | reviewer | human
 - last_updated_at:
 
+## routing observations
+
+Replace the example values with controller-observed data. Keep actual carrier
+identifiers and evidence references. `as_of` is the status observation cutoff.
+
+```json
+{
+  "task_id": "example",
+  "as_of": "2026-11-30T10:10:00Z",
+  "main": {
+    "thread_id": "main-thread",
+    "invocation_id": "main-turn-request",
+    "started_at": "2026-11-30T10:00:00Z"
+  },
+  "review_target": "",
+  "review_evidence_refs": [],
+  "dispatches": []
+}
+```
+
+Each dispatch records `dispatch_id`, `stage`, `role`, `thread_id`,
+`parent_id`, `started_at`, and optional `requested_model` and
+`requested_effort`. Its nested `ack` records the same dispatch ID,
+thread ID and parent ID, plus `observed_at` and `evidence_ref`. The nested
+`result` uses `source_thread_id` for the actual thread that returned it,
+with the dispatch and parent IDs, `observed_at` and `evidence_ref`.
+For reviews, add controller-observed `fresh_context` and the exact `target`
+to the dispatch. Set `review_target` to a complete Git commit or patch SHA-256
+and `review_evidence_refs` to the inputs the reviewer must inspect. The result
+supplies the exact `target`, `inspected_evidence_refs`, and `verdict`.
+
+A separately collected native event file is a JSON array. Each entry includes
+`task_id`, `platform` (`codex_app_server` for the supported carrier),
+`invocation_id` (dispatch ID for a subagent), `parent_id` (null for Main),
+`role`, `observed_at`, `evidence_ref`, and the native JSON-RPC `event`.
+Set `platform` and `turn_id` on the matching invocation in this Run State.
+Review the native source independently before using the controller attestation
+flags. An unsigned file, packet field, or subagent statement alone supplies
+no verified observation.
+
 ## allowed_actions
 
 - record pending implementer or reviewer state

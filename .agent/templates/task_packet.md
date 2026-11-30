@@ -48,6 +48,44 @@ DONE =
 Use one routing entry per stage that needs a decision. See the
 [routing guide](../model-routing.md).
 
+For the Orchestrator status command, record the linked Run State and route
+inputs here. Each candidate represents an existing profile for this task,
+with permission and availability confirmed separately. `estimated_cost`
+and `budget_remaining` are nonnegative integer quantities in the same
+declared unit. Enter remaining budget after prior work. Use the native
+route only within the existing authorization.
+
+```json
+{
+  "run_state": "run-state.md",
+  "routes": [
+    {
+      "stage": "implementation",
+      "role": "implementer",
+      "tier": "T2",
+      "provider": "openai",
+      "budget_remaining": 10,
+      "preferred": "primary",
+      "authorized_fallback": null,
+      "attempts": [],
+      "candidates": [
+        {"id": "primary", "provider": "openai", "model": "example-model",
+         "effort": "medium", "tier": "T2", "allowed": true, "available": true,
+         "estimated_cost": 3}
+      ]
+    }
+  ]
+}
+```
+
+For a failed invocation, add an attempt with `profile` (candidate ID),
+`invocation_id`, `failure_class`, `failure_id` (stable fingerprint of the
+confirmed failure), and `evidence_ref`. One evidenced capability mismatch can
+recommend a retry, two matching failures can recommend the named, authorized
+higher-tier fallback on the same provider, and later failures yield HOLD.
+Other failure classes go to HOLD for separate diagnosis. This is a candidate
+recommendation for the recorded route, with no automatic retry.
+
 ## non_goals
 
 -
