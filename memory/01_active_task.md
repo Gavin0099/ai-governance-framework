@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Fixed the maintenance-lock TOCTOU race in tests/test_install_hooks_shell.py::_snapshot that failed Full Test Suite on main at d184afda; the identical tree had passed on the PR head. <!-- memory_record_projection:active-task-summary:44280c785edb9e833327ee76b703d9694aa268c8d017d430c9e44a24ab16d7a8 -->
+- CAP0 inventory: eleven platform identifiers across five governance surfaces, only codex on all five, so "every supported agent" has no single referent yet; PLAN front door realigned to c2bf2554. <!-- memory_record_projection:active-task-summary:3596163e0fbf2e8eb3c78a4ffa66bad08f17a401728ae3a06b726f0b01eb6b9d -->
