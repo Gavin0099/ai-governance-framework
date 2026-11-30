@@ -1,11 +1,15 @@
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
+from governance_tools import memory_freshness_guard
 from governance_tools.memory_freshness_guard import evaluate
 
 
 DAY = 24 * 60 * 60
+FIXED_MTIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 def _write_memory_file(memory_root: Path, name: str) -> Path:
@@ -108,3 +112,63 @@ def test_zero_max_age_keeps_fresh_file_boundary(tmp_path: Path) -> None:
     assert result["ok"] is True
     active_check = _check_by_name(result, "active_task")
     assert active_check["reason"] is None
+
+
+def _evaluate_with_active_mtime_ahead(
+    tmp_path: Path, skew: timedelta, max_age_days: int
+) -> dict:
+    active, knowledge = _write_required_memory(tmp_path / "memory")
+    # Keep on-disk mtimes on even seconds and vary the clock at microsecond precision.
+    now = FIXED_MTIME - skew
+    active_mtime = FIXED_MTIME.timestamp()
+    knowledge_mtime = now.timestamp() // 2 * 2
+    os.utime(active, (active_mtime, active_mtime))
+    os.utime(knowledge, (knowledge_mtime, knowledge_mtime))
+    with patch.object(memory_freshness_guard, "datetime", wraps=datetime) as clock:
+        clock.now.return_value = now
+        return evaluate(tmp_path, max_age_days)
+
+
+def test_microsecond_future_mtime_passes(tmp_path: Path) -> None:
+    result = _evaluate_with_active_mtime_ahead(tmp_path, timedelta(microseconds=1), max_age_days=30)
+
+    assert result["ok"] is True
+    active_check = _check_by_name(result, "active_task")
+    assert active_check["future_mtime"] is False
+    assert active_check["stale"] is False
+    assert active_check["reason"] is None
+    assert active_check["clock_skew_tolerated"] is True
+
+
+def test_two_second_future_mtime_passes_at_zero_max_age(tmp_path: Path) -> None:
+    result = _evaluate_with_active_mtime_ahead(tmp_path, timedelta(seconds=2), max_age_days=0)
+
+    assert result["ok"] is True
+    active_check = _check_by_name(result, "active_task")
+    assert active_check["age_days"] == 0.0
+    assert active_check["reason"] is None
+    assert active_check["clock_skew_tolerated"] is True
+
+
+def test_future_mtime_one_microsecond_beyond_two_seconds_blocks(tmp_path: Path) -> None:
+    result = _evaluate_with_active_mtime_ahead(
+        tmp_path, timedelta(seconds=2, microseconds=1), max_age_days=30
+    )
+
+    assert result["ok"] is False
+    active_check = _check_by_name(result, "active_task")
+    assert active_check["future_mtime"] is True
+    assert active_check["stale"] is True
+    assert active_check["reason"] == "future_mtime"
+    assert active_check in result["failures"]
+    assert active_check["clock_skew_tolerated"] is False
+
+
+def test_blocked_future_mtime_reports_rounded_negative_age(tmp_path: Path) -> None:
+    result = _evaluate_with_active_mtime_ahead(
+        tmp_path, timedelta(hours=12, minutes=3), max_age_days=30
+    )
+
+    active_check = _check_by_name(result, "active_task")
+    assert active_check["future_mtime"] is True
+    assert active_check["age_days"] == -0.5

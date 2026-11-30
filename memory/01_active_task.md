@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Fixed the maintenance-lock TOCTOU race in tests/test_install_hooks_shell.py::_snapshot that failed Full Test Suite on main at d184afda; the identical tree had passed on the PR head. <!-- memory_record_projection:active-task-summary:44280c785edb9e833327ee76b703d9694aa268c8d017d430c9e44a24ab16d7a8 -->
+- Independent re-review approved the guard and deterministic tests at 29fd4e99. Windows repeat passed 30/30; exact +2 seconds allowed and +2 seconds plus 1 microsecond blocked. CAP2 remains separate. <!-- memory_record_projection:active-task-summary:f09a2f0a6c13036d3b861067dd9508dca61d55e4248faeea6e187ab46b817cbe -->
