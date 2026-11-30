@@ -1,0 +1,33 @@
+python=3.12.10 platform=Windows-11-10.0.26200-SP0
+skew samples=400 negative_age_observations=171 worst_now_minus_mtime=-0.000001s
+run  1: pass  10 passed in 0.25s
+run  2: pass  10 passed in 0.25s
+run  3: pass  10 passed in 0.25s
+run  4: pass  10 passed in 0.26s
+run  5: pass  10 passed in 0.26s
+run  6: pass  10 passed in 0.25s
+run  7: pass  10 passed in 0.25s
+run  8: pass  10 passed in 0.25s
+run  9: pass  10 passed in 0.25s
+run 10: pass  10 passed in 0.26s
+run 11: pass  10 passed in 0.26s
+run 12: pass  10 passed in 0.26s
+run 13: pass  10 passed in 0.26s
+run 14: pass  10 passed in 0.27s
+run 15: pass  10 passed in 0.25s
+run 16: pass  10 passed in 0.25s
+run 17: pass  10 passed in 0.25s
+run 18: pass  10 passed in 0.24s
+run 19: pass  10 passed in 0.25s
+run 20: pass  10 passed in 0.26s
+run 21: pass  10 passed in 0.25s
+run 22: pass  10 passed in 0.25s
+run 23: pass  10 passed in 0.26s
+run 24: pass  10 passed in 0.25s
+run 25: pass  10 passed in 0.26s
+run 26: pass  10 passed in 0.25s
+run 27: pass  10 passed in 0.26s
+run 28: pass  10 passed in 0.26s
+run 29: pass  10 passed in 0.26s
+run 30: pass  10 passed in 0.27s
+runs=30 failures=0

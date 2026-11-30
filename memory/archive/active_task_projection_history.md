@@ -73,4 +73,8 @@ projection superseded them. History only; not current state.
 
 - Fixed the maintenance-lock TOCTOU race in tests/test_install_hooks_shell.py::_snapshot that failed Full Test Suite on main at d184afda; the identical tree had passed on the PR head. <!-- memory_record_projection:active-task-summary:44280c785edb9e833327ee76b703d9694aa268c8d017d430c9e44a24ab16d7a8 -->
 
+- Windows freshness guard fixed at 25c72636. Independent review requested deterministic boundary tests and removal of timing-count claims. CAP2 acceptance remains separate. <!-- memory_record_projection:active-task-summary:6f5224af940868988756dfcc1cc5cb2ef8e5571d1fea554fe64791255d0b4b07 -->
+
+- Independent re-review approved the guard and deterministic tests at 29fd4e99. Windows repeat passed 30/30; exact +2 seconds allowed and +2 seconds plus 1 microsecond blocked. CAP2 remains separate. <!-- memory_record_projection:active-task-summary:f09a2f0a6c13036d3b861067dd9508dca61d55e4248faeea6e187ab46b817cbe -->
+
 - CAP0 inventory: eleven platform identifiers across five governance surfaces, only codex on all five, so "every supported agent" has no single referent yet; PLAN front door realigned to c2bf2554. <!-- memory_record_projection:active-task-summary:3596163e0fbf2e8eb3c78a4ffa66bad08f17a401728ae3a06b726f0b01eb6b9d -->

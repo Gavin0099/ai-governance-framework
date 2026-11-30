@@ -19,6 +19,14 @@ if __package__ in (None, ""):
 from memory_pipeline.memory_layout import resolve_memory_file
 
 
+# A file written before `now` was sampled can still report an mtime fractionally
+# after it, because the system clock and the filesystem timestamp are quantized
+# differently. Allow up to FAT's two-second mtime granularity. A timestamp
+# further in the future still blocks.
+_CLOCK_SKEW_TOLERANCE_SECONDS = 2.0
+_CLOCK_SKEW_TOLERANCE_DAYS = _CLOCK_SKEW_TOLERANCE_SECONDS / 86400.0
+
+
 def _age_days(path: Path, now: datetime) -> float:
     mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
     return (now - mtime).total_seconds() / 86400.0
@@ -36,6 +44,7 @@ def evaluate(project_root: Path, max_age_days: int) -> dict:
         is_file = path.is_file() if exists else False
         age = None
         future_mtime = False
+        clock_skew_tolerated = False
         stale = True
         reason = "missing"
         if exists and not is_file:
@@ -43,7 +52,10 @@ def evaluate(project_root: Path, max_age_days: int) -> dict:
         elif exists:
             raw_age = _age_days(path, now)
             age = round(raw_age, 2)
-            future_mtime = raw_age < 0
+            future_mtime = raw_age < -_CLOCK_SKEW_TOLERANCE_DAYS
+            clock_skew_tolerated = -_CLOCK_SKEW_TOLERANCE_DAYS <= raw_age < 0
+            # Preserve the rounded age policy. Tolerated skew rounds to zero
+            # at this precision, and the flag exposes it even at zero max age.
             stale = future_mtime or age > max_age_days
             if future_mtime:
                 reason = "future_mtime"
@@ -59,6 +71,7 @@ def evaluate(project_root: Path, max_age_days: int) -> dict:
             "age_days": age,
             "max_age_days": max_age_days,
             "future_mtime": future_mtime,
+            "clock_skew_tolerated": clock_skew_tolerated,
             "stale": stale,
             "reason": reason,
         }
@@ -80,7 +93,8 @@ def _format_human(result: dict) -> str:
     for item in result["checks"]:
         lines.append(
             f"{item['logical_name']}: exists={item['exists']} is_file={item['is_file']} stale={item['stale']} "
-            f"age_days={item['age_days']} future_mtime={item['future_mtime']} reason={item['reason']} path={item['path']}"
+            f"age_days={item['age_days']} future_mtime={item['future_mtime']} "
+            f"clock_skew_tolerated={item['clock_skew_tolerated']} reason={item['reason']} path={item['path']}"
         )
     if result["failures"]:
         lines.append("blocked_reason=structured memory file missing or stale")
