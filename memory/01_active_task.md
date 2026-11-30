@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Functional candidate fd192c2e passed 628 checks. B5 native delivery passed; Antigravity resume and strict VS Code first emission keep full S5 and Consumer G4 open. <!-- memory_record_projection:active-task-summary:82e979967aa12af964723413768977396fc107dde434b4945b1c65ed9ff2c056 -->
+- #403 merged at 654f3167: the s51-plan-corrections receipt is re-anchored to 78a8fd93, the commit whose tree the recorded command ran against; post-merge CI on 654f3167 green. <!-- memory_record_projection:active-task-summary:3a620805d14bbd586441b28c7d5c24c2f338b4a4f754bb9f0376c0841d15d9c8 -->

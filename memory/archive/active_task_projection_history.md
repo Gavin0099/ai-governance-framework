@@ -66,3 +66,5 @@ projection superseded them. History only; not current state.
 - Final routing registry reviewed at 0ed80342 (Codex, Claude and native Copilot), and B5 source evidence qualified on the PLAN front page. <!-- memory_record_projection:active-task-summary:22c2e2c5f0232c76ae595c27173f8f9bdc148a9c5aa4aa9f1815491356e34c27 -->
 
 - C1 recovery-order fix and three CLI carrier observations independently reviewed at acfdc888. Full five-platform recovery remains open. <!-- memory_record_projection:active-task-summary:efb3bb68a60be230e28d90a6d4c377b6d49e51d0fe443a60cf74633692aa8732 -->
+
+- Functional candidate fd192c2e passed 628 checks. B5 native delivery passed; Antigravity resume and strict VS Code first emission keep full S5 and Consumer G4 open. <!-- memory_record_projection:active-task-summary:82e979967aa12af964723413768977396fc107dde434b4945b1c65ed9ff2c056 -->

@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "gh run view 46360711193 --repo Gavin0099/ai-governance-framework --json headSha,status,conclusion,workflowName",
+  "exit_code": 0,
+  "started_at": "2026-11-30T05:50:51Z",
+  "finished_at": "2026-11-30T05:50:52Z",
+  "runner": "claude-opus-5 via gh cli",
+  "linked_commit": "654f316730a50d9375b5338eec547768fbbef5cf",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-s51-403-postmerge-ci-20261130.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}
