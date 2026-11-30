@@ -21,16 +21,8 @@ from memory_pipeline.memory_layout import resolve_memory_file
 
 # A file written before `now` was sampled can still report an mtime fractionally
 # after it, because the system clock and the filesystem timestamp are quantized
-# differently. Measured on Windows/NTFS: 166 of 400 writes reported a negative age,
-# worst case one microsecond. The bound here is not that measurement but the coarsest
-# timestamp granularity a repository could sit on -- FAT and some network filesystems
-# quantize mtime to two seconds -- so skew up to that bound is treated as zero age.
-#
-# The tolerance is deliberately scoped to that one condition: an mtime ahead of now by
-# no more than this, which no reading of the data calls stale. A materially future
-# mtime means a wrong clock or a tampered timestamp, is a different concern, and still
-# blocks. Widening this to "any negative age" would delete the only check that catches
-# that, which is the mistake this constant exists to avoid.
+# differently. Allow up to FAT's two-second mtime granularity. A timestamp
+# further in the future still blocks.
 _CLOCK_SKEW_TOLERANCE_SECONDS = 2.0
 _CLOCK_SKEW_TOLERANCE_DAYS = _CLOCK_SKEW_TOLERANCE_SECONDS / 86400.0
 
@@ -62,12 +54,9 @@ def evaluate(project_root: Path, max_age_days: int) -> dict:
             age = round(raw_age, 2)
             future_mtime = raw_age < -_CLOCK_SKEW_TOLERANCE_DAYS
             clock_skew_tolerated = -_CLOCK_SKEW_TOLERANCE_DAYS <= raw_age < 0
-            # Decide on the clamped age so tolerated skew cannot make a just-written
-            # file look stale at max_age_days=0, where there is otherwise no slack at
-            # all. `age` keeps the measured value, including a negative one, so the
-            # observation is not lost and the tolerance is visible rather than silent.
-            decision_age = round(0.0 if clock_skew_tolerated else raw_age, 2)
-            stale = future_mtime or decision_age > max_age_days
+            # Preserve the rounded age policy. Tolerated skew rounds to zero
+            # at this precision, and the flag exposes it even at zero max age.
+            stale = future_mtime or age > max_age_days
             if future_mtime:
                 reason = "future_mtime"
             elif stale:
