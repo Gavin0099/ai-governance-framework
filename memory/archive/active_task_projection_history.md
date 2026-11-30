@@ -84,3 +84,11 @@ projection superseded them. History only; not current state.
 - PR #408 merged at b196c8c0; main CI and post-merge drift audit passed. CAP0 reconciled both histories and fixed the six-surface CAP5 plan and CAP4 R0c scope at 051d8096. CAP2 delivery skew reproduced; #407 awaits separate merge authorization. <!-- memory_record_projection:active-task-summary:a685582b2449db25020e57f7e999ff64c9498e3f0e0fabc80257198284c4035f -->
 
 - Batch A Hook and Memory candidate passed independent review at 250093a9. Gemini opt-in delivery and Antigravity manual handoff are ready for PR review. Native CAP5 acceptance is pending. <!-- memory_record_projection:active-task-summary:6871ee6abb18b16ac8cd1ef9015ea5863b1637e8291b900e876838065a0c3c15 -->
+
+- Batch A Hook/Memory PR #410 retains its reviewed candidate functionality. Reviewer approved the identical PLAN correction at 265f5872 with 93 tests passing. The PR requires its own Owner merge decision. <!-- memory_record_projection:active-task-summary:5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7 -->
+
+- Batch A Agent and Model candidate passed product review at f1c53483 and native harness review at 540711d1. The recorded main/sub dispatch and return replay at 2b5f918b; actual models remained UNKNOWN. <!-- memory_record_projection:active-task-summary:90ab1aa18876f4fdaf14bbad4a3dab1992f0882473cb576fb3c88ae2b5bfbedf -->
+
+- Batch A Agent/Model PR #409 addresses the reviewer vocabulary finding. Independent reviewer approved 1fc14c4e and 87 focused tests passed. Final PR checks and a separate Owner merge decision remain. <!-- memory_record_projection:active-task-summary:51c5707cadf48dd8f0aed09d6bffbbe3cd43c8158b4e86b94388d3f991c2ab9d -->
+
+- Batch A Agent/Model PR #409 retains its reviewed candidate functionality. Reviewer approved the identical PLAN correction at 5101fb8d with 93 tests passing. The PR requires its own Owner merge decision. <!-- memory_record_projection:active-task-summary:2c5cdf8b4dd7ef5dce407c54a990e8a163fdbd2d359e14f7d6e6a992c5135a34 -->

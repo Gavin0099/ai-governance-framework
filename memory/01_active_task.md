@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Batch A Hook/Memory PR #410 retains its reviewed candidate functionality. Reviewer approved the identical PLAN correction at 265f5872 with 93 tests passing. The PR requires its own Owner merge decision. <!-- memory_record_projection:active-task-summary:5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7 -->
+- Batch A #410 merged at e26ef94a; main CI and post-merge drift audit passed. #409 integrated main at 04551526, preserved both histories and passed 394 tests and independent engineering review. #409 awaits its own Owner merge decision. Batch B follows both merges. <!-- memory_record_projection:active-task-summary:4295bf8beb8beeaaeee11c1acbf2bb61c4e3efb9c27c5bd0d84393a8b692053e -->

@@ -5108,6 +5108,7 @@ repository diff. The acceptance edit changed both the status block and the
 “Acceptance and Authorization Boundary” section; describing it as metadata-only
 was incorrect. The commit containing this correction is the first durable
 boundary from which future accepted-design edits can be diffed.
+
 <!-- memory_record_projection:review-log:921da1526cc6f0a6b0c204542a41441ea2b20c4a85f9635c4c767cf51f86e8f4 -->
 ### Canonical memory checkpoint — 2026-08-23-01
 
@@ -5787,4 +5788,48 @@ boundary from which future accepted-design edits can be diffed.
 - Record: PR 410 CI exposed five real-PLAN evidence regressions from an added physical row. Both candidates now carry identical PLAN bytes with the full Batch A scope in the original Authority row. Independent reviewer confirmed preserved text, restored downstream line positions, unchanged tests, and approved this exact correction. Combined local Hook/Memory and Agent/Model product checks passed before this PLAN-only follow-up.
 - Validation boundary: PASS: artifacts/evidence/test-results/batch-a-hook-plan-fidelity.json -> exit_code=0 (93 tests at 265f5872). Earlier CI: https://github.com/Gavin0099/ai-governance-framework/actions/runs/46410938334
 - Next action: Verify the updated PR head and CI. Preserve both histories when aligning the second PR after the first separate merge decision.
+- PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:90ab1aa18876f4fdaf14bbad4a3dab1992f0882473cb576fb3c88ae2b5bfbedf -->
+### Canonical memory checkpoint — codex-20261130-ba-agent-review
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `90ab1aa18876f4fdaf14bbad4a3dab1992f0882473cb576fb3c88ae2b5bfbedf`
+- Commit binding: `2b5f918b20aceff74d565dc7a5b5b156fd086a6f` (bound)
+- Record: Batch A Agent and Model candidate. Independent reviewer approved f1c53483 and the native harness at 540711d1. A native Codex loopback turn completed with effective model and effort UNKNOWN. The controller dispatched a real same-session tester and recorded its return from a combined hook/handoff and routing check. The sanitized Task Packet exposes the result through orchestrator_status; approvals and model identity remain independently bound.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-combined-dispatch.json -> exit_code=0 (2b5f918b, acknowledgement and returned result). artifacts/evidence/test-results/batch-a-agent-model.json and batch-a-native-model-transport.json -> exit_code=0 (76 focused tests and a native loopback turn at 540711d1).
+- Next action: Publish the reviewed Batch A candidate for its separate Owner merge decision.
+- PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:51c5707cadf48dd8f0aed09d6bffbbe3cd43c8158b4e86b94388d3f991c2ab9d -->
+### Canonical memory checkpoint — codex-20261130-ba-review-template
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `51c5707cadf48dd8f0aed09d6bffbbe3cd43c8158b4e86b94388d3f991c2ab9d`
+- Commit binding: `1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5` (bound)
+- Record: GitHub review on PR 409 found valid Reviewer Report verdicts returned UNVERIFIED. Sol reproduced all three template forms against 61781a8e, aligned transcription to both official vocabularies and tested public CLI behavior. Independent reviewer approved 1fc14c4e after dynamically checking both templates, invalid values, target, sender, evidence and blocked reasons. Candidate status grants no Git authority.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-review-template.json -> exit_code=0 (87 focused tests at 1fc14c4e). GitHub finding: https://github.com/Gavin0099/ai-governance-framework/pull/409#discussion_r4738618611
+- Next action: Publish the updated #409 head, verify PR CI, and retain it for a separate Owner merge decision.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2c5cdf8b4dd7ef5dce407c54a990e8a163fdbd2d359e14f7d6e6a992c5135a34 -->
+### Canonical memory checkpoint — codex-20261130-ba-agent-plan-fidelity
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2c5cdf8b4dd7ef5dce407c54a990e8a163fdbd2d359e14f7d6e6a992c5135a34`
+- Commit binding: `5101fb8d5fbb1b199a5bd5422746f02a878ac9e3` (bound)
+- Record: PR 410 CI exposed five real-PLAN evidence regressions from an added physical row. Both candidates now carry identical PLAN bytes with the full Batch A scope in the original Authority row. Independent reviewer confirmed preserved text, restored downstream line positions, unchanged tests, and approved this exact correction. Combined local Hook/Memory and Agent/Model product checks passed before this PLAN-only follow-up.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-agent-plan-fidelity.json -> exit_code=0 (93 tests at 5101fb8d). Earlier CI: https://github.com/Gavin0099/ai-governance-framework/actions/runs/46410938334
+- Next action: Verify the updated PR head and CI. Preserve both histories when aligning the second PR after the first separate merge decision.
+- PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:4295bf8beb8beeaaeee11c1acbf2bb61c4e3efb9c27c5bd0d84393a8b692053e -->
+### Canonical memory checkpoint — codex-20261130-409-main410
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `4295bf8beb8beeaaeee11c1acbf2bb61c4e3efb9c27c5bd0d84393a8b692053e`
+- Commit binding: `045515263e4750f06238bf55a8711e81af7a207e` (bound)
+- Record: Owner authorized #410 at d3b1d8ed. It merged as e26ef94a; main CI 46440764397 passed 9707 tests and the post-merge drift audit. #409 now contains that main commit and its previous head 35541997. Independent reviewer approved the integration at 04551526. All 24 #409 and 18 #410 disjoint changed blobs outside PLAN/memory matched their sources. Seven branch-added daily records and five reviews retain their exact bodies. The two PLAN root-cause entries share one section with both fixes, receipts and daily references. Prior active projections remain traceable in history. No open exact-head Owner authorization for merging #409.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-409-integrated-410.json -> exit_code=0 (394 tests at 04551526 covering both features, PLAN evidence and active-task convergence). Main run: https://github.com/Gavin0099/ai-governance-framework/actions/runs/46440764397
+- Next action: Confirm the independently reviewed #409 PR head and its checks for the Owner. Once both Batch A PRs have merged, start six-platform Batch B acceptance from the pinned main revision.
 - PLAN reconciliation: `updated`

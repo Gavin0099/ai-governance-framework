@@ -1,0 +1,60 @@
+{
+  "task_id": "ba-combined-20261130-test",
+  "routes": [
+    {
+      "status": "SELECT",
+      "profile": {
+        "id": "existing-codex-session",
+        "provider": "openai",
+        "model": "gpt-6.2-sol",
+        "effort": null,
+        "tier": "T2",
+        "allowed": true,
+        "available": true,
+        "estimated_cost": 0
+      },
+      "stage": "integration",
+      "role": "tester"
+    }
+  ],
+  "main": {
+    "thread_id": "/root",
+    "turn_id": null,
+    "invocation_id": "batch-a-integration",
+    "requested_model": "UNKNOWN",
+    "requested_effort": "UNKNOWN",
+    "effective_model": "UNKNOWN",
+    "effective_model_evidence": "UNKNOWN",
+    "effective_effort": "UNKNOWN",
+    "effective_effort_evidence": "UNKNOWN",
+    "native_candidates": []
+  },
+  "dispatches": [
+    {
+      "dispatch_id": "ba-combined-20261130-test",
+      "role": "tester",
+      "stage": "integration",
+      "thread_id": "/root/sol",
+      "turn_id": null,
+      "parent_id": "/root",
+      "acknowledged": true,
+      "result_received": true,
+      "ack_evidence": "controller observation: collaboration.followup_task accepted",
+      "result_evidence": "controller observation: /root/sol returned combined fixture result",
+      "requested_model": "UNKNOWN",
+      "requested_effort": "UNKNOWN",
+      "effective_model": "UNKNOWN",
+      "effective_model_evidence": "UNKNOWN",
+      "effective_effort": "UNKNOWN",
+      "effective_effort_evidence": "UNKNOWN",
+      "native_candidates": []
+    }
+  ],
+  "review": {
+    "status": "NOT_DISPATCHED",
+    "candidate_for_commit": false,
+    "target": ""
+  },
+  "commit_authorized": false,
+  "push_authorized": false
+}

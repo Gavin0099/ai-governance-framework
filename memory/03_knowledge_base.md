@@ -663,3 +663,21 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 265f5872b614c64fd7e50279aedb1069005da225
 - Test evidence: `artifacts/evidence/test-results/batch-a-hook-plan-fidelity.json` (93 passed). Five of these tests previously failed with a one-line offset.
 - Daily record: memory/2026-11-30.md (memory_record, commit 265f5872b614c64fd7e50279aedb1069005da225)
+- Additional binding from PR #409 (the same root cause and PLAN correction):
+  - Fix commit: 5101fb8d5fbb1b199a5bd5422746f02a878ac9e3
+  - Test evidence: `artifacts/evidence/test-results/batch-a-agent-plan-fidelity.json` (93 passed). Five of these tests previously failed with a one-line offset.
+  - Daily record: memory/2026-11-30.md (memory_record, commit 5101fb8d5fbb1b199a5bd5422746f02a878ac9e3)
+
+## CANDIDATE / UNREVIEWED: Packet order can revive an obsolete reviewer approval (2026-11-30)
+- Root cause: Review dispatches can be serialized in any order. Reading the last array element allowed an old approval to mask a newer change request.
+- Fix: Resolve scoped reviews by event chronology. An unreturned or ambiguous latest review leaves the candidate unapproved. Repeated-failure escalation also requires distinct evidence, and model placeholders leave identity unknown.
+- Fix commit: f1c53483ce168f36ff2155e8ede3ccd74b9a9bbb
+- Test evidence: `artifacts/evidence/test-results/batch-a-agent-review-fixes.json` (76 passed at the fix commit).
+- Daily record: memory/2026-11-30.md (memory_record, commit f1c53483ce168f36ff2155e8ede3ccd74b9a9bbb)
+
+## CANDIDATE / UNREVIEWED: Reviewer report vocabulary rejected by Orchestrator (2026-11-30)
+- Root cause: The required Reviewer Report uses `pass`, `changes requested` and `blocked`. The status reader only recognized the internal Review Packet spellings, so even a bound and independently inspected verdict could become unverified.
+- Fix: Map both documented vocabularies after checking input type. Preserve the exact target and inspected-evidence checks. A blocked result carries the transcribed reason when available.
+- Fix commit: 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5
+- Test evidence: `artifacts/evidence/test-results/batch-a-review-template.json` (87 focused tests). The public CLI tests exercise both forms, malformed values and a mismatch between the reviewer target and the packet.
+- Daily record: memory/2026-11-30.md (memory_record, commit 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5)
