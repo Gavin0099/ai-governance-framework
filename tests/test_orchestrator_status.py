@@ -128,6 +128,41 @@ def test_normal_packet_and_linked_state_progress_from_ack_to_review_candidate(ru
     assert accepted["push_authorized"] is False
 
 
+@pytest.mark.parametrize(
+    "verdict,decision",
+    [("pass", "ACCEPT_FOR_COMMIT"), ("changes requested", "CHANGES_REQUESTED"), ("blocked", "BLOCKED"),
+     ("ACCEPT", "ACCEPT_FOR_COMMIT"), ("CHANGES_REQUESTED", "CHANGES_REQUESTED"), ("BLOCKED", "BLOCKED")],
+)
+def test_review_report_and_review_packet_verdicts_reach_same_decisions(run, verdict, decision):
+    invoke, _, _, review, _ = run
+    review["result"].update(verdict=verdict, reason="Receipt could not be opened.")
+    result = status(invoke)["review"]
+    assert result["status"] == "RECEIVED"
+    assert result["decision"] == decision
+    assert result["candidate_for_commit"] is (decision == "ACCEPT_FOR_COMMIT")
+    if decision == "BLOCKED":
+        assert result["reason"] == "Receipt could not be opened."
+
+
+@pytest.mark.parametrize("verdict", ["approved", ["pass"], {"verdict": "pass"}, None])
+def test_malformed_review_report_verdicts_remain_unverified(run, verdict):
+    invoke, _, _, review, _ = run
+    review["result"]["verdict"] = verdict
+    result = status(invoke)["review"]
+    assert result["status"] == "UNVERIFIED"
+    assert result["candidate_for_commit"] is False
+
+
+def test_report_pass_still_requires_exact_target_and_blocked_legacy_has_a_reason(run):
+    invoke, _, _, review, _ = run
+    review["result"].update(verdict="pass", target="c" * 40)
+    assert status(invoke)["review"]["status"] == "UNVERIFIED"
+    review["result"].update(verdict="BLOCKED", target=TARGET)
+    result = status(invoke)["review"]
+    assert result["decision"] == "BLOCKED"
+    assert result["reason"] == "Reviewer reported a blocker."
+
+
 @pytest.mark.parametrize("problem", [
     "wrong-target", "missing-evidence", "old-reply", "wrong-sender", "author", "before-main",
     "orphan", "same-ref", "mutable-state-target", "substring-evidence",

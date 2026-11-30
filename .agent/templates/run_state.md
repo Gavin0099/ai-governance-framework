@@ -43,6 +43,10 @@ with the dispatch and parent IDs, `observed_at` and `evidence_ref`.
 For reviews, add controller-observed `fresh_context` and the exact `target`
 from the Task Packet to the dispatch. The result supplies the same `target`,
 `inspected_evidence_refs` from the Task Packet's review inputs, and `verdict`.
+Use the Review Report's `pass`, `changes requested`, or `blocked` verdict.
+The Review Packet spellings `ACCEPT`, `CHANGES_REQUESTED`, and `BLOCKED`
+also work. For a blocked review, transcribe the report's reason in
+`result.reason` and keep the original report as the result evidence.
 Use distinguishable references for dispatch acknowledgement and result.
 
 A separately collected native event file is a JSON array. Each entry includes

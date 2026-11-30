@@ -16,6 +16,13 @@ UNKNOWN = "UNKNOWN"
 TIERS = ("T0", "T1", "T2", "T3")
 RETRY_LIMIT = 2
 TARGET = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+REVIEW_DECISIONS = {
+    "pass": "ACCEPT_FOR_COMMIT",
+    "accept": "ACCEPT_FOR_COMMIT",
+    "changes requested": "CHANGES_REQUESTED",
+    "changes_requested": "CHANGES_REQUESTED",
+    "blocked": "BLOCKED",
+}
 
 
 def _nonempty(value):
@@ -256,11 +263,16 @@ def evaluate(task_id, packet, state, report=(), approved=False):
             and all(_nonempty(ref) and ref in inspected for ref in required)
         )
         verdict = result.get("verdict")
-        if exact and verdict in {"ACCEPT", "CHANGES_REQUESTED", "BLOCKED"}:
-            decision = {"ACCEPT": "ACCEPT_FOR_COMMIT", "CHANGES_REQUESTED": "CHANGES_REQUESTED",
-                        "BLOCKED": "BLOCKED"}[verdict]
-            review = {"status": "RECEIVED", "decision": decision, "candidate_for_commit": verdict == "ACCEPT",
-                      "target": target, "evidence_ref": result["evidence_ref"]}
+        decision = REVIEW_DECISIONS.get(verdict.strip().casefold()) if isinstance(verdict, str) else None
+        if exact and decision:
+            review = {
+                "status": "RECEIVED", "decision": decision,
+                "candidate_for_commit": decision == "ACCEPT_FOR_COMMIT",
+                "target": target, "evidence_ref": result["evidence_ref"],
+            }
+            if decision == "BLOCKED":
+                reason = result.get("reason")
+                review["reason"] = reason.strip() if _nonempty(reason) else "Reviewer reported a blocker."
         else:
             review = {"status": "PENDING" if not received else "UNVERIFIED",
                       "candidate_for_commit": False, "target": target}
