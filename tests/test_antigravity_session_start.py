@@ -99,7 +99,10 @@ def test_invalid_identity_fails_before_delivery(repo, monkeypatch, capsys, sid):
     build.assert_not_called()
 
 
-@pytest.mark.parametrize("case", ["missing_id", "wrong_cwd", "missing_cwd", "non_git", "non_object"])
+@pytest.mark.parametrize("case", [
+    "missing_id", "wrong_cwd", "missing_cwd", "non_git", "non_object",
+    "null_workspaces", "empty_workspaces", "invalid_workspace",
+])
 def test_invalid_root_or_payload_fails(repo, tmp_path, monkeypatch, capsys, case):
     other = (tmp_path / "other").resolve()
     other.mkdir()
@@ -114,8 +117,14 @@ def test_invalid_root_or_payload_fails(repo, tmp_path, monkeypatch, capsys, case
     elif case == "non_git":
         repo = other
         payload["cwd"] = str(other)
-    else:
+    elif case == "non_object":
         payload = []
+    elif case == "null_workspaces":
+        payload["workspacePaths"] = None
+    elif case == "empty_workspaces":
+        payload["workspacePaths"] = []
+    elif case == "invalid_workspace":
+        payload["workspacePaths"] = [False]
     code, output, audit = invoke(repo, monkeypatch, capsys, payload=payload)
     assert code == 1 and audit is None
     assert output["systemMessage"].startswith("Governance SessionStart failed:")
@@ -170,6 +179,26 @@ def test_cross_session_canonical_delivery_exact_envelope(
     assert delivery["self_cost"]["payload_chars"] == len(expected_payload) <= 600
     assert delivery["self_cost"]["fallback_to_original_read"] is False
     assert_bound(repo)
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_native_start_refuses_mixed_worktrees_before_identity_and_delivery(
+    repo, tmp_path, monkeypatch, capsys, prior_closeout,
+):
+    other = tmp_path / "other consumer"
+    subprocess.run(["git", "init", str(other)], check=True, capture_output=True)
+    marker = repo / "artifacts/runtime/.current-session-id"
+    before = {path: path.read_bytes() for path in (marker, prior_closeout)}
+    code, output, audit = invoke(
+        repo, monkeypatch, capsys, "--enable-memory-delivery",
+        payload={"hookEventName": "SessionStart", "conversationId": "session-b",
+                 "cwd": str(repo), "workspacePaths": [str(repo), str(other)]},
+    )
+    assert code == 1 and audit is None
+    assert output == {"systemMessage": "Governance SessionStart failed: "
+                                      "Payload workspacePaths do not match the installed Git worktree"}
+    assert not (repo / "artifacts/runtime/sessions/session-b").exists()
+    assert not (other / "artifacts/runtime").exists()
     assert {path: path.read_bytes() for path in before} == before
 
 
@@ -308,12 +337,19 @@ def test_environment_requires_exact_one(repo, monkeypatch, capsys, value):
     assert "memory_delivery" not in audit
 
 
-def test_direct_script_stdin_contract(repo):
+@pytest.mark.parametrize("include_subdir", [False, True])
+def test_direct_script_stdin_contract(repo, include_subdir):
     env = dict(os.environ)
     env.pop("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", None)
+    workspaces = [str(repo)]
+    if include_subdir:
+        subdir = repo / "subdir"
+        subdir.mkdir()
+        workspaces.append(str(subdir))
     result = subprocess.run(
         [sys.executable, str(Path(session_start.__file__).resolve()), "--project-root", str(repo)],
-        input=json.dumps({"conversationId": "session-b", "cwd": str(repo)}),
+        input=json.dumps({"hookEventName": "SessionStart", "conversationId": "session-b",
+                          "cwd": str(repo), "workspacePaths": workspaces}),
         capture_output=True, text=True, env=env, cwd=repo, timeout=20,
     )
     assert result.returncode == 0

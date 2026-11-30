@@ -11,12 +11,19 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from runtime_hooks.core._bound_session_start import establish_bound_session
+from runtime_hooks.core._bound_session_start import establish_bound_session, git_toplevel
 
 
 def run(payload: dict, project_root: Path) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Expected a SessionStart payload")
+    if "workspacePaths" in payload:
+        workspaces = payload["workspacePaths"]
+        expected = project_root.resolve()
+        if not isinstance(workspaces, list) or not workspaces or any(
+            not isinstance(path, str) or git_toplevel(path) != expected for path in workspaces
+        ):
+            raise ValueError("Payload workspacePaths do not match the installed Git worktree")
     sid = payload.get("session_id", payload.get("conversation_id", payload.get("conversationId")))
     return establish_bound_session(
         sid, project_root, payload.get("cwd"),

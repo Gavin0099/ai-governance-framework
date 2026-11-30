@@ -558,6 +558,13 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Test evidence: 5 new cases in `tests/test_copilot_lifecycle_bridge.py`, all failing against the base code; 8 related test files 275 passed before the extra refusal cases; a real Copilot CLI new -> resume -> resume run left the envelope bytes unchanged. Not claimed: two independent sessions handing off, and the second `sessionEnd` after a resume still re-running closeout and overwriting the earlier closeout artifact.
 - Daily record: memory/2026-11-05.md (memory_record, commit ace2002cee57e4da4176c1722704df6fed82dbe8)
 
+## CANDIDATE / UNREVIEWED: Native resume could carry stale state into a governance checkpoint (2026-11-30)
+- Root cause: The Claude entry file had no recovery pointer for native resume. The canonical recovery sequence omitted native resume and did not expressly require current-role state and actual memory pressure before the first full Governance Contract.
+- Fix: Link the Claude entry to the canonical recovery procedure. Extend canonical recovery and the AGENTS startup pointer to require the confirmed worktree, current role-specific state and PLAN, and measured memory pressure before a full contract or action.
+- Fix commit: acfdc888b8c66e822802bdc3bcd8814360a08dff
+- Test evidence: 146 focused startup and projection tests passed. Receipt: artifacts/evidence/test-results/receipt-c1-native-context-recovery-focused-20261130.json. The three-CLI loopback probe verified carrier transport. Actual model recovery and transcript isolation were outside its scope.
+- Daily record: memory/2026-11-30.md (memory_record, commit acfdc888b8c66e822802bdc3bcd8814360a08dff)
+
 ## CANDIDATE / UNREVIEWED: F-7 refreshed the framework SHA while leaving stale release metadata
 - Root cause: The submodule updater only compared and wrote adopted_commit, including when already at the target SHA.
 - Fix: Refresh adopted_release from the target checkout when its release metadata is readable. Preserve the prior release when metadata is unavailable.
@@ -600,3 +607,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 472e4c71f412f1e03bc76c33a7a406a233c89797
 - Test evidence: PASS: artifacts/evidence/test-results/d3-budget-guard-failclosed-20261129.json -> exit_code=0 (70 tests). The case that had asserted the defect as correct is inverted, and four cases cover the raising extractor, a colliding key, a non-mapping return and snapshot visibility. Four mutations of the new behaviour were each caught: removing the handler (5 failures), neutralising the exhaust flag (5), not counting the paid call (2), dropping the key check (1).
 - Daily record: memory/2026-11-29.md (memory_record, commit 472e4c71f412f1e03bc76c33a7a406a233c89797)
+
+## CANDIDATE / UNREVIEWED: Antigravity hook cwd did not identify every workspace
+- Root cause: An Antigravity CLI 1.5.20 multi-workspace event reported only the first Git worktree in `cwd`. The adapter validated that directory and supplied its verified memory data to a conversation spanning two worktrees.
+- Fix: Resolve every advertised `workspacePaths` entry to its Git worktree and require that all match the installed worktree before creating a session envelope or delivering memory. This protects new framework delivery at `SessionStart`. Existing conversation history can resume without that event.
+- Fix commit: fd441f3940e43be09481bbba820999dc491da607
+- Test evidence: 148 focused tests passed. The native loopback probe reproduced delivery before the fix and refusal after it. See `artifacts/evidence/test-results/antigravity-a3-workspace-guard-20261129.json` and `docs/status/antigravity-native-stop-and-recovery-2026-11-29.md`.
+- Daily record: memory/2026-11-29.md (memory_record, commit fd441f3940e43be09481bbba820999dc491da607)
