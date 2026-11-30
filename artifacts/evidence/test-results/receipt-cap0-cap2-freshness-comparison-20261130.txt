@@ -1,0 +1,9 @@
+head=051d80962b6adb48264f2bc5e14c578f6bdd0526 now=2026-11-28T12:00:00+00:00 max_age_days=30
+active mtime=-1us guard.ok=True guard.reason=None guard.clock_skew_tolerated=False delivery.inject=True reason=verified source=r0_r1_active_task fallback=None
+active mtime=+0us guard.ok=True guard.reason=None guard.clock_skew_tolerated=False delivery.inject=True reason=verified source=r0_r1_active_task fallback=None
+active mtime=+1us guard.ok=True guard.reason=None guard.clock_skew_tolerated=True delivery.inject=False reason=future_timestamp source=None fallback=original_read_flow
+active mtime=+2000000us guard.ok=True guard.reason=None guard.clock_skew_tolerated=True delivery.inject=False reason=future_timestamp source=None fallback=original_read_flow
+active mtime=+2000001us guard.ok=False guard.reason=future_mtime guard.clock_skew_tolerated=False delivery.inject=False reason=future_timestamp source=None fallback=original_read_flow
+canonical mtime=+0us closed_at=+0us delivery.inject=True reason=verified source=canonical_closeout fallback=None
+canonical mtime=+1us closed_at=+0us delivery.inject=False reason=future_timestamp source=None fallback=original_read_flow
+canonical mtime=+0us closed_at=+1us delivery.inject=False reason=future_timestamp source=None fallback=original_read_flow

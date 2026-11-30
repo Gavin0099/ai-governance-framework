@@ -78,3 +78,5 @@ projection superseded them. History only; not current state.
 - Independent re-review approved the guard and deterministic tests at 29fd4e99. Windows repeat passed 30/30; exact +2 seconds allowed and +2 seconds plus 1 microsecond blocked. CAP2 remains separate. <!-- memory_record_projection:active-task-summary:f09a2f0a6c13036d3b861067dd9508dca61d55e4248faeea6e187ab46b817cbe -->
 
 - CAP0 inventory: eleven platform identifiers across five governance surfaces, only codex on all five, so "every supported agent" has no single referent yet; PLAN front door realigned to c2bf2554. <!-- memory_record_projection:active-task-summary:3596163e0fbf2e8eb3c78a4ffa66bad08f17a401728ae3a06b726f0b01eb6b9d -->
+
+- CAP0 correction at 748f97a3 independently reviewed locally: source-backed inventory, corrected evidence and four claude_code surfaces. Hermes/Web CAP5 inclusion is still an owner decision. <!-- memory_record_projection:active-task-summary:0c8d00561a7667ecf31e0bd125c0fa4100992189b73dffb261ca0a7554b913d2 -->
