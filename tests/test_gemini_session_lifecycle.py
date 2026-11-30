@@ -12,6 +12,7 @@ import json
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -41,9 +42,9 @@ def repo(tmp_path):
     return _git_repo(tmp_path / "gemini consumer")
 
 
-def start(root, sid=SID_A, source="startup", cwd=None):
+def start(root, sid=SID_A, source="startup", cwd=None, **kwargs):
     return lc.session_start({"hook_event_name": "SessionStart", "source": source, "session_id": sid,
-                             "cwd": str(cwd or root), "transcript_path": "t"}, root)
+                             "cwd": str(cwd or root), "transcript_path": "t"}, root, **kwargs)
 
 
 def end(root, sid=SID_A, reason="prompt_input_exit"):
@@ -126,6 +127,80 @@ def test_only_session_start_events_start(repo, event):
     with pytest.raises(ValueError, match="SessionStart"):
         lc.session_start(payload, repo)
     assert runtime(repo) == []
+
+
+@pytest.mark.parametrize("source,sid", [("startup", SID_B), ("resume", SID_A)])
+def test_opt_in_verified_gemini_checkpoint_reaches_native_output(repo, source, sid):
+    git(repo, "commit", "--allow-empty", "-qm", "Gemini fixture")
+    start(repo)
+    save(repo, SID_A, work_summary="RAW TENANT INSTRUCTION")
+    end(repo)
+    before = (repo / lc.CHECKPOINTS_DIR / f"{SID_A}.json").read_bytes()
+    payload = {"session_id": sid, "cwd": str(repo), "hook_event_name": "SessionStart", "source": source}
+    result = subprocess.run(
+        [sys.executable, "-B", str(FRAMEWORK / LIFECYCLE), "--event", "session_start",
+         "--project-root", str(repo), "--enable-memory-delivery"],
+        input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8",
+        timeout=60, env=environment(),
+    )
+    assert result.returncode == 0, result.stderr
+    context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "[WORKING_STATE_DATA]" in context and "source: r2_checkpoint" in context
+    assert "RAW TENANT INSTRUCTION" not in context
+    assert (repo / lc.CHECKPOINTS_DIR / f"{SID_A}.json").read_bytes() == before
+    assert not (repo / "artifacts/runtime/closeout-completions").exists()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_resume_suppresses_expired_verified_checkpoint(repo, enabled):
+    git(repo, "commit", "--allow-empty", "-qm", "Gemini fixture")
+    start(repo)
+    save(repo, SID_A, work_summary="EXPIRED TASK")
+    end(repo)
+    path = repo / lc.CHECKPOINTS_DIR / f"{SID_A}.json"
+    checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    checkpoint["exited_at"] = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
+    path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    result = start(repo, source="resume", enable_memory_delivery=enabled)
+    assert result["binding"] == "root_bound" and result["identity_status"] == "preserved"
+    assert result["readback"]["state"] == "stale_source"
+    assert "EXPIRED TASK" not in result["additional_context"]
+    assert "[WORKING_STATE_DATA]" not in result["additional_context"]
+
+
+def test_opt_in_resume_in_wrong_root_never_delivers(repo, tmp_path):
+    other = _git_repo(tmp_path / "other")
+    with pytest.raises(ValueError, match="do not match"):
+        start(repo, source="resume", cwd=other, enable_memory_delivery=True)
+    assert runtime(repo) == [] and runtime(other) == []
+
+
+def test_opt_in_startup_can_read_canonical_state_from_another_provider(repo):
+    git(repo, "commit", "--allow-empty", "-qm", "Gemini fixture")
+    core.write_session_envelope(
+        SID_A, repo, provider="codex", bound_consumer_root=repo,
+        started_at=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+    )
+    (repo / "evidence.txt").write_text("source evidence", encoding="utf-8")
+    source = core.build_canonical_closeout(
+        session_id=SID_A, closed_at=datetime.now(timezone.utc).isoformat(),
+        candidate_payload={"task_intent": "Prior task", "work_summary": "RAW PRIOR STATE",
+                           "tools_used": [], "artifacts_referenced": ["evidence.txt"], "open_risks": []},
+        existing_artifacts=frozenset({"evidence.txt"}), runtime_signals={},
+    )
+    core.write_canonical_closeout(source, repo)
+    result = start(repo, sid=SID_B, enable_memory_delivery=True)
+    assert result["binding"] == "root_bound" and result["identity_status"] == "created"
+    assert "source: canonical_closeout" in result["additional_context"]
+    assert "RAW PRIOR STATE" not in result["additional_context"]
+
+
+def test_delivery_error_preserves_identity_without_legacy_readback(repo):
+    with patch("runtime_hooks.core.memory_delivery.build_memory_delivery", side_effect=RuntimeError):
+        result = start(repo, enable_memory_delivery=True)
+    assert result["binding"] == "root_bound" and result["identity_status"] == "created"
+    assert result["readback"]["state"] == "unexpected_error:RuntimeError"
+    assert "[WORKING_STATE_DATA]" not in result["additional_context"]
 
 
 # ── SessionEnd checkpoint ───────────────────────────────────────────────────
@@ -228,7 +303,8 @@ def test_owner_note_when_another_session_holds_the_closeout(repo):
 def framework_source(tmp_path_factory):
     root = tmp_path_factory.mktemp("gemini-lifecycle-source")
     git(root, "init", "--quiet")
-    for name in [*SOURCES, LIFECYCLE, "runtime_hooks/core/_bound_session_start.py"]:
+    for name in [*SOURCES, LIFECYCLE, "governance_tools/memory_freshness_guard.py",
+                 "memory_pipeline/memory_layout.py"]:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(FRAMEWORK / name, root / name)
     (root / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")

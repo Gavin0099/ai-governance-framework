@@ -32,6 +32,16 @@ def _age_days(path: Path, now: datetime) -> float:
     return (now - mtime).total_seconds() / 86400.0
 
 
+def file_age_rejection(path: Path, now: datetime, max_age_days: int) -> str | None:
+    """Classify physical mtime against exact delivery bounds."""
+    age = _age_days(path, now)
+    if age < -_CLOCK_SKEW_TOLERANCE_DAYS:
+        return "future_timestamp"
+    if age > max_age_days:
+        return "stale_source"
+    return None
+
+
 def evaluate(project_root: Path, max_age_days: int) -> dict:
     memory_root = project_root / "memory"
     now = datetime.now(timezone.utc)

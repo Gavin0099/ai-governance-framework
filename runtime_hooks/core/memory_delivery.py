@@ -23,12 +23,13 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from governance_tools.memory_freshness_guard import _age_days
+from governance_tools.memory_freshness_guard import file_age_rejection
 from governance_tools.memory_janitor import MemoryJanitor
 from governance_tools.memory_provenance import git_commit_exists
 from memory_pipeline import active_task_round_trip as r0
 from memory_pipeline import active_task_supersession as r1
 from runtime_hooks.adapters.claude_code import session_lifecycle as claude
+from runtime_hooks.adapters.gemini import session_lifecycle as gemini
 from runtime_hooks.core import _canonical_closeout_context as closeout_context
 from runtime_hooks.core._bound_session_start import git_toplevel
 from runtime_hooks.core._canonical_closeout import (
@@ -47,6 +48,7 @@ _REJECTED_STATES = r0.NON_RESOLVED_STATES | r1.NON_RESOLVED_STATES | {
 # Only runtime-owned citations with opaque date/UUID-like identifiers are
 # rendered verbatim. Repository filenames and human session names can be prose.
 _OPAQUE_SESSION = re.compile(r"[0-9a-fA-F-]{1,128}")
+_CHECKPOINT_PROVIDERS = {claude.PROVIDER: claude, gemini.PROVIDER: gemini}
 
 
 class _Reject(ValueError):
@@ -95,9 +97,9 @@ def _check_states(data: Mapping) -> None:
 
 
 def _fresh(path: Path, now: datetime, max_age_days: int, timestamp: object = None) -> None:
-    age = _age_days(path, now)
-    if age < 0 or age > max_age_days:
-        raise _Reject("future_timestamp" if age < 0 else "stale_source")
+    rejection = file_age_rejection(path, now, max_age_days)
+    if rejection is not None:
+        raise _Reject(rejection)
     if timestamp is not None:
         parsed = _parse_aware_utc(timestamp) if isinstance(timestamp, str) else None
         if parsed is None:
@@ -126,8 +128,9 @@ def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> 
         return None
     records = [(path, *_read_json(path)) for path in paths]
     for path, data, _raw in records:
+        provider_name = data.get("provider")
         if (data.get("session_id") != path.stem or data.get("consumer_root") != str(root)
-                or data.get("provider") != claude.PROVIDER):
+                or not isinstance(provider_name, str) or provider_name not in _CHECKPOINT_PROVIDERS):
             raise _Reject("workspace_mismatch")
         if _parse_aware_utc(str(data.get("exited_at", ""))) is None:
             raise _Reject("invalid_timestamp")
@@ -139,12 +142,13 @@ def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> 
     _check_states(checkpoint)
     target = path.stem
     envelope = _bound_envelope(root, target)
-    if envelope.get("provider") != claude.PROVIDER:
+    if envelope.get("provider") != checkpoint["provider"]:
         raise _Reject("unverified_session_binding")
+    provider = _CHECKPOINT_PROVIDERS[checkpoint["provider"]]
     _fresh(path, now, age, checkpoint["exited_at"])
-    _json_paths(root, root / claude.CANDIDATES_DIR / target)
-    releases = _json_paths(root, root / claude.RELEASES_DIR)
-    owner = root / claude.OWNER_RECORD
+    _json_paths(root, root / provider.CANDIDATES_DIR / target)
+    releases = _json_paths(root, root / provider.RELEASES_DIR)
+    owner = root / provider.OWNER_RECORD
     _check_path(root, owner)
     # R2 may use the current owner or a previous immutable release generation.
     for record_path in ([owner] if owner.exists() else []) + releases:
@@ -153,10 +157,10 @@ def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> 
             _check_states(record)
             if record.get("consumer_root") != str(root):
                 raise _Reject("workspace_mismatch")
-    readback = claude.build_readback(root, target, "resume")
+    readback = provider.build_readback(root, target, "resume")
     if readback["state"] != "checkpointed":
         raise _Reject(readback["state"])
-    verified = claude._verified_checkpoint_binding(root, target, checkpoint)
+    verified = provider._verified_checkpoint_binding(root, target, checkpoint)
     if verified is None:
         raise _Reject("checkpoint_mismatch")
     identity, raw = verified
