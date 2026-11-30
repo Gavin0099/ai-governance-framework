@@ -1,8 +1,8 @@
 # CAP0 — Cross-platform capability inventory and four common contracts (CANDIDATE)
 
-**Status:** CANDIDATE / NOT ADOPTED. A read-only inventory plus a proposed contract and
-label scheme. Nothing here is a capability claim, an acceptance result, or an
-authorization. This slice adds no runtime code, adapter, guard or mechanism.
+**Status:** CANDIDATE / NOT ADOPTED. A read-only inventory and proposed contract
+and label scheme. Historical checks retain their original scope. CAP0 proposes
+acceptance conditions and grants no authorization.
 
 **Anchored at:** `main@c2bf2554` (merge of PR #406).
 
@@ -12,8 +12,11 @@ authorization. This slice adds no runtime code, adapter, guard or mechanism.
 python -I artifacts/experiments/cap0-platform-identity-inventory-20261130/inventory.py
 ```
 
-That script derives every set below from the source files. The tables here are its
-output, not hand-maintained copies.
+That script derives the membership and hook-literal tables in §§2–3 from the source
+files. Adapter directories must contain at least one Python implementation module
+beyond package initialization. Cache directories and bytecode are excluded.
+The scoped regressions run with
+`python -I artifacts/experiments/cap0-platform-identity-inventory-20261130/test_inventory.py -v`.
 
 ---
 
@@ -27,10 +30,10 @@ disagree on both membership and spelling.
 
 ## 2. Finding 1 — platform identity is fragmented across five surfaces
 
-Eleven distinct identifiers appear across the five surfaces. **Exactly one, `codex`,
-appears on all five.**
+With the normalization below, eleven distinct identifiers appear across the five
+surfaces. **Exactly one label, `codex`, appears on all five.**
 
-| identifier | adapter dir | delivery allow-list | delivery wired | closeout registry | model registry |
+| identifier | adapter dir | delivery allow-list | delivery call-site dir | closeout registry | model registry |
 |---|---|---|---|---|---|
 | `antigravity` | yes | yes | yes | — | — |
 | `chatgpt-web` | — | — | — | yes | — |
@@ -46,49 +49,73 @@ appears on all five.**
 
 The five surfaces are `runtime_hooks/adapters/*`; the literal allow-list in
 `runtime_hooks/core/memory_delivery.py::format_platform_envelope`; the adapters that
-actually call `build_memory_delivery`; the `agent_id` values in
+contain direct `build_memory_delivery` call sites; the `agent_id` values in
 `governance_tools/manage_agent_closeout.py`; and the Model Capability Registry in
 `.agent/model-routing.md`.
 
+The call-site column uses directory names. The shared
+[`copilot/lifecycle.py`](../../runtime_hooks/adapters/copilot/lifecycle.py) adapter
+passes `copilot_cli` or `vscode_copilot` to the formatter according to the selected
+surface. Both identities have opt-in delivery wiring through that one adapter.
+
+For the model column, the inventory maps the registry's “Codex Desktop native
+subagent” row to `codex` and its explicit “Codex CLI” row to the synthetic label
+`codex_cli`. The closeout manager uses `codex` for its CLI adapter. These rows
+describe different scopes. The union count and all-five match reflect this
+normalization of names, and give no platform count or parity result.
+
 Three consequences matter more than the table itself:
 
-1. **Two spellings for one vendor.** Claude Code is `claude_code` on the adapter and
-   delivery surfaces and `claude` in the closeout registry. A cross-surface join on
+1. **Two spellings for Claude Code.** `claude_code` appears on four surfaces: adapter
+   directory, delivery allow-list, delivery wiring, and normalized model registry.
+   The closeout registry uses `claude`. A cross-surface join on
    the identifier alone would wrongly conclude that Claude Code has no closeout
    integration, and that `claude` has no adapter.
 2. **The two "gap" platforms are different gaps.** `gemini` has adapters and a closeout
    entry but is absent from the delivery allow-list and unwired. `antigravity` has
    delivery wired and allow-listed but has no closeout entry and no model registry
    row. They are not two instances of one problem and will not be closed by one fix.
-3. **Two identifiers exist on exactly one surface each.** `hermes` (adapter only) and
-   `chatgpt-web` (closeout only). Neither is in the proposed five-agent scope, so
-   "every supported agent" needs an explicit in-or-out decision for both before CAP5
-   can even be enumerated.
+3. **Two single-surface entries need a scope decision.** The
+   [Hermes adapter interface](../../runtime_hooks/adapters/hermes/HERMES_RUNTIME_INTERFACE.md)
+   defines accepted input for a class of Hermes-like executors. It normalizes
+   pre-task and post-task payloads for shared governance hooks. For example, its
+   post-task input maps `output_file` to `response_file` for the shared evidence
+   check. Fixtures establish the input shape. The separate
+   [Hermes `no_agent` observer ledger](hermes-noagent-local-observer-claim-ledger-2026-06-25.md)
+   records scheduled local checklist artifacts without an LLM turn, with an
+   observation-only claim ceiling. The [Hermes governed-agent profile](../governed-agents/hermes.md)
+   defines a Mode B attestation path for a deployed NousResearch Hermes instance.
+   These records establish neither native adapter execution nor enforcement. The
+   [closeout manager](../../governance_tools/manage_agent_closeout.py) registers
+   `chatgpt-web` as Tier C manual-only. Its verification reports no installed
+   binding and its manual entry prints a command for a person to run locally.
+   This documents a fallback path. CAP5 inclusion and any acceptance obligation for
+   either entry remain owner decisions.
 
 ## 3. Finding 2 — the adapter lifecycle surface is uneven
 
-Lifecycle event names present as string literals in each adapter directory:
+Selected hook names present as Python string literals in each adapter directory:
 
 | adapter dir | event-name literals found |
 |---|---|
 | `antigravity` | none |
 | `claude_code` | `SessionStart`, `SessionEnd`, `session_start`, `session_end`, `pre_task`, `post_task` |
-| `codex` | `SessionStart`, `pre_task`, `post_task` |
+| `codex` | `SessionStart`, `UserPromptSubmit`, `post_task`, `pre_task` |
 | `copilot` | `SessionStart`, `session_start`, `session_end`, `stop` |
 | `gemini` | `SessionStart`, `SessionEnd`, `session_start`, `session_end`, `pre_task`, `post_task` |
 | `hermes` | `pre_task`, `post_task` |
 
-**Method limit, stated because it changes how the table reads:** this column reports
-*string literals present in the module text*, not dispatch behaviour.
-`antigravity/session_start.py` exists and does wire memory delivery, yet contains none
-of these literals, so "none" means the method found nothing — not that the adapter
-handles no event. Any per-platform conclusion needs the adapter read, not this column.
+The script matches exact Python string values against its selected hook-name list.
+Use the entrypoint implementation and configuration to assess dispatch.
+`antigravity/session_start.py` contains a memory-delivery call and no matching hook
+literal.
 
 Two observations survive that limit, because they are about files that do not exist:
 
-- **`codex` has no session-end or stop literal anywhere in its adapter directory** and
-  no `session_lifecycle` module. Its only lifecycle entrypoint on disk is
-  `session_start.py`.
+- The `codex` adapter directory contains `session_start.py` and
+  `user_prompt_submit.py`, with no `session_lifecycle` module. The governed Stop
+  binding is managed outside that directory by
+  [the closeout manager](../../governance_tools/manage_agent_closeout.py).
 - **`antigravity` has only `session_start.py` and `__init__.py`.** There is no
   pre-task, post-task, normalize-event or lifecycle module at all.
 
@@ -109,16 +136,18 @@ agents in this layout**, each with a stated reason:
   installed; legacy `session-end.json` binding `NOT_INSTALLED`.
 - OpenAI Codex CLI: **"No formal Codex Stop closeout entry was identified."**
 
-All four lines end with the same sentence: *"Configuration binding only; native
+All four lines include the same sentence: *"Configuration binding only; native
 execution is not verified."* That is the repository's own tooling agreeing with
 `PLAN.md`'s standing limit, **"Merged code wiring is not acceptance"** — and it gives
 CAP1 an existing evidence source instead of a new one to build.
 
-It also reframes the Antigravity problem. The concern that a plain `Stop` must not be
-presented as a formal session end is **not specific to Antigravity**: Codex's closeout
-is declared on `Stop` as well, and this tool reports no formal Stop closeout entry for
-it. The repository already carries a merge titled *"stop is not session end"*.
-Antigravity is the clearest case of this class, not the only member of it.
+For Codex, `Stop` fires at turn completion. Formal closeout depends on the governed
+binding and a prepared candidate. The status above describes the inspected layout.
+The separate VS Code precedent is [PR #211](https://github.com/Gavin0099/ai-governance-framework/pull/211),
+titled `fix(hooks): retire VS Code Stop closeout wiring safely`, merged at
+`82170f87` with Git subject
+`Merge pull request #211 from Gavin0099/codex/fix-vscode-stop-lifecycle`.
+Antigravity's Stop/checkpoint applicability remains A3 in PLAN.
 
 ## 5. Finding 4 — the proposed labels collide with existing PLAN slices
 
@@ -129,8 +158,7 @@ Antigravity is the clearest case of this class, not the only member of it.
 
 Introducing a second `C0`–`C6` set would place two different `C1`s and two different
 `C2`s in one PLAN and corrupt traceability. **This candidate therefore uses the
-`CAP0`–`CAP6` prefix**, which has no existing occurrence in `PLAN.md`. The mapping to
-the proposed work is one-to-one; only the prefix changes.
+`CAP0`–`CAP6` prefix**. The mapping to the proposed work is one-to-one.
 
 | CAP | work | completion condition |
 |---|---|---|
@@ -164,14 +192,29 @@ Acceptance is layered, and a lower layer never implies a higher one:
 | Executed | the governance entrypoint ran and produced output |
 | Effective | that output changed governed state in a way checkable later |
 
-These five layer names do not yet occur anywhere in `governance/`, `.agent/` or
-`runtime_hooks/`. Defining them is CAP0 work, not a relabelling of something existing.
+The closeout `status` output checks the local configuration binding for Installed.
+Use platform trust evidence for Trusted and run artifacts for the later layers.
+Existing records give CAP1 bounded baselines:
 
-The closeout `status` output maps onto Installed and Trusted. Nothing in this
-repository currently evidences Triggered, Executed or Effective for the five
-identities, with the single bounded exception `PLAN.md` already records for VS Code
-Copilot (`B5`) — a controlled-fixture PASS that is explicitly not a platform
-acceptance.
+- [Codex native A→B lifecycle verification](../status/codex-native-ab-lifecycle-verification-english-vocab-trainer-2026-11-23.md)
+  records Triggered, Executed and Effective for native `SessionStart` and prepared
+  `Stop` in two real sessions. It records identity envelopes, successful closeout
+  receipts, canonical memory writes and R2 release in both generations. This
+  infrastructure PASS applies to the standalone Windows `english-vocab-trainer`
+  clone at `b24921ea`, framework `6c7e24c3`, and interactive
+  `codex-cli 0.171.0-alpha.13 --no-daemon` after the owner manually initialized hook
+  trust with `/hooks`. G4 Natural Product Delivery Sample 001 remains
+  `FAIL / NOT PERSISTED`. The sample ran under different conditions.
+- [N7 native closeout acceptance](../../memory/evidence/n7-native-acceptance-20261119.md)
+  records Windows Codex and VS Code Copilot prepared Stop and unprepared controls at
+  `98142f55`, including R2 release for prepared closeout. [PLAN's N6/N7 section](../../PLAN.md#authorizations-and-owner-decisions)
+  also records earlier revision-specific native closeout and tamper findings.
+- [VS Code Copilot B5](../status/b5-vscode-native-memory-delivery-2026-11-29.md)
+  records native fresh-session memory delivery on a controlled Windows fixture at
+  `2c46f947`, with one observation per case and two controls.
+
+Each result applies to its recorded configuration, revision and scenario. CAP1 has
+its own acceptance conditions.
 
 ### 6.2 Memory
 
@@ -220,30 +263,28 @@ Two conditions follow from the registry as it stands:
 Report them separately. A platform with no native session end may pass L1 through a
 verified substitute; it must not be reported as L2.
 
-## 8. Open decisions that belong to the owner
+## 8. Owner decisions and CAP2 dependency
 
-1. **Gemini paid-API authorization.** `PLAN.md` records `GM-S1~S3` (live model turn and
-   A to B handoff) as `BLOCKED_EXTERNAL` because no paid API run is authorized. Wiring
-   delivery reaches L1-partial; steps 3 and 4 of the closed-loop scenario need a live
-   model turn. Either authorize one bounded paid run, or define Gemini's CAP5 as
-   L1-with-stub and report it as such.
-2. **Scope of "every supported agent."** `hermes` and `chatgpt-web` each exist on one
-   surface only. In or out.
-3. **Whether `memory_freshness_guard` is fixed before CAP2.** `PLAN.md` records it as
-   not reliably green on Windows (observed 7/12 and 9/12 run-level failures on two
-   hosts), with root cause recorded and "Unfixed, and it needs its own slice." A memory
-   handoff acceptance run that trips it yields an unattributable result. Fix it first,
-   or accept a known confound in CAP2's evidence and record it as one.
+The owner still needs to decide whether “every supported agent” includes
+`hermes` and `chatgpt-web`.
+
+The owner selected a standalone `memory_freshness_guard` fix before CAP2 memory
+handoff acceptance. At the CAP0 base `main@c2bf2554`, that defect still existed.
+`PLAN.md` records Windows run-level failures of 7/12 and 9/12 on two hosts.
+The fix and its validation belong to the standalone slice. CAP2 acceptance requires
+its own authorization and evidence.
+
+The owner excluded the Gemini paid API run from this work. Gemini stays in the
+inventory. `GM-S1~S3` retain their `BLOCKED_EXTERNAL` status for the live model turn
+and A→B handoff. Gemini has no delivery wiring at this anchor, and the inventory
+establishes no Gemini CAP5 acceptance.
 
 ## 9. Claim ceiling
 
-- This document evidences **repository-side wiring and registry membership only.** It
-  makes no claim about any vendor's native capabilities. Statements about what
-  Antigravity, Gemini, Codex, Claude Code or Copilot support natively are owner input,
-  were not verified here, and are not repository evidence.
-- No capability is claimed to pass for any platform. No acceptance run was performed.
-- The lifecycle event-literal column is a text search, with its limit stated in §3.
-- `hermes` is inventoried, not understood; its purpose was not investigated.
+- CAP0 checks repository-side wiring and registry membership and cites historical
+  native evidence at its recorded scope. CAP0 ran no native acceptance session and
+  establishes no platform-wide capability pass.
+- The event-literal column is a source inspection with the limits stated in §3.
 - Mapping the free-text model registry rows onto identifiers is this slice's
   normalization, not an existing repository convention.
 - Nothing here authorizes CAP1 to CAP6, a Gemini paid run, a PLAN re-sequencing, or any

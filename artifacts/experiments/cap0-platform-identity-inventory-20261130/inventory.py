@@ -10,16 +10,16 @@ Exits non-zero if a surface cannot be read, so a silent empty set cannot look li
 from __future__ import annotations
 
 import ast
-import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 
-KNOWN = (
-    "antigravity", "chatgpt", "claude", "claude_code", "codex", "codex_cli",
-    "copilot", "copilot_cli", "gemini", "hermes", "vscode_copilot",
-)
+EVENT_NAMES = {
+    "SessionStart", "SessionEnd", "Stop", "UserPromptSubmit",
+    "sessionStart", "sessionEnd", "session_start", "session_end",
+    "stop", "pre_task", "post_task",
+}
 
 
 def fail(message: str) -> None:
@@ -27,20 +27,24 @@ def fail(message: str) -> None:
     sys.exit(1)
 
 
-def adapter_surface() -> dict[str, list[str]]:
-    """Adapter modules on disk, and the lifecycle event names each one mentions."""
+def adapter_sources() -> dict[str, list[ast.Module]]:
+    """Discover adapter directories by their implementation modules."""
     base = ROOT / "runtime_hooks" / "adapters"
     if not base.is_dir():
         fail(f"adapter directory missing: {base}")
-    events = re.compile(
-        r'"(session_start|session_end|SessionStart|SessionEnd|Stop|stop|pre_task|post_task)"'
-    )
-    found: dict[str, list[str]] = {}
-    for directory in sorted(p for p in base.iterdir() if p.is_dir()):
-        names: set[str] = set()
-        for module in sorted(directory.glob("*.py")):
-            names.update(events.findall(module.read_text(encoding="utf-8", errors="replace")))
-        found[directory.name] = sorted(names)
+    found: dict[str, list[ast.Module]] = {}
+    for directory in sorted(base.iterdir()):
+        if not directory.is_dir() or directory.name == "__pycache__":
+            continue
+        modules = [
+            ast.parse(module.read_text(encoding="utf-8"), filename=str(module))
+            for module in sorted(directory.glob("*.py"))
+            if module.name != "__init__.py" and module.is_file()
+        ]
+        if modules:
+            found[directory.name] = modules
+    if not found:
+        fail("no adapter implementation modules found")
     return found
 
 
@@ -52,25 +56,22 @@ def delivery_allow_list() -> list[str]:
     tree = ast.parse(source.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name == "format_platform_envelope":
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.Set):
-                    values = [e.value for e in inner.elts if isinstance(e, ast.Constant)]
-                    if values:
+            for statement in node.body:
+                if not isinstance(statement, ast.If) or not isinstance(statement.test, ast.Compare):
+                    continue
+                check = statement.test
+                if (
+                    isinstance(check.left, ast.Name)
+                    and check.left.id == "platform"
+                    and len(check.ops) == 1
+                    and isinstance(check.ops[0], ast.NotIn)
+                    and isinstance(check.comparators[0], ast.Set)
+                ):
+                    values = ast.literal_eval(check.comparators[0])
+                    if values and all(isinstance(value, str) for value in values):
                         return sorted(values)
-    fail("no platform set literal found in format_platform_envelope")
+    fail("no literal platform membership guard found in format_platform_envelope")
     return []
-
-
-def delivery_wiring() -> list[str]:
-    """Adapters that actually call build_memory_delivery."""
-    base = ROOT / "runtime_hooks" / "adapters"
-    wired = []
-    for directory in sorted(p for p in base.iterdir() if p.is_dir()):
-        for module in directory.glob("*.py"):
-            if "build_memory_delivery" in module.read_text(encoding="utf-8", errors="replace"):
-                wired.append(directory.name)
-                break
-    return sorted(set(wired))
 
 
 def closeout_registry() -> list[str]:
@@ -132,9 +133,32 @@ def normalize(label: str) -> set[str]:
 
 
 def main() -> int:
-    adapters = adapter_surface()
+    sources = adapter_sources()
+    adapters = {
+        name: sorted({
+            node.value
+            for module in modules
+            for node in ast.walk(module)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value in EVENT_NAMES
+        })
+        for name, modules in sources.items()
+    }
     allow = delivery_allow_list()
-    wired = delivery_wiring()
+    wired = [
+        name
+        for name, modules in sources.items()
+        if any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "build_memory_delivery"
+            for module in modules
+            for node in ast.walk(module)
+        )
+    ]
+    if not wired:
+        fail("no direct build_memory_delivery call sites found in adapter implementation modules")
     closeout = closeout_registry()
     registry = model_registry()
     registry_ids = sorted({i for row in registry for i in normalize(row)})
@@ -142,14 +166,14 @@ def main() -> int:
     print("CAP0 platform identity inventory")
     print(f"framework root: {ROOT}")
     print()
-    print("[1] adapter modules on disk, with lifecycle event names mentioned")
+    print("[1] adapter implementation directories, with selected hook-name literals")
     for name, events in adapters.items():
-        print(f"    {name:14s} {', '.join(events) if events else '(no lifecycle event literals)'}")
+        print(f"    {name:14s} {', '.join(events) if events else '(no matching hook-name literals)'}")
     print()
     print("[2] memory delivery allow-list (format_platform_envelope)")
     print(f"    {', '.join(allow)}")
     print()
-    print("[3] adapters that call build_memory_delivery")
+    print("[3] adapters with direct build_memory_delivery call sites")
     print(f"    {', '.join(wired)}")
     print()
     print("[4] closeout manager agent_id values")
@@ -162,25 +186,25 @@ def main() -> int:
     print()
 
     sets = {
-        "adapters": set(adapters),
-        "delivery_allow_list": set(allow),
-        "delivery_wired": set(wired),
-        "closeout_registry": set(closeout),
-        "model_registry": set(registry_ids),
+        "adapter_dir": set(adapters),
+        "delivery_allow": set(allow),
+        "delivery_dir": set(wired),
+        "closeout_id": set(closeout),
+        "model_id": set(registry_ids),
     }
     union = sorted(set().union(*sets.values()))
     print("[6] membership of each identifier across the surfaces")
-    header = "identifier".ljust(18) + "".join(k[:12].ljust(14) for k in sets)
+    header = "identifier".ljust(18) + "".join(k.ljust(16) for k in sets)
     print(f"    {header}")
     for identifier in union:
         row = identifier.ljust(18) + "".join(
-            ("yes" if identifier in members else "-").ljust(14) for members in sets.values()
+            ("yes" if identifier in members else "-").ljust(16) for members in sets.values()
         )
         print(f"    {row}")
     print()
     everywhere = sorted(set.intersection(*sets.values()))
     print(f"[7] present on every surface: {', '.join(everywhere) if everywhere else '(none)'}")
-    print(f"    identifiers in the union: {len(union)}")
+    print(f"    identifiers in the union under this normalization: {len(union)}")
     print(f"    identifiers on all five surfaces: {len(everywhere)}")
     return 0
 
