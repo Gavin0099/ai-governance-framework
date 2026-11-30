@@ -642,3 +642,17 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 748f97a3b06ca266c5d28da05634882d30515fae
 - Test evidence: `artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.json`, `test_missing_delivery_calls_fail_instead_of_reporting_empty_wiring`.
 - Daily record: memory/2026-11-30.md (memory_record, commit 748f97a3b06ca266c5d28da05634882d30515fae)
+
+## CANDIDATE / UNREVIEWED: Freshness at a file or session boundary (2026-11-30)
+- Root cause: Rounding age in days before testing a maximum changed the physical expiry boundary. Gemini could also select an exit that predated its matching start.
+- Fix: Share the physical mtime comparison between the guard and delivery. Compare unrounded timestamps, with a two-second future tolerance and a symmetric two-second window for the zero-day case. Validate semantic event times separately and require the exit to follow or equal the bound session start.
+- Fix commit: 96c4e23633cefeebaf3b7dc8f1a9d65939fbc00d
+- Test evidence: `artifacts/evidence/test-results/batch-a-hook-memory.json` (584 passed, including fixed-clock boundaries and Gemini session recovery).
+- Daily record: memory/2026-11-30.md (memory_record, commit 96c4e23633cefeebaf3b7dc8f1a9d65939fbc00d)
+
+## CANDIDATE / UNREVIEWED: Tool callbacks can resemble an Antigravity workspace startup (2026-11-30)
+- Root cause: An Antigravity payload can carry a session and workspace but omit the event label. Tool callbacks can share those fields with SessionStart.
+- Fix: Reject tool-specific markers and stop-shaped payloads before binding the startup envelope. Accept the documented workspace-only startup shape.
+- Fix commit: 250093a99e4932ef3fd78516535a0f526fee838d
+- Test evidence: `artifacts/evidence/test-results/batch-a-antigravity-handoff.json` (173 passed). Rejected events create no startup binding.
+- Daily record: memory/2026-11-30.md (memory_record, commit 250093a99e4932ef3fd78516535a0f526fee838d)
