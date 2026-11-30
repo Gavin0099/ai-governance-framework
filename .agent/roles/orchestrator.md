@@ -80,11 +80,12 @@ can also pass `--approved-native-sha256` and
 `--approved-native-provenance` out of band. The SHA-256 freezes exact bytes.
 Provenance requires checking the event came from the native transport for the
 run and was captured independently of the agent response. Use this option only
-for that checked capture. The report can then record a matching Codex app-server
-`model/rerouted` destination as verified server-reported model for that turn.
-The event supplies no effective effort and says nothing about turns without
-that event. Use only a compact event excerpt with necessary IDs and model
-metadata. See the [Run State template](../templates/run_state.md).
+for that checked capture. Supported observations include a matching Codex
+app-server `model/rerouted` destination, Claude assistant Message response
+model, and Copilot SDK assistant-usage model or reported reasoning effort.
+Record the smallest excerpt with the needed metadata and independently bind it
+to the actual invocation. No event or successful dispatch can fill fields that
+carrier did not report. See the [Run State template](../templates/run_state.md).
 
 Route review separately from implementation. Send the review role and the
 fixed target and evidence to an independent reviewer in a fresh context.

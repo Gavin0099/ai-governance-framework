@@ -46,12 +46,23 @@ from the Task Packet to the dispatch. The result supplies the same `target`,
 Use distinguishable references for dispatch acknowledgement and result.
 
 A separately collected native event file is a JSON array. Each entry includes
-`task_id`, `platform` (`codex_app_server` for the supported carrier),
+`task_id`, `platform`,
 `invocation_id` (dispatch ID for a subagent), `parent_id` (null for Main),
-`role`, `observed_at`, `evidence_ref`, and the native JSON-RPC `event`.
-Set `platform` and `turn_id` on the matching invocation in this Run State.
+`role`, `observed_at`, `evidence_ref`, and the native `event` envelope.
+Set the same `platform` on the matching invocation in this Run State and the
+following identifiers from the native transport:
+
+- `codex_app_server`: `turn_id`, paired with the invocation's `thread_id`.
+- `claude_code`: assistant `native_session_id`, `native_event_id` (assistant
+  event UUID), and `native_message_id`. For a subagent, also set
+  `native_parent_tool_use_id`. Keep the native assistant event envelope.
+- `copilot_cli` / `vscode_copilot`: SDK JSON-RPC `session.event`
+  `native_session_id` and `native_event_id` for its `assistant.usage` event.
+  For a subagent, also bind `native_agent_id` and
+  `native_parent_tool_use_id` through the native dispatch.
+
 Review the native source independently before using the controller attestation
-flags. An unsigned file, packet field, or subagent statement alone supplies
+flags. A capture without controller approval, packet field, or subagent statement supplies
 no verified observation.
 
 ## allowed_actions

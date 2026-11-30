@@ -39,6 +39,7 @@ def run(tmp_path):
             profile("unknown-availability", 0, available="UNKNOWN"),
             profile("other-provider", 0, provider="anthropic"),
             profile("too-expensive", 9), profile("insufficient", 0, tier="T1"),
+            profile("unknown-tier", 0, tier="UNKNOWN"),
             profile("unknown-cost", None),
         ],
     }
@@ -196,6 +197,7 @@ def test_approval_freezes_bytes_and_verifies_model_only(run):
 @pytest.mark.parametrize("field,value", [
     ("task_id", "other-task"), ("invocation_id", "wrong-dispatch"),
     ("parent_id", "another-parent"), ("role", "implementer"), ("observed_at", NOW),
+    ("synthetic", True),
 ])
 def test_approved_capture_still_needs_exact_binding(run, field, value):
     invoke, _, _, _, native = run
@@ -232,3 +234,25 @@ def test_main_capture_is_bound_independently_from_subagent_results(run):
     assert approved["main"]["effective_model"] == "main-destination"
     assert approved["main"]["requested_model"] == "main-request"
     assert approved["dispatches"][0]["effective_model"] == "UNKNOWN"
+
+
+def test_approved_copilot_subagent_requires_native_agent_and_reports_present_effort(run):
+    invoke, _, _, review, native = run
+    review.update(platform="copilot_cli", native_session_id="copilot-session",
+                  native_event_id="usage-1", native_agent_id="native-reviewer",
+                  native_parent_tool_use_id="parent-call")
+    frame = {
+        "jsonrpc": "2.0", "method": "session.event",
+        "params": {"sessionId": "copilot-session", "event": {
+            "id": "usage-1", "timestamp": ACK, "type": "assistant.usage", "agentId": "native-reviewer",
+            "data": {"model": "actual-model", "reasoningEffort": "high"},
+        }},
+    }
+    capture = {**native, "platform": "copilot_cli", "event": frame}
+    observed = status(invoke, events=[capture], approve=True)["dispatches"][0]
+    assert observed["effective_model"] == "actual-model"
+    assert observed["effective_effort"] == "high"
+    frame["params"]["event"]["agentId"] = "unrelated-agent"
+    rejected = status(invoke, events=[capture], approve=True)["dispatches"][0]
+    assert rejected["effective_model"] == "UNKNOWN"
+    assert rejected["effective_effort"] == "UNKNOWN"

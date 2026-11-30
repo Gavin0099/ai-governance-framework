@@ -35,7 +35,7 @@ def choose_route(routing):
     required_effort = routing.get("required_effort")
     if not _nonempty(provider) or not _units(remaining):
         raise ValueError("routing provider and non-negative remaining budget are required")
-    if required_effort is not None and not _nonempty(required_effort):
+    if required_effort is not None and (not _nonempty(required_effort) or required_effort == UNKNOWN):
         raise ValueError("required effort must name an explicit setting or be omitted")
     eligible = {}
     seen = set()
@@ -55,6 +55,7 @@ def choose_route(routing):
             and (required_effort is None or effort == required_effort)
             and _units(estimate)
             and estimate <= remaining
+            and profile.get("tier") in TIERS
             and TIERS.index(profile["tier"]) >= tier
         ):
             eligible[name] = profile
@@ -94,7 +95,7 @@ def choose_route(routing):
         fallback = eligible.get(routing.get("authorized_fallback"))
         if (
             previous and previous.get("provider") == provider
-            and previous.get("allowed") is True and fallback
+            and previous.get("allowed") is True and previous.get("tier") in TIERS and fallback
             and TIERS.index(fallback["tier"]) > TIERS.index(previous["tier"])
         ):
             return {"status": "ESCALATE", "profile": fallback}
@@ -150,6 +151,7 @@ def _model_status(task_id, invocation, start, cutoff, report, approved):
     for record in report:
         if (
             record.get("task_id") != task_id
+            or record.get("synthetic")
             or record.get("invocation_id") != invocation.get("invocation_id")
             or not _nonempty(invocation.get("invocation_id"))
             or record.get("role") != invocation["role"]
@@ -222,7 +224,8 @@ def evaluate(task_id, packet, state, report=(), approved=False):
         invocation = {**dispatch, "invocation_id": identifier}
         table.append({
             "dispatch_id": identifier, "role": dispatch["role"], "stage": dispatch["stage"],
-            "thread_id": dispatch.get("thread_id"), "parent_id": dispatch.get("parent_id"),
+            "thread_id": dispatch.get("thread_id"), "turn_id": dispatch.get("turn_id"),
+            "parent_id": dispatch.get("parent_id"),
             "acknowledged": accepted, "result_received": received,
             "ack_evidence": dispatch["ack"]["evidence_ref"] if accepted else None,
             "result_evidence": dispatch["result"]["evidence_ref"] if received else None,
@@ -258,7 +261,8 @@ def evaluate(task_id, packet, state, report=(), approved=False):
         "task_id": task_id,
         "routes": [{**choose_route(route), "stage": route["stage"], "role": route["role"]}
                    for route in routes],
-        "main": {"thread_id": main["thread_id"], "invocation_id": main["invocation_id"],
+        "main": {"thread_id": main["thread_id"], "turn_id": main.get("turn_id"),
+                 "invocation_id": main["invocation_id"],
                  **_model_status(task_id, main, _timestamp(main["started_at"]), cutoff, report, approved)},
         "dispatches": table,
         "review": review or {"status": "NOT_DISPATCHED", "candidate_for_commit": False, "target": target},

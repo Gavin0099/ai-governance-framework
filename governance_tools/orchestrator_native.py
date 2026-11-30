@@ -1,12 +1,14 @@
 """Extract model and effort from source-specific native event records."""
 
+from governance_tools.orchestrator_client_observations import client_observation
+
 
 def native_observation(record, invocation):
     """Return a matched native model and effort when this carrier exposes them."""
     if record.get("platform") != invocation.get("platform"):
         return None, None
     if invocation.get("platform") != "codex_app_server":
-        return None, None
+        return client_observation(record, invocation)
     event = record.get("event", {})
     params = event.get("params", {})
     requested = invocation.get("requested_model")
