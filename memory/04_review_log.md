@@ -5733,3 +5733,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-memory-freshness-guard-clock-skew-20261130.json artifacts/evidence/test-results/receipt-memory-freshness-guard-clock-skew-20261130.txt -> exit_code=0 at 25c72636, 30 of 30 Windows runs, ten tests each. Fixed-reference A/B against c2bf2554 verified acceptance at +1 microsecond and +2 seconds, rejection at +2 seconds plus 1 microsecond on the fix. The repeat receipt supports this commit only.
 - Next action: Use the independent review of the deterministic test revision for the current candidate. Obtain owner Git delivery authority before publishing.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:f09a2f0a6c13036d3b861067dd9508dca61d55e4248faeea6e187ab46b817cbe -->
+### Canonical memory checkpoint — codex-20261130-freshness-fixed-clock
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `f09a2f0a6c13036d3b861067dd9508dca61d55e4248faeea6e187ab46b817cbe`
+- Commit binding: `29fd4e99a023fbe6b27f7d571155f4f4b692e55c` (bound)
+- Record: Supersedes the first freshness review at 25c72636. Codex Sol 6.2 replaced elapsed-time assertions with fixed UTC clock cases and removed the fixed timing count from source. Codex independent reviewer /root/review approved the guard and tests corresponding to commit 29fd4e99, git blobs 29014bebae9f155ab613c8a39b1b4937afc626e9 and 5600228e8efbcdac308916af2dff0623e3f74a75. At c2bf2554 the allowed +1 microsecond and exact +2 second cases fail on the behavioral result. The beyond-bound case already blocked there and its old-code failure was only the missing diagnostic field. Changing the inclusive comparator or widening the limit by one microsecond breaks the corresponding test. The underlying fix and its knowledge-base candidate remain bound to 25c72636.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-freshness-fixed-clock-20261130.json artifacts/evidence/test-results/receipt-freshness-fixed-clock-20261130.txt -> exit_code=0 at 29fd4e99. Python 3.12.10 Windows repeat had 30 passes in 30 runs, with ten tests per run. An independent focused pytest run passed all ten. The sample rate varies per run. CLI success and refusal were separately checked. This covers the required-file freshness guard only.
+- Next action: Publish the standalone freshness PR and leave the merge decision to the owner.
+- PLAN reconciliation: `not_applicable`

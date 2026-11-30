@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Windows freshness guard fixed at 25c72636. Independent review requested deterministic boundary tests and removal of timing-count claims. CAP2 acceptance remains separate. <!-- memory_record_projection:active-task-summary:6f5224af940868988756dfcc1cc5cb2ef8e5571d1fea554fe64791255d0b4b07 -->
+- Independent re-review approved the guard and deterministic tests at 29fd4e99. Windows repeat passed 30/30; exact +2 seconds allowed and +2 seconds plus 1 microsecond blocked. CAP2 remains separate. <!-- memory_record_projection:active-task-summary:f09a2f0a6c13036d3b861067dd9508dca61d55e4248faeea6e187ab46b817cbe -->

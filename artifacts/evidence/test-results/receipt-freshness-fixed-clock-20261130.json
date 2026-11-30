@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -I artifacts/experiments/memory-freshness-guard-clock-skew-20261130/repeat_probe.py",
+  "exit_code": 0,
+  "started_at": "2026-11-30T09:30:44Z",
+  "finished_at": "2026-11-30T09:31:06Z",
+  "runner": "Codex local Windows Python 3.12",
+  "linked_commit": "29fd4e99a023fbe6b27f7d571155f4f4b692e55c",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-freshness-fixed-clock-20261130.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}
