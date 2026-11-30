@@ -1,0 +1,45 @@
+CAP0 platform identity inventory
+framework root: C:\Users\daish\AppData\Local\Temp\claude\35f366502d2b5107\53c0dc6b-36b9-4fb8-971d-d010404dbb3a\scratchpad\wt-c0
+
+[1] adapter modules on disk, with lifecycle event names mentioned
+    antigravity    (no lifecycle event literals)
+    claude_code    SessionEnd, SessionStart, post_task, pre_task, session_end, session_start
+    codex          SessionStart, post_task, pre_task
+    copilot        SessionStart, session_end, session_start, stop
+    gemini         SessionEnd, SessionStart, post_task, pre_task, session_end, session_start
+    hermes         post_task, pre_task
+
+[2] memory delivery allow-list (format_platform_envelope)
+    antigravity, claude_code, codex, copilot, copilot_cli, vscode_copilot
+
+[3] adapters that call build_memory_delivery
+    antigravity, claude_code, codex, copilot
+
+[4] closeout manager agent_id values
+    chatgpt-web, claude, codex, copilot, gemini
+
+[5] model capability registry rows
+    Codex Desktop native subagent, OpenAI
+    Codex CLI 0.163.0, OpenAI
+    Claude Code, Anthropic
+    Claude Code, Anthropic
+    Copilot CLI 1.0.117, native auto routing
+    -> normalized: claude_code, codex, codex_cli, copilot_cli
+
+[6] membership of each identifier across the surfaces
+    identifier        adapters      delivery_all  delivery_wir  closeout_reg  model_regist  
+    antigravity       yes           yes           yes           -             -             
+    chatgpt-web       -             -             -             yes           -             
+    claude            -             -             -             yes           -             
+    claude_code       yes           yes           yes           -             yes           
+    codex             yes           yes           yes           yes           yes           
+    codex_cli         -             -             -             -             yes           
+    copilot           yes           yes           yes           yes           -             
+    copilot_cli       -             yes           -             -             yes           
+    gemini            yes           -             -             yes           -             
+    hermes            yes           -             -             -             -             
+    vscode_copilot    -             yes           -             -             -             
+
+[7] present on every surface: codex
+    identifiers in the union: 11
+    identifiers on all five surfaces: 1

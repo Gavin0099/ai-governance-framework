@@ -5734,6 +5734,17 @@ boundary from which future accepted-design edits can be diffed.
 - Next action: Use the independent review of the deterministic test revision for the current candidate. Obtain owner Git delivery authority before publishing.
 - PLAN reconciliation: `updated`
 
+<!-- memory_record_projection:review-log:0c8d00561a7667ecf31e0bd125c0fa4100992189b73dffb261ca0a7554b913d2 -->
+### Canonical memory checkpoint — codex-20261130-cap0-correction
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `0c8d00561a7667ecf31e0bd125c0fa4100992189b73dffb261ca0a7554b913d2`
+- Commit binding: `748f97a3b06ca266c5d28da05634882d30515fae` (bound)
+- Record: Corrects CAP0 daily record 3596163e0fbf2e8eb3c78a4ffa66bad08f17a401728ae3a06b726f0b01eb6b9d without altering its historical receipt. Reviewer /root/review independently approved the four implementation files matching 748f97a3: 55 matrix cells checked, normalized union 11, only the codex label on all five surfaces. claude_code occurs on four surfaces and claude is the closeout spelling. Four call-site directories cover five delivery identities because copilot dispatches two IDs. The synthetic codex_cli mapping limits interpretation of the count. Python cache directories had produced a spurious platform and missing delivery calls silently produced an all-absent column. Both were corrected and regression tested. The candidate explains Hermes accepted input, its separate no-model observer and the instance attestation profile, plus chatgpt-web manual closeout. It cites the actual VS Code PR #211 title and restores Codex native A-to-B, N7 and B5 evidence at their scoped revisions. The owner selected the separate freshness fix before CAP2 and excluded a paid Gemini run.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-cap0-inventory-correction-20261130.json artifacts/evidence/test-results/receipt-cap0-inventory-correction-20261130.txt.gz artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.json artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.txt -> exit_code=0. Two inventory regression tests passed. Independent reviewer checked F1-F8 and GitHub P1 at https://github.com/Gavin0099/ai-governance-framework/pull/407#discussion_r4736923047. No native sessions or product acceptance were run in CAP0.
+- Next action: Publish the reviewed CAP0 correction on existing PR #407 and leave the merge decision to the owner.
+- PLAN reconciliation: `updated`
+
 <!-- memory_record_projection:review-log:f09a2f0a6c13036d3b861067dd9508dca61d55e4248faeea6e187ab46b817cbe -->
 ### Canonical memory checkpoint — codex-20261130-freshness-fixed-clock
 
@@ -5744,3 +5755,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-freshness-fixed-clock-20261130.json artifacts/evidence/test-results/receipt-freshness-fixed-clock-20261130.txt -> exit_code=0 at 29fd4e99. Python 3.12.10 Windows repeat had 30 passes in 30 runs, with ten tests per run. An independent focused pytest run passed all ten. The sample rate varies per run. CLI success and refusal were separately checked. This covers the required-file freshness guard only.
 - Next action: Publish the standalone freshness PR and leave the merge decision to the owner.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:a685582b2449db25020e57f7e999ff64c9498e3f0e0fabc80257198284c4035f -->
+### Canonical memory checkpoint — codex-20261130-cap0-after-408
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `a685582b2449db25020e57f7e999ff64c9498e3f0e0fabc80257198284c4035f`
+- Commit binding: `051d80962b6adb48264f2bc5e14c578f6bdd0526` (bound)
+- Record: The owner authorized merge of exact PR #408 head a40243590cf83b955b400388c5465cb16522ae7c. Main merge b196c8c07d60388fe1b39201e3953d202e53b3a9 passed push CI including Canonical Drift Post-Merge Audit (run 46395758224). PR #407 reconciled both branches in dd7ce8f0: seven distinct daily records from the two inputs, with all knowledge-base and review entries and prior active summaries retained. The two CAP0 summaries were replayed through the writer on the incoming active/history sequence. Independent reviewer /root/review approved 051d80962b6adb48264f2bc5e14c578f6bdd0526 using both parent revisions, verified record identities/content and all 45 normalized inventory output lines, and checked PLAN's historical identifiers. The CAP5 planning denominator is six: Codex, Claude Code, Copilot CLI, VS Code Copilot, Gemini CLI and Antigravity. Blocked Gemini remains in the six. Hermes (external executor/observer) and ChatGPT Web (manual closeout) stay in the inventory outside the first-round automation count. CAP4 specifies requested and independently observable effective model/effort per Main or individual dispatch per #401 R0c, using UNKNOWN when unavailable. The CAP2 public delivery fallback discrepancy is reproduced without changing runtime policy or claiming native handoff. New merge authorization for #407 remains owner-held.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-cap0-main408-regressions-20261130.json artifacts/evidence/test-results/receipt-cap0-main408-regressions-20261130.txt artifacts/evidence/test-results/receipt-cap0-cap2-freshness-comparison-20261130.json artifacts/evidence/test-results/receipt-cap0-cap2-freshness-comparison-20261130.txt -> exit_code=0 at 051d80962b6adb48264f2bc5e14c578f6bdd0526. 118 targeted tests and eight controlled time cases passed. With the same R1 active file at +1 microsecond and +2 seconds, the guard accepted and delivery returned future_timestamp/original_read_flow. Both refused at +2 seconds plus 1 microsecond. Separate canonical file and closed_at offsets of +1 microsecond each refused injection. The merge commit carries a report-only mixed-scope observation from importing already-reviewed #408 code and its historical memory together. Its runtime and test blobs match main byte-for-byte.
+- Next action: Complete the review and checks on the published #407 head and present it to the owner for a separate merge decision. CAP1/CAP2 execution requires its own scope.
+- PLAN reconciliation: `updated`

@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -m pytest -q artifacts/experiments/cap0-platform-identity-inventory-20261130/test_inventory.py",
+  "exit_code": 0,
+  "started_at": "2026-11-30T09:30:10Z",
+  "finished_at": "2026-11-30T09:30:11Z",
+  "runner": "Codex local Windows Python 3.12",
+  "linked_commit": "748f97a3b06ca266c5d28da05634882d30515fae",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

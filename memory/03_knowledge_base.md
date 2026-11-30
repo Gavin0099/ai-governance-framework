@@ -628,3 +628,17 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 25c72636d56ef7eb6a04408b69bcff061b424022
 - Test evidence: `artifacts/evidence/test-results/receipt-memory-freshness-guard-clock-skew-20261130.json` binds the original fix to a Windows repeat run. Its transcript records 30 passes in 30 runs, with ten tests per run. The observed negative-age count varies between samples. Independent fixed-clock comparison against `c2bf2554` reproduced the prior rejection at +1 microsecond and showed acceptance at exactly +2 seconds on the fix. Both revisions block +2 seconds and 1 microsecond. That last case protects the upper bound.
 - Daily record: memory/2026-11-30.md (memory_record, commit 25c72636d56ef7eb6a04408b69bcff061b424022)
+
+## CANDIDATE / UNREVIEWED: Generated adapter directories in the CAP0 inventory (2026-11-30)
+- Root cause: Enumerating every child directory of `runtime_hooks/adapters` included Python's generated `__pycache__` after imports, changing the platform count.
+- Fix: Discover adapter directories from Python implementation modules and exclude cache entries. A fixture compares clean and warmed trees, then adds a real adapter.
+- Fix commit: 748f97a3b06ca266c5d28da05634882d30515fae
+- Test evidence: `artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.json`, `test_cache_and_empty_dirs_do_not_count_as_adapters`.
+- Daily record: memory/2026-11-30.md (memory_record, commit 748f97a3b06ca266c5d28da05634882d30515fae)
+
+## CANDIDATE / UNREVIEWED: Unrecognized memory-delivery calls looked like empty wiring in CAP0 (2026-11-30)
+- Root cause: An empty search for call sites produced a successful inventory with every adapter reported unwired.
+- Fix: Inspect direct calls in adapter source and stop with a diagnostic when none can be recognized. A fixture removes all such calls and checks the exit status and absence of a final matrix.
+- Fix commit: 748f97a3b06ca266c5d28da05634882d30515fae
+- Test evidence: `artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.json`, `test_missing_delivery_calls_fail_instead_of_reporting_empty_wiring`.
+- Daily record: memory/2026-11-30.md (memory_record, commit 748f97a3b06ca266c5d28da05634882d30515fae)
