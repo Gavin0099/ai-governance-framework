@@ -58,7 +58,6 @@ def run(tmp_path):
     state = {
         "task_id": "task", "as_of": NOW,
         "main": {"thread_id": "main", "invocation_id": "main-1", "started_at": START},
-        "review_target": TARGET, "review_evidence_refs": ["exact-diff", "test-receipt"],
         "dispatches": [review],
     }
     native = {
@@ -82,7 +81,11 @@ def run(tmp_path):
 
     def invoke(events=None, approve=False, changed_digest=False):
         packet_path = tmp_path / "task.md"
-        write(packet_path, "routing", {"run_state": "run-state.md", "routes": [route]},
+        packet = {
+            "run_state": "run-state.md", "routes": [route],
+            "review": {"target": TARGET, "evidence_refs": ["exact-diff", "test-receipt"]},
+        }
+        write(packet_path, "routing", packet,
               "# Task Packet\n\n## identity\n\n- task_id: task\n\n")
         write(tmp_path / "run-state.md", "routing observations", state)
         args = [sys.executable, "-m", "governance_tools.orchestrator_status", "--task-packet", str(packet_path)]
@@ -123,7 +126,10 @@ def test_normal_packet_and_linked_state_progress_from_ack_to_review_candidate(ru
     assert accepted["push_authorized"] is False
 
 
-@pytest.mark.parametrize("problem", ["wrong-target", "missing-evidence", "old-reply", "wrong-sender", "author"])
+@pytest.mark.parametrize("problem", [
+    "wrong-target", "missing-evidence", "old-reply", "wrong-sender", "author", "before-main",
+    "orphan", "same-ref", "mutable-state-target", "substring-evidence",
+])
 def test_reviewer_cannot_upgrade_invalid_evidence(run, problem):
     invoke, _, state, review, _ = run
     reply = review["result"]
@@ -135,6 +141,16 @@ def test_reviewer_cannot_upgrade_invalid_evidence(run, problem):
         reply["observed_at"] = START
     elif problem == "wrong-sender":
         reply["source_thread_id"] = "not-the-acknowledged-child"
+    elif problem == "before-main":
+        state["main"]["started_at"] = "2026-11-30T10:06:00Z"
+    elif problem == "orphan":
+        review["stage"] = "other-stage"
+    elif problem == "same-ref":
+        reply["evidence_ref"] = review["ack"]["evidence_ref"]
+    elif problem == "mutable-state-target":
+        state["review_target"] = review["target"] = reply["target"] = "a" * 40
+    elif problem == "substring-evidence":
+        reply["inspected_evidence_refs"] = "some-exact-diff-and-test-receipt"
     else:
         author = {**review, "role": "implementer", "dispatch_id": "d2",
                   "ack": {**review["ack"], "dispatch_id": "d2"}}
@@ -154,6 +170,14 @@ def test_route_holds_or_escalates_once_at_the_exact_budget_limit(run):
     assert status(invoke)["routes"][0]["status"] == "HOLD"
     route["budget_remaining"] = 8
     route["attempts"].append(failed(3, profile="fallback"))
+    assert status(invoke)["routes"][0]["status"] == "HOLD"
+
+
+def test_model_with_no_effort_control_is_valid_unless_stage_requires_effort(run):
+    invoke, route, _, _, _ = run
+    route["candidates"] = [profile("fixed-effort", 3, effort=None)]
+    assert status(invoke)["routes"][0]["profile"]["id"] == "fixed-effort"
+    route["required_effort"] = "high"
     assert status(invoke)["routes"][0]["status"] == "HOLD"
 
 
@@ -185,6 +209,14 @@ def test_conflicting_reroutes_are_unknown(run):
         **native["event"]["params"], "toModel": "other-server-model",
     }}}
     assert status(invoke, events=[native, conflict], approve=True)["dispatches"][0]["effective_model"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("key,bad", [("fromModel", "different-request"), ("turnId", "wrong-turn"),
+                                    ("threadId", "other-child")])
+def test_reroute_needs_matching_request_and_native_turn(run, key, bad):
+    invoke, _, _, _, native = run
+    native["event"]["params"][key] = bad
+    assert status(invoke, events=[native], approve=True)["dispatches"][0]["effective_model"] == "UNKNOWN"
 
 
 def test_main_capture_is_bound_independently_from_subagent_results(run):

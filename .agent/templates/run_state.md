@@ -30,8 +30,6 @@ identifiers and evidence references. `as_of` is the status observation cutoff.
     "invocation_id": "main-turn-request",
     "started_at": "2026-11-30T10:00:00Z"
   },
-  "review_target": "",
-  "review_evidence_refs": [],
   "dispatches": []
 }
 ```
@@ -43,9 +41,9 @@ thread ID and parent ID, plus `observed_at` and `evidence_ref`. The nested
 `result` uses `source_thread_id` for the actual thread that returned it,
 with the dispatch and parent IDs, `observed_at` and `evidence_ref`.
 For reviews, add controller-observed `fresh_context` and the exact `target`
-to the dispatch. Set `review_target` to a complete Git commit or patch SHA-256
-and `review_evidence_refs` to the inputs the reviewer must inspect. The result
-supplies the exact `target`, `inspected_evidence_refs`, and `verdict`.
+from the Task Packet to the dispatch. The result supplies the same `target`,
+`inspected_evidence_refs` from the Task Packet's review inputs, and `verdict`.
+Use distinguishable references for dispatch acknowledgement and result.
 
 A separately collected native event file is a JSON array. Each entry includes
 `task_id`, `platform` (`codex_app_server` for the supported carrier),

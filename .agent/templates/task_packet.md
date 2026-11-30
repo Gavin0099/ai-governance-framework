@@ -58,6 +58,7 @@ route only within the existing authorization.
 ```json
 {
   "run_state": "run-state.md",
+  "review": {"target": "", "evidence_refs": []},
   "routes": [
     {
       "stage": "implementation",
@@ -85,6 +86,14 @@ recommend a retry, two matching failures can recommend the named, authorized
 higher-tier fallback on the same provider, and later failures yield HOLD.
 Other failure classes go to HOLD for separate diagnosis. This is a candidate
 recommendation for the recorded route, with no automatic retry.
+
+Use null for a candidate whose effort is fixed by the carrier or unavailable
+to specify. When a stage requires a specific setting, give it a
+`required_effort` on the route. Route declaration requires a distinct stage
+and role for each entry, including an independent `reviewer` stage. Once
+implementation is reviewable, the controller freezes the exact commit or
+patch SHA-256 in `review.target`, and names what the reviewer must inspect
+in `review.evidence_refs` before dispatch.
 
 ## non_goals
 
