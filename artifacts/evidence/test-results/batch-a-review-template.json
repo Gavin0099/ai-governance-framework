@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -m pytest -q tests/test_orchestrator_status.py tests/test_orchestrator_client_observations.py -p no:cacheprovider",
+  "exit_code": 0,
+  "started_at": "2026-11-30T11:42:22Z",
+  "finished_at": "2026-11-30T11:42:29Z",
+  "runner": "codex",
+  "linked_commit": "1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/batch-a-review-template.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

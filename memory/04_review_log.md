@@ -5777,3 +5777,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/batch-a-combined-dispatch.json -> exit_code=0 (2b5f918b, acknowledgement and returned result). artifacts/evidence/test-results/batch-a-agent-model.json and batch-a-native-model-transport.json -> exit_code=0 (76 focused tests and a native loopback turn at 540711d1).
 - Next action: Publish the reviewed Batch A candidate for its separate Owner merge decision.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:51c5707cadf48dd8f0aed09d6bffbbe3cd43c8158b4e86b94388d3f991c2ab9d -->
+### Canonical memory checkpoint — codex-20261130-ba-review-template
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `51c5707cadf48dd8f0aed09d6bffbbe3cd43c8158b4e86b94388d3f991c2ab9d`
+- Commit binding: `1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5` (bound)
+- Record: GitHub review on PR 409 found valid Reviewer Report verdicts returned UNVERIFIED. Sol reproduced all three template forms against 61781a8e, aligned transcription to both official vocabularies and tested public CLI behavior. Independent reviewer approved 1fc14c4e after dynamically checking both templates, invalid values, target, sender, evidence and blocked reasons. Candidate status grants no Git authority.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-review-template.json -> exit_code=0 (87 focused tests at 1fc14c4e). GitHub finding: https://github.com/Gavin0099/ai-governance-framework/pull/409#discussion_r4738618611
+- Next action: Publish the updated #409 head, verify PR CI, and retain it for a separate Owner merge decision.
+- PLAN reconciliation: `not_applicable`

@@ -649,3 +649,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: f1c53483ce168f36ff2155e8ede3ccd74b9a9bbb
 - Test evidence: `artifacts/evidence/test-results/batch-a-agent-review-fixes.json` (76 passed at the fix commit).
 - Daily record: memory/2026-11-30.md (memory_record, commit f1c53483ce168f36ff2155e8ede3ccd74b9a9bbb)
+
+## CANDIDATE / UNREVIEWED: Reviewer report vocabulary rejected by Orchestrator (2026-11-30)
+- Root cause: The required Reviewer Report uses `pass`, `changes requested` and `blocked`. The status reader only recognized the internal Review Packet spellings, so even a bound and independently inspected verdict could become unverified.
+- Fix: Map both documented vocabularies after checking input type. Preserve the exact target and inspected-evidence checks. A blocked result carries the transcribed reason when available.
+- Fix commit: 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5
+- Test evidence: `artifacts/evidence/test-results/batch-a-review-template.json` (87 focused tests). The public CLI tests exercise both forms, malformed values and a mismatch between the reviewer target and the packet.
+- Daily record: memory/2026-11-30.md (memory_record, commit 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5)
