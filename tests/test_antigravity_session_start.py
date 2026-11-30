@@ -125,6 +125,19 @@ def test_another_native_event_cannot_create_a_session(repo, event):
     assert not (repo / "artifacts/runtime").exists()
 
 
+def test_native_workspace_only_start_and_unnamed_stop(repo):
+    start_payload = {"conversationId": "source-id", "workspacePaths": [str(repo)]}
+    stop_payload = {**start_payload, "executionNum": 0, "fullyIdle": True,
+                    "terminationReason": "NO_TOOL_CALL"}
+    with pytest.raises(ValueError, match="Only SessionStart"):
+        session_start.run(stop_payload, repo)
+    assert not (repo / "artifacts/runtime").exists()
+    with pytest.raises(ValueError):
+        session_start.run({**start_payload, "cwd": None}, repo)
+    assert session_start.run(start_payload, repo)["status"] == "created"
+    assert_bound(repo, "source-id")
+
+
 @pytest.mark.parametrize("sid", [None, "", "../escape", "a/b", "CON", 123, "x" * 129])
 def test_invalid_identity_fails_before_delivery(repo, monkeypatch, capsys, sid):
     build = Mock()

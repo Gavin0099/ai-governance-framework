@@ -32,14 +32,20 @@ def _age_days(path: Path, now: datetime) -> float:
     return (now - mtime).total_seconds() / 86400.0
 
 
-def file_age_rejection(path: Path, now: datetime, max_age_days: int) -> str | None:
-    """Classify physical mtime against exact delivery bounds."""
-    age = _age_days(path, now)
+def _mtime_rejection(age: float, max_age_days: int) -> str | None:
     if age < -_CLOCK_SKEW_TOLERANCE_DAYS:
         return "future_timestamp"
-    if age > max_age_days:
+    # At a zero-day limit, a just-written file and the sample clock can
+    # differ in either direction by one filesystem tick.
+    limit = _CLOCK_SKEW_TOLERANCE_DAYS if max_age_days == 0 else max_age_days
+    if age > limit:
         return "stale_source"
     return None
+
+
+def file_age_rejection(path: Path, now: datetime, max_age_days: int) -> str | None:
+    """Apply the required-memory guard's physical clock bounds to delivery."""
+    return _mtime_rejection(_age_days(path, now), max_age_days)
 
 
 def evaluate(project_root: Path, max_age_days: int) -> dict:
@@ -62,11 +68,10 @@ def evaluate(project_root: Path, max_age_days: int) -> dict:
         elif exists:
             raw_age = _age_days(path, now)
             age = round(raw_age, 2)
-            future_mtime = raw_age < -_CLOCK_SKEW_TOLERANCE_DAYS
-            clock_skew_tolerated = -_CLOCK_SKEW_TOLERANCE_DAYS <= raw_age < 0
-            # Preserve the rounded age policy. Tolerated skew rounds to zero
-            # at this precision, and the flag exposes it even at zero max age.
-            stale = future_mtime or age > max_age_days
+            rejection = _mtime_rejection(raw_age, max_age_days)
+            future_mtime = rejection == "future_timestamp"
+            clock_skew_tolerated = raw_age < 0 and not future_mtime
+            stale = rejection is not None
             if future_mtime:
                 reason = "future_mtime"
             elif stale:

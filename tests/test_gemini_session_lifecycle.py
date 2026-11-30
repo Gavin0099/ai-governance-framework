@@ -175,6 +175,22 @@ def test_opt_in_resume_in_wrong_root_never_delivers(repo, tmp_path):
     assert runtime(repo) == [] and runtime(other) == []
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_session_cannot_end_before_its_bound_start(repo, enabled):
+    git(repo, "commit", "--allow-empty", "-qm", "Gemini fixture")
+    start(repo)
+    save(repo, SID_A, work_summary="Chronologically impossible summary")
+    end(repo)
+    path = repo / lc.CHECKPOINTS_DIR / f"{SID_A}.json"
+    checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    checkpoint["exited_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    result = start(repo, source="resume", enable_memory_delivery=enabled)
+    assert result["readback"]["state"] == "session_mismatch"
+    assert "Chronologically impossible summary" not in result["additional_context"]
+    assert "[WORKING_STATE_DATA]" not in result["additional_context"]
+
+
 def test_opt_in_startup_can_read_canonical_state_from_another_provider(repo):
     git(repo, "commit", "--allow-empty", "-qm", "Gemini fixture")
     core.write_session_envelope(

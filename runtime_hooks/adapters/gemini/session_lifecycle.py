@@ -292,12 +292,17 @@ def build_readback(
         try:
             timestamp = checkpoint.get("exited_at")
             exited_at = _parse_aware_utc(timestamp) if isinstance(timestamp, str) else None
-            if exited_at is None:
+            envelope = _bound_gemini_envelope(root, target)
+            if envelope is None:
+                reason = "unverified_session_binding"
+            elif exited_at is None:
                 reason = "invalid_timestamp"
             elif exited_at > now:
                 reason = "future_timestamp"
             elif (now - exited_at).total_seconds() > 30 * 86400:
                 reason = "stale_source"
+            elif exited_at < _parse_aware_utc(envelope["started_at"]):
+                reason = "session_mismatch"
             else:
                 reason = (file_age_rejection(root / CHECKPOINTS_DIR / f"{target}.json", now, 30)
                           or file_age_rejection(root / identity["relative_path"], now, 30))
@@ -379,22 +384,23 @@ def session_start(payload: dict, project_root: Path, *, enable_memory_delivery: 
     if enable_memory_delivery:
         readback = {"state": "unverified_session_binding", "session_id": None,
                     "summary": None, "source": None}
-        delivery = None
+        working_state = ""
         if binding == "root_bound":
             try:
                 # The shared reader reuses this adapter's R2 verification.
-                from runtime_hooks.core.memory_delivery import build_memory_delivery
+                from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope
 
                 delivery = build_memory_delivery(
                     root, session_id=sid if source in CONTINUING_SOURCES else None,
                 )
                 readback["state"] = delivery["reason"]
+                envelope = format_platform_envelope(delivery, "gemini")
+                working_state = envelope.get("hookSpecificOutput", {}).get("additionalContext", "")
             except Exception as exc:
-                delivery = None
                 readback["state"] = f"unexpected_error:{type(exc).__name__}"
         context = _context(root, sid, source, binding, readback)
-        if delivery is not None and delivery["inject"]:
-            context = f'{context}\n\n{delivery["payload"]}'
+        if working_state:
+            context = f"{context}\n\n{working_state}"
     else:
         readback = (build_readback(root, sid, source, now=datetime.now(timezone.utc))
                     if binding == "root_bound" else

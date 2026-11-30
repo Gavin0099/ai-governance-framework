@@ -375,7 +375,7 @@ def build_memory_delivery(
 
 def format_platform_envelope(delivery_result: Mapping, platform: str) -> dict:
     """Pure transport formatting; fallback carries no injected context."""
-    if platform not in {"claude_code", "codex", "copilot", "vscode_copilot", "copilot_cli", "antigravity"}:
+    if platform not in {"claude_code", "codex", "gemini", "copilot", "vscode_copilot", "copilot_cli", "antigravity"}:
         raise ValueError("Unsupported memory delivery platform")
     inject = delivery_result.get("inject") is True
     payload = delivery_result.get("payload", "")

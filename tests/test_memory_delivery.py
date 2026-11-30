@@ -261,6 +261,7 @@ def test_source_precedence_is_checkpoint_then_canonical_then_active(repo: Path) 
 @pytest.mark.parametrize("platform,expected", [
     ("claude_code", {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "payload"}}),
     ("codex", {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "payload"}}),
+    ("gemini", {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "payload"}}),
     ("copilot", {"continue": True, "additionalContext": "payload"}),
     ("vscode_copilot", {"continue": True, "additionalContext": "payload"}),
     ("copilot_cli", {"continue": True, "additionalContext": "payload"}),
@@ -271,7 +272,7 @@ def test_platform_envelopes_match_exact_owner_schemas(platform: str, expected: d
 
 
 @pytest.mark.parametrize("platform,expected", [
-    ("claude_code", {}), ("codex", {}), ("antigravity", {}),
+    ("claude_code", {}), ("codex", {}), ("gemini", {}), ("antigravity", {}),
     ("copilot", {"continue": True}), ("vscode_copilot", {"continue": True}), ("copilot_cli", {"continue": True}),
 ])
 def test_fallback_envelopes_do_not_leak_rejected_payload(platform: str, expected: dict) -> None:

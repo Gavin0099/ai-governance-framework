@@ -13,8 +13,10 @@ Gemini hook puts verified working state in `hookSpecificOutput.additionalContext
 The shared reader accepts a Gemini R2 checkpoint whose session, repository,
 provider and saved candidate bytes match the existing ownership evidence. It
 inspects physical file times and persisted event times independently. A file
-mtime up to two seconds ahead is allowed. An event time in the future or a
-source older than the exact age limit is refused. If shared delivery refuses,
+mtime up to two seconds ahead is allowed. Both readers use exact physical age
+at a positive day limit. At a zero-day limit a file within one two-second
+filesystem tick of the clock counts as just written. Event times remain strict.
+A checkpoint exit must also fall on or after its bound session start. If shared delivery refuses,
 the hook keeps the identity status and lifecycle instructions and supplies no
 working state. The legacy summary path also suppresses expired or future
 checkpoints.
