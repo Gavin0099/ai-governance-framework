@@ -131,6 +131,8 @@ def test_native_workspace_only_start_and_unnamed_stop(repo):
                     "terminationReason": "NO_TOOL_CALL"}
     with pytest.raises(ValueError, match="Only SessionStart"):
         session_start.run(stop_payload, repo)
+    with pytest.raises(ValueError, match="Only SessionStart"):
+        session_start.run({**start_payload, "toolCall": {"name": "read_file"}, "stepIdx": 0}, repo)
     assert not (repo / "artifacts/runtime").exists()
     with pytest.raises(ValueError):
         session_start.run({**start_payload, "cwd": None}, repo)

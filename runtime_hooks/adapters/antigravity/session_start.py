@@ -18,7 +18,8 @@ def run(payload: dict, project_root: Path) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Expected a SessionStart payload")
     if (any(payload[key] != "SessionStart" for key in ("hookEventName", "hook_event_name") if key in payload)
-            or any(key in payload for key in ("executionNum", "terminationReason", "fullyIdle", "invocationNum"))):
+            or any(key in payload for key in ("executionNum", "terminationReason", "fullyIdle",
+                                              "invocationNum", "toolCall", "stepIdx"))):
         raise ValueError("Only SessionStart may bind an Antigravity conversation")
     cwd = payload.get("cwd")
     if "workspacePaths" in payload:
