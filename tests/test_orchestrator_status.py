@@ -1,3 +1,4 @@
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
@@ -159,6 +160,35 @@ def test_reviewer_cannot_upgrade_invalid_evidence(run, problem):
     assert status(invoke)["review"]["candidate_for_commit"] is False
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "case, expected",
+    [("changed", "RECEIVED"), ("pending", "PENDING"), ("tie", "UNVERIFIED")],
+)
+def test_latest_acknowledged_reviewer_controls_decision(run, case, expected, reverse):
+    invoke, _, state, first, _ = run
+    next_review = deepcopy(first)
+    next_review.update(thread_id="another-child", dispatch_id="dispatch-2")
+    next_review["ack"].update(
+        thread_id="another-child", dispatch_id="dispatch-2",
+        evidence_ref="another-ack", observed_at=ACK if case == "tie" else "2026-11-30T10:06:00Z",
+    )
+    next_review["result"].update(
+        source_thread_id="another-child", dispatch_id="dispatch-2", evidence_ref="another-result",
+        observed_at="2026-11-30T10:09:00Z", verdict="CHANGES_REQUESTED",
+    )
+    if case == "pending":
+        next_review.pop("result")
+    state["dispatches"] = [next_review, first] if reverse else [first, next_review]
+    result = status(invoke)["review"]
+    assert result["status"] == expected
+    assert result["candidate_for_commit"] is False
+    if case == "changed":
+        assert result["decision"] == "CHANGES_REQUESTED"
+    if case == "tie":
+        assert "ambiguous" in result["reason"]
+
+
 def test_route_holds_or_escalates_once_at_the_exact_budget_limit(run):
     invoke, route, _, _, _ = run
     route["attempts"] = [failed(1)]
@@ -179,6 +209,12 @@ def test_model_with_no_effort_control_is_valid_unless_stage_requires_effort(run)
     route["candidates"] = [profile("fixed-effort", 3, effort=None)]
     assert status(invoke)["routes"][0]["profile"]["id"] == "fixed-effort"
     route["required_effort"] = "high"
+    assert status(invoke)["routes"][0]["status"] == "HOLD"
+
+
+def test_repeat_failure_cannot_reuse_one_evidence_reference(run):
+    invoke, route, _, _, _ = run
+    route["attempts"] = [failed(1), failed(2, evidence_ref=" validation-1 ")]
     assert status(invoke)["routes"][0]["status"] == "HOLD"
 
 
@@ -219,6 +255,15 @@ def test_reroute_needs_matching_request_and_native_turn(run, key, bad):
     invoke, _, _, _, native = run
     native["event"]["params"][key] = bad
     assert status(invoke, events=[native], approve=True)["dispatches"][0]["effective_model"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("placeholder", ["UNKNOWN", "Auto", "<synthetic>", "inherit"])
+def test_codex_reroute_does_not_verify_model_placeholders(run, placeholder):
+    invoke, _, _, _, native = run
+    native["event"]["params"]["toModel"] = placeholder
+    observed = status(invoke, events=[native], approve=True)["dispatches"][0]
+    assert observed["effective_model"] == "UNKNOWN"
+    assert observed["native_candidates"] == []
 
 
 def test_main_capture_is_bound_independently_from_subagent_results(run):

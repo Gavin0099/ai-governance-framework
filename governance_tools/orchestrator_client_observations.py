@@ -7,7 +7,9 @@ from datetime import datetime
 _MISSING = (None, None)
 _COPILOT_PLATFORMS = {"copilot_cli", "vscode_copilot"}
 _COPILOT_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
-_NON_MODEL_VALUES = {"unknown", "auto", "fusion", "synthetic", "<synthetic>"}
+_NON_MODEL_VALUES = {
+    "unknown", "auto", "fusion", "synthetic", "<synthetic>", "default", "inherit",
+}
 
 
 def _text(value) -> bool:
@@ -31,7 +33,7 @@ def _bound_time(value, record, invocation) -> bool:
         return False
 
 
-def _model(value) -> str | None:
+def concrete_model(value) -> str | None:
     if _text(value) and value.casefold() not in _NON_MODEL_VALUES:
         return value
     return None
@@ -66,7 +68,7 @@ def _claude(event, record, invocation) -> tuple[str | None, str | None]:
         or not _matches(message.get("id"), invocation.get("native_message_id"))
     ):
         return _MISSING
-    return _model(message.get("model")), None
+    return concrete_model(message.get("model")), None
 
 
 def _copilot(notification, record, invocation) -> tuple[str | None, str | None]:
@@ -108,7 +110,7 @@ def _copilot(notification, record, invocation) -> tuple[str | None, str | None]:
     ):
         return _MISSING
 
-    model = _model(usage.get("model"))
+    model = concrete_model(usage.get("model"))
     effort = usage.get("reasoningEffort")
     return model, effort if model and isinstance(effort, str) and effort in _COPILOT_EFFORTS else None
 

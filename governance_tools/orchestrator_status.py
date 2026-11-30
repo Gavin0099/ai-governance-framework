@@ -67,29 +67,24 @@ def choose_route(routing):
         current = last.get("profile")
         signature = last.get("failure_id")
         prior_ids = [attempt.get("invocation_id") for attempt in attempts]
+        evidence_refs = [attempt.get("evidence_ref") for attempt in attempts]
         if (
             last.get("failure_class") != "capability_mismatch"
             or not _nonempty(signature)
-            or not _nonempty(last.get("evidence_ref"))
             or not all(_nonempty(identifier) for identifier in prior_ids)
-            or len(prior_ids) != len(set(prior_ids))
+            or len(prior_ids) != len({identifier.strip() for identifier in prior_ids})
+            or not all(_nonempty(reference) for reference in evidence_refs)
+            or len(evidence_refs) != len({reference.strip() for reference in evidence_refs})
         ):
-            return {"status": "HOLD", "reason": "failure does not support model escalation"}
-        repeated = 0
-        invocation_ids = set()
-        for attempt in reversed(attempts):
-            if (attempt.get("profile"), attempt.get("failure_class"), attempt.get("failure_id")) != (
-                current, "capability_mismatch", signature
-            ):
-                break
-            invocation = attempt.get("invocation_id")
-            if not _nonempty(invocation) or invocation in invocation_ids or not _nonempty(attempt.get("evidence_ref")):
-                return {"status": "HOLD", "reason": "capability failures need distinct invocations and evidence"}
-            invocation_ids.add(invocation)
-            repeated += 1
-        if len(attempts) == repeated == 1 and current in eligible:
+            return {"status": "HOLD", "reason": "escalation requires distinct evidenced capability failures"}
+        matching = all(
+            (attempt.get("profile"), attempt.get("failure_class"), attempt.get("failure_id"))
+            == (current, "capability_mismatch", signature)
+            for attempt in attempts
+        )
+        if len(attempts) == 1 and current in eligible:
             return {"status": "RETRY", "profile": eligible[current]}
-        if len(attempts) != RETRY_LIMIT or repeated != RETRY_LIMIT:
+        if len(attempts) != RETRY_LIMIT or not matching:
             return {"status": "HOLD", "reason": "bounded escalation exhausted"}
         previous = next((profile for profile in candidates if profile["id"] == current), None)
         fallback = eligible.get(routing.get("authorized_fallback"))
@@ -206,7 +201,7 @@ def evaluate(task_id, packet, state, report=(), approved=False):
     main = {**main, "role": "main", "parent_id": None}
     table = []
     dispatch_ids = set()
-    review = None
+    review = {"status": "NOT_DISPATCHED", "candidate_for_commit": False, "target": target}
     reviewers = []
     authors = {main["thread_id"]}
     for dispatch in state.get("dispatches", []):
@@ -236,14 +231,26 @@ def evaluate(task_id, packet, state, report=(), approved=False):
             ),
         })
     if reviewers:
-        dispatch, accepted, received = reviewers[-1]
+        review["status"] = "UNVERIFIED"
+    acknowledged = [
+        (_timestamp(dispatch["ack"]["observed_at"]), dispatch, received)
+        for dispatch, accepted, received in reviewers if accepted
+    ]
+    latest = []
+    if acknowledged:
+        last_ack = max(item[0] for item in acknowledged)
+        latest = [item for item in acknowledged if item[0] == last_ack]
+    if len(latest) > 1:
+        review["reason"] = "review acknowledgement order is ambiguous"
+    if len(latest) == 1:
+        _, dispatch, received = latest[0]
         result = dispatch.get("result", {})
         inspected = result.get("inspected_evidence_refs", [])
         exact = (
             received and target and dispatch.get("target") == result.get("target") == target
             and dispatch["thread_id"] not in authors and dispatch.get("fresh_context") is True
-            and not any(previous.get("thread_id") == dispatch["thread_id"]
-                        for previous, _, _ in reviewers[:-1])
+            and not any(other is not dispatch and other["thread_id"] == dispatch["thread_id"]
+                        for _, other, _ in acknowledged)
             and bool(required)
             and isinstance(inspected, list)
             and all(_nonempty(ref) and ref in inspected for ref in required)
@@ -255,7 +262,7 @@ def evaluate(task_id, packet, state, report=(), approved=False):
             review = {"status": "RECEIVED", "decision": decision, "candidate_for_commit": verdict == "ACCEPT",
                       "target": target, "evidence_ref": result["evidence_ref"]}
         else:
-            review = {"status": "PENDING" if accepted and not received else "UNVERIFIED",
+            review = {"status": "PENDING" if not received else "UNVERIFIED",
                       "candidate_for_commit": False, "target": target}
     return {
         "task_id": task_id,
@@ -265,7 +272,7 @@ def evaluate(task_id, packet, state, report=(), approved=False):
                  "invocation_id": main["invocation_id"],
                  **_model_status(task_id, main, _timestamp(main["started_at"]), cutoff, report, approved)},
         "dispatches": table,
-        "review": review or {"status": "NOT_DISPATCHED", "candidate_for_commit": False, "target": target},
+        "review": review,
         "commit_authorized": False,
         "push_authorized": False,
     }

@@ -73,6 +73,9 @@ carrier accepted the assignment. Independently check the transport identity
 when transcribing a result. Preserve the exact review target, separately
 acknowledged fresh reviewer, and the cited inspected evidence. The controller
 still checks the evidence independently before acting on any review.
+The most recently acknowledged reviewer dispatch controls the current decision.
+While it is pending, an earlier acceptance does not apply. Equal observation
+times leave the review unverified until the controller resolves the ambiguity.
 
 An optional `--native-events` file supplies evidence candidates. A controller
 who independently checks the original native capture and the event's binding

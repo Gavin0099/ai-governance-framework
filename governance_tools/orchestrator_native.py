@@ -1,6 +1,6 @@
 """Extract model and effort from source-specific native event records."""
 
-from governance_tools.orchestrator_client_observations import client_observation
+from governance_tools.orchestrator_client_observations import client_observation, concrete_model
 
 
 def native_observation(record, invocation):
@@ -20,7 +20,7 @@ def native_observation(record, invocation):
         and invocation["turn_id"]
         and params.get("turnId") == invocation["turn_id"]
         and isinstance(source, str) and source.strip()
-        and isinstance(destination, str) and destination.strip()
+        and concrete_model(destination) is not None
         and source.casefold() != destination.casefold()
         and (requested in (None, "", "UNKNOWN") or requested.casefold() == source.casefold())
     ):

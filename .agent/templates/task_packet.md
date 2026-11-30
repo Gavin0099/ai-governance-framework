@@ -81,7 +81,8 @@ route only within the existing authorization.
 
 For a failed invocation, add an attempt with `profile` (candidate ID),
 `invocation_id`, `failure_class`, `failure_id` (stable fingerprint of the
-confirmed failure), and `evidence_ref`. One evidenced capability mismatch can
+confirmed failure), and `evidence_ref`. Each failure needs a distinct evidence
+reference specific to its invocation. One evidenced capability mismatch can
 recommend a retry, two matching failures can recommend the named, authorized
 higher-tier fallback on the same provider, and later failures yield HOLD.
 Other failure classes go to HOLD for separate diagnosis. This is a candidate
