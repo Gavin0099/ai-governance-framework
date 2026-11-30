@@ -84,3 +84,5 @@ projection superseded them. History only; not current state.
 - PR #408 merged at b196c8c0; main CI and post-merge drift audit passed. CAP0 reconciled both histories and fixed the six-surface CAP5 plan and CAP4 R0c scope at 051d8096. CAP2 delivery skew reproduced; #407 awaits separate merge authorization. <!-- memory_record_projection:active-task-summary:a685582b2449db25020e57f7e999ff64c9498e3f0e0fabc80257198284c4035f -->
 
 - Batch A Agent and Model candidate passed product review at f1c53483 and native harness review at 540711d1. The recorded main/sub dispatch and return replay at 2b5f918b; actual models remained UNKNOWN. <!-- memory_record_projection:active-task-summary:90ab1aa18876f4fdaf14bbad4a3dab1992f0882473cb576fb3c88ae2b5bfbedf -->
+
+- Batch A Agent/Model PR #409 addresses the reviewer vocabulary finding. Independent reviewer approved 1fc14c4e and 87 focused tests passed. Final PR checks and a separate Owner merge decision remain. <!-- memory_record_projection:active-task-summary:51c5707cadf48dd8f0aed09d6bffbbe3cd43c8158b4e86b94388d3f991c2ab9d -->

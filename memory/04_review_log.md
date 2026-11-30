@@ -5788,3 +5788,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/batch-a-review-template.json -> exit_code=0 (87 focused tests at 1fc14c4e). GitHub finding: https://github.com/Gavin0099/ai-governance-framework/pull/409#discussion_r4738618611
 - Next action: Publish the updated #409 head, verify PR CI, and retain it for a separate Owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2c5cdf8b4dd7ef5dce407c54a990e8a163fdbd2d359e14f7d6e6a992c5135a34 -->
+### Canonical memory checkpoint — codex-20261130-ba-agent-plan-fidelity
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2c5cdf8b4dd7ef5dce407c54a990e8a163fdbd2d359e14f7d6e6a992c5135a34`
+- Commit binding: `5101fb8d5fbb1b199a5bd5422746f02a878ac9e3` (bound)
+- Record: PR 410 CI exposed five real-PLAN evidence regressions from an added physical row. Both candidates now carry identical PLAN bytes with the full Batch A scope in the original Authority row. Independent reviewer confirmed preserved text, restored downstream line positions, unchanged tests, and approved this exact correction. Combined local Hook/Memory and Agent/Model product checks passed before this PLAN-only follow-up.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-agent-plan-fidelity.json -> exit_code=0 (93 tests at 5101fb8d). Earlier CI: https://github.com/Gavin0099/ai-governance-framework/actions/runs/46410938334
+- Next action: Verify the updated PR head and CI. Preserve both histories when aligning the second PR after the first separate merge decision.
+- PLAN reconciliation: `updated`

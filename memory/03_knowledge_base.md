@@ -656,3 +656,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5
 - Test evidence: `artifacts/evidence/test-results/batch-a-review-template.json` (87 focused tests). The public CLI tests exercise both forms, malformed values and a mismatch between the reviewer target and the packet.
 - Daily record: memory/2026-11-30.md (memory_record, commit 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5)
+
+## CANDIDATE / UNREVIEWED: Moving PLAN line anchors invalidates existing evidence (2026-11-30)
+- Root cause: Adding a table row above the sprint inventory moved every downstream line reference. The real-PLAN fidelity tests compared literal evidence ranges and detected the shift.
+- Fix: Put the Batch A authorization in the existing Authority row. The previous authority text, new scope and existing downstream source ranges are preserved.
+- Fix commit: 5101fb8d5fbb1b199a5bd5422746f02a878ac9e3
+- Test evidence: `artifacts/evidence/test-results/batch-a-agent-plan-fidelity.json` (93 passed). Five of these tests previously failed with a one-line offset.
+- Daily record: memory/2026-11-30.md (memory_record, commit 5101fb8d5fbb1b199a5bd5422746f02a878ac9e3)

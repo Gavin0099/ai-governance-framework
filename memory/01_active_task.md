@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Batch A Agent/Model PR #409 addresses the reviewer vocabulary finding. Independent reviewer approved 1fc14c4e and 87 focused tests passed. Final PR checks and a separate Owner merge decision remain. <!-- memory_record_projection:active-task-summary:51c5707cadf48dd8f0aed09d6bffbbe3cd43c8158b4e86b94388d3f991c2ab9d -->
+- Batch A Agent/Model PR #409 retains its reviewed candidate functionality. Reviewer approved the identical PLAN correction at 5101fb8d with 93 tests passing. The PR requires its own Owner merge decision. <!-- memory_record_projection:active-task-summary:2c5cdf8b4dd7ef5dce407c54a990e8a163fdbd2d359e14f7d6e6a992c5135a34 -->
