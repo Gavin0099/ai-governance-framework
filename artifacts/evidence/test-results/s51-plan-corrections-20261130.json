@@ -3,10 +3,10 @@
   "status": "report_only",
   "command": "python -m pytest -q tests/test_plan_parser.py tests/test_plan_freshness.py tests/test_plan_context_provenance.py tests/test_plan_summary_backlog.py tests/test_plan_summary_completed_boundaries.py tests/test_plan_summary_fidelity.py -p no:cacheprovider",
   "exit_code": 0,
-  "started_at": "2026-11-30T03:34:48Z",
-  "finished_at": "2026-11-30T03:34:56Z",
+  "started_at": "2026-11-30T03:58:33Z",
+  "finished_at": "2026-11-30T03:58:49Z",
   "runner": "pytest-plan-s51-corrections",
-  "linked_commit": "888b06b3f73fc8b5b8ebf822c110027c1db654ca",
+  "linked_commit": "78a8fd938479db881e7323fa6d5b9dddbe9ef1bb",
   "output_artifacts": [
     "artifacts/evidence/test-results/s51-plan-corrections-20261130.txt.gz"
   ],
@@ -17,6 +17,6 @@
   "raw_output": {
     "bytes": 264,
     "lines": 4,
-    "sha256": "3adaf0f17a51a17df9d72daa5238e4bad63802ab1a76dda0149f205c7919060b"
+    "sha256": "99e4e787413a58c9d2a5cbd78f73db3c8973ed284d8edff59c6fe41edcfcf0a8"
   }
 }
