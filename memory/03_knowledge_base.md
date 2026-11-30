@@ -621,3 +621,17 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 07dd586d880f70636d8798d01c0a133f4c9fae39
 - Test evidence: `python -m pytest tests/test_install_hooks_shell.py -q`: `28 passed in 34.30s` at the fix commit, in `artifacts/evidence/test-results/receipt-flaky-install-hooks-snapshot-race-20261130.json` (`exit_code=0`, `linked_commit=07dd586d`). Five tests, each attributable to exactly one layer or revision by execution against that revision: `test_fixture_repository_disables_background_maintenance` fails when the `_git_init` layer is absent; `test_snapshot_skips_a_path_that_vanishes_before_stat` fails when `_snapshot` has no tolerance; `test_snapshot_surfaces_an_entry_that_exists_but_cannot_be_stated` fails when the tolerance is `FileNotFoundError`-only with no `lstat`; `test_snapshot_surfaces_an_entry_whose_lstat_also_fails` fails when the inner handler is `except OSError`; `test_snapshot_still_detects_a_removed_file` fails on no revision and guards the property the fix could weaken. No earlier revision passes all five. This is not a claim that no other correct implementation exists. `runs=15 failures=0` from the committed probe `artifacts/experiments/flaky-install-hooks-snapshot-race-20261130/repeat_probe.py` is recorded in `artifacts/evidence/test-results/receipt-flaky-install-hooks-repeat-probe-20261130.json`, and is weak evidence by construction: the original failed rarely, and the probe exercises the fixed code, so it is weaker still than 15 pre-fix runs would be. The deterministic reproductions carry the claim.
 - Daily record: memory/2026-11-30.md (memory_record, commit 07dd586d880f70636d8798d01c0a133f4c9fae39)
+
+## CANDIDATE / UNREVIEWED: Generated adapter directories in the CAP0 inventory (2026-11-30)
+- Root cause: Enumerating every child directory of `runtime_hooks/adapters` included Python's generated `__pycache__` after imports, changing the platform count.
+- Fix: Discover adapter directories from Python implementation modules and exclude cache entries. A fixture compares clean and warmed trees, then adds a real adapter.
+- Fix commit: 748f97a3b06ca266c5d28da05634882d30515fae
+- Test evidence: `artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.json`, `test_cache_and_empty_dirs_do_not_count_as_adapters`.
+- Daily record: memory/2026-11-30.md (memory_record, commit 748f97a3b06ca266c5d28da05634882d30515fae)
+
+## CANDIDATE / UNREVIEWED: Unrecognized memory-delivery calls looked like empty wiring in CAP0 (2026-11-30)
+- Root cause: An empty search for call sites produced a successful inventory with every adapter reported unwired.
+- Fix: Inspect direct calls in adapter source and stop with a diagnostic when none can be recognized. A fixture removes all such calls and checks the exit status and absence of a final matrix.
+- Fix commit: 748f97a3b06ca266c5d28da05634882d30515fae
+- Test evidence: `artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.json`, `test_missing_delivery_calls_fail_instead_of_reporting_empty_wiring`.
+- Daily record: memory/2026-11-30.md (memory_record, commit 748f97a3b06ca266c5d28da05634882d30515fae)
