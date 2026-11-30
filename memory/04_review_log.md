@@ -5766,3 +5766,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-cap0-main408-regressions-20261130.json artifacts/evidence/test-results/receipt-cap0-main408-regressions-20261130.txt artifacts/evidence/test-results/receipt-cap0-cap2-freshness-comparison-20261130.json artifacts/evidence/test-results/receipt-cap0-cap2-freshness-comparison-20261130.txt -> exit_code=0 at 051d80962b6adb48264f2bc5e14c578f6bdd0526. 118 targeted tests and eight controlled time cases passed. With the same R1 active file at +1 microsecond and +2 seconds, the guard accepted and delivery returned future_timestamp/original_read_flow. Both refused at +2 seconds plus 1 microsecond. Separate canonical file and closed_at offsets of +1 microsecond each refused injection. The merge commit carries a report-only mixed-scope observation from importing already-reviewed #408 code and its historical memory together. Its runtime and test blobs match main byte-for-byte.
 - Next action: Complete the review and checks on the published #407 head and present it to the owner for a separate merge decision. CAP1/CAP2 execution requires its own scope.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:6871ee6abb18b16ac8cd1ef9015ea5863b1637e8291b900e876838065a0c3c15 -->
+### Canonical memory checkpoint — codex-20261130-ba-hook-review
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `6871ee6abb18b16ac8cd1ef9015ea5863b1637e8291b900e876838065a0c3c15`
+- Commit binding: `250093a99e4932ef3fd78516535a0f526fee838d` (bound)
+- Record: Batch A Hook + Memory candidate. Independent reviewer approved 250093a9 after reproducing rejection of unlabeled Antigravity Stop and tool callbacks, valid workspace-only startup, Gemini transport and lifecycle binding, and exact positive/negative age boundaries. Gemini delivery remains opt-in; Antigravity handoff reads same-repo state and reports formal closeout NOT_PERSISTED.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-antigravity-handoff.json -> exit_code=0 (173 tests at 250093a9). artifacts/evidence/test-results/batch-a-hook-memory.json -> exit_code=0 (584 at 96c4e236).
+- Next action: Publish the reviewed Batch A candidate for its separate Owner merge decision.
+- PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7 -->
+### Canonical memory checkpoint — codex-20261130-ba-hook-plan-fidelity
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7`
+- Commit binding: `265f5872b614c64fd7e50279aedb1069005da225` (bound)
+- Record: PR 410 CI exposed five real-PLAN evidence regressions from an added physical row. Both candidates now carry identical PLAN bytes with the full Batch A scope in the original Authority row. Independent reviewer confirmed preserved text, restored downstream line positions, unchanged tests, and approved this exact correction. Combined local Hook/Memory and Agent/Model product checks passed before this PLAN-only follow-up.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-hook-plan-fidelity.json -> exit_code=0 (93 tests at 265f5872). Earlier CI: https://github.com/Gavin0099/ai-governance-framework/actions/runs/46410938334
+- Next action: Verify the updated PR head and CI. Preserve both histories when aligning the second PR after the first separate merge decision.
+- PLAN reconciliation: `updated`

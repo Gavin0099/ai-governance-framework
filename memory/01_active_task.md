@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- PR #408 merged at b196c8c0; main CI and post-merge drift audit passed. CAP0 reconciled both histories and fixed the six-surface CAP5 plan and CAP4 R0c scope at 051d8096. CAP2 delivery skew reproduced; #407 awaits separate merge authorization. <!-- memory_record_projection:active-task-summary:a685582b2449db25020e57f7e999ff64c9498e3f0e0fabc80257198284c4035f -->
+- Batch A Hook/Memory PR #410 retains its reviewed candidate functionality. Reviewer approved the identical PLAN correction at 265f5872 with 93 tests passing. The PR requires its own Owner merge decision. <!-- memory_record_projection:active-task-summary:5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7 -->

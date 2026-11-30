@@ -17,6 +17,11 @@ from runtime_hooks.core._bound_session_start import establish_bound_session, git
 def run(payload: dict, project_root: Path) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Expected a SessionStart payload")
+    if (any(payload[key] != "SessionStart" for key in ("hookEventName", "hook_event_name") if key in payload)
+            or any(key in payload for key in ("executionNum", "terminationReason", "fullyIdle",
+                                              "invocationNum", "toolCall", "stepIdx"))):
+        raise ValueError("Only SessionStart may bind an Antigravity conversation")
+    cwd = payload.get("cwd")
     if "workspacePaths" in payload:
         workspaces = payload["workspacePaths"]
         expected = project_root.resolve()
@@ -24,9 +29,11 @@ def run(payload: dict, project_root: Path) -> dict:
             not isinstance(path, str) or git_toplevel(path) != expected for path in workspaces
         ):
             raise ValueError("Payload workspacePaths do not match the installed Git worktree")
+        if "cwd" not in payload:
+            cwd = workspaces[0]
     sid = payload.get("session_id", payload.get("conversation_id", payload.get("conversationId")))
     return establish_bound_session(
-        sid, project_root, payload.get("cwd"),
+        sid, project_root, cwd,
         provider="antigravity", lock_name=".antigravity-start.lock",
     )
 

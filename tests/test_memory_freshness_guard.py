@@ -140,6 +140,18 @@ def test_microsecond_future_mtime_passes(tmp_path: Path) -> None:
     assert active_check["clock_skew_tolerated"] is True
 
 
+def test_guard_and_delivery_use_identical_physical_limits(tmp_path: Path) -> None:
+    for days, limit in [(30, timedelta(days=30)), (0, timedelta(seconds=2))]:
+        for offset_us, expected in [(0, None), (1, "stale_source")]:
+            directory = tmp_path / f"{days}-{offset_us}"
+            elapsed = limit + timedelta(microseconds=offset_us)
+            result = _evaluate_with_active_mtime_ahead(directory, -elapsed, days)
+            active = _check_by_name(result, "active_task")
+            path = Path(active["path"])
+            assert memory_freshness_guard.file_age_rejection(path, FIXED_MTIME + elapsed, days) == expected
+            assert active["stale"] is (expected is not None)
+
+
 def test_two_second_future_mtime_passes_at_zero_max_age(tmp_path: Path) -> None:
     result = _evaluate_with_active_mtime_ahead(tmp_path, timedelta(seconds=2), max_age_days=0)
 
