@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -I artifacts/experiments/flaky-install-hooks-snapshot-race-20261130/repeat_probe.py",
+  "exit_code": 0,
+  "started_at": "2026-11-30T08:33:34Z",
+  "finished_at": "2026-11-30T08:35:05Z",
+  "runner": "claude-opus-5 local Windows python 3.12",
+  "linked_commit": "07dd586d880f70636d8798d01c0a133f4c9fae39",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-flaky-install-hooks-repeat-probe-20261130.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- #403 merged at 654f3167: the s51-plan-corrections receipt is re-anchored to 78a8fd93, the commit whose tree the recorded command ran against; post-merge CI on 654f3167 green. <!-- memory_record_projection:active-task-summary:3a620805d14bbd586441b28c7d5c24c2f338b4a4f754bb9f0376c0841d15d9c8 -->
+- Fixed the maintenance-lock TOCTOU race in tests/test_install_hooks_shell.py::_snapshot that failed Full Test Suite on main at d184afda; the identical tree had passed on the PR head. <!-- memory_record_projection:active-task-summary:44280c785edb9e833327ee76b703d9694aa268c8d017d430c9e44a24ab16d7a8 -->
