@@ -642,3 +642,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 748f97a3b06ca266c5d28da05634882d30515fae
 - Test evidence: `artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.json`, `test_missing_delivery_calls_fail_instead_of_reporting_empty_wiring`.
 - Daily record: memory/2026-11-30.md (memory_record, commit 748f97a3b06ca266c5d28da05634882d30515fae)
+
+## CANDIDATE / UNREVIEWED: Packet order can revive an obsolete reviewer approval (2026-11-30)
+- Root cause: Review dispatches can be serialized in any order. Reading the last array element allowed an old approval to mask a newer change request.
+- Fix: Resolve scoped reviews by event chronology. An unreturned or ambiguous latest review leaves the candidate unapproved. Repeated-failure escalation also requires distinct evidence, and model placeholders leave identity unknown.
+- Fix commit: f1c53483ce168f36ff2155e8ede3ccd74b9a9bbb
+- Test evidence: `artifacts/evidence/test-results/batch-a-agent-review-fixes.json` (76 passed at the fix commit).
+- Daily record: memory/2026-11-30.md (memory_record, commit f1c53483ce168f36ff2155e8ede3ccd74b9a9bbb)

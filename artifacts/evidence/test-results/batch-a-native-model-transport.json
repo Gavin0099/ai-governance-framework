@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B artifacts/experiments/batch-a-native-observability/run.py --codex-sha256 2692c8c7bb2cf8b0aefe638741fc90236f4b824c59578ce84994f9de58200993",
+  "exit_code": 0,
+  "started_at": "2026-11-30T11:22:38Z",
+  "finished_at": "2026-11-30T11:22:40Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "540711d1d176093fac80328d5100a5968ef1c470",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/batch-a-native-model-transport.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

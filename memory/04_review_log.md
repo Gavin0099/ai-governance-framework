@@ -5766,3 +5766,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-cap0-main408-regressions-20261130.json artifacts/evidence/test-results/receipt-cap0-main408-regressions-20261130.txt artifacts/evidence/test-results/receipt-cap0-cap2-freshness-comparison-20261130.json artifacts/evidence/test-results/receipt-cap0-cap2-freshness-comparison-20261130.txt -> exit_code=0 at 051d80962b6adb48264f2bc5e14c578f6bdd0526. 118 targeted tests and eight controlled time cases passed. With the same R1 active file at +1 microsecond and +2 seconds, the guard accepted and delivery returned future_timestamp/original_read_flow. Both refused at +2 seconds plus 1 microsecond. Separate canonical file and closed_at offsets of +1 microsecond each refused injection. The merge commit carries a report-only mixed-scope observation from importing already-reviewed #408 code and its historical memory together. Its runtime and test blobs match main byte-for-byte.
 - Next action: Complete the review and checks on the published #407 head and present it to the owner for a separate merge decision. CAP1/CAP2 execution requires its own scope.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:90ab1aa18876f4fdaf14bbad4a3dab1992f0882473cb576fb3c88ae2b5bfbedf -->
+### Canonical memory checkpoint — codex-20261130-ba-agent-review
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `90ab1aa18876f4fdaf14bbad4a3dab1992f0882473cb576fb3c88ae2b5bfbedf`
+- Commit binding: `2b5f918b20aceff74d565dc7a5b5b156fd086a6f` (bound)
+- Record: Batch A Agent and Model candidate. Independent reviewer approved f1c53483 and the native harness at 540711d1. A native Codex loopback turn completed with effective model and effort UNKNOWN. The controller dispatched a real same-session tester and recorded its return from a combined hook/handoff and routing check. The sanitized Task Packet exposes the result through orchestrator_status; approvals and model identity remain independently bound.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-combined-dispatch.json -> exit_code=0 (2b5f918b, acknowledgement and returned result). artifacts/evidence/test-results/batch-a-agent-model.json and batch-a-native-model-transport.json -> exit_code=0 (76 focused tests and a native loopback turn at 540711d1).
+- Next action: Publish the reviewed Batch A candidate for its separate Owner merge decision.
+- PLAN reconciliation: `updated`

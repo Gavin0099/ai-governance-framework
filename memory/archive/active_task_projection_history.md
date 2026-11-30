@@ -80,3 +80,5 @@ projection superseded them. History only; not current state.
 - CAP0 inventory: eleven platform identifiers across five governance surfaces, only codex on all five, so "every supported agent" has no single referent yet; PLAN front door realigned to c2bf2554. <!-- memory_record_projection:active-task-summary:3596163e0fbf2e8eb3c78a4ffa66bad08f17a401728ae3a06b726f0b01eb6b9d -->
 
 - CAP0 correction at 748f97a3 independently reviewed locally: source-backed inventory, corrected evidence and four claude_code surfaces. Hermes/Web CAP5 inclusion is still an owner decision. <!-- memory_record_projection:active-task-summary:0c8d00561a7667ecf31e0bd125c0fa4100992189b73dffb261ca0a7554b913d2 -->
+
+- PR #408 merged at b196c8c0; main CI and post-merge drift audit passed. CAP0 reconciled both histories and fixed the six-surface CAP5 plan and CAP4 R0c scope at 051d8096. CAP2 delivery skew reproduced; #407 awaits separate merge authorization. <!-- memory_record_projection:active-task-summary:a685582b2449db25020e57f7e999ff64c9498e3f0e0fabc80257198284c4035f -->
