@@ -656,3 +656,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 250093a99e4932ef3fd78516535a0f526fee838d
 - Test evidence: `artifacts/evidence/test-results/batch-a-antigravity-handoff.json` (173 passed). Rejected events create no startup binding.
 - Daily record: memory/2026-11-30.md (memory_record, commit 250093a99e4932ef3fd78516535a0f526fee838d)
+
+## CANDIDATE / UNREVIEWED: Moving PLAN line anchors invalidates existing evidence (2026-11-30)
+- Root cause: Adding a table row above the sprint inventory moved every downstream line reference. The real-PLAN fidelity tests compared literal evidence ranges and detected the shift.
+- Fix: Put the Batch A authorization in the existing Authority row. The previous authority text, new scope and existing downstream source ranges are preserved.
+- Fix commit: 265f5872b614c64fd7e50279aedb1069005da225
+- Test evidence: `artifacts/evidence/test-results/batch-a-hook-plan-fidelity.json` (93 passed). Five of these tests previously failed with a one-line offset.
+- Daily record: memory/2026-11-30.md (memory_record, commit 265f5872b614c64fd7e50279aedb1069005da225)

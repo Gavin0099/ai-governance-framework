@@ -5777,3 +5777,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/batch-a-antigravity-handoff.json -> exit_code=0 (173 tests at 250093a9). artifacts/evidence/test-results/batch-a-hook-memory.json -> exit_code=0 (584 at 96c4e236).
 - Next action: Publish the reviewed Batch A candidate for its separate Owner merge decision.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7 -->
+### Canonical memory checkpoint — codex-20261130-ba-hook-plan-fidelity
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7`
+- Commit binding: `265f5872b614c64fd7e50279aedb1069005da225` (bound)
+- Record: PR 410 CI exposed five real-PLAN evidence regressions from an added physical row. Both candidates now carry identical PLAN bytes with the full Batch A scope in the original Authority row. Independent reviewer confirmed preserved text, restored downstream line positions, unchanged tests, and approved this exact correction. Combined local Hook/Memory and Agent/Model product checks passed before this PLAN-only follow-up.
+- Validation boundary: PASS: artifacts/evidence/test-results/batch-a-hook-plan-fidelity.json -> exit_code=0 (93 tests at 265f5872). Earlier CI: https://github.com/Gavin0099/ai-governance-framework/actions/runs/46410938334
+- Next action: Verify the updated PR head and CI. Preserve both histories when aligning the second PR after the first separate merge decision.
+- PLAN reconciliation: `updated`

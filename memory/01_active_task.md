@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Batch A Hook and Memory candidate passed independent review at 250093a9. Gemini opt-in delivery and Antigravity manual handoff are ready for PR review. Native CAP5 acceptance is pending. <!-- memory_record_projection:active-task-summary:6871ee6abb18b16ac8cd1ef9015ea5863b1637e8291b900e876838065a0c3c15 -->
+- Batch A Hook/Memory PR #410 retains its reviewed candidate functionality. Reviewer approved the identical PLAN correction at 265f5872 with 93 tests passing. The PR requires its own Owner merge decision. <!-- memory_record_projection:active-task-summary:5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7 -->
