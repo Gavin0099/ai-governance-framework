@@ -4,7 +4,8 @@
 and label scheme. Historical checks retain their original scope. CAP0 proposes
 acceptance conditions and grants no authorization.
 
-**Anchored at:** `main@c2bf2554` (merge of PR #406).
+**Inventory baseline:** `main@c2bf2554` (merge of PR #406). The standalone
+freshness fix subsequently merged in PR #408 at `main@b196c8c0`.
 
 **Reproduce the inventory:**
 
@@ -75,7 +76,7 @@ Three consequences matter more than the table itself:
    entry but is absent from the delivery allow-list and unwired. `antigravity` has
    delivery wired and allow-listed but has no closeout entry and no model registry
    row. They are not two instances of one problem and will not be closed by one fix.
-3. **Two single-surface entries need a scope decision.** The
+3. **Two single-surface entries sit outside first-round CAP5 automation.** The
    [Hermes adapter interface](../../runtime_hooks/adapters/hermes/HERMES_RUNTIME_INTERFACE.md)
    defines accepted input for a class of Hermes-like executors. It normalizes
    pre-task and post-task payloads for shared governance hooks. For example, its
@@ -89,8 +90,8 @@ Three consequences matter more than the table itself:
    [closeout manager](../../governance_tools/manage_agent_closeout.py) registers
    `chatgpt-web` as Tier C manual-only. Its verification reports no installed
    binding and its manual entry prints a command for a person to run locally.
-   This documents a fallback path. CAP5 inclusion and any acceptance obligation for
-   either entry remain owner decisions.
+   This documents a fallback path. Both remain visible as exceptions outside the
+   first-round CAP5 automation denominator (§7).
 
 ## 3. Finding 2 — the adapter lifecycle surface is uneven
 
@@ -226,6 +227,17 @@ Four cases, each needing a checkable result: fresh session, resume, wrong reposi
 expired state. Reuse `memory_record`, R1/R2 and `memory_delivery.py`. No second memory
 store.
 
+CAP2 has an open freshness policy question. A fixed-clock explicit R1 fixture at
+`a4024359` gave both public paths the same verified active-task file. With its
+mtime ahead by 1 µs or exactly 2 seconds, the required-file guard tolerated the
+skew, while `build_memory_delivery` skipped injection with `future_timestamp`
+and returned `original_read_flow` as the fallback. At 2 seconds plus 1 µs, the
+guard blocked and delivery skipped injection. This
+comparison covers the explicit R1 fixture. Native canonical and R2 delivery
+sources require their own evidence, and delivery checks semantic `exited_at`
+and `closed_at` separately and rejects future values. CAP2 must establish which
+mtime policy should apply to verified delivery sources before acceptance.
+
 ### 6.3 Agent collaboration
 
 Satisfied when the Planner, Implementer, Tester and Reviewer roles in `.agent/roles/`
@@ -253,6 +265,14 @@ Two conditions follow from the registry as it stands:
   Reserve model-assisted decisions for cases the deterministic conditions cannot
   resolve.
 
+[Issue #401 R0c](https://github.com/Gavin0099/ai-governance-framework/issues/401#issuecomment-7273456508)
+supplies the read-only evidence requirements before automated model escalation is
+evaluated. Record requested and effective model and effort separately for the Main
+Agent and for each subagent dispatch. Bind effective values to the matching session
+or dispatch and reliable native execution evidence. Report `UNKNOWN` where that
+evidence is unavailable. Reuse the existing Task Packet and Orchestrator surfaces
+for this planning work.
+
 ## 7. Two-layer completion definition
 
 | layer | definition |
@@ -263,15 +283,20 @@ Two conditions follow from the registry as it stands:
 Report them separately. A platform with no native session end may pass L1 through a
 verified substitute; it must not be reported as L2.
 
-## 8. Owner decisions and CAP2 dependency
+The first-round CAP5 automation denominator is **six execution surfaces**: Codex,
+Claude Code, VS Code Copilot, Copilot CLI, Gemini CLI and Antigravity. Keep both
+Copilot clients distinct since their native event paths differ. Gemini CLI remains in
+the denominator and its live model turn and handoff remain `BLOCKED_EXTERNAL`.
+Keep Hermes (external executor or observer) and ChatGPT Web (manual closeout) visible
+outside this denominator. The six-surface plan neither adopts the four candidate
+contracts nor authorizes execution.
 
-The owner still needs to decide whether “every supported agent” includes
-`hermes` and `chatgpt-web`.
+## 8. CAP2 dependency and execution limits
 
 The owner selected a standalone `memory_freshness_guard` fix before CAP2 memory
 handoff acceptance. At the CAP0 base `main@c2bf2554`, that defect still existed.
 `PLAN.md` records Windows run-level failures of 7/12 and 9/12 on two hosts.
-The fix and its validation belong to the standalone slice. CAP2 acceptance requires
+The fix and its validation were delivered by PR #408. CAP2 acceptance requires
 its own authorization and evidence.
 
 The owner excluded the Gemini paid API run from this work. Gemini stays in the
