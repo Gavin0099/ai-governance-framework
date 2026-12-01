@@ -1,0 +1,11 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.0.3, pluggy-1.6.0 -- C:\Users\daish\AppData\Local\Programs\Python\Python312\python.exe
+cachedir: .pytest_cache
+rootdir: D:\fw-cap5-baseline
+configfile: pytest.ini
+plugins: anyio-4.13.0, cov-7.1.0
+collecting ... ERROR: file or directory not found: tests/test_slugify.py
+
+collected 0 items
+
+============================ no tests ran in 0.01s ============================

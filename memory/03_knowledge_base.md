@@ -681,3 +681,19 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5
 - Test evidence: `artifacts/evidence/test-results/batch-a-review-template.json` (87 focused tests). The public CLI tests exercise both forms, malformed values and a mismatch between the reviewer target and the packet.
 - Daily record: memory/2026-11-30.md (memory_record, commit 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5)
+
+
+## CANDIDATE / UNREVIEWED: Codex uninstall left groups emptied by its own hook removal (2026-12-01)
+- Root cause: Removing only the owned hook span left its empty group/event behind, so repeated install/uninstall accumulated empty SessionStart groups.
+- Fix: Remove a group/event only when this uninstall empties it, using descending spans without reserializing surviving values. Keep preexisting empty groups and user hooks. Index-based hook trust is separate: moving a surviving hook requires a new owner trust decision; never migrate user trust config to conceal that change.
+- Fix commit: c792b84fa4b5253c33002b1e2f09e8715759f59f
+- Test evidence: artifacts/evidence/test-results/cap5-empty-groups-red.json (3 failures before the fix); artifacts/evidence/test-results/cap5-affected-adapters-green.json (352 passed); three disposable S6 cycles retain exactly two preexisting empty groups without accumulation. Live trusted consumer bytes and user config remained unchanged.
+- Daily record: memory/2026-12-01.md (memory_record, commit c792b84fa4b5253c33002b1e2f09e8715759f59f)
+
+
+## CANDIDATE / UNREVIEWED: Copilot legacy hook used unsupported PowerShell 5.1 syntax (2026-12-01)
+- Root cause: The generated powershell branch used || true, which PowerShell 5.1 rejects before invoking the Python entrypoint.
+- Fix: Use ; exit 0 after the entrypoint command, preserving the existing legacy fail-open behavior. This repairs command syntax only and does not install a modern lifecycle bridge or prove native closeout success.
+- Fix commit: c792b84fa4b5253c33002b1e2f09e8715759f59f
+- Test evidence: artifacts/evidence/test-results/cap5-copilot-powershell-red.json (2 ParserError failures); artifacts/evidence/test-results/cap5-affected-adapters-green.json (352 passed), including actual PowerShell entry markers for entry exit 0 and 7. The post-repair native Copilot recheck still lacked the framework canonical chain.
+- Daily record: memory/2026-12-01.md (memory_record, commit c792b84fa4b5253c33002b1e2f09e8715759f59f)

@@ -1,0 +1,545 @@
+{
+  "byte_exact_copies": [
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s1-sessionstart-trust-probe.json",
+      "copy": "native/s1-sessionstart-trust-probe.meta.json",
+      "bytes": 3124,
+      "sha256": "c4f57102348157a75de6df70f0d9b5deea42dfeb5e34d01449ab380eefe86be7"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s1-codex-a.meta.json",
+      "copy": "native/s1-codex-a.meta.json",
+      "bytes": 4187,
+      "sha256": "5ee64550fd6c45ab93f0e0a299300448367b692762ef3747a9418fa64a02c227"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s1-codex-a.prompt.txt",
+      "copy": "native/s1-codex-a.prompt.txt",
+      "bytes": 3528,
+      "sha256": "d069797670f5397b504cd78d5716f05619d223561a9fca1bb5c2804b5169f44b"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s1-codex-a.spec.json",
+      "copy": "native/s1-codex-a.spec.json",
+      "bytes": 403,
+      "sha256": "73cbe31faf035c00713563a979478abf8c8d39e2fb006f19d104bc515be63ff7"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s1-codex-b.meta.json",
+      "copy": "native/s1-codex-b.meta.json",
+      "bytes": 2422,
+      "sha256": "a62b9fd63c7913bf616c5d6b9946e97535ebcfc76de968cc81307b1c9bbf691a"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s1-codex-b.prompt.txt",
+      "copy": "native/s1-codex-b.prompt.txt",
+      "bytes": 1720,
+      "sha256": "cd93c886a788323e4c630ac06b24cf773be96da1ae7cbf6ce68ab62041f02b03"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s1-codex-b.spec.json",
+      "copy": "native/s1-codex-b.spec.json",
+      "bytes": 440,
+      "sha256": "45a2ee012b50b68617ed0d79022abb3a0b05f736cc4aa58947ff29bffb4a65b2"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-claude-a.meta.json",
+      "copy": "native/s2-claude-a.meta.json",
+      "bytes": 3662,
+      "sha256": "52eb58e70a06282d24d95f60e4d688e3d1f8ea67fea3e90424010d8a4af1cc56"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-claude-a.prompt.txt",
+      "copy": "native/s2-claude-a.prompt.txt",
+      "bytes": 2914,
+      "sha256": "38e5f064af2fbf3d591479a79ae366ef214b2cf4cf032d76afb88182602535bf"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-claude-a.spec.json",
+      "copy": "native/s2-claude-a.spec.json",
+      "bytes": 500,
+      "sha256": "96977ac244e746fe526a8d336d17493eb7ded3987bc325b3b5baa72d49693474"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-claude-a-retry.meta.json",
+      "copy": "native/s2-claude-a-retry.meta.json",
+      "bytes": 3676,
+      "sha256": "45cb81aa79f6d079b2b2dff3cdfa0a8aedfd48ead2baef576a6515f622a3b3ba"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-claude-b.meta.json",
+      "copy": "native/s2-claude-b.meta.json",
+      "bytes": 2535,
+      "sha256": "b74492df6764d4e98705e30a079849f9b4e65bf2d023f4d47c841e7eadf5f2ad"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-claude-b.prompt.txt",
+      "copy": "native/s2-claude-b.prompt.txt",
+      "bytes": 1789,
+      "sha256": "932e5f312bc112bdef37274dfbc52a32415d160503ba87866d5bd9c659357253"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-claude-b.spec.json",
+      "copy": "native/s2-claude-b.spec.json",
+      "bytes": 483,
+      "sha256": "4980e794df6c551f874648b75d786f86746dfe57f3cde0794012fd455e156762"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-copilot-a.meta.json",
+      "copy": "native/s2-copilot-a.meta.json",
+      "bytes": 3329,
+      "sha256": "4c47883831c024c7659bce6af33e4acf49372ca297608c8004102240065af06c"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-copilot-a.prompt.txt",
+      "copy": "native/s2-copilot-a.prompt.txt",
+      "bytes": 2513,
+      "sha256": "00331fb3b72acb8484ea23d308a5619bcd81dff9d8dc5889df2cb09d1f690efc"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-copilot-a.spec.json",
+      "copy": "native/s2-copilot-a.spec.json",
+      "bytes": 555,
+      "sha256": "5935a14a412b62f668bef386a67dd9a95bbe6c62e406e296c237b856c0140844"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-copilot-a.usage.json",
+      "copy": "native/s2-copilot-a.usage.json",
+      "bytes": 3226,
+      "sha256": "cf880ec47bc913c27d20590cbd791421f10aaaa888f3aa6f10fb674d7b8fa661"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-copilot-b.meta.json",
+      "copy": "native/s2-copilot-b.meta.json",
+      "bytes": 2273,
+      "sha256": "aadfadc5889f82fffb2db551aa3845652e9bae17664ed702598bbf06bf47c744"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-copilot-b.prompt.txt",
+      "copy": "native/s2-copilot-b.prompt.txt",
+      "bytes": 1461,
+      "sha256": "150b454b8298041accac5f3a45526eb59d9de2171b8b0536f4f2832c9cb74595"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-copilot-b.spec.json",
+      "copy": "native/s2-copilot-b.spec.json",
+      "bytes": 555,
+      "sha256": "17f85a8dfd108fe90a4ca7a97a9b7ddaeebde89210e3588b4ed619aeb4eec70f"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-copilot-b.usage.json",
+      "copy": "native/s2-copilot-b.usage.json",
+      "bytes": 3125,
+      "sha256": "4de1dc130dffe46aa8252b6fecd2d4196e18a0f85ae9a7a1c0e902eed557131e"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-copilot-recheck.meta.json",
+      "copy": "native/s6-copilot-recheck.meta.json",
+      "bytes": 1722,
+      "sha256": "023336093cf1fac27832999ce3f421192838edb9090532105044120844fcffdb"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-copilot-recheck.prompt.txt",
+      "copy": "native/s6-copilot-recheck.prompt.txt",
+      "bytes": 906,
+      "sha256": "b1c2ca01a8aaad3cb4eae93a02cb28323f27dc1fc6fa49db4d264b92379d615c"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-copilot-recheck.spec.json",
+      "copy": "native/s6-copilot-recheck.spec.json",
+      "bytes": 573,
+      "sha256": "7291d6e8d3f321123fad0ddac593e10376cf077e15437c223b14bb8a8810bef2"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-copilot-recheck.usage.json",
+      "copy": "native/s6-copilot-recheck.usage.json",
+      "bytes": 3125,
+      "sha256": "b63cea1d9d6859439f283259cdcddc4150c283d6d161c8ce3a8a78aa8f3b32fb"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\.codex\\hooks.json",
+      "copy": "consumers/codex/.codex/hooks.json",
+      "bytes": 3207,
+      "sha256": "eb3a35bcf63f67d2b0d6a3dccecd4eff79900f24f299048dd3143a22acdf7967"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\runtime\\.current-session-id",
+      "copy": "consumers/codex/artifacts/runtime/.current-session-id",
+      "bytes": 106,
+      "sha256": "d1ee57e050861918b50fe1026dc75eedf46b2d1198e4ccb38d272b55ecc23722"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\runtime\\closeout_candidates\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\20261201T080340347029Z.json",
+      "copy": "consumers/codex/artifacts/runtime/closeout_candidates/01a2309b-0910-7a40-ab9f-c52ee84b6323/20261201T080340347029Z.json",
+      "bytes": 2302,
+      "sha256": "d06ec7286abd45a4bac42cdf45b57f73b5996ed457cc5ee106afeff200566304"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\runtime\\sessions\\01a23094-55ac-7570-9892-e404a791e52b\\session-envelope.json",
+      "copy": "consumers/codex/artifacts/runtime/sessions/01a23094-55ac-7570-9892-e404a791e52b/session-envelope.json",
+      "bytes": 404,
+      "sha256": "f0360655a49ba8ec0c07d059851d3774b30c487d20baf63f2313e59623c33d78"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\runtime\\sessions\\01a23097-441b-7aa1-93fb-0c93ff23a581\\session-envelope.json",
+      "copy": "consumers/codex/artifacts/runtime/sessions/01a23097-441b-7aa1-93fb-0c93ff23a581/session-envelope.json",
+      "bytes": 404,
+      "sha256": "52df2bd3e34f405843a1116fab9fdf256317d20da72fe6c051075a0323b3da4f"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\runtime\\sessions\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\session-envelope.json",
+      "copy": "consumers/codex/artifacts/runtime/sessions/01a2309b-0910-7a40-ab9f-c52ee84b6323/session-envelope.json",
+      "bytes": 404,
+      "sha256": "1c4d6379807ccfe4accb068f7d51c95c5de8f189af4dd4f7e7d94e0101a98885"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\runtime\\sessions\\01a230a9-6b63-7a91-8ab2-8dcb1e695d26\\session-envelope.json",
+      "copy": "consumers/codex/artifacts/runtime/sessions/01a230a9-6b63-7a91-8ab2-8dcb1e695d26/session-envelope.json",
+      "bytes": 404,
+      "sha256": "b0d93999aa20134713a3f9dfe0672232c76ccf271795aaf453ad0f91393b4a04"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\runtime\\shared-closeout\\owner.json",
+      "copy": "consumers/codex/artifacts/runtime/shared-closeout/owner.json",
+      "bytes": 575,
+      "sha256": "fda0a28256708084cec27c7f1c2624379a97dfa57825a22c17619ac4d02ebc87"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\attempt-notes.txt",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/attempt-notes.txt",
+      "bytes": 1436,
+      "sha256": "a1c7f7daa115f0bf1f1cd91e3f1302ae9378aeeecb5b755a9385ed5d151d682a"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\identity-verification.json",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/identity-verification.json",
+      "bytes": 652,
+      "sha256": "9c63b9002a7a933166b2ee127532e1859b4ff05632cecfd269995dd3567206f2"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\prepare-attempt-01.txt",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/prepare-attempt-01.txt",
+      "bytes": 1488,
+      "sha256": "e49bae6b9dd3cbd86f775371b9ea6d1000e4cf86d67409c47919875b3eba9bd4"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\prepare-input.json",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/prepare-input.json",
+      "bytes": 3485,
+      "sha256": "bac7bf2ca0b861b3d24e99d757cacb32a87247c26fbbd0118952d5fbd9ccbd4d"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\prepare-native-candidate.py",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/prepare-native-candidate.py",
+      "bytes": 7303,
+      "sha256": "fd069e30a27c8d37c00021d92c23f74b36bb6480d3c053683ca109ca4e36522a"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\prepare-result.json",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/prepare-result.json",
+      "bytes": 727,
+      "sha256": "f75e6c1af417792f0c63caa4bfb3a77ce0c7f8d17a8363424e56ba097accd55e"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\prepared-readback.json",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/prepared-readback.json",
+      "bytes": 806,
+      "sha256": "79a46d83bf1f14531dd789f3dd90d6ca1d03b5e2e26f678e8e5df814aefd797d"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\tests-after.json",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/tests-after.json",
+      "bytes": 719,
+      "sha256": "45eeded6b48c8b3ce383267d49cbc1e42a93c930ce74142a86e065dcb34ec59c"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\tests-after.txt",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/tests-after.txt",
+      "bytes": 100,
+      "sha256": "2c95b6fb16115121fb2ce2bedf7e2b7267e84181d6cc25043b5db605565c9f9c"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\tests-before.json",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/tests-before.json",
+      "bytes": 720,
+      "sha256": "4b138056c6f942908a8697aefd47ef690f44217b5700ef90af8925f142022af6"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\tests-before.txt",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/tests-before.txt",
+      "bytes": 2196,
+      "sha256": "b0433a04a9cb3369f084d8416398031b4007a2f4fcf29fdd9ac27eb7b7168f2c"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-a\\01a2309b-0910-7a40-ab9f-c52ee84b6323\\work-verification.json",
+      "copy": "consumers/codex/artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/work-verification.json",
+      "bytes": 5269,
+      "sha256": "c921480088b4b7edbd807a5ed87c1230adb9f5fc2a382082e307ba850b224f37"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\artifacts\\session-closeout.txt",
+      "copy": "consumers/codex/artifacts/session-closeout.txt",
+      "bytes": 3143,
+      "sha256": "a5812a4abe3e43612dafc6366c3223ae6318e943af11fcc46c1eb4e912327034"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\src\\slugify.py",
+      "copy": "consumers/codex/src/slugify.py",
+      "bytes": 224,
+      "sha256": "de70c8a7f943baed4fe6673f2857ea864c96e6be676c3ec59f9e3c83b2244fbc"
+    },
+    {
+      "source": "D:\\cap5-consumer-20261201\\tests\\test_slugify.py",
+      "copy": "consumers/codex/tests/test_slugify.py",
+      "bytes": 409,
+      "sha256": "3c0cc63000a747149ae59255089d5ccd9e55d46e2685cbc711c07c091cf0cf4c"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\.claude\\settings.json",
+      "copy": "consumers/claude/.claude/settings.json",
+      "bytes": 796,
+      "sha256": "4452b2f1733c5934ffa0201247aae5e45666ee58ab71745483a657c3c40dea8d"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\evidence\\test-results\\receipt-20261201T080309Z.json",
+      "copy": "consumers/claude/artifacts/evidence/test-results/receipt-20261201T080309Z.json",
+      "bytes": 667,
+      "sha256": "90d8108120eb0b2f73d1c8efa08e24223046e628c112fdb576e84ccb8dc2b90e"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\evidence\\test-results\\receipt-20261201T080309Z.txt",
+      "copy": "consumers/claude/artifacts/evidence/test-results/receipt-20261201T080309Z.txt",
+      "bytes": 503,
+      "sha256": "fded2216edbb7d9d16ebbf8161692bc72a73f6b14ef56ee1a12e8885479e57da"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\evidence\\test-results\\receipt-20261201T080315Z.json",
+      "copy": "consumers/claude/artifacts/evidence/test-results/receipt-20261201T080315Z.json",
+      "bytes": 667,
+      "sha256": "40148a66d00fc39e55469bbf3643dc5a170e59ddd9843264de08b9dd7f48fd67"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\evidence\\test-results\\receipt-20261201T080315Z.txt",
+      "copy": "consumers/claude/artifacts/evidence/test-results/receipt-20261201T080315Z.txt",
+      "bytes": 693,
+      "sha256": "2515e69ce7d83bb3a86b93fd47ff5401eebdb1284015a67b3292e46d9914f718"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\runtime\\.current-session-id",
+      "copy": "consumers/claude/artifacts/runtime/.current-session-id",
+      "bytes": 106,
+      "sha256": "8797a242c2236656fb624d6748ba456d489542bf116cff98519ce994016ef102"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\runtime\\closeout_candidates\\98000369-ccbf-449c-8fa8-f7584c724f6d\\20261201T080524Z.json",
+      "copy": "consumers/claude/artifacts/runtime/closeout_candidates/98000369-ccbf-449c-8fa8-f7584c724f6d/20261201T080524Z.json",
+      "bytes": 1161,
+      "sha256": "1032e032bb8c1d9da6c734ef12fa5c0a2754e48eda681e9d61ef66078441f5ad"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\runtime\\session-checkpoints\\2f33760b-7301-4e9e-9966-dff8d6296bb5.json",
+      "copy": "consumers/claude/artifacts/runtime/session-checkpoints/2f33760b-7301-4e9e-9966-dff8d6296bb5.json",
+      "bytes": 426,
+      "sha256": "7dd14296819ee9f295683bf56a18b56509bf3a15abe110fd9d8d9d035e41d2dd"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\runtime\\session-checkpoints\\98000369-ccbf-449c-8fa8-f7584c724f6d.json",
+      "copy": "consumers/claude/artifacts/runtime/session-checkpoints/98000369-ccbf-449c-8fa8-f7584c724f6d.json",
+      "bytes": 622,
+      "sha256": "cd1d7419ba2ffee191ea6bd879d2b7fe22ef9e2e716b5e1334371fddbcd1da91"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\runtime\\session-checkpoints\\cec10eea-e88f-4970-88c9-f2aadb8c9621.json",
+      "copy": "consumers/claude/artifacts/runtime/session-checkpoints/cec10eea-e88f-4970-88c9-f2aadb8c9621.json",
+      "bytes": 426,
+      "sha256": "275d82a037f2bd8f595ac84840e82efb53acdc9799be1a9e15e36607bea1da45"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\runtime\\sessions\\2f33760b-7301-4e9e-9966-dff8d6296bb5\\session-envelope.json",
+      "copy": "consumers/claude/artifacts/runtime/sessions/2f33760b-7301-4e9e-9966-dff8d6296bb5/session-envelope.json",
+      "bytes": 435,
+      "sha256": "60f7f86e489946442db4d35f3be0ae660860a9274375610cc12603595796ca52"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\runtime\\sessions\\98000369-ccbf-449c-8fa8-f7584c724f6d\\session-envelope.json",
+      "copy": "consumers/claude/artifacts/runtime/sessions/98000369-ccbf-449c-8fa8-f7584c724f6d/session-envelope.json",
+      "bytes": 435,
+      "sha256": "8f75eb0f835cd58c13c52049ea0e8072193cac7a24098437015560ecf7037024"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\runtime\\sessions\\cec10eea-e88f-4970-88c9-f2aadb8c9621\\session-envelope.json",
+      "copy": "consumers/claude/artifacts/runtime/sessions/cec10eea-e88f-4970-88c9-f2aadb8c9621/session-envelope.json",
+      "bytes": 435,
+      "sha256": "f78eb6a639587aedf7f9cdbd5525db44cc92337a4b99d610c0d29652d9196388"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\runtime\\shared-closeout\\owner.json",
+      "copy": "consumers/claude/artifacts/runtime/shared-closeout/owner.json",
+      "bytes": 598,
+      "sha256": "81ff4d971abab1b5b88471b06fe671c24b93633b0df359f6acf51016ef053261"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\artifacts\\session-closeout.txt",
+      "copy": "consumers/claude/artifacts/session-closeout.txt",
+      "bytes": 994,
+      "sha256": "753740a6ad40f3074fba70bd091c1b26e0c0bc4ec8883651b21e84502b4956f3"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\src\\slugify.py",
+      "copy": "consumers/claude/src/slugify.py",
+      "bytes": 209,
+      "sha256": "bec02929fd622e5556c0d76a8e1f50ec7606058092792242e6cd5d79940bce15"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude\\tests\\test_slugify.py",
+      "copy": "consumers/claude/tests/test_slugify.py",
+      "bytes": 427,
+      "sha256": "7f23a806cf7437d6fcdb03defe5fe4c580c4bea610b027cde0835b6c1090020b"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot\\.github\\hooks\\session-end.json",
+      "copy": "consumers/copilot/.github/hooks/session-end.json",
+      "bytes": 504,
+      "sha256": "a9b17a83e33a8daff20e8386429c6d4988b243de50c3a2a12900b5c8e0f939fb"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot\\artifacts\\evidence\\closeout-candidate-inputs.json",
+      "copy": "consumers/copilot/artifacts/evidence/closeout-candidate-inputs.json",
+      "bytes": 2777,
+      "sha256": "370562292e9e6b4f177c5bfa8d576fe27926eafb57d7927bc5421d80d1080e83"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot\\artifacts\\evidence\\test-results\\slugify.json",
+      "copy": "consumers/copilot/artifacts/evidence/test-results/slugify.json",
+      "bytes": 672,
+      "sha256": "6ab3f6126f524598f148bcbf3428dacee9b99796a2b365ef54042e1acfaa273a"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot\\artifacts\\evidence\\test-results\\slugify.txt",
+      "copy": "consumers/copilot/artifacts/evidence/test-results/slugify.txt",
+      "bytes": 416,
+      "sha256": "005fc69b5f631c041daa65a9393596d31b1e9581e3596305cd41dace487ae3d2"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot\\src\\slugify.py",
+      "copy": "consumers/copilot/src/slugify.py",
+      "bytes": 192,
+      "sha256": "7f4d833ab975788871f29c58d32b5f00e051739eca2c1463f6a6e64c0e2c6c63"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot\\tests\\test_slugify.py",
+      "copy": "consumers/copilot/tests/test_slugify.py",
+      "bytes": 427,
+      "sha256": "7f23a806cf7437d6fcdb03defe5fe4c580c4bea610b027cde0835b6c1090020b"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\packet.md",
+      "copy": "dispatch-packet.txt",
+      "bytes": 10152,
+      "sha256": "f236b5a94174f84709180b72988139981e135790c81fa19c4f436aa5dcd9cd0f"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-setup.json",
+      "copy": "setup/s2-setup.json",
+      "bytes": 5039,
+      "sha256": "02617458ac788ef78588be1d14833f414188711959a6a3e776dc48ff07f245c0"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-revalidation.json",
+      "copy": "setup/s6-config-revalidation.json",
+      "bytes": 6617,
+      "sha256": "bbcf1b416b0ecfe265d32238db11684a609f02da2a6a934830db2b013b7ec277"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-attempt-01.txt",
+      "copy": "setup/s6-config-attempt-01.txt",
+      "bytes": 309,
+      "sha256": "041e04c8a3f6e6b3cda1548e3e57d0bc7fb4beca9fa5bdc9c7b780d25fc7454b"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s1-interactive-probe.json",
+      "copy": "native/s1-interactive-probe.json",
+      "bytes": 1306,
+      "sha256": "cc64834e571a035aafdce5b1eccbb4d8af3534dd64f6fd9e16a0346c01eb682d"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\run-native.py",
+      "copy": "tools/run-native.py",
+      "bytes": 1843,
+      "sha256": "ca474e7303b54c997f1ae4749945686bd62d6ff57454c556759035746ce906c9"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\revalidate-config.py",
+      "copy": "tools/revalidate-config.py",
+      "bytes": 2811,
+      "sha256": "fa717983650ee6347a89d745f121e188406f3a2ce7c27d51cce1c153243d8e23"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\package-evidence.py",
+      "copy": "tools/package-evidence.py",
+      "bytes": 21735,
+      "sha256": "b99ab3f68bcbc4cbcf252b7310ef660507a2c8c445f9cb5a2b9a3e1a842b016c"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-snapshots\\codex-before.json",
+      "copy": "setup/codex-before.json",
+      "bytes": 3262,
+      "sha256": "d5409f33815580afb30f1a5296fc1850ebd639251adc4c3e13c23fcfaabfb731"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-snapshots\\codex-cycle-1-install.json",
+      "copy": "setup/codex-cycle-1-install.json",
+      "bytes": 3262,
+      "sha256": "fc122245adf6353ef65898c6a4115e127cbcd114ac8a02f7a00e00e00560cc91"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-snapshots\\codex-cycle-1-uninstall.json",
+      "copy": "setup/codex-cycle-1-uninstall.json",
+      "bytes": 153,
+      "sha256": "e8745a68e636b9b62d7579fd0f1f7fe72997129c05551868cd1e9402ac4a08aa"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-snapshots\\codex-cycle-2-install.json",
+      "copy": "setup/codex-cycle-2-install.json",
+      "bytes": 3262,
+      "sha256": "fc122245adf6353ef65898c6a4115e127cbcd114ac8a02f7a00e00e00560cc91"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-snapshots\\codex-cycle-2-uninstall.json",
+      "copy": "setup/codex-cycle-2-uninstall.json",
+      "bytes": 153,
+      "sha256": "e8745a68e636b9b62d7579fd0f1f7fe72997129c05551868cd1e9402ac4a08aa"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-snapshots\\codex-cycle-3-install.json",
+      "copy": "setup/codex-cycle-3-install.json",
+      "bytes": 3262,
+      "sha256": "fc122245adf6353ef65898c6a4115e127cbcd114ac8a02f7a00e00e00560cc91"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-snapshots\\codex-cycle-3-uninstall.json",
+      "copy": "setup/codex-cycle-3-uninstall.json",
+      "bytes": 153,
+      "sha256": "e8745a68e636b9b62d7579fd0f1f7fe72997129c05551868cd1e9402ac4a08aa"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-snapshots\\copilot-after.json",
+      "copy": "setup/copilot-after.json",
+      "bytes": 504,
+      "sha256": "a9b17a83e33a8daff20e8386429c6d4988b243de50c3a2a12900b5c8e0f939fb"
+    },
+    {
+      "source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s6-config-snapshots\\copilot-before.json",
+      "copy": "setup/copilot-before.json",
+      "bytes": 504,
+      "sha256": "4db95f729adaf5a98a5b324573061dd3a17bb0f18b29505b3ce83184140f743e"
+    }
+  ],
+  "derived_files": [
+    "summary.json",
+    "root-preflight.json",
+    "native/*.selection.json",
+    "native/*.selected.jsonl.gz"
+  ],
+  "ceiling": "Hashes bind copied bytes at capture time, not authenticity or lifecycle success. No credential or full config file copied."
+}

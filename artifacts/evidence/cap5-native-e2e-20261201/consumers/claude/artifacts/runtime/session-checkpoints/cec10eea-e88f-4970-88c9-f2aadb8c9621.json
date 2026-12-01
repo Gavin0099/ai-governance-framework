@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "session_id": "cec10eea-e88f-4970-88c9-f2aadb8c9621",
+  "provider": "claude",
+  "agent_id": "claude",
+  "trigger_mode": "native_hook",
+  "hook_event_name": "SessionEnd",
+  "reason": "other",
+  "exited_at": "2026-12-01T08:10:01.944061+00:00",
+  "consumer_root": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude",
+  "candidate": null,
+  "candidate_rejected": "no_candidate"
+}

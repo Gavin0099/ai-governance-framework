@@ -226,7 +226,7 @@ def test_uninstall_removes_framework_events_and_preserves_user_hooks(tmp_path, m
     assert remaining["SessionStart"][0]["hooks"] == [
         {"type": "command", "command": "python scripts/session_identity.py"}, mention,
     ]
-    assert remaining["SessionStart"][1]["hooks"] == []
+    assert len(remaining["SessionStart"]) == 1
     assert _stop_hooks(path) == [project_hook if declared else user_stop]
     assert user_bytes in path.read_bytes()
     before = path.read_bytes()
@@ -247,7 +247,8 @@ def test_uninstall_recognizes_an_installed_framework_outside_the_manager_checkou
     assert hooks["SessionStart"][0]["hooks"] == [
         {"type": "command", "command": "python scripts/session_identity.py"},
     ]
-    assert hooks["SessionStart"][1]["hooks"] == []
+    assert len(hooks["SessionStart"]) == 1
+    assert "Stop" not in hooks
     assert _stop_hooks(path) == []
 
 
@@ -290,8 +291,68 @@ def test_foreign_windows_session_start_is_preserved_while_matching_hooks_are_rem
 
 
 def _stop_hooks(path: Path) -> list[dict]:
-    return [hook for group in json.loads(path.read_text(encoding="utf-8"))["hooks"]["Stop"]
+    return [hook for group in json.loads(path.read_text(encoding="utf-8"))["hooks"].get("Stop", [])
             for hook in group["hooks"]]
+
+
+@pytest.mark.parametrize("with_user_start", [False, True])
+def test_uninstall_reinstall_does_not_accumulate_empty_governance_groups(tmp_path, with_user_start):
+    root, framework, path = _consumer(tmp_path, [], with_session_start=False)
+    if not with_user_start:
+        path.write_text('{"hooks": {}}\n', encoding="utf-8")
+    adapter = manager.CodexCLIAdapter()
+    for _ in range(3):
+        assert adapter.install(root, framework)["status"] == "installed"
+        installed = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+        assert len(installed["SessionStart"]) == 1 + int(with_user_start)
+        assert all(group["hooks"] for group in installed["SessionStart"])
+        assert adapter.uninstall(root)["status"] == "uninstalled"
+        remaining = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+        assert "Stop" not in remaining
+        if with_user_start:
+            assert remaining == {"SessionStart": [{"matcher": "startup", "hooks": [
+                {"type": "command", "command": "python scripts/session_identity.py"},
+            ]}]}
+        else:
+            assert remaining == {}
+        before = path.read_bytes()
+        assert adapter.uninstall(root)["status"] == "not_found"
+        assert path.read_bytes() == before
+
+
+def test_uninstall_prunes_owned_groups_preserving_other_json_and_trust_bytes(tmp_path, monkeypatch):
+    root, framework, path = _consumer(tmp_path, [])
+    adapter = manager.CodexCLIAdapter()
+    start = json.dumps(session_start.portable_hook_payload(root, framework))
+    stop = json.dumps(adapter._hook_payload(framework, root))
+    user_group = '{ "hooks" : [{"type":"command", "command":"echo keep\\u0021"}], "timeout":1e2 }'
+    empty_group = '{ "matcher" : "user-owned", "hooks" : [ ] }'
+    source = ('{\r\n "other":1e+02, "hooks":{ "SessionStart":['
+              + '{"matcher":' + json.dumps(session_start.SESSION_START_MATCHER)
+              + ',"hooks":[' + start + ']},' + empty_group + ',' + user_group
+              + '], "Stop":[{"hooks":[' + stop + ',' + stop + ']},' + user_group
+              + ',{"hooks":[' + stop + ']}], "Notification":[]}}\r\n')
+    path.write_bytes(source.encode("utf-8"))
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    config = codex_home / "config.toml"
+    config.write_bytes(b'[hooks.state."consumer:session_start:0:0"]\ntrusted_hash="owner-value"\n')
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    trust_before = config.read_bytes()
+
+    assert adapter.uninstall(root)["status"] == "uninstalled"
+    after = path.read_bytes()
+    hooks = json.loads(after)["hooks"]
+    assert hooks["SessionStart"] == [json.loads(empty_group), json.loads(user_group)]
+    assert hooks["Stop"] == [json.loads(user_group)]
+    assert hooks["Notification"] == []
+    assert after.count(user_group.encode("utf-8")) == 2
+    assert empty_group.encode("utf-8") in after
+    assert b'"other":1e+02' in after and after.endswith(b"\r\n")
+    # The surviving Stop handler moves from group 1 to 0. Persisted trust keys
+    # must be refreshed by the owner, never migrated by the uninstaller.
+    assert config.read_bytes() == trust_before
+    assert list(codex_home.iterdir()) == [config]
 
 
 @pytest.mark.parametrize("operation", ["install", "repair"])

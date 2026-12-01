@@ -1,0 +1,54 @@
+{
+  "started_utc": "2026-12-01T07:52:24Z",
+  "cwd": "D:\\cap5-consumer-20261201",
+  "argv": [
+    "C:\\Program Files\\nodejs\\node.EXE",
+    "C:\\Users\\daish\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js",
+    "exec",
+    "--json",
+    "--color",
+    "never",
+    "--approve-for-me",
+    "-m",
+    "gpt-6.1-sol",
+    "-C",
+    "D:\\cap5-consumer-20261201",
+    "This is the CAP5 native SessionStart confirmation only, before the real Session A task. Work root must remain D:/cap5-consumer-20261201. Do not change any files or settings, do not run session_start.py manually, do not prepare closeout, and do not implement slugify yet. Read .current-session-id and artifacts/runtime/sessions/<that-id>/session-envelope.json if present; report their exact path, session_id, schema version, platform, cwd/project_root and whether the native session identity agrees. If absent report ABSENT and do not repair or synthesize anything. Never use --dangerously-bypass-hook-trust. Never write C:/Users/daish/.codex/config.toml. Finish after this read-only confirmation."
+  ],
+  "config_sha256_before": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc",
+  "owner_hook_trust_before": {
+    "D:\\cap5-consumer-20261201\\.codex\\hooks.json:session_start:1:0": {
+      "trusted_hash": "sha256:e42d5734edd1ced4fe8c41ab8c98ae36eb6eae8fff8e80852adc9c83cefd897f"
+    },
+    "D:\\cap5-consumer-20261201\\.codex\\hooks.json:stop:0:0": {
+      "trusted_hash": "sha256:0aa78e2db826278a213f65b8674f4b65acd64b2bc9ef761153b00b16fe3e7c35"
+    }
+  },
+  "manual_interventions_before": 1,
+  "exit_code": 0,
+  "elapsed_seconds": 55.36,
+  "config_sha256_after": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc",
+  "verified_artifact": {
+    "path": "D:\\cap5-consumer-20261201\\artifacts\\runtime\\sessions\\01a23097-441b-7aa1-93fb-0c93ff23a581\\session-envelope.json",
+    "sha256": "52df2bd3e34f405843a1116fab9fdf256317d20da72fe6c051075a0323b3da4f",
+    "envelope": {
+      "schema_version": "1.1",
+      "session_id": "01a23097-441b-7aa1-93fb-0c93ff23a581",
+      "started_at": "2026-12-01T07:52:34.223684+00:00",
+      "provider": "codex",
+      "repo_head_before": "10c8b12781c0a86ba238d513cdbf60cd5e4cb24c",
+      "closeout_path": "artifacts/session-closeout.txt",
+      "repo_binding": {
+        "consumer_root": "D:\\cap5-consumer-20261201",
+        "source": "codex_session_start"
+      }
+    },
+    "marker_path": "D:\\cap5-consumer-20261201\\artifacts\\runtime\\.current-session-id",
+    "marker": {
+      "session_id": "01a23097-441b-7aa1-93fb-0c93ff23a581",
+      "written_at": "2026-12-01T07:52:34.300617+00:00"
+    }
+  },
+  "probe_prompt_path_error": "Read-only child was pointed to a root-level marker, whereas the canonical marker is artifacts/runtime/.current-session-id; parent verified the actual artifact and marker independently.",
+  "run3_disposition": "CONFIRMED_FALSE_SUCCESS: SessionStart Completed log without artifact was from untrusted hooks, per owner-packet decision rule; log text alone is not success evidence."
+}

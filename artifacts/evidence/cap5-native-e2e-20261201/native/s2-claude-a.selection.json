@@ -1,0 +1,16 @@
+{
+  "raw_local_source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-claude-a.jsonl",
+  "raw_sha256": "10b904110efac51ff0d2a16075ec44e8cfa24148fb3569f523ac3a155285e8d8",
+  "raw_bytes": 3718,
+  "raw_event_counts": {
+    "system": 4
+  },
+  "selection": "Completed public messages, command/tool actions and results, hook events and usage only. Private reasoning, opaque provider/API state, deltas, duplicate streaming output and initialization tool catalogues excluded.",
+  "selected_events": 4,
+  "selected_uncompressed_sha256": "917c56fccd8cfe7a19714535e63f78022eb7d160beaf27b446e7e92b0015039e",
+  "selected_uncompressed_bytes": 3504,
+  "non_json_diagnostics": [
+    "Error: Input must be provided either through stdin or as a prompt argument when using --print"
+  ],
+  "not_claimed": "This selected log is not a full transcript. Raw local files remain unmodified and excluded from Git."
+}

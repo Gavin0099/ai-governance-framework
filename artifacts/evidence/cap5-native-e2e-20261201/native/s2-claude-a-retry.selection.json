@@ -1,0 +1,18 @@
+{
+  "raw_local_source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s2-claude-a-retry.jsonl",
+  "raw_sha256": "174e09d97a8860848b2b54b028c0fa3d0c97b00f66399274b5506e7d1459fc39",
+  "raw_bytes": 220117,
+  "raw_event_counts": {
+    "system": 55,
+    "assistant": 62,
+    "rate_limit_event": 2,
+    "user": 34,
+    "result": 1
+  },
+  "selection": "Completed public messages, command/tool actions and results, hook events and usage only. Private reasoning, opaque provider/API state, deltas, duplicate streaming output and initialization tool catalogues excluded.",
+  "selected_events": 87,
+  "selected_uncompressed_sha256": "e9e12609261214e045eea6a7ad3e56f2f86c457f6fd76aedd26099172fe1530f",
+  "selected_uncompressed_bytes": 80775,
+  "non_json_diagnostics": [],
+  "not_claimed": "This selected log is not a full transcript. Raw local files remain unmodified and excluded from Git."
+}

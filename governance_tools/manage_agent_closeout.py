@@ -738,7 +738,7 @@ class CopilotAdapter(AgentAdapter):
                 "2>/dev/null || true")
         quote_ps = lambda value: "'" + value.replace("'", "''") + "'"
         powershell = (f"python {quote_ps(entry)} --project-root {quote_ps(root)} "
-                      "2>$null || true")
+                      "2>$null; exit 0")
         return {"type": "command", "bash": bash, "powershell": powershell,
                 "timeoutSec": 30}
 
@@ -1688,6 +1688,26 @@ class CodexCLIAdapter(AgentAdapter):
                 end = cls._json_span(source, array_path + (index + 1,))[0]
         return source[:start] + source[end:]
 
+    @classmethod
+    def _without_json_value(cls, source: str, path: tuple) -> str:
+        """Remove one group/event without reserializing surviving user values."""
+        parent_start, parent_end = cls._json_span(source, path[:-1])
+        parent = json.loads(source[parent_start:parent_end])
+        keys = list(parent) if isinstance(parent, dict) else list(range(len(parent)))
+        position = keys.index(path[-1])
+        start, end = cls._json_span(source, path)
+        if position:
+            start = cls._json_span(source, path[:-1] + (keys[position - 1],))[1]
+        else:
+            if isinstance(parent, dict):
+                start = parent_start + 1
+            if len(keys) > 1:
+                while source[end].isspace():
+                    end += 1
+                # _configuration already validated this JSON and its unique keys.
+                end += 1  # comma before the next member
+        return source[:start] + source[end:]
+
     def _with_standard_hook(self, source: str, data: dict, assessment: dict,
                             project_root: Path, framework_root: Path) -> str:
         # Replace only framework-owned entries approved by the classifier,
@@ -1967,6 +1987,13 @@ class CodexCLIAdapter(AgentAdapter):
         if positions:
             for event, group, index in sorted(positions, reverse=True):
                 source = self._without_hook(source, event, group, index)
+                group_path = ("hooks", event, group)
+                start, end = self._json_span(source, group_path + ("hooks",))
+                if not json.loads(source[start:end]):
+                    source = self._without_json_value(source, group_path)
+                    start, end = self._json_span(source, ("hooks", event))
+                    if not json.loads(source[start:end]):
+                        source = self._without_json_value(source, ("hooks", event))
             hook_path.write_bytes(source.encode("utf-8"))
             return {
                 "agent": self.agent_id,

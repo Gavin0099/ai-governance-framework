@@ -1,0 +1,131 @@
+{
+  "session_id": "01a2309b-0910-7a40-ab9f-c52ee84b6323",
+  "consumer_root": "D:\\cap5-consumer-20261201",
+  "observed_at": "2026-12-01T08:03:40.341029+00:00",
+  "python_executable": "C:\\Users\\daish\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+  "python_version": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+  "source_sha256_after_successful_test_run": "de70c8a7f943baed4fe6673f2857ea864c96e6be676c3ec59f9e3c83b2244fbc",
+  "git_commands": [
+    {
+      "command": [
+        "C:/Program Files/Git/mingw64/bin/git.exe",
+        "-C",
+        "D:\\cap5-consumer-20261201",
+        "diff",
+        "--check"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "warning: in the working copy of 'src/slugify.py', LF will be replaced by CRLF the next time Git touches it\n"
+    },
+    {
+      "command": [
+        "C:/Program Files/Git/mingw64/bin/git.exe",
+        "-C",
+        "D:\\cap5-consumer-20261201",
+        "diff",
+        "--name-only"
+      ],
+      "exit_code": 0,
+      "stdout": "src/slugify.py\n",
+      "stderr": "warning: in the working copy of 'src/slugify.py', LF will be replaced by CRLF the next time Git touches it\n"
+    },
+    {
+      "command": [
+        "C:/Program Files/Git/mingw64/bin/git.exe",
+        "-C",
+        "D:\\cap5-consumer-20261201",
+        "diff",
+        "--cached",
+        "--name-only"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "warning: unable to access 'C:\\Users\\daish/.config/git/ignore': Permission denied\n"
+    },
+    {
+      "command": [
+        "C:/Program Files/Git/mingw64/bin/git.exe",
+        "-C",
+        "D:\\cap5-consumer-20261201",
+        "diff",
+        "--",
+        "src/slugify.py"
+      ],
+      "exit_code": 0,
+      "stdout": "diff --git a/src/slugify.py b/src/slugify.py\nindex 9a4ca3d..c3cac58 100644\n--- a/src/slugify.py\n+++ b/src/slugify.py\n@@ -1,5 +1,8 @@\n \"\"\"Minimal real task surface for the CAP5 native closed-loop validation.\"\"\"\n \n+import re\n+\n \n def slugify(title: str) -> str:\n-    raise NotImplementedError(\"CAP5 task: implement slugify\")\n+    title = re.sub(r\"[^\\w\\s-]\", \"\", title.lower())\n+    return re.sub(r\"[\\s-]+\", \"-\", title).strip(\"-\")\n",
+      "stderr": "warning: in the working copy of 'src/slugify.py', LF will be replaced by CRLF the next time Git touches it\n"
+    },
+    {
+      "command": [
+        "C:/Program Files/Git/mingw64/bin/git.exe",
+        "-c",
+        "safe.directory=D:/fw-cap5-baseline",
+        "-C",
+        "D:\\fw-cap5-baseline",
+        "rev-parse",
+        "HEAD"
+      ],
+      "exit_code": 0,
+      "stdout": "f2ad4a1c73698c781e54fde078001f2e56ff7645\n",
+      "stderr": ""
+    }
+  ],
+  "test_evidence": [
+    {
+      "path": "artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/tests-before.json",
+      "sha256": "4b138056c6f942908a8697aefd47ef690f44217b5700ef90af8925f142022af6",
+      "receipt": {
+        "receipt_schema": "test_evidence_receipt.v0.1",
+        "status": "report_only",
+        "command": "C:/Users/daish/AppData/Local/Programs/Python/Python312/python.exe -B -m pytest -q -p no:cacheprovider tests/test_slugify.py",
+        "exit_code": 1,
+        "started_at": "2026-12-01T07:59:04Z",
+        "finished_at": "2026-12-01T07:59:05Z",
+        "runner": "governance_tools.test_evidence_receipt_writer",
+        "linked_commit": "10c8b12781c0a86ba238d513cdbf60cd5e4cb24c",
+        "output_artifacts": [
+          "artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/tests-before.txt"
+        ],
+        "cannot_claim": [
+          "semantic correctness of the tested behavior",
+          "receipt authenticity: every field is fabricatable by a direct writer"
+        ]
+      },
+      "raw_logs": [
+        {
+          "path": "artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/tests-before.txt",
+          "sha256": "b0433a04a9cb3369f084d8416398031b4007a2f4fcf29fdd9ac27eb7b7168f2c"
+        }
+      ]
+    },
+    {
+      "path": "artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/tests-after.json",
+      "sha256": "45eeded6b48c8b3ce383267d49cbc1e42a93c930ce74142a86e065dcb34ec59c",
+      "receipt": {
+        "receipt_schema": "test_evidence_receipt.v0.1",
+        "status": "report_only",
+        "command": "C:/Users/daish/AppData/Local/Programs/Python/Python312/python.exe -B -m pytest -q -p no:cacheprovider tests/test_slugify.py",
+        "exit_code": 0,
+        "started_at": "2026-12-01T08:00:02Z",
+        "finished_at": "2026-12-01T08:00:03Z",
+        "runner": "governance_tools.test_evidence_receipt_writer",
+        "linked_commit": "10c8b12781c0a86ba238d513cdbf60cd5e4cb24c",
+        "output_artifacts": [
+          "artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/tests-after.txt"
+        ],
+        "cannot_claim": [
+          "semantic correctness of the tested behavior",
+          "receipt authenticity: every field is fabricatable by a direct writer"
+        ]
+      },
+      "raw_logs": [
+        {
+          "path": "artifacts/session-a/01a2309b-0910-7a40-ab9f-c52ee84b6323/tests-after.txt",
+          "sha256": "2c95b6fb16115121fb2ce2bedf7e2b7267e84181d6cc25043b5db605565c9f9c"
+        }
+      ]
+    }
+  ],
+  "implementation_committed": false
+}

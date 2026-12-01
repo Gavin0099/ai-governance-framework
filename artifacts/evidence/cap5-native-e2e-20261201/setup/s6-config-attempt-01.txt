@@ -1,0 +1,4 @@
+First configuration-recheck harness invocation failed before mutation:
+TypeError: CodexCLIAdapter.uninstall() takes 2 positional arguments but 3 were given
+The before snapshot was written. Corrected the harness call to uninstall(probe).
+This invocation error is not a framework defect or native hook failure.

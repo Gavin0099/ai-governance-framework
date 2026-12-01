@@ -1,0 +1,157 @@
+{
+  "kind": "configuration_revalidation_not_native_closeout",
+  "framework_base_commit": "f2ad4a1c73698c781e54fde078001f2e56ff7645",
+  "codex_disposable_cycles": [
+    {
+      "step": "before",
+      "state": {
+        "Stop": {
+          "groups": 1,
+          "empty_groups": 0
+        },
+        "SessionStart": {
+          "groups": 3,
+          "empty_groups": 2
+        }
+      }
+    },
+    {
+      "step": "codex-cycle-1-uninstall",
+      "result": {
+        "agent": "codex",
+        "status": "uninstalled",
+        "location": "D:\\cap5-probe-installer\\.codex\\hooks.json",
+        "message": "Matching governance Codex SessionStart/Stop hooks removed; project hooks preserved."
+      },
+      "state": {
+        "SessionStart": {
+          "groups": 2,
+          "empty_groups": 2
+        }
+      }
+    },
+    {
+      "step": "codex-cycle-1-install",
+      "result": {
+        "status": "installed",
+        "configuration_state": "standard",
+        "location": "D:\\cap5-probe-installer\\.codex\\hooks.json",
+        "portable": false,
+        "message": "Governance Codex SessionStart and Stop hooks configured in D:\\cap5-probe-installer\\.codex\\hooks.json. It uses absolute paths (framework outside the consumer, or a path that needs shell quoting), so it is not portable to another machine or clone. Hook trust remains an explicit user action in Codex /hooks; it was not changed."
+      },
+      "state": {
+        "SessionStart": {
+          "groups": 3,
+          "empty_groups": 2
+        },
+        "Stop": {
+          "groups": 1,
+          "empty_groups": 0
+        }
+      }
+    },
+    {
+      "step": "codex-cycle-2-uninstall",
+      "result": {
+        "agent": "codex",
+        "status": "uninstalled",
+        "location": "D:\\cap5-probe-installer\\.codex\\hooks.json",
+        "message": "Matching governance Codex SessionStart/Stop hooks removed; project hooks preserved."
+      },
+      "state": {
+        "SessionStart": {
+          "groups": 2,
+          "empty_groups": 2
+        }
+      }
+    },
+    {
+      "step": "codex-cycle-2-install",
+      "result": {
+        "status": "installed",
+        "configuration_state": "standard",
+        "location": "D:\\cap5-probe-installer\\.codex\\hooks.json",
+        "portable": false,
+        "message": "Governance Codex SessionStart and Stop hooks configured in D:\\cap5-probe-installer\\.codex\\hooks.json. It uses absolute paths (framework outside the consumer, or a path that needs shell quoting), so it is not portable to another machine or clone. Hook trust remains an explicit user action in Codex /hooks; it was not changed."
+      },
+      "state": {
+        "SessionStart": {
+          "groups": 3,
+          "empty_groups": 2
+        },
+        "Stop": {
+          "groups": 1,
+          "empty_groups": 0
+        }
+      }
+    },
+    {
+      "step": "codex-cycle-3-uninstall",
+      "result": {
+        "agent": "codex",
+        "status": "uninstalled",
+        "location": "D:\\cap5-probe-installer\\.codex\\hooks.json",
+        "message": "Matching governance Codex SessionStart/Stop hooks removed; project hooks preserved."
+      },
+      "state": {
+        "SessionStart": {
+          "groups": 2,
+          "empty_groups": 2
+        }
+      }
+    },
+    {
+      "step": "codex-cycle-3-install",
+      "result": {
+        "status": "installed",
+        "configuration_state": "standard",
+        "location": "D:\\cap5-probe-installer\\.codex\\hooks.json",
+        "portable": false,
+        "message": "Governance Codex SessionStart and Stop hooks configured in D:\\cap5-probe-installer\\.codex\\hooks.json. It uses absolute paths (framework outside the consumer, or a path that needs shell quoting), so it is not portable to another machine or clone. Hook trust remains an explicit user action in Codex /hooks; it was not changed."
+      },
+      "state": {
+        "SessionStart": {
+          "groups": 3,
+          "empty_groups": 2
+        },
+        "Stop": {
+          "groups": 1,
+          "empty_groups": 0
+        }
+      }
+    }
+  ],
+  "codex_live_verify": {
+    "installed": true,
+    "configuration_state": "standard",
+    "session_start_state": "installed_correctly",
+    "formal_closeout_count": 1,
+    "manual_only": false,
+    "location": "D:\\cap5-consumer-20261201\\.codex\\hooks.json",
+    "note": "Single governance Codex Stop hook matches requested framework root D:\\fw-cap5-baseline. SessionStart identity hook matches the requested framework and project root. Configuration binding only; native execution is not verified. If you PREPARED a candidate this session, the closeout is left to this hook after your turn: report PREPARED / PENDING_HOOK (not NOT PERSISTED), and do not run manual_fallback, which is refused for R2-prepared candidates. An installed hook is not proof that it will run or succeed; only the existing R2 evidence confirms VALID / RELEASED afterwards."
+  },
+  "copilot_repair": {
+    "agent": "copilot",
+    "status": "installed",
+    "location": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot\\.github\\hooks\\session-end.json",
+    "message": "Copilot sessionEnd hook written to D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot\\.github\\hooks\\session-end.json.",
+    "repaired": true
+  },
+  "copilot_verify": {
+    "installed": true,
+    "manual_only": false,
+    "binding_state": "CORRECTLY_INSTALLED",
+    "vscode_stop": false,
+    "cli_session_end": false,
+    "location": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot\\.github\\hooks\\session-end.json",
+    "note": "VS Code Copilot Stop (agent_stop): not installed; Copilot CLI sessionEnd (lifecycle bridge): not installed; legacy session-end.json sessionEnd binding: CORRECTLY_INSTALLED. Configuration binding only; native execution is not verified."
+  },
+  "config_sha256_before": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc",
+  "config_sha256_after": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc",
+  "live_hooks_sha256_before": "eb3a35bcf63f67d2b0d6a3dccecd4eff79900f24f299048dd3143a22acdf7967",
+  "live_hooks_sha256_after": "eb3a35bcf63f67d2b0d6a3dccecd4eff79900f24f299048dd3143a22acdf7967",
+  "live_session_start_group_index": 1,
+  "manual_owner_hooks_actions_actual": 1,
+  "conditional_additional_owner_hooks_actions_if_live_orphan_removed": 1,
+  "existing_orphans_preserved": "Pre-existing empty groups have no ownership provenance; only groups emptied by removal are dropped."
+}

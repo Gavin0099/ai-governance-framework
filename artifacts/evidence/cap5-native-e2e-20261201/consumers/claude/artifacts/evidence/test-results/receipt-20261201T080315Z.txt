@@ -1,0 +1,13 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.0.3, pluggy-1.6.0 -- C:\Users\daish\AppData\Local\Programs\Python\Python312\python.exe
+cachedir: .pytest_cache
+rootdir: D:\fw-cap5-baseline
+configfile: pytest.ini
+plugins: anyio-4.13.0, cov-7.1.0
+collecting ... collected 3 items
+
+tests\test_slugify.py::test_lowercases_and_hyphenates PASSED             [ 33%]
+tests\test_slugify.py::test_strips_punctuation_and_collapses_separators PASSED [ 66%]
+tests\test_slugify.py::test_empty_title_is_empty_slug PASSED             [100%]
+
+============================== 3 passed in 0.05s ==============================

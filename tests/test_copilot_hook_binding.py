@@ -1,5 +1,9 @@
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 
 import pytest
 from governance_tools.manage_agent_closeout import CopilotAdapter
@@ -32,6 +36,35 @@ def test_install_binding_and_idempotency(setup):
     assert adapter.verify(root, framework)["binding_state"] == "CORRECTLY_INSTALLED"
     assert adapter.install(root, framework)["status"] == "already_installed"
     assert adapter.repair(root, framework)["status"] == "no_repair_needed"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell hook")
+@pytest.mark.parametrize("entry_exit", [0, 7])
+def test_powershell_hook_runs_entry_and_preserves_fail_open_policy(setup, entry_exit):
+    adapter, root, framework = setup
+    powershell = shutil.which("powershell.exe")
+    if powershell is None:
+        pytest.skip("Windows PowerShell is unavailable")
+    entry = framework / "governance_tools/session_closeout_entry.py"
+    entry.parent.mkdir(parents=True)
+    marker = framework / "invoked.json"
+    entry.write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        "Path(__file__).parents[1].joinpath('invoked.json').write_text("
+        "json.dumps(sys.argv[1:]))\n"
+        f"sys.exit({entry_exit})\n",
+        encoding="utf-8",
+    )
+    adapter.install(root, framework)
+    command = read(root)["hooks"]["sessionEnd"][0]["powershell"]
+    env = dict(os.environ)
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+        cwd=root, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(marker.read_text()) == ["--project-root", root.as_posix()]
 
 
 @pytest.mark.parametrize("change", ["framework", "consumer", "missing_version", "version2", "bool_version", "powershell", "duplicate"])
