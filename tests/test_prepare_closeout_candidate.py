@@ -355,19 +355,16 @@ def test_observed_copilot_environment_is_stripped_from_all_closeout_git_children
     parent = dict(os.environ)
     real_run = subprocess.run
     commands = []
-    expected_git_env = {"GIT_OPTIONAL_LOCKS": "0"}
 
     def checked_run(command, **kwargs):
         assert command[0] == "git"
-        assert {key: value for key, value in kwargs["env"].items()
-                if key.upper().startswith("GIT_")} == expected_git_env
+        assert not any(key.upper().startswith("GIT_") for key in kwargs["env"])
         assert kwargs["env"]["F4_NON_GIT_SENTINEL"] == "preserved"
         commands.append(command)
         return real_run(command, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", checked_run)
     expected_head = preparation._git(consumer, "rev-parse", "HEAD")
-    expected_git_env = {}
     assert core._consumer_worktree_root(consumer) == consumer
     assert core._resolve_head_commit(consumer) == expected_head
     assert entry._resolve_head_commit(consumer) == expected_head

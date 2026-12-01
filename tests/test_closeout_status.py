@@ -288,16 +288,23 @@ def test_external_git_optional_locks_nonzero_rejected(repo, monkeypatch):
         validate_framework_binding(repo, repo)
 
 
-def test_git_optional_locks_only_in_child_environment(repo, monkeypatch):
+@pytest.mark.parametrize('optional_locks', [None, '0'])
+def test_git_optional_locks_disabled_without_child_environment_overrides(repo, monkeypatch, optional_locks):
     from governance_tools import prepare_closeout_candidate as preparation
-    monkeypatch.delenv('GIT_OPTIONAL_LOCKS', raising=False)
+    if optional_locks is None:
+        monkeypatch.delenv('GIT_OPTIONAL_LOCKS', raising=False)
+    else:
+        monkeypatch.setenv('GIT_OPTIONAL_LOCKS', optional_locks)
+    parent = dict(os.environ)
     original = preparation.subprocess.run
     seen = []
-    def observe(*args, **kwargs):
-        seen.append(kwargs['env']['GIT_OPTIONAL_LOCKS'])
-        assert 'GIT_OPTIONAL_LOCKS' not in os.environ
-        return original(*args, **kwargs)
+    def observe(command, **kwargs):
+        seen.append(command)
+        assert command[:2] == ['git', '--no-optional-locks']
+        assert not any(key.upper().startswith('GIT_') for key in kwargs['env'])
+        assert dict(os.environ) == parent
+        return original(command, **kwargs)
     monkeypatch.setattr(preparation.subprocess, 'run', observe)
     preparation._git(repo, 'status', '--porcelain=v1')
-    assert seen == ['0']
-    assert 'GIT_OPTIONAL_LOCKS' not in os.environ
+    assert len(seen) == 1
+    assert dict(os.environ) == parent
