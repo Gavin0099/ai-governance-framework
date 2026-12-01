@@ -533,7 +533,9 @@ def _is_submodule_consumer(project_root: Path, framework_root: Path) -> bool:
     return (root / ".gitmodules").is_file() and (root / "governance" / "framework.lock.json").is_file()
 
 
-def _verify_direct_closeout_framework_binding(lease, session_id: str | None) -> None:
+def _verify_direct_closeout_framework_binding(
+    lease, session_id: str | None,
+) -> dict[str, Any] | None:
     """Re-verify Prepare-recorded framework binding under the R2 lease BEFORE side effects.
 
     Cooperative governance correctness boundary (Issue #360): prevents mid-session
@@ -589,6 +591,7 @@ def _verify_direct_closeout_framework_binding(lease, session_id: str | None) -> 
         raise PreparationError(
             "GATE_POLICY_BINDING_MISSING: submodule consumer closeout requires gate_policy_binding in candidate"
         )
+    return cand_payload
 
 
 def _codex_stop_skip_reason(lease, session_id: str) -> str | None:
@@ -613,6 +616,42 @@ def _codex_stop_skip_reason(lease, session_id: str) -> str | None:
     return None
 
 
+def _verify_codex_stop_tool_claims(
+    lease, session_id: str, candidate: dict[str, Any] | None,
+) -> None:
+    from runtime_hooks.core._canonical_closeout import (
+        assess_session_closeout_binding,
+        missing_verifiable_tool_evidence,
+        read_session_envelope,
+    )
+
+    root = ownership._lease(lease)
+    owner = ownership._matching(lease, session_id)
+    if owner["state"] != "OWNED":
+        return
+    envelope = read_session_envelope(session_id, root) or {}
+    ownership._require(
+        envelope.get("schema_version") == "1.1" and envelope.get("provider") == "codex",
+        "CODEX_IDENTITY_NOT_ROOT_BOUND",
+    )
+    ownership._payloads(lease, owner)
+    binding = assess_session_closeout_binding(session_id, root, candidate)
+    ownership._require(binding["status"] == "valid", "CODEX_CANDIDATE_BINDING_INVALID", binding["status"])
+
+    # The stock wrapper supplies no execution event log to canonical closeout.
+    # A test report can support CHECKS_RUN without proving a runtime tool claim.
+    tools_used = candidate.get("tools_used")
+    if not isinstance(tools_used, list):
+        return
+    missing = missing_verifiable_tool_evidence(tools_used, {})
+    ownership._require(
+        not missing,
+        "CODEX_STOP_TOOL_EVIDENCE_MISSING",
+        f"{', '.join(sorted(missing))}. Reprepare in the same session with an accurate "
+        "tools_used inventory and retain actual test results in CHECKS_RUN and referenced artifacts.",
+    )
+
+
 def _run_protected_closeout_with_lease(
     lease, *, session_id, transcript_path=None, agent_id="codex",
     trigger_mode="wrapper", entrypoint="governance_tools.session_closeout_entry",
@@ -626,7 +665,9 @@ def _run_protected_closeout_with_lease(
     project_root = ownership._lease(lease)
     ownership._require(trigger_mode in ALLOWED_TRIGGER_MODES
                        and trigger_mode != "manual_fallback", "RELEASE_PROOF_INVALID")
-    _verify_direct_closeout_framework_binding(lease, session_id)
+    candidate = _verify_direct_closeout_framework_binding(lease, session_id)
+    if agent_id.strip().lower() == "codex" and trigger_mode == "native_hook":
+        _verify_codex_stop_tool_claims(lease, session_id, candidate)
     reserved = ownership.begin_closeout(lease, session_id)
     if after_begin is not None:
         after_begin(reserved)

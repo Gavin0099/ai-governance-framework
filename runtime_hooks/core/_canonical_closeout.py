@@ -787,6 +787,20 @@ def _validate_candidate_schema(candidate: dict[str, Any]) -> tuple[bool, str]:
 # Internal: semantic validation
 # ---------------------------------------------------------------------------
 
+def missing_verifiable_tool_evidence(
+    tools_used: list[str], runtime_signals: dict[str, Any],
+) -> set[str]:
+    """Return canonical tool claims that lack a matching runtime signal."""
+    claimed = {tool.lower() for tool in tools_used if isinstance(tool, str)} & _VERIFIABLE_TOOLS
+    if not claimed:
+        return set()
+    observed = {
+        tool.lower() for tool in (runtime_signals.get("tools_executed") or [])
+        if isinstance(tool, str)
+    }
+    return claimed - observed
+
+
 def _run_semantic_validation(
     *,
     candidate: dict[str, Any],
@@ -821,14 +835,8 @@ def _run_semantic_validation(
 
     # Every verifiable claim needs a matching runtime name (case-insensitive).
     # Command parsing and alias normalization remain the caller's responsibility.
-    claimed_verifiable = {t.lower() for t in tools_used} & _VERIFIABLE_TOOLS
-    if claimed_verifiable:
-        tool_signals = {
-            tool.lower() for tool in (runtime_signals.get("tools_executed") or [])
-            if isinstance(tool, str)
-        }
-        if not claimed_verifiable.issubset(tool_signals):
-            return "inconsistent"
+    if missing_verifiable_tool_evidence(tools_used, runtime_signals):
+        return "inconsistent"
 
     return "valid"
 

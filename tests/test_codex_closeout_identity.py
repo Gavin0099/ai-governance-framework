@@ -7,10 +7,16 @@ import sys
 from pathlib import Path
 
 import pytest
-from tests.test_shared_closeout_ownership import repo as protected_repo, prepare
+from tests.test_shared_closeout_ownership import (
+    inputs, owner, prepare, repo as protected_repo, sha, start_session,
+)
+from governance_tools import shared_closeout_ownership as ownership
+from governance_tools.test_result_ingestor import ingest_test_results
 
 from runtime_hooks.adapters.codex.session_start import run as start
-from runtime_hooks.core._canonical_closeout import write_candidate, write_session_envelope
+from runtime_hooks.core._canonical_closeout import (
+    read_session_envelope, write_candidate, write_session_envelope,
+)
 from governance_tools.session_end_hook import run_session_end_hook
 
 ENTRY = Path(__file__).resolve().parents[1] / 'governance_tools/session_closeout_entry.py'
@@ -127,3 +133,157 @@ def test_unprepared_codex_smoke_is_not_R2_activation(repo):
     assert not (repo/'artifacts/runtime/shared-closeout/owner.json').exists()
     assert not (repo/'artifacts/runtime/closeout-completions/session-A.json').exists()
     assert not (repo/'artifacts/runtime/closeout-completions/session-B.json').exists()
+CALENDAR_CHECK = (
+    'python -B -m pytest -q test_calendar.py --junitxml test-results/calendar.xml '
+    '-p no:cacheprovider; 7 passed'
+)
+
+
+def prepare_with_tool_inventory(root, sid, version, tools_used, *, test_report=False):
+    candidate, raw, text = inputs(root, sid, version)
+    fields = {**json.loads(raw), 'tools_used': tools_used}
+    if test_report:
+        fields['artifacts_referenced'].append('test-results/calendar.xml')
+        fields['work_summary'] = 'Inspected evidence.txt and ran the seven calendar cases.'
+        text = text.replace(b'CHECKS_RUN: NONE', f'CHECKS_RUN: {CALENDAR_CHECK}'.encode())
+    raw = json.dumps(fields).encode()
+    candidate['sha256'] = sha(raw)
+    with ownership.execution_exclusion(root) as lease:
+        generation = ownership.acquire_owner(lease, sid, candidate, sha(text))['generation']
+        path = root / candidate['relative_path']
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        (root / ownership.TEXT).write_bytes(text)
+        ownership.confirm_prepared(lease, sid, generation)
+    return path
+
+
+def record_pytest_report(root):
+    (root / 'test_calendar.py').write_text(
+        'from datetime import date\n'
+        'import pytest\n'
+        '@pytest.mark.parametrize("value, expected", [("2021-01-01", 53), '
+        '("2019-12-30", 1), ("2020-01-01", 1), ("2020-12-31", 53), ("2026-11-30", 49)])\n'
+        'def test_boundary(value, expected):\n'
+        '    assert date.fromisoformat(value).isocalendar().week == expected\n'
+        'def test_invalid_input():\n'
+        '    with pytest.raises(ValueError):\n'
+        '        date.fromisoformat("invalid")\n'
+        'def test_failure_path():\n'
+        '    with pytest.raises(ValueError):\n'
+        '        date.fromisoformat("2021-02-29")\n',
+        encoding='utf-8',
+    )
+    junit = root / 'test-results/calendar.xml'
+    result = subprocess.run(
+        [sys.executable, '-B', '-m', 'pytest', '-q', 'test_calendar.py',
+         '--junitxml', str(junit), '-p', 'no:cacheprovider'],
+        cwd=root, capture_output=True, text=True, timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    normalized = ingest_test_results(junit, 'junit-xml')
+    assert normalized['summary']['passed'] == 7
+    latest = root / 'artifacts/runtime/test-results/latest.json'
+    latest.parent.mkdir(parents=True)
+    latest.write_text(json.dumps(normalized), encoding='utf-8')
+
+
+def test_native_stop_rejects_unsupported_tool_claim_before_reservation(protected_repo):
+    root = protected_repo
+    sid = 'session-A'
+    start_session(root, sid)
+    record_pytest_report(root)
+    original = prepare_with_tool_inventory(root, sid, 1, ['read', 'Pytest', 'lint'], test_report=True)
+    stop_payload = dict(hook_event_name='Stop', session_id=sid, cwd=str(root), stop_hook_active=False)
+    native_stop = json.dumps(stop_payload), '--trigger-mode', 'native_hook'
+    before = snapshot(root)
+
+    result = invoke(root, *native_stop)
+
+    assert result.returncode == 1, result.stdout
+    assert snapshot(root) == before, result.stdout
+    assert owner(root)['state'] == 'OWNED'
+    assert owner(root)['receipt_identity'] is None
+    error = json.loads(result.stdout)['error']
+    assert 'CODEX_STOP_TOOL_EVIDENCE_MISSING' in error
+    assert 'lint, pytest' in error
+    assert 'CHECKS_RUN' in error
+
+    successor = prepare_with_tool_inventory(root, sid, 2, ['read', 'exec_command'], test_report=True)
+    assert owner(root)['generation'] == 2
+    assert original.is_file() and successor.is_file()
+    assert CALENDAR_CHECK in (root / ownership.TEXT).read_text()
+    result = invoke(root, *native_stop)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert owner(root)['state'] == 'RELEASED'
+    assert result.stdout == ''
+    canonical = root / 'artifacts/runtime/closeouts/session-A.json'
+    canonical_data = json.loads(canonical.read_bytes())
+    assert canonical_data['closeout_status'] == 'valid'
+    assert 'test-results/calendar.xml' in canonical_data['evidence_summary']['artifacts_referenced']
+    receipt_path = root / ownership._receipt_relative(owner(root))
+    receipt = json.loads(receipt_path.read_bytes())
+    assert receipt['hook_outcome']['gate_blocked'] is False
+    assert receipt['daily_memory_write_status'] == 'written'
+    assert receipt['daily_memory_record_identity']
+    assert receipt['linked_head_commit'] == subprocess.check_output(
+        ['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True,
+    ).strip()
+
+    released = snapshot(root)
+    repeat = invoke(root, *native_stop)
+    assert repeat.returncode == 0, repeat.stdout + repeat.stderr
+    assert snapshot(root) == released
+
+    payload = dict(hook_event_name='SessionStart', source='startup', session_id='session-B', cwd=str(root))
+    incoming = subprocess.run(
+        [sys.executable, '-B', '-m', 'runtime_hooks.adapters.codex.session_start',
+         '--project-root', str(root), '--enable-memory-delivery', '--memory-delivery-max-chars', '1200'],
+        cwd=ENTRY.parent.parent, input=json.dumps(payload),
+        capture_output=True, text=True, encoding='utf-8', timeout=45,
+    )
+    assert incoming.returncode == 0, incoming.stdout + incoming.stderr
+    start_receipt = json.loads(incoming.stderr)
+    assert start_receipt['session_id'] == 'session-B'
+    assert start_receipt['memory_delivery']['source'] == 'canonical_closeout'
+    context = json.loads(incoming.stdout)['hookSpecificOutput']['additionalContext']
+    assert sha(canonical.read_bytes()) in context
+
+
+@pytest.mark.parametrize('variant', ['candidate', 'text', 'provider', 'other', 'unprepared'])
+def test_native_stop_preserves_bindings_before_tool_claims(protected_repo, variant):
+    root = protected_repo
+    sid = 'session-A'
+    start_session(root, sid)
+    if variant != 'unprepared':
+        candidate = prepare_with_tool_inventory(root, sid, 1, ['pytest'])
+    if variant == 'candidate':
+        candidate.write_bytes(candidate.read_bytes() + b' ')
+    elif variant == 'text':
+        text = root / ownership.TEXT
+        text.write_bytes(text.read_bytes() + b' ')
+    elif variant == 'provider':
+        envelope = read_session_envelope(sid, root)
+        binding = {**envelope['repo_binding'], 'source': 'vscode_session_start'}
+        Path(envelope['artifact_path']).write_text(
+            json.dumps({**envelope, 'provider': 'github-copilot-vscode', 'repo_binding': binding}),
+            encoding='utf-8',
+        )
+    elif variant == 'other':
+        sid = 'session-B'
+        start_session(root, sid)
+    elif variant == 'unprepared':
+        with ownership.execution_exclusion(root):
+            pass
+    before = snapshot(root)
+
+    payload = dict(hook_event_name='Stop', session_id=sid, cwd=str(root), stop_hook_active=False)
+    result = invoke(root, json.dumps(payload), '--trigger-mode', 'native_hook')
+
+    assert snapshot(root) == before
+    if variant in {'other', 'unprepared'}:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode == 1
+        error = json.loads(result.stdout)['error']
+        assert ('CODEX_IDENTITY_NOT_ROOT_BOUND' if variant == 'provider' else 'PAYLOAD_MISMATCH') in error
