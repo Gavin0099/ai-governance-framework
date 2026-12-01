@@ -1,0 +1,92 @@
+FF                                                                       [100%]
+================================== FAILURES ===================================
+______ test_powershell_hook_runs_entry_and_preserves_fail_open_policy[0] ______
+
+setup = (<governance_tools.manage_agent_closeout.CopilotAdapter object at 0x000001E53986B4A0>, WindowsPath('C:/Users/daish/App...sPath('C:/Users/daish/AppData/Local/Temp/pytest-of-daish/pytest-2247/test_powershell_hook_runs_entr0/framework space'))
+entry_exit = 0
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell hook")
+    @pytest.mark.parametrize("entry_exit", [0, 7])
+    def test_powershell_hook_runs_entry_and_preserves_fail_open_policy(setup, entry_exit):
+        adapter, root, framework = setup
+        powershell = shutil.which("powershell.exe")
+        if powershell is None:
+            pytest.skip("Windows PowerShell is unavailable")
+        entry = framework / "governance_tools/session_closeout_entry.py"
+        entry.parent.mkdir(parents=True)
+        marker = framework / "invoked.json"
+        entry.write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "Path(__file__).parents[1].joinpath('invoked.json').write_text("
+            "json.dumps(sys.argv[1:]))\n"
+            f"sys.exit({entry_exit})\n",
+            encoding="utf-8",
+        )
+        adapter.install(root, framework)
+        command = read(root)["hooks"]["sessionEnd"][0]["powershell"]
+        env = dict(os.environ)
+        env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+            cwd=root, env=env, capture_output=True, text=True, timeout=30,
+        )
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: At line:1 char:297
+E         + ... -2247/test_powershell_hook_runs_entr0/consumer space' 2>$null || true
+E         +                                                                   ~~
+E         The token '||' is not a valid statement separator in this version.
+E             + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException
+E             + FullyQualifiedErrorId : InvalidEndOfLine
+E          
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-NoProfile', '-NonInteractiv...       : ParserError: (:) [], ParentContainsErrorRecordException\n    + FullyQualifiedErrorId : InvalidEndOfLine\n \n").returncode
+
+tests\test_copilot_hook_binding.py:66: AssertionError
+______ test_powershell_hook_runs_entry_and_preserves_fail_open_policy[7] ______
+
+setup = (<governance_tools.manage_agent_closeout.CopilotAdapter object at 0x000001E53987B500>, WindowsPath('C:/Users/daish/App...sPath('C:/Users/daish/AppData/Local/Temp/pytest-of-daish/pytest-2247/test_powershell_hook_runs_entr1/framework space'))
+entry_exit = 7
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell hook")
+    @pytest.mark.parametrize("entry_exit", [0, 7])
+    def test_powershell_hook_runs_entry_and_preserves_fail_open_policy(setup, entry_exit):
+        adapter, root, framework = setup
+        powershell = shutil.which("powershell.exe")
+        if powershell is None:
+            pytest.skip("Windows PowerShell is unavailable")
+        entry = framework / "governance_tools/session_closeout_entry.py"
+        entry.parent.mkdir(parents=True)
+        marker = framework / "invoked.json"
+        entry.write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "Path(__file__).parents[1].joinpath('invoked.json').write_text("
+            "json.dumps(sys.argv[1:]))\n"
+            f"sys.exit({entry_exit})\n",
+            encoding="utf-8",
+        )
+        adapter.install(root, framework)
+        command = read(root)["hooks"]["sessionEnd"][0]["powershell"]
+        env = dict(os.environ)
+        env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+            cwd=root, env=env, capture_output=True, text=True, timeout=30,
+        )
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: At line:1 char:297
+E         + ... -2247/test_powershell_hook_runs_entr1/consumer space' 2>$null || true
+E         +                                                                   ~~
+E         The token '||' is not a valid statement separator in this version.
+E             + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException
+E             + FullyQualifiedErrorId : InvalidEndOfLine
+E          
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-NoProfile', '-NonInteractiv...       : ParserError: (:) [], ParentContainsErrorRecordException\n    + FullyQualifiedErrorId : InvalidEndOfLine\n \n").returncode
+
+tests\test_copilot_hook_binding.py:66: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_copilot_hook_binding.py::test_powershell_hook_runs_entry_and_preserves_fail_open_policy[0]
+FAILED tests/test_copilot_hook_binding.py::test_powershell_hook_runs_entry_and_preserves_fail_open_policy[7]
+2 failed, 22 deselected in 1.07s

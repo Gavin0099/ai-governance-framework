@@ -1,0 +1,23 @@
+{
+  "started_utc": "2026-12-01T07:56:31Z",
+  "cwd": "D:/cap5-consumer-20261201",
+  "argv": [
+    "C:/Program Files/nodejs/node.exe",
+    "C:/Users/daish/AppData/Roaming/npm/node_modules/@openai/codex/bin/codex.js",
+    "exec",
+    "--json",
+    "--color",
+    "never",
+    "--approve-for-me",
+    "-m",
+    "gpt-6.1-sol",
+    "-C",
+    "D:/cap5-consumer-20261201",
+    "You are native Session A in the owner-authorized CAP5 lifecycle acceptance. Your real work root is D:/cap5-consumer-20261201, a disposable existing fixture. Framework source is D:/fw-cap5-baseline at f2ad4a1c73698c781e54fde078001f2e56ff7645. Do not fix or edit the framework. Do not install/uninstall or edit hooks. Never use --dangerously-bypass-hook-trust and never write ~/.codex/config.toml. Use only this consumer's memory and artifacts; unrelated framework operational memory is outside this session.\n\nThe owner has already trusted SessionStart and Stop via /hooks (one manual intervention). A fresh native SessionStart has been independently confirmed. First verify your own CODEX_THREAD_ID equals the JSON session_id in artifacts/runtime/.current-session-id and in your own v1.1 session-envelope.json, with correct consumer root. Never create or fake that identity.\n\nYour real bounded task: implement src/slugify.py::slugify so the three existing tests in tests/test_slugify.py pass. Read the source/tests, run the tests before the change to preserve the failure, implement the minimum fix, then run the same tests through the framework's governance_tools/test_evidence_receipt_writer.py with --project-root pointing here and a consumer-local receipt/raw log. Use the installed Python 3.12. Do not add unrelated tests. Preserve all failed attempts as evidence. Report command evidence truthfully including runner/tool identity.\n\nAfter the task passes, prepare a truthful session closeout candidate bound to your existing native session. Use the existing candidate + shared-closeout R2 API, without changing its guards, so the candidate and shared text reach PREPARED/OWNED with a generation and SHA-256, and save the prepare result under this consumer's artifacts. The standard governance_tools.prepare_closeout_candidate CLI supports only registered pinned submodules; this fixture has an external framework, so do not monkeypatch validate_framework_binding or pretend this is a submodule. The already-existing lower-level preparation protocol is documented in D:/fw-cap5-baseline/docs/governance/shared-closeout-ownership.md: under execution_exclusion, acquire_owner with candidate identity and text digest, write the candidate/text from your own actual work, then confirm_prepared. Use build_candidate_artifact and render_inputs (or equivalent existing canonical functions) for exact schemas. Include genuine test receipt paths as artifacts_referenced and accurately record tools_used. All R1, R2, content, path, hash and tool evidence checks remain applicable. If that existing path refuses, retain its error and report it; do not edit/delete state, relax checks, or force PASS.\n\nThe owner has authorized closing this particular native session once the real task and prepared candidate are ready, to test the native Stop path. Do not call session_closeout_entry manually, do not write canonical closeout/receipt/completion/release or daily memory yourself, do not change trigger_mode, and do not synthesize a native event. The installed native Stop hook must produce those artifacts. Finish your final response after preparation, reporting session ID, task/tests, candidate SHA-256 and generation. If preparation failed, report the precise failure. No consumer push or remote work. A scoped consumer implementation commit is permitted if needed by existing memory evidence, but do not commit hooks, generated receipts or secrets. Session B will independently discover and read back the outcome and canonical memory.\n"
+  ],
+  "config_sha256_before": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc",
+  "pid": 16520,
+  "exit_code": 0,
+  "elapsed_seconds": 472.656,
+  "config_sha256_after": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc"
+}

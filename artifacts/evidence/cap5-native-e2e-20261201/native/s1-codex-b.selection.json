@@ -1,0 +1,23 @@
+{
+  "raw_local_source": "D:\\fw-cap5-baseline\\.cap5-dispatch\\s1-codex-b.jsonl",
+  "raw_sha256": "a749c3bc5e610b92c3466d17ac251c6f4e15a938a63ec9145dd5f065be096af0",
+  "raw_bytes": 200231,
+  "raw_event_counts": {
+    "thread.started": 1,
+    "turn.started": 1,
+    "item.completed": 10,
+    "item.started": 7,
+    "turn.completed": 1
+  },
+  "selection": "Completed public messages, command/tool actions and results, hook events and usage only. Private reasoning, opaque provider/API state, deltas, duplicate streaming output and initialization tool catalogues excluded.",
+  "selected_events": 13,
+  "selected_uncompressed_sha256": "51073d1ce8692c3a260a1ce30996d56c09b3583e8e190ab37b6af30e4bedfc06",
+  "selected_uncompressed_bytes": 192606,
+  "non_json_diagnostics": [
+    "Reading additional input from stdin...",
+    "2026-12-01T08:12:20.234672Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when AuthRequired(AuthRequiredError { www_authenticate_header: \"Bearer realm=\\\"OAuth\\\", resource_metadata=\\\"https://mcp.notion.com/.well-known/oauth-protected-resource/mcp\\\", scope=\\\"default\\\"\" })",
+    "2026-12-01T08:12:20.265627Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when AuthRequired(AuthRequiredError { www_authenticate_header: \"Bearer realm=\\\"OAuth\\\", resource_metadata=\\\"https://openai.canva.com/.well-known/oauth-protected-resource/mcp\\\", error=\\\"invalid_token\\\", error_description=\\\"Missing or invalid access token\\\"\" })",
+    "2026-12-01T08:12:20.389768Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when AuthRequired(AuthRequiredError { www_authenticate_header: \"Bearer error=\\\"invalid_token\\\", error_description=\\\"The access token is missing or invalid\\\", resource_metadata=\\\"https://mcp.upwork.com/.well-known/oauth-protected-resource/mcp\\\"\" })"
+  ],
+  "not_claimed": "This selected log is not a full transcript. Raw local files remain unmodified and excluded from Git."
+}

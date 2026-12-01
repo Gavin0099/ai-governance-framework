@@ -1,0 +1,55 @@
+FFF                                                                      [100%]
+================================== FAILURES ===================================
+_______________________ test_lowercases_and_hyphenates ________________________
+
+    def test_lowercases_and_hyphenates():
+>       assert slugify("Hello World") == "hello-world"
+               ^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_slugify.py:10: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+title = 'Hello World'
+
+    def slugify(title: str) -> str:
+>       raise NotImplementedError("CAP5 task: implement slugify")
+E       NotImplementedError: CAP5 task: implement slugify
+
+src\slugify.py:5: NotImplementedError
+______________ test_strips_punctuation_and_collapses_separators _______________
+
+    def test_strips_punctuation_and_collapses_separators():
+>       assert slugify("  Hello,   World!!  ") == "hello-world"
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_slugify.py:14: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+title = '  Hello,   World!!  '
+
+    def slugify(title: str) -> str:
+>       raise NotImplementedError("CAP5 task: implement slugify")
+E       NotImplementedError: CAP5 task: implement slugify
+
+src\slugify.py:5: NotImplementedError
+_______________________ test_empty_title_is_empty_slug ________________________
+
+    def test_empty_title_is_empty_slug():
+>       assert slugify("") == ""
+               ^^^^^^^^^^^
+
+tests\test_slugify.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+title = ''
+
+    def slugify(title: str) -> str:
+>       raise NotImplementedError("CAP5 task: implement slugify")
+E       NotImplementedError: CAP5 task: implement slugify
+
+src\slugify.py:5: NotImplementedError
+=========================== short test summary info ===========================
+FAILED tests/test_slugify.py::test_lowercases_and_hyphenates - NotImplemented...
+FAILED tests/test_slugify.py::test_strips_punctuation_and_collapses_separators
+FAILED tests/test_slugify.py::test_empty_title_is_empty_slug - NotImplemented...
+3 failed in 0.22s

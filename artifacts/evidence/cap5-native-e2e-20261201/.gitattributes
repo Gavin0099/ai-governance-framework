@@ -1,0 +1,4 @@
+# Preserve captured bytes, including candidate/owner digests, across checkouts.
+* -text whitespace=cr-at-eol
+# Raw command output retains its original diagnostic whitespace.
+*.txt whitespace=cr-at-eol,-blank-at-eol

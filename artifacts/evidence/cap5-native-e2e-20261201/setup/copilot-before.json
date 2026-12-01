@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "python D:/fw-cap5-baseline/governance_tools/session_closeout_entry.py --project-root D:/fw-cap5-baseline/.cap5-dispatch/consumers/copilot 2>/dev/null || true",
+        "powershell": "python 'D:/fw-cap5-baseline/governance_tools/session_closeout_entry.py' --project-root 'D:/fw-cap5-baseline/.cap5-dispatch/consumers/copilot' 2>$null || true",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}

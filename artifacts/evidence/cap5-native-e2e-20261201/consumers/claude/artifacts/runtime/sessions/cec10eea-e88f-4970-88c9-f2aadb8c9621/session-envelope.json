@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.1",
+  "session_id": "cec10eea-e88f-4970-88c9-f2aadb8c9621",
+  "started_at": "2026-12-01T08:08:52.262115+00:00",
+  "provider": "claude",
+  "repo_head_before": "55de765fd0425ccc546c9b2d8b8634f20eb5706c",
+  "closeout_path": "artifacts/session-closeout.txt",
+  "repo_binding": {
+    "consumer_root": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude",
+    "source": "claude_session_start"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "label": "s2-copilot-a",
+  "cwd": "D:/fw-cap5-baseline/.cap5-dispatch/consumers/copilot",
+  "prompt_path": "D:/fw-cap5-baseline/.cap5-dispatch/s2-copilot-a.prompt.txt",
+  "argv": [
+    "C:/Program Files/nodejs/node.exe",
+    "C:/Users/daish/AppData/Roaming/npm/node_modules/@github/copilot/npm-loader.js",
+    "--no-auto-update", "--trust-folder", "--assisted-approval", "--no-ask-user", "--output-format", "json",
+    "--add-dir", "D:/fw-cap5-baseline", "--usage-output-file", "D:/fw-cap5-baseline/.cap5-dispatch/s2-copilot-a.usage.json", "-p"
+  ]
+}

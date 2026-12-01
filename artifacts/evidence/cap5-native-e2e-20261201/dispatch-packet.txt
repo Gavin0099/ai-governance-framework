@@ -1,0 +1,154 @@
+# 派工封包 — CAP5 六平台原生閉環驗收與缺陷修復(Batch)
+
+## identity
+- task_id: cap5-native-e2e-batch-20261201
+- repo: Gavin0099/ai-governance-framework
+- 原生驗收的工作根目錄: D:/cap5-consumer-20261201
+  （必須如此。codex 只會讀「工作根目錄」下的 .codex/hooks.json;
+   若以 framework worktree 為根,consumer 的專案 hook 不會被讀到,
+   觸發的會是 ~/.codex/hooks.json 的全域 hook,那不是本次要驗的對象。）
+- 修復與交付的工作根目錄: D:/fw-cap5-baseline(本 worktree,detached 在 base_commit,已掛為可寫)
+- branch: 在 D:/fw-cap5-baseline 從 base_commit 開新分支,不要直接在 main 上工作
+- base_commit: f2ad4a1c73698c781e54fde078001f2e56ff7645
+- 本封包絕對路徑: D:/fw-cap5-baseline/.cap5-dispatch/packet.md
+
+## 派工已知事實(前兩次嘗試的結果,不要重試)
+- gpt-6.2-sol 在 ChatGPT 帳號的 Codex CLI 上回 400 model_not_found。
+  .agent/model-routing.md 的 registry 把 gpt-6.2-sol 列在 Codex Desktop
+  native subagent,CLI 0.163.0 那列是 gpt-6.1-sol。owner 已決定本次 CLI 派工
+  使用 gpt-6.1-sol。不要再嘗試 6.2-sol。
+- codex exec 的 --sandbox 與 --approve-for-me 互斥。
+- 背景執行時需要 stdin 為 /dev/null,否則會停在 "Reading additional input from stdin..."。
+- 前一次以 framework worktree 為根的執行中,log 出現 hook: SessionStart /
+  SessionStart Completed,但 consumer 與 framework worktree 兩邊都沒有產生
+  .current-session-id 或 session-envelope.json。已歸屬為 ~/.codex/hooks.json
+  的全域 hook。該觀察不得作為原生治理 SessionStart 可用的證據。
+
+## 已查證的 baseline(不要重複推導)
+- main == f2ad4a1c == PR #411 的 merge commit
+- f2ad4a1c 上 Full Test Suite:9800 passed, 50 skipped, 33 deselected(492.87s),CI success
+- 六平台分母已定義於 docs/governance/cap0-cross-platform-capability-contract-candidate-20261130.md 第 7 節:
+  Codex、Claude Code、VS Code Copilot、Copilot CLI、Gemini CLI、Antigravity。
+  兩個 Copilot client 維持分開。不要重新定義分母。
+
+## 環境事實(2026-12-01 本機實測)
+- CLI 可驅動:codex 0.163.0、claude 2.1.220、copilot 1.0.117
+- 本機無法驅動:gemini(未安裝,owner 已排除付費執行)、antigravity(只有 IDE 無 CLI)、
+  VS Code Copilot(需 IDE 內互動式 agent session)。兩個 IDE 的 .exe 已安裝,
+  但啟動 .exe 不會產生受治理的 agent session。
+- 推論:只靠本機 CLI 無法產出 6/6 原生 PASS。那三個請記為外部阻擋並寫明原因。
+  不得用替代流程、模擬原生事件或人工注入答案換取 PASS。
+
+## hook trust:這是 owner 決策,不要自己決定
+既有 PASS 紀錄(docs/status/codex-native-ab-lifecycle-verification-english-vocab-trainer-2026-11-23.md)
+需要 1 次人工步驟:owner 互動執行 /hooks 信任新 clone 的 SessionStart 與 Stop,
+文件明寫 cannot be claimed as zero-setup automation。installer 也回報
+"Hook trust remains an explicit user action in Codex /hooks; it was not changed."
+
+codex exec 存在旗標 --dangerously-bypass-hook-trust。
+請務必照以下順序做,不要跳過:
+1. 先在「不加該旗標」的情況下實測 hook 是否觸發,把結果如實記錄。
+2. 若未觸發,請停在這裡回報,並明確標示「需要 owner 決定是否接受
+   --dangerously-bypass-hook-trust 作為原生驗收路徑」。
+3. 不得自行使用該旗標取得 PASS。用旗標繞過 trust 取得的結果,
+   不能當成與互動信任等值的原生 PASS。這屬於「改變驗收標準」,需 owner 授權。
+
+## hook trust 現況(owner 已於 2026-12-01 完成,已獨立核對)
+~/.codex/config.toml 的 [hooks.state] 現有兩筆 cap5-consumer 條目:
+  'D:\cap5-consumer-20261201\.codex\hooks.json:session_start:1:0'
+  'D:\cap5-consumer-20261201\.codex\hooks.json:stop:0:0'
+兩者各帶 trusted_hash。專案層 trust_level = "trusted" 是另一回事,先前就已自動建立。
+人工介入計數:1 次(owner 互動 /hooks)。沿用既有紀錄的揭露方式,
+不得聲稱 zero-setup automation。
+
+## 嚴重:缺陷 1 與信任機制相互作用(修之前務必先讀)
+信任鍵包含 group index。目前 SessionStart 的真實 hook 在 **group 1**,
+因為 group 0 是缺陷 1 留下的孤兒空 group。
+=> 一旦移除孤兒空 group,真實 hook 會從 index 1 變成 index 0,
+   `session_start:1:0` 這個信任鍵就不再對應,**信任會靜默失效、hook 不再觸發**。
+修復缺陷 1 時必須處理這件事:
+  1. 先確認修復是否改變 group index;
+  2. 若改變,必須在證據中明寫「此修復會使既有 hook 信任失效,需要再一次人工 /hooks」,
+     並把它計入人工介入與治理成本;
+  3. 不得自行寫入或改寫 ~/.codex/config.toml 的 [hooks.state] 來「保住」信任。
+     那等於偽造 owner 的信任決定,屬於停止條件。
+
+## 第一件要做的事(優先於其他階段)
+信任已就位,請先確認:原生 SessionStart 這次是否真的寫出
+D:/cap5-consumer-20261201/artifacts/runtime/sessions/<id>/session-envelope.json。
+- 若有:先前 run-3 的「hook: SessionStart Completed 卻無 artifact」成因確立為
+  hook 未被信任而未執行。請把這個 false-success 記成確認缺陷:
+  Codex log 的 Completed 不等於 hook 成功,驗收必須驗 artifact 不能驗 log。
+- 若仍無:成因改為 payload 或呼叫路徑不符,請查 session_start.py 期望的
+  hook_event_name / source / session_id / cwd 與 Codex 實際送出的事件差異。
+注意:adapter 本身在此版面可用——直接餵入正常 payload 時回 status=created、
+exit 0、寫出 v1.1 envelope。所以不要再去懷疑版面或 python3 解譯器。
+
+## 已備好的 fixture(不要重建)
+- D:/cap5-consumer-20261201 — 全新隔離 consumer。一個有界真實任務:
+  src/slugify.py::slugify 未實作,tests/test_slugify.py 3 個測試失敗。
+  已設 maintenance.auto=false、gc.auto=0。Codex SessionStart+Stop hook 已安裝,
+  指向 D:/fw-cap5-baseline。
+- D:/cap5-probe-installer — 重現下列缺陷用的拋棄式 repo。
+
+## 已確認缺陷 1(已診斷未修復,交給你修)
+CodexCLIAdapter.uninstall(governance_tools/manage_agent_closeout.py:1947)
+用 _without_hook 按 index 從原始 JSON 文字移除單一 hook,從不移除因此變空的 group。
+每做一次 install/uninstall 就多留一個空的 SessionStart group,單調累積:
+  install groups=1 empty=0 / uninstall groups=1 empty=1 / install groups=2 empty=1
+  / uninstall groups=2 empty=2 / install groups=3 empty=2
+repo 內已有正確參考實作:ClaudeAdapter._remove_governance_hooks(約 529 行,
+if not kept: continue),其 docstring 正是 groups and events emptied by that removal go too。
+最小修法 = 讓 Codex 對齊該行為,並補迴歸測試。空 group 是惰性的,不阻擋閉環。
+不要重新設計。
+
+## done_definition
+DONE = 對 Codex、Claude Code、Copilot CLI 三者:在已備好的 consumer 上實際嘗試
+真實原生 A→B 閉環並擷取原生證據(或留下有證據的失敗);已確認缺陷修復且有迴歸測試;
+independent review 綁定 exact head;開出一張整合過的 PR 並追蹤 CI。
+三個無法觸及的平台以阻擋原因回報。
+
+## 階段(無依賴者可平行)
+S1 Codex A→B 優先。S2 Claude Code 與 Copilot CLI 可與 S1 平行,各自用獨立 consumer clone。
+S3 失敗原因分析。S4 僅依已確認證據做最小修正。S5 迴歸測試 + independent review。
+S6 重驗受影響平台。S7 commit、push、PR、CI。S8 矩陣 + governance evals。
+單一平台失敗不停止整個 batch;只有確認為 framework 共通缺陷才暫停受影響路徑。
+
+## 各平台證據要求(沿用既有形狀,不要另立)
+原生 thread id == .current-session-id、SessionStart v1.1 envelope、
+candidate PREPARED/OWNED + generation、candidate SHA-256、
+原生 Stop receipt(trigger_mode "native_hook"、exit_code、ok、gate_blocked)、
+R2 ownership RELEASED + generation、completion marker N/N、
+經 governance_tools.memory_record 寫入的 canonical daily memory 與 record_identity、
+Session B 自主讀回 A 的結案證據與記憶。
+
+## non_goals
+- 為理論 edge case 新增治理層級、契約、schema 或 validator
+- 為取得 PASS 放寬任何驗收標準
+- 重新定義六平台分母或既有七階段證據形狀
+- Gemini 付費 API 執行(owner 已排除)
+- 產生更多治理文件
+
+## 授權差異(覆蓋 .agent/templates/task_packet.md 的預設)
+owner 2026-12-01 batch 授權已給:scoped commit、push 修正分支、開 PR、
+exact-HEAD independent review、追蹤 CI。相關修正整合成一張 PR,不要每個小問題一張。
+仍需 owner 決策:merge 至 main、降低驗收標準、修改核心治理契約、重大重構、
+帳號與憑證異動、正式環境操作、無法自主排除的外部阻礙。
+授權範圍內的低風險步驟不要停下來重複請求。
+
+## governance evals(不干擾主驗收下收集)
+任務完成率、原生閉環通過率、hook 執行失敗率、治理誤阻次數、自主補正成功率、
+人工介入次數與原因、token 與執行時間、memory 讀回正確性、不必要的重複驗證、
+治理本身造成的額外成本。特別留意 pytest 工具身分這類證據要求是否造成不必要阻擋。
+只記錄觀察,不要自行修改治理政策。
+
+## claim_ceiling
+可以宣稱:實際執行過的指令的觀察結果、在指名 commit 上擷取到的證據、
+已重現並附重現步驟的缺陷。
+不得宣稱:沒有原生證據的平台 PASS、6/6 覆蓋、重跑成功抵銷原始失敗(兩者都要保留)、
+已合併的接線等於驗收、把 main baseline 與未合併候選結果混算成同一個通過率。
+
+## 回報格式
+最後請輸出:六平台七階段矩陣現況、實際原生 PASS 數、已確認與已修復缺陷、
+未解問題與原因、governance evals 數據、PR 與 HEAD SHA 與 CI 狀態、
+人工介入次數與原因、下一輪建議。
