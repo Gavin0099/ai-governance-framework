@@ -51,6 +51,7 @@ def inherited_git_overrides() -> list[str]:
 
 def _git(root: Path, *args: str) -> str:
     child_env = isolated_git_environment()
+    child_env['GIT_OPTIONAL_LOCKS'] = '0'
     result = subprocess.run(["git", "--no-optional-locks", "-C", str(root), "-c", "core.quotepath=false", *args], check=True,
                             capture_output=True, encoding="utf-8", timeout=15, env=child_env)
     return result.stdout.strip()

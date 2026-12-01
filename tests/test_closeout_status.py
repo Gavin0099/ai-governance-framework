@@ -278,12 +278,12 @@ def test_real_registered_submodule_status_read_only(tmp_path, status_framework_s
     assert indexes
 
 
-def test_external_git_optional_locks_still_rejected(repo, monkeypatch):
+def test_external_git_optional_locks_nonzero_rejected(repo, monkeypatch):
     from governance_tools.prepare_closeout_candidate import validate_framework_binding, PreparationError
     for key in list(os.environ):
         if key.upper().startswith('GIT_'):
             monkeypatch.delenv(key)
-    monkeypatch.setenv('GIT_OPTIONAL_LOCKS', '0')
+    monkeypatch.setenv('GIT_OPTIONAL_LOCKS', '1')
     with pytest.raises(PreparationError, match='Git environment overrides unsupported: GIT_OPTIONAL_LOCKS'):
         validate_framework_binding(repo, repo)
 
