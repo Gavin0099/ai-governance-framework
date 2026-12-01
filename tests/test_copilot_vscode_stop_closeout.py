@@ -9,6 +9,7 @@ of this session in this consumer. Anything else refuses with no state change.
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,10 @@ from governance_tools import copilot_session_state as state
 from governance_tools import shared_closeout_ownership as own
 from runtime_hooks.adapters.copilot.lifecycle import run_lifecycle_event
 from tests.test_shared_closeout_ownership import owner, prepare, repo  # noqa: F401 - fixture
+from tests.test_prepare_closeout_candidate import COPILOT_GIT_ENV, INPUT
+from tests.test_prepare_stop_framework_binding import (  # noqa: F401 - fixtures
+    SUBMODULE, _env, consumer_repo, framework_versions,
+)
 
 SID = "vscode-stop-a"
 
@@ -299,6 +304,140 @@ def test_cli_a_prepares_ends_and_releases_then_cli_b_takes_over(repo):
     transcript(repo, "cli-b")
     assert cli_end(repo, "cli-b")["closeout_status"] == "valid"
     assert owner(repo)["state"] == "RELEASED" and owner(repo)["session_id"] == "cli-b"
+
+
+@pytest.mark.parametrize("entry_mode", ["bridge", "entry"])
+def test_copilot_hardening_environment_prepares_and_closes_out_bound_submodule(consumer_repo, entry_mode):
+    """Real Git + prepared binding + native entry, including the copied bridge bootstrap."""
+    root = consumer_repo
+    framework = root / SUBMODULE
+    register("cli-env", "github/cli")
+    transcript(root, "cli-env")
+    # Run the adapter as an installed standalone file, without the framework on
+    # sys.path. Discovery must isolate Git even before the shared helper imports.
+    bridge = root / ".github/hooks/ai-governance-lifecycle.py"
+    bridge.parent.mkdir(parents=True)
+    bridge.write_bytes((framework / "runtime_hooks/adapters/copilot/lifecycle.py").read_bytes())
+    hook_path = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--git-path", "hooks/ai-governance-framework-root"],
+        capture_output=True, text=True, check=True, env=_env(),
+    ).stdout.strip()
+    config = Path(hook_path)
+    if not config.is_absolute():
+        config = root / config
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(str(framework), encoding="utf-8")
+    injected = {**_env(), **COPILOT_GIT_ENV}
+    payload = {"sessionId": "cli-env", "cwd": str(root), "hookEventName": "sessionStart"}
+    started = subprocess.run(
+        [sys.executable, "-B", str(bridge), "--event-type", "session_start", "--surface", "copilot"],
+        input=json.dumps(payload), cwd=root, env=injected,
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert started.returncode == 0, started.stdout + started.stderr
+    assert json.loads(started.stdout)["session_envelope_binding"] == "root_bound"
+    # Observe effective environments in descendant interpreters too, including
+    # Git readers that rely on process inheritance rather than an explicit env.
+    audit_dir = root / "git-environment-audit"
+    audit_dir.mkdir()
+    audit_log = audit_dir / "children.jsonl"
+    (audit_dir / "sitecustomize.py").write_text(r'''
+import json, os, subprocess
+from pathlib import Path
+_run = subprocess.run
+def observed_run(command, **kwargs):
+    if isinstance(command, (list, tuple)) and str(command[0]).lower() == 'git':
+        exposed = sorted(k for k in kwargs.get('env', os.environ) if k.upper().startswith('GIT_'))
+        with Path(os.environ['F4_GIT_ENV_AUDIT']).open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(dict(command=command, exposed=exposed)) + '\n')
+    return _run(command, **kwargs)
+subprocess.run = observed_run
+''', encoding="utf-8")
+    injected.update(PYTHONPATH=str(audit_dir), F4_GIT_ENV_AUDIT=str(audit_log))
+    code = r'''
+import json, os, subprocess, sys
+from pathlib import Path
+root, framework = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(framework))
+from governance_tools import prepare_closeout_candidate as preparation
+from runtime_hooks.adapters.copilot import lifecycle
+real_run = subprocess.run
+children = []
+def isolated_run(command, **kwargs):
+    assert not any(k.upper().startswith('GIT_') for k in kwargs['env']), command
+    children.append(command)
+    return real_run(command, **kwargs)
+subprocess.run = isolated_run
+parent = dict(os.environ)
+prepared = preparation.prepare(root, framework, 'cli-env', json.loads(sys.argv[3]))
+assert prepared['status'] == 'PREPARED'
+if sys.argv[4] == 'bridge':
+    result = lifecycle.run_lifecycle_event(
+        dict(sessionId='cli-env', cwd=str(root), hookEventName='sessionEnd'),
+        event_type='session_end', surface='copilot')
+    assert result['closeout_exit_code'] == 0, result
+else:
+    events = Path(os.environ['COPILOT_HOME']) / 'session-state/cli-env/events.jsonl'
+    # Also exercise the direct executable hook target, with the original
+    # injected environment. It must validate and isolate before invoking helpers.
+    completed = real_run(
+        [sys.executable, '-B', str(framework / 'governance_tools/session_closeout_entry.py'),
+         '--project-root', str(root), '--session-id', 'cli-env', '--agent-id', 'copilot',
+         '--trigger-mode', 'native_hook', '--format', 'json'],
+        input=json.dumps(dict(session_id='cli-env', transcript_path=str(events))),
+        env=parent, capture_output=True, text=True, encoding='utf-8', timeout=120)
+    result = json.loads(completed.stdout)
+    assert completed.returncode == 0, result
+assert result['closeout_status'] == 'valid', result
+# The fixture has no ingested test-result artifact: the unchanged strict gate
+# may report ok=False even though the executable ran and released R2 correctly.
+if sys.argv[4] == 'bridge':
+    assert result['ok'], result
+assert children and dict(os.environ) == parent
+print(json.dumps(result))
+'''
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", code, str(root), str(framework), json.dumps(INPUT), entry_mode],
+        cwd=root, env=injected, capture_output=True, text=True, encoding="utf-8", timeout=120,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    observations = [json.loads(row) for row in audit_log.read_text(encoding="utf-8").splitlines()]
+    assert observations and all(row["exposed"] == [] for row in observations), observations
+    result = json.loads(completed.stdout)
+    assert owner(root)["state"] == "RELEASED"
+    receipt = json.loads(Path(result["closeout_receipt_artifact"]).read_text(encoding="utf-8"))
+    assert receipt["agent_id"] == "copilot" and receipt["trigger_mode"] == "native_hook"
+    assert receipt["linked_head_commit"] == subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+        check=True, env=_env(),
+    ).stdout.strip()
+
+
+@pytest.mark.parametrize("overrides", [
+    {"GIT_DIR": "elsewhere"}, {"GIT_WORK_TREE": "elsewhere"}, {"GIT_INDEX_FILE": "elsewhere"},
+    {"GIT_CONFIG_GLOBAL": "elsewhere"}, {"GIT_ASKPASS": "helper"},
+    {"GIT_CONFIG_COUNT": "-1"}, {**COPILOT_GIT_ENV, "GIT_CONFIG_KEY_3": "safe.directory"},
+    *({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": value}
+      for key, value in (("core.worktree", "elsewhere"), ("core.hooksPath", "elsewhere"),
+                         ("core.fsmonitor", "true"), ("core.fsmonitor", "/bin/sh"))),
+])
+def test_copilot_session_end_rejects_unsafe_git_environment_without_side_effects(repo, monkeypatch, overrides):
+    prepare(repo, "cli-env", session_start=start_cli)
+    transcript(repo, "cli-env")
+    before = runtime_bytes(repo)
+    for key, value in overrides.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError, match="Git environment overrides unsupported"):
+        cli_end(repo, "cli-env")
+    completed = subprocess.run(
+        [sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "governance_tools/session_closeout_entry.py"),
+         "--project-root", str(repo), "--session-id", "cli-env", "--agent-id", "copilot",
+         "--trigger-mode", "native_hook", "--format", "json"],
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert "Git environment overrides unsupported" in json.loads(completed.stdout)["error"]
+    assert runtime_bytes(repo) == before and owner(repo)["state"] == "OWNED"
 
 
 def test_cli_end_with_a_bad_record_never_reports_valid_while_owned(repo, tmp_path):

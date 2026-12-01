@@ -28,6 +28,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from runtime_hooks.core._git_environment import isolated_git_environment
+
 # Controlled vocabulary for closeout_status
 _VALID_STATUSES = frozenset({
     "valid",
@@ -83,6 +85,7 @@ def _consumer_worktree_root(path: Path) -> Path:
     result = subprocess.run(
         ["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
         capture_output=True, text=True, encoding="utf-8", check=True, timeout=5,
+        env=isolated_git_environment(),
     )
     if Path(result.stdout.strip()).resolve(strict=True) != resolved:
         raise ValueError("Consumer root must be the Git worktree root")
@@ -107,6 +110,7 @@ def _resolve_head_commit(project_root: Path) -> str:
             capture_output=True,
             text=True,
             timeout=5,
+            env=isolated_git_environment(),
         )
         if result.returncode == 0:
             return result.stdout.strip()

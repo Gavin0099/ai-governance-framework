@@ -25,6 +25,9 @@ from governance_tools.framework_versioning import load_framework_lock
 from runtime_hooks.core._canonical_closeout import (
     assess_session_closeout_binding, build_candidate_artifact,
 )
+from runtime_hooks.core._git_environment import (
+    TOLERATED_GIT_ENV, isolated_git_environment, unsupported_git_overrides,
+)
 
 _FIELDS = {"task_intent", "work_summary", "tools_used", "artifacts_referenced", "open_risks"}
 _LEGACY = {"checks_run": "CHECKS_RUN", "not_done": "NOT_DONE",
@@ -41,28 +44,14 @@ def _require(condition: bool, message: str) -> None:
         raise PreparationError(message)
 
 
-# Interactive helper selectors. Each names a program Git may launch — an editor,
-# the rebase sequence editor, a pager — and none of them can redirect which
-# repository, index, object or config Git reads. Agent harnesses set GIT_EDITOR
-# unconditionally, so rejecting it meant the save-progress command this
-# framework advertises into Claude's own context could never run (#257). Every
-# other GIT_* name stays rejected, and these are dropped from every child
-# environment below, so tolerating them in the parent cannot change what a
-# child Git call does.
-TOLERATED_GIT_ENV = frozenset({"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER"})
-
-
 def inherited_git_overrides() -> list[str]:
-    """Inherited Git overrides that could select a different repository or index."""
-    return sorted(key for key in os.environ
-                  if key.upper().startswith("GIT_") and key.upper() not in TOLERATED_GIT_ENV)
+    """Inherited Git overrides outside the exact host-only hardening allowlist."""
+    return unsupported_git_overrides(os.environ)
 
 
 def _git(root: Path, *args: str) -> str:
-    child_env = {key: value for key, value in os.environ.items()
-                 if key.upper() not in TOLERATED_GIT_ENV}
-    child_env["GIT_OPTIONAL_LOCKS"] = "0"
-    result = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", *args], check=True,
+    child_env = isolated_git_environment()
+    result = subprocess.run(["git", "--no-optional-locks", "-C", str(root), "-c", "core.quotepath=false", *args], check=True,
                             capture_output=True, encoding="utf-8", timeout=15, env=child_env)
     return result.stdout.strip()
 

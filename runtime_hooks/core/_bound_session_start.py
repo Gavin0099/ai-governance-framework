@@ -5,6 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from runtime_hooks.core._git_environment import isolated_git_environment
 from runtime_hooks.core._canonical_closeout import (
     _ROOT_BOUND_SOURCE_BY_PROVIDER,
     _write_current_session_id_payload,
@@ -21,7 +22,8 @@ def git_toplevel(value: str) -> Path:
     if not path.is_absolute() or not path.is_dir():
         raise ValueError("An existing absolute project root is required")
     result = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-                            capture_output=True, text=True, encoding="utf-8", check=True, timeout=5)
+                            capture_output=True, text=True, encoding="utf-8", check=True, timeout=5,
+                            env=isolated_git_environment())
     return Path(result.stdout.strip()).resolve()
 
 
