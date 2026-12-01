@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Batch A #410 merged at e26ef94a; main CI and post-merge drift audit passed. #409 integrated main at 04551526, preserved both histories and passed 394 tests and independent engineering review. #409 awaits its own Owner merge decision. Batch B follows both merges. <!-- memory_record_projection:active-task-summary:4295bf8beb8beeaaeee11c1acbf2bb61c4e3efb9c27c5bd0d84393a8b692053e -->
+- CAP5 c792b84f: two adapter fixes, 352 affected + 97 PLAN tests passed. Complete native loops 0/6 (three evidenced CLI failures, three external blocks). Trust artifact verified; owner /hooks actual 1, conditional index migration needs +1. W1/W2 carried. Exact-HEAD review, one PR and CI pending; no merge. Evidence: artifacts/evidence/cap5-native-e2e-20261201/summary.json. <!-- memory_record_projection:active-task-summary:8a497f40c514717e44b744afe01dc50f77f9005c13e1e1a9ffb236ea2714a6b4 -->
