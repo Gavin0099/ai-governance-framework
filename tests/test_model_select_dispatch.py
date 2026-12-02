@@ -212,6 +212,35 @@ def test_dispatch_nonzero_exit_escalates_without_running_acceptance_on_failure(p
     acceptance.assert_called_once()
 
 
+@pytest.mark.parametrize("platform,profile,model", [
+    ("codex", "gpt-6-luna", "gpt-6-luna"), ("claude", "haiku", "claude-haiku-4-5"),
+])
+@pytest.mark.parametrize("rc", [0, 7])
+@pytest.mark.parametrize("limit", [0, 2])
+def test_dispatch_strict_requested_profile_holds_after_failure(policy, platform, profile, model, rc, limit):
+    executor = scripted(observation(model, rc=rc))
+    acceptance = Mock(return_value=(False, "rejected"))
+    with patch.object(dispatch, "escalate_route", wraps=dispatch.escalate_route) as escalate:
+        result = dispatch.dispatch_task("summary", platform=platform, policy_path=policy,
+                                        requested_profile=profile, strict_profile=True,
+                                        executor=executor, acceptance_check=acceptance, max_escalations=limit)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "strict_profile_escalation_blocked"
+    assert result["executed"] is True and len(result["attempts"]) == executor.call_count == 1
+    assert result["escalation_count"] == 0 and result["escalated"] is False
+    assert result["final_tier"] == "T1" and result["final_profile"] == profile
+    assert result["attempts"][0]["accepted"] is False
+    assert acceptance.call_count == (1 if rc == 0 else 0)
+    escalate.assert_not_called()
+
+
+@pytest.mark.parametrize("kwargs", [{"requested_profile": "gpt-6-luna"}, {"strict_profile": True}])
+def test_dispatch_escalation_remains_available_without_strict_explicit_request(policy, kwargs):
+    executor = scripted(observation(rc=1), observation("gpt-6.1-sol"))
+    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=executor, **kwargs)
+    assert result["status"] == "COMPLETED" and executor.call_count == 2
+    assert result["escalation_count"] == 1 and result["final_profile"] == "gpt-6.1-sol"
+
+
 @pytest.mark.parametrize("limit,expected_status,count", [(0, "FAILED", 1), (1, "FAILED", 2), (2, "HOLD", 2), (8, "HOLD", 2)])
 def test_dispatch_escalation_cap_and_no_stronger_profile(policy, limit, expected_status, count):
     executor = scripted(observation(rc=1), observation("gpt-6.1-sol", rc=1))
@@ -390,6 +419,97 @@ def test_conflicting_or_multiple_models_are_not_verified(policy):
     result = dispatch.dispatch_task("summary", platform="claude", policy_path=policy,
                                     executor=scripted({"rc": 0, "stdout": json.dumps(payload)}))
     assert result["model_verified"] is False and result["final_effective_model"] is None
+
+
+@pytest.mark.parametrize("events,normalized", [
+    ([{"effective_model": "gpt-6-luna", "model": "gpt-6.1-sol"}], {}),
+    ([{"effective_model": "gpt-6.1-sol", "model": "gpt-6-luna"}], {}),
+    ([{"model": "gpt-6-luna"}, {"effective_model": "gpt-6.1-sol"}], {}),
+    ([{"effective_model": "gpt-6-luna", "modelUsage": {"gpt-6.1-sol": {}}}], {}),
+    ([{"model": "gpt-6.1-sol"}], {"effective_model": "gpt-6-luna"}),
+    ([{"effective_model": "gpt-6-luna"}], {"model": "gpt-6.1-sol"}),
+])
+@pytest.mark.parametrize("jsonl", [False, True])
+def test_all_conflicting_model_observations_fail_verification(policy, events, normalized, jsonl):
+    stdout = "\n".join(json.dumps(event) for event in events) if jsonl else json.dumps(events)
+    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
+                                    executor=scripted({"rc": 0, "stdout": stdout, **normalized}))
+    assert result["final_effective_model"] is None and result["model_verified"] is False
+    assert result["attempts"][0]["effective_model"] is None
+    assert result["attempts"][0]["model_verified"] is False
+
+
+def test_repeated_matching_model_observations_remain_verified(policy):
+    events = [{"effective_model": "gpt-6-luna", "model": "gpt-6-luna"},
+              {"modelUsage": {"gpt-6-luna": {}}}]
+    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
+                                    executor=scripted({"rc": 0, "stdout": json.dumps(events),
+                                                       "effective_model": "gpt-6-luna"}))
+    assert result["final_effective_model"] == "gpt-6-luna" and result["model_verified"] is True
+
+
+@pytest.mark.parametrize("field", [
+    "input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens", "cost_usd", "duration_ms",
+])
+@pytest.mark.parametrize("unknown", [None, "invalid", "missing"])
+@pytest.mark.parametrize("unknown_first", [False, True])
+def test_unknown_turn_measurement_propagates_without_losing_other_totals(policy, field, unknown, unknown_first):
+    known = {"type": "turn.completed", "usage": observation()["usage"]}
+    incomplete = copy.deepcopy(known)
+    if unknown == "missing":
+        del incomplete["usage"][field]
+    else:
+        incomplete["usage"][field] = unknown
+    turns = [incomplete, known] if unknown_first else [known, incomplete]
+    events = [{"type": "thread.started", "model": "gpt-6-luna"}, *turns]
+    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
+                                    executor=scripted({"rc": 0, "stdout": "\n".join(json.dumps(e) for e in events)}))
+    expected = {"input_tokens": 24, "output_tokens": 6, "cache_read_tokens": 8,
+                "reasoning_tokens": 4, "cost_usd": 0.5, "duration_ms": 20}
+    expected[field] = None
+    assert result["attempts"][0]["usage"] == expected
+    assert result["total_cost_usd"] == expected["cost_usd"]
+    assert result["total_duration_ms"] == expected["duration_ms"]
+    assert result["model_verified"] is True
+
+
+@pytest.mark.parametrize("incomplete", [
+    {"type": "turn.completed"}, {"type": "turn.completed", "usage": None},
+    {"type": "turn.completed", "usage": {}}, {"type": "turn.completed", "usage": "invalid"},
+])
+def test_turn_without_usage_cannot_disappear_from_attempt_or_dispatch_totals(policy, incomplete):
+    events = [{"type": "turn.completed", "usage": observation()["usage"]}, incomplete]
+    executor = scripted({"rc": 1, "stdout": json.dumps(events)}, observation("gpt-6.1-sol"))
+    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=executor)
+    assert result["status"] == "COMPLETED" and len(result["attempts"]) == 2
+    assert all(value is None for value in result["attempts"][0]["usage"].values())
+    assert result["total_cost_usd"] is None and result["total_duration_ms"] is None
+
+
+@pytest.mark.parametrize("field", [
+    "input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens", "cost_usd",
+])
+def test_normalized_usage_cannot_mask_unknown_turn_cost_or_tokens(policy, field):
+    incomplete = observation()["usage"]
+    del incomplete[field]
+    events = [{"type": "turn.completed", "usage": observation()["usage"]},
+              {"type": "turn.completed", "usage": incomplete}]
+    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
+                                    executor=scripted({"rc": 0, "stdout": json.dumps(events),
+                                                       "usage": observation()["usage"]}))
+    assert result["attempts"][0]["usage"][field] is None
+    assert result["total_cost_usd"] == (None if field == "cost_usd" else 0.25)
+
+
+def test_measured_zero_turn_usage_remains_known_and_metadata_does_not_poison_totals(policy):
+    events = [{"type": "thread.started", "model": "gpt-6-luna"},
+              {"type": "turn.completed", "usage": {key: 0 for key in observation()["usage"]}},
+              {"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}},
+              {"type": "turn.completed", "usage": observation()["usage"]}]
+    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
+                                    executor=scripted({"rc": 0, "stdout": json.dumps(events)}))
+    assert result["attempts"][0]["usage"] == observation()["usage"]
+    assert result["total_cost_usd"] == 0.25 and result["total_duration_ms"] == 10
 
 
 @pytest.mark.parametrize("bad", [-1, True, "12", float("nan"), float("inf"), {}, []])

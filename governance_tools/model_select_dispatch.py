@@ -95,8 +95,9 @@ def _number(value):
 def _observations(result, *, parse_stdout=True):
     """Read Claude JSON, Codex JSONL, or normalized executor observations.
 
-    Codex's turn usage is per turn, so counts are summed across turns. Claude
-    modelUsage keys identify the effective model when exactly one is reported.
+    Codex's turn usage is per turn; a missing measurement makes its sum unknown.
+    Metadata-only events do not contribute usage. Every model observation must
+    agree, including Claude modelUsage keys and normalized executor evidence.
     No requested profile is used as evidence of an effective model.
     """
     stdout = result.get("stdout", "") if parse_stdout else ""
@@ -112,32 +113,43 @@ def _observations(result, *, parse_stdout=True):
                 continue
     events = [event for event in events if isinstance(event, dict)]
     models = set()
-    usage = dict.fromkeys(_USAGE_ALIASES)
-    for event in events:
-        model = event.get("effective_model", event.get("model"))
-        if isinstance(model, str) and model.strip():
-            models.add(model)
+    for event in [*events, result]:
+        for field in ("effective_model", "model"):
+            model = event.get(field)
+            if isinstance(model, str) and model.strip():
+                models.add(model)
         model_usage = event.get("modelUsage")
         if isinstance(model_usage, dict):
             models.update(name for name in model_usage if isinstance(name, str) and name.strip())
+    measurements = []
+    for event in events:
+        if (event.get("type") not in ("turn.completed", "turn.failed", "result")
+                and "usage" not in event
+                and not any(name in event for aliases in _USAGE_ALIASES.values() for name in aliases)):
+            continue
         source = event.get("usage")
         source = source if isinstance(source, dict) else {}
         details = source.get("output_tokens_details")
         if isinstance(details, dict):
             source = {**details, **source}
+        measurement = {}
         for key, aliases in _USAGE_ALIASES.items():
             value = next((_number(source[name]) for name in aliases if name in source), None)
             if value is None:
                 value = next((_number(event[name]) for name in aliases if name in event), None)
-            if value is not None:
-                usage[key] = value if usage[key] is None else usage[key] + value
-    explicit = result.get("effective_model")
-    if isinstance(explicit, str) and explicit.strip():
-        models.add(explicit)
+            measurement[key] = value
+        measurements.append(measurement)
+    usage = {
+        key: None if not measurements or any(turn[key] is None for turn in measurements)
+        else _number(sum(turn[key] for turn in measurements))
+        for key in _USAGE_ALIASES
+    }
     normalized = result.get("usage")
     if isinstance(normalized, Mapping):
         for key in usage:
-            if key in normalized:
+            # Executor timing can measure the whole attempt independently.
+            # Normalized cost/tokens must not hide an unknown contributing turn.
+            if key in normalized and (not measurements or usage[key] is not None or key == "duration_ms"):
                 usage[key] = _number(normalized[key])
     return (next(iter(models)) if len(models) == 1 else None), {key: _number(value) for key, value in usage.items()}
 
@@ -248,7 +260,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     Invalid caller arguments raise ValueError. Executor/check failures become
     audited attempts. A T0 fallback to a model is held to guarantee zero LLM
     calls. A model mismatch is reported, not silently treated as verification;
-    callers may require verification in their acceptance check.
+    callers may require verification in their acceptance check. A strict explicit
+    profile request holds after failure instead of executing a replacement.
     """
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
     if not isinstance(max_escalations, int) or isinstance(max_escalations, bool) or max_escalations < 0:
@@ -281,6 +294,9 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         attempts.append(attempt)
         if attempt["accepted"]:
             return _audit("COMPLETED", tier, reason, route, attempts, escalations)
+        if strict_profile and requested_profile is not None:
+            return _audit("HOLD", tier, reason, route, attempts, escalations,
+                          "strict_profile_escalation_blocked")
         if escalations >= max_escalations:
             return _audit("FAILED", tier, reason, route, attempts, escalations)
         route = escalate_route(route, available_profiles=available_profiles)
