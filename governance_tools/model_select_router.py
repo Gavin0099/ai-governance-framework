@@ -70,7 +70,8 @@ class ProfileRecord:
     """One candidate model profile with its evidence; never selectable by itself.
 
     ``status`` stays ``candidate`` until a live qualification task on that
-    platform passes acceptance with the actual model and effort verified.
+    platform passes acceptance with the actual model verified; it is then
+    ``qualified``, which is still not an authorized default.
     ``availability`` is what was observed locally, not a plan claim.
     """
     platform: str
@@ -88,6 +89,7 @@ class ProfileRecord:
 
 _R = ProfileRecord
 _OFFICIAL = "official model docs and pricing as of 2026-12-02"
+_QUAL = "D03b live qualification 2026-12-02 n=1: "
 _LIGHT = ("inventory", "summary", "simple_edit")
 _MAIN = ("implement", "debug", "unit_test", "code_review")
 _DEEP = ("architecture", "complex_bug", "security_review", "cross_module")
@@ -103,22 +105,28 @@ PROFILE_CANDIDATES: tuple[ProfileRecord, ...] = (
        "USD 2/10 per 1M in/out", "gpt-6.2-astra high", _OFFICIAL, "2026-12-02"),
     _R("codex", "gpt-6.2-astra", "T3", "high", _DEEP, "local Codex CLI absent",
        "USD 8/40 per 1M in/out", "hold", _OFFICIAL, "2026-12-02"),
-    _R("claude", "claude-haiku-5-5", "T1", "medium", _LIGHT,
-       "Claude Code native subagent alias haiku; claude CLI absent",
-       "from USD 0.10/0.50 per 1M in/out", "claude-sonnet-5-5", _OFFICIAL, "2026-12-02"),
-    _R("claude", "claude-sonnet-5-5", "T2", "high", _MAIN,
-       "Claude Code native subagent alias sonnet; claude CLI absent",
-       "USD 2/10 per 1M in/out", "claude-opus-5-5", _OFFICIAL, "2026-12-02"),
-    _R("claude", "claude-opus-5-5", "T3", "high", _DEEP,
-       "Claude Code native subagent alias opus; claude CLI absent",
-       "USD 4/20 per 1M in/out", "claude-fable-5-2", _OFFICIAL, "2026-12-02"),
+    _R("claude", "claude-haiku-5-5", "T1", "default", _LIGHT,
+       "Claude Code native subagent model haiku; claude CLI absent",
+       "from USD 0.10/0.50 per 1M in/out", "claude-sonnet-5-5",
+       _QUAL + "K2 inventory accepted; transcript model claude-haiku-5-5; effort not recorded",
+       "2026-12-02", "qualified"),
+    _R("claude", "claude-sonnet-5-5", "T2", "default", _MAIN,
+       "Claude Code native subagent model sonnet; claude CLI absent",
+       "USD 2/10 per 1M in/out", "claude-opus-5-5",
+       _QUAL + "Q2 debug fix accepted (patch applied, 4 tests pass); transcript model claude-sonnet-5-5",
+       "2026-12-02", "qualified"),
+    _R("claude", "claude-opus-5-5", "T3", "default", _DEEP,
+       "Claude Code native subagent model opus; claude CLI absent",
+       "USD 4/20 per 1M in/out", "claude-fable-5-2",
+       _QUAL + "K3 security review with python reproduction accepted; independent review by claude-sonnet-5-5 PASS",
+       "2026-12-02", "qualified"),
     _R("claude", "claude-fable-5-2", "T3", "high", _DEEP,
        "Claude Code native subagent alias fable; claude CLI absent",
        "USD 8/40 per 1M in/out", "hold", _OFFICIAL, "2026-12-02"),
     _R("copilot", "claude-haiku-5.5", "T1", "medium", _LIGHT,
        "Copilot CLI 1.0.105 billed; effort medium in usage_record",
-       "USD 0.10/0.50 per 1M in/out up to 100K; probe 0.318 AIU", "gpt-6-luna",
-       "local probe; " + _OFFICIAL, "2026-12-02"),
+       "USD 0.10/0.50 per 1M in/out up to 100K; K2 0.74 AIU", "gpt-6-luna",
+       _QUAL + "K2 inventory accepted; usage_record claude-haiku-5.5/medium", "2026-12-02", "qualified"),
     _R("copilot", "gpt-6-luna", "T1", "low", _LIGHT, "Copilot CLI 1.0.105 billed",
        "USD 0.10/0.50 per 1M in/out", "mai-code-2-flash",
        "S45 billed usage; " + _OFFICIAL, "2026-12-02"),
@@ -132,12 +140,14 @@ PROFILE_CANDIDATES: tuple[ProfileRecord, ...] = (
        "S54 billed usage; " + _OFFICIAL, "2026-12-02"),
     _R("copilot", "gemini-4-hydrogen", "T2", "medium", ("implement", "debug", "unit_test"),
        "Copilot CLI 1.0.105 billed; effort medium in usage_record",
-       "USD 1.50/7.50 per 1M in/out; probe 2.56 AIU", "claude-sonnet-5.5",
-       "local probe; " + _OFFICIAL, "2026-12-02"),
+       "USD 1.50/7.50 per 1M in/out; Q2 7.19 + rework 7.72 AIU", "claude-sonnet-5.5",
+       _QUAL + "Q2 first attempt cited a wrong line, accepted after one rework; usage_record gemini-4-hydrogen/medium",
+       "2026-12-02", "qualified"),
     _R("copilot", "gemini-4-neon", "T3", "high", _DEEP,
-       "Copilot CLI 1.0.105 billed at effort medium; high not yet observed",
-       "USD 3/15 per 1M in/out; probe 5.12 AIU", "gemini-4-carbon",
-       "local probe; " + _OFFICIAL, "2026-12-02"),
+       "Copilot CLI 1.0.105 billed; effort high in usage_record",
+       "USD 3/15 per 1M in/out; K3 25.15 AIU, review 17.72 AIU", "gemini-4-carbon",
+       _QUAL + "K3 with python reproduction accepted; independent review by claude-sonnet-5.5/high PASS",
+       "2026-12-02", "qualified"),
     _R("copilot", "gemini-4-carbon", "T3", "high", _DEEP, "Copilot CLI 1.0.105 billed",
        "USD 4/20 per 1M in/out after the promotion ended 2026-12-01; S54 233.3 AIU", "hold",
        "S54 T3 security review passed acceptance, n=1", "2026-12-02"),
@@ -150,15 +160,18 @@ PROFILE_CANDIDATES: tuple[ProfileRecord, ...] = (
        "unavailable"),
     _R("antigravity", "gemini-4-hydrogen-low", "T1", "low", _LIGHT,
        "agy 1.5.10 models; main model recorded in conversation gen_metadata",
-       "plan quota; per-task cost unknown", "gemini-4-hydrogen-medium", "local probe",
-       "2026-12-02"),
+       "plan quota; per-task cost unknown", "gemini-4-hydrogen-medium",
+       _QUAL + "K2 inventory accepted; gen_metadata gemini-4-hydrogen per generation", "2026-12-02",
+       "qualified"),
     _R("antigravity", "gemini-4-hydrogen-medium", "T2", "medium", _MAIN, "agy 1.5.10 models",
-       "plan quota; per-task cost unknown", "gemini-4-hydrogen-high", "agy models listing",
-       "2026-12-02"),
+       "plan quota; per-task cost unknown", "gemini-4-hydrogen-high",
+       _QUAL + "Q2 debug fix accepted (patch applied, 4 tests pass); gen_metadata gemini-4-hydrogen",
+       "2026-12-02", "qualified"),
     _R("antigravity", "gemini-4-neon-high", "T3", "high", _DEEP,
        "agy 1.5.10 models; neon main model recorded in conversation gen_metadata",
        "plan quota; per-task cost unknown", "gemini-pro-orchestrator",
-       "local probe; agy models listing", "2026-12-02"),
+       _QUAL + "K3 with python reproduction accepted; independent review by claude-sonnet-5-5-high PASS",
+       "2026-12-02", "qualified"),
     _R("antigravity", "claude-opus-5-5-high", "T3", "high", ("architecture", "security_review"),
        "agy 1.5.10 models", "plan quota; per-task cost unknown", "gemini-4-neon-xhigh",
        "agy models listing", "2026-12-02"),

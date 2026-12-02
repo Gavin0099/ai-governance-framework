@@ -716,7 +716,7 @@ def test_candidate_records_carry_every_registry_field():
     assert PROFILE_CANDIDATES
     for record in PROFILE_CANDIDATES:
         assert record.platform in PROFILE_REGISTRY and record.tier in TIERS[1:]
-        assert record.status in {"candidate", "unavailable"}
+        assert record.status in {"candidate", "qualified", "unavailable"}
         assert len(record.last_verified) == 10 and record.last_verified[4] == "-"
         for field in _FIELDS:
             value = getattr(record, field)
@@ -725,7 +725,7 @@ def test_candidate_records_carry_every_registry_field():
 
 def test_every_platform_has_a_candidate_for_each_model_tier():
     for platform in PROFILE_REGISTRY:
-        tiers = {r.tier for r in PROFILE_CANDIDATES if r.platform == platform and r.status == "candidate"}
+        tiers = {r.tier for r in PROFILE_CANDIDATES if r.platform == platform and r.status in {"candidate", "qualified"}}
         assert tiers == {"T1", "T2", "T3"}, platform
 
 
@@ -743,7 +743,7 @@ def test_policy_document_mirrors_candidate_records():
                                  r.availability, r.cost, r.fallback, r.evidence, r.last_verified,
                                  r.status]) + " |"
         assert row in text, row
-    assert text.count("| candidate |") + text.count("| unavailable |") == len(PROFILE_CANDIDATES)
+    assert sum(text.count(f"| {s} |") for s in ("candidate", "qualified", "unavailable")) == len(PROFILE_CANDIDATES)
 
 
 def test_antigravity_aliases_cannot_satisfy_a_t3_profile():
