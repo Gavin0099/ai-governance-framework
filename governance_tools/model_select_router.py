@@ -20,6 +20,8 @@ from types import MappingProxyType
 
 DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[1] / ".agent" / "model-routing.md"
 TIERS = ("T0", "T1", "T2", "T3")
+ACCOUNT_MODES = ("full", "auto_only")
+_COPILOT_AUTO_PROFILES = ("auto:balance", "auto:intelligence")
 _REQUIRED_SECTIONS = ("Task Routing Table", "Replacement and hold")
 
 
@@ -54,9 +56,9 @@ PROFILE_REGISTRY = MappingProxyType({
         ),
         "antigravity": (
             AuthorizedProfile("deterministic", 0),
-            AuthorizedProfile("delegated", 1),
-            AuthorizedProfile("delegated", 1),
-            AuthorizedProfile("delegated", 1),
+            AuthorizedProfile("flash_lite", 1),
+            AuthorizedProfile("flash", 2),
+            AuthorizedProfile("pro", 3),
         ),
     }.items()
 })
@@ -67,6 +69,11 @@ def _validate_route(platform: str, tier: str) -> None:
         raise ValueError(f"Unknown platform: {platform!r}")
     if not isinstance(tier, str) or tier not in TIERS:
         raise ValueError(f"Unknown tier: {tier!r}")
+
+
+def _validate_account_mode(account_mode: str) -> None:
+    if not isinstance(account_mode, str) or account_mode not in ACCOUNT_MODES:
+        raise ValueError(f"Unknown account_mode: {account_mode!r}")
 
 
 def _inventory(available_profiles: Iterable[str] | None) -> set[str] | None:
@@ -130,8 +137,15 @@ def _strength(platform: str, name: str) -> int:
     return max(i for i, tier in enumerate(TIERS) if PROFILE_REGISTRY[platform][tier].name == name)
 
 
+def _native_copilot_profile(name):
+    # Short aliases from other platforms are not Copilot native model IDs.
+    return (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) is not None
+            and name not in {"auto", "deterministic", "haiku", "sonnet", "delegated", "flash_lite", "flash", "pro"})
+
+
 def _result(platform, tier, requested_profile, policy_path, *, decision="HOLD",
-            effective_profile=None, fallback_used=False, hold_reason=None):
+            effective_profile=None, fallback_used=False, hold_reason=None,
+            account_mode="full", capability_limit=None):
     return {
         "decision": decision,
         "platform": platform,
@@ -142,12 +156,15 @@ def _result(platform, tier, requested_profile, policy_path, *, decision="HOLD",
         "escalated": decision == "ESCALATED",
         "hold_reason": hold_reason,
         "policy_source": str(policy_path),
+        "account_mode": account_mode,
+        "capability_limit": capability_limit,
     }
 
 
 def _select(platform, tier, requested_profile, strict_profile, available_profiles,
-            escalation_from, policy_path, previous_profile=None):
+            escalation_from, policy_path, previous_profile=None, account_mode="full"):
     _validate_route(platform, tier)
+    _validate_account_mode(account_mode)
     if requested_profile is not None and (
         not isinstance(requested_profile, str) or not requested_profile.strip()
     ):
@@ -162,19 +179,35 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
             previous_profile = PROFILE_REGISTRY[platform][escalation_from].name
     available = _inventory(available_profiles)
     policy_path = Path(policy_path)
+    auto_only = platform == "copilot" and account_mode == "auto_only"
+    unsupported_request = (auto_only and requested_profile is not None
+                           and requested_profile not in _COPILOT_AUTO_PROFILES)
+    capability_limit = "account_auto_only" if auto_only else None
 
     def hold(reason):
-        return _result(platform, tier, requested_profile, policy_path, hold_reason=reason)
+        return _result(platform, tier, requested_profile, policy_path, hold_reason=reason,
+                       account_mode=account_mode, capability_limit=capability_limit)
 
+    if unsupported_request and strict_profile:
+        return hold(f"account_auto_only_explicit_model_unsupported: {requested_profile}")
     error = _policy_error(policy_path)
     if error:
         return hold(error)
     candidates = _candidates(platform, tier)
+    if auto_only and (tier != "T0" or unsupported_request):
+        candidates = [p for p in candidates if p.name in _COPILOT_AUTO_PROFILES]
     if previous_profile is not None:
         candidates = [p for p in candidates if _strength(platform, p.name) > _strength(platform, previous_profile)]
     available_candidates = [p for p in candidates if available is None or p.name in available]
     wanted = requested_profile if requested_profile is not None else PROFILE_REGISTRY[platform][tier].name
     selected = next((p for p in available_candidates if p.name == wanted), None)
+    # Native Copilot model names are opt-in: both an explicit request and an
+    # explicit inventory are required. Availability alone never changes defaults
+    # or establishes an unregistered model's relative strength.
+    if (platform == "copilot" and not auto_only and requested_profile is not None
+            and available is not None and wanted in available
+            and _native_copilot_profile(wanted) and previous_profile is None and tier != "T0"):
+        selected = AuthorizedProfile(wanted, PROFILE_REGISTRY[platform][tier].cost_rank)
     if selected is None:
         if strict_profile:
             return hold(f"required_profile_unavailable: {wanted}")
@@ -184,15 +217,19 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
     fallback = selected.name != wanted
     return _result(
         platform, tier, requested_profile, policy_path,
-        decision="ESCALATED" if escalation_from else "FALLBACK" if fallback else "SELECTED",
+        decision=("FALLBACK" if unsupported_request else "ESCALATED" if escalation_from
+                  else "FALLBACK" if fallback else "SELECTED"),
         effective_profile=selected.name, fallback_used=fallback,
+        account_mode=account_mode,
+        capability_limit="account_auto_only_fallback" if unsupported_request else capability_limit,
     )
 
 
 def select_route(platform: str, tier: str, requested_profile: str | None = None,
                  strict_profile: bool = False, available_profiles: Iterable[str] | None = None,
                  escalation_from: str | None = None,
-                 policy_path: str | Path = DEFAULT_POLICY_PATH) -> dict:
+                 policy_path: str | Path = DEFAULT_POLICY_PATH,
+                 account_mode: str = "full") -> dict:
     """Select the requested authorized profile or the cheapest eligible fallback.
 
     Invalid platform/tier or malformed arguments raise ValueError. Policy or
@@ -200,23 +237,34 @@ def select_route(platform: str, tier: str, requested_profile: str | None = None,
     foreign or lower-tier profile, even if it appears in the inventory.
     ``escalation_from`` names the preceding task tier and compares against that
     tier's default. Use ``escalate_route`` to compare an actual prior selection.
+    Copilot ``auto_only`` accounts cannot request explicit models; flexible
+    requests may fall back only to authorized Auto profiles. T0 remains local.
     """
     return _select(platform, tier, requested_profile, strict_profile, available_profiles,
-                   escalation_from, policy_path)
+                   escalation_from, policy_path, account_mode=account_mode)
 
 
-def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] | None = None) -> dict:
+def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] | None = None,
+                   account_mode: str = "full") -> dict:
     """Attempt one tier increase using the prior effective profile and policy.
 
     No stronger registered profile, T0, T3, or a previous HOLD produces HOLD.
     The policy is read again, so a removed or damaged policy revokes routing.
     Malformed prior records raise ValueError; no record is modified in place.
+    A previous ``auto_only`` restriction is retained even if the caller uses
+    the default ``full`` mode; escalation cannot relax account capabilities.
     """
+    _validate_account_mode(account_mode)
     required = ("platform", "tier", "decision", "effective_profile", "policy_source")
     if not isinstance(previous_result, Mapping) or any(k not in previous_result for k in required):
         raise ValueError("previous_result is missing routing fields")
     platform, tier = previous_result["platform"], previous_result["tier"]
     _validate_route(platform, tier)
+    previous_mode = previous_result.get("account_mode", "full")
+    _validate_account_mode(previous_mode)
+    if previous_mode == "auto_only":
+        account_mode = "auto_only"
+    capability_limit = "account_auto_only" if platform == "copilot" and account_mode == "auto_only" else None
     decision, effective = previous_result["decision"], previous_result["effective_profile"]
     if decision not in ("SELECTED", "FALLBACK", "ESCALATED", "HOLD"):
         raise ValueError("previous_result has an invalid decision")
@@ -227,15 +275,25 @@ def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] |
     if decision == "HOLD":
         if effective is not None:
             raise ValueError("previous_result HOLD must not have an effective_profile")
+    elif (platform == "copilot" and tier != "T0"
+          and effective == previous_result.get("requested_profile")
+          and _native_copilot_profile(effective)):
+        # No evidence establishes a stronger replacement for an explicit native
+        # model; do not silently substitute an Auto tier after its failure.
+        return _result(platform, tier, None, source,
+                       hold_reason=_policy_error(Path(source)) or "no_stronger_profile_available",
+                       account_mode=account_mode, capability_limit=capability_limit)
     elif not isinstance(effective, str) or effective not in {p.name for p in _candidates(platform, tier)}:
         raise ValueError("previous_result has an unauthorized effective_profile")
     error = _policy_error(Path(source))
     reason = error or ("previous_route_on_hold" if decision == "HOLD" else
                        "escalation_tier_limit" if tier in ("T0", "T3") else None)
     if reason:
-        return _result(platform, tier, None, source, hold_reason=reason)
+        return _result(platform, tier, None, source, hold_reason=reason,
+                       account_mode=account_mode, capability_limit=capability_limit)
     next_tier = TIERS[TIERS.index(tier) + 1]
-    return _select(platform, next_tier, None, False, available, tier, source, effective)
+    return _select(platform, next_tier, None, False, available, tier, source, effective,
+                   account_mode=account_mode)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -244,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tier", required=True, choices=TIERS)
     parser.add_argument("--requested-profile", "--profile")
     parser.add_argument("--strict-profile", action="store_true")
+    parser.add_argument("--account-mode", choices=ACCOUNT_MODES, default="full")
     parser.add_argument("--available-profiles", nargs="*", default=None)
     parser.add_argument("--escalation-from", choices=TIERS)
     parser.add_argument("--policy-path", default=DEFAULT_POLICY_PATH, type=Path)

@@ -45,7 +45,7 @@ def policy(tmp_path):
 
 def expected(policy, *, platform="codex", tier="T1", requested=None,
              effective="gpt-6-luna", decision="SELECTED", fallback=False,
-             escalated=False, reason=None):
+             escalated=False, reason=None, account_mode="full", capability_limit=None):
     # A fixed output contract, with no selection or escalation algorithm.
     return {
         "decision": decision,
@@ -57,6 +57,8 @@ def expected(policy, *, platform="codex", tier="T1", requested=None,
         "escalated": escalated,
         "hold_reason": reason,
         "policy_source": str(policy),
+        "account_mode": account_mode,
+        "capability_limit": capability_limit,
     }
 
 
@@ -74,9 +76,9 @@ def expected(policy, *, platform="codex", tier="T1", requested=None,
     ("copilot", "T2", "auto:intelligence"),
     ("copilot", "T3", "auto:intelligence"),
     ("antigravity", "T0", "deterministic"),
-    ("antigravity", "T1", "delegated"),
-    ("antigravity", "T2", "delegated"),
-    ("antigravity", "T3", "delegated"),
+    ("antigravity", "T1", "flash_lite"),
+    ("antigravity", "T2", "flash"),
+    ("antigravity", "T3", "pro"),
 ])
 def test_select_route_platform_tier_defaults(policy, platform, tier, profile):
     assert select_route(platform, tier, policy_path=policy) == expected(
@@ -321,7 +323,7 @@ def test_select_route_escalation_cannot_skip_repeat_or_lower_tier(policy, tier, 
     ("codex", "T2", ["gpt-6.1-sol"], "no_stronger_profile_available"),
     ("claude", "T2", ["sonnet"], "no_stronger_profile_available"),
     ("copilot", "T2", ["auto:intelligence"], "no_stronger_profile_available"),
-    ("antigravity", "T1", ["delegated"], "no_stronger_profile_available"),
+    ("antigravity", "T1", ["flash_lite"], "no_stronger_profile_available"),
     ("codex", "T3", None, "escalation_tier_limit"),
     ("antigravity", "T0", None, "escalation_tier_limit"),
 ])
@@ -450,3 +452,247 @@ def test_cli_bad_arguments_exit_two_without_success_json(args):
     assert result.returncode == 2
     assert result.stdout == ""
     assert "error:" in result.stderr
+
+
+@pytest.mark.parametrize("tier,profile,allowed", [
+    ("T0", "deterministic", True),
+    ("T1", "flash_lite", True), ("T1", "flash", True), ("T1", "pro", True),
+    ("T2", "flash_lite", False), ("T2", "flash", True), ("T2", "pro", True),
+    ("T3", "flash_lite", False), ("T3", "flash", False), ("T3", "pro", True),
+    ("T1", "delegated", False), ("T1", "sonnet", False),
+])
+def test_antigravity_native_profile_authorization_matrix(policy, tier, profile, allowed):
+    route = select_route("antigravity", tier, requested_profile=profile, strict_profile=True,
+                         available_profiles=[profile], policy_path=policy)
+    assert route["decision"] == ("SELECTED" if allowed else "HOLD")
+    assert route["effective_profile"] == (profile if allowed else None)
+    assert route["hold_reason"] == (None if allowed else f"required_profile_unavailable: {profile}")
+
+
+@pytest.mark.parametrize("tier,inventory,profile", [
+    ("T1", ["pro", "flash", "flash_lite"], "flash_lite"),
+    ("T1", ["pro", "flash"], "flash"), ("T1", ["pro"], "pro"),
+    ("T2", ["pro", "flash_lite", "flash"], "flash"), ("T2", ["pro"], "pro"),
+    ("T3", ["flash", "pro"], "pro"),
+])
+def test_antigravity_uses_cheapest_native_profile_at_or_above_tier(policy, tier, inventory, profile):
+    route = select_route("antigravity", tier, available_profiles=inventory, policy_path=policy)
+    assert route["effective_profile"] == profile
+    assert route["fallback_used"] == (profile != PROFILE_REGISTRY["antigravity"][tier].name)
+
+
+def test_antigravity_escalates_flash_lite_to_flash_to_pro_then_holds(policy):
+    first = select_route("antigravity", "T1", policy_path=policy)
+    second = escalate_route(first)
+    third = escalate_route(second)
+    assert [route["effective_profile"] for route in (first, second, third)] == ["flash_lite", "flash", "pro"]
+    assert [route["tier"] for route in (first, second, third)] == ["T1", "T2", "T3"]
+    assert [route["decision"] for route in (first, second, third)] == ["SELECTED", "ESCALATED", "ESCALATED"]
+    assert escalate_route(third)["hold_reason"] == "escalation_tier_limit"
+
+
+@pytest.mark.parametrize("profile,next_profile", [("flash", "pro"), ("pro", None)])
+def test_antigravity_escalation_compares_actual_explicit_native_profile(policy, profile, next_profile):
+    first = select_route("antigravity", "T1", requested_profile=profile, policy_path=policy)
+    second = escalate_route(first)
+    assert second["effective_profile"] == next_profile
+    assert second["decision"] == ("ESCALATED" if next_profile else "HOLD")
+    if next_profile is None:
+        assert second["hold_reason"] == "no_stronger_profile_available"
+
+
+@pytest.mark.parametrize("profile", ["gpt-6-luna", "claude-sonnet-5", "mai-code-2-flash"])
+@pytest.mark.parametrize("tier", ["T1", "T2", "T3"])
+def test_copilot_explicit_native_model_requires_request_and_inventory(policy, profile, tier):
+    route = select_route("copilot", tier, requested_profile=profile, strict_profile=True,
+                         available_profiles=[profile], policy_path=policy)
+    assert route["decision"] == "SELECTED" and route["effective_profile"] == profile
+    assert select_route("copilot", tier, available_profiles=[profile], policy_path=policy)["decision"] == "HOLD"
+    assert select_route("copilot", tier, requested_profile=profile, strict_profile=True,
+                        policy_path=policy)["decision"] == "HOLD"
+    assert escalate_route(route)["hold_reason"] == "no_stronger_profile_available"
+
+
+@pytest.mark.parametrize("profile", ["auto", "auto:efficiency", "--model=other", "model with spaces", "deterministic", "flash_lite"])
+def test_copilot_native_inventory_cannot_authorize_policy_markers_or_invalid_names(policy, profile):
+    route = select_route("copilot", "T1", requested_profile=profile, strict_profile=True,
+                         available_profiles=[profile], policy_path=policy)
+    assert route["decision"] == "HOLD" and route["effective_profile"] is None
+
+
+@pytest.mark.parametrize("profile", [
+    "gpt-6-luna", "claude-sonnet-5", "mai-code-2-flash", "unknown",
+    "auto", "auto:efficiency", "deterministic", "model with spaces",
+])
+@pytest.mark.parametrize("tier", ["T0", "T1", "T2", "T3"])
+def test_auto_only_strict_non_auto_request_holds_even_when_inventory_contains_it(policy, profile, tier):
+    route = select_route("copilot", tier, requested_profile=profile, strict_profile=True,
+                         available_profiles=[profile, "auto:balance", "auto:intelligence"],
+                         policy_path=policy, account_mode="auto_only")
+    assert route == expected(
+        policy, platform="copilot", tier=tier, requested=profile, effective=None, decision="HOLD",
+        reason=f"account_auto_only_explicit_model_unsupported: {profile}",
+        account_mode="auto_only", capability_limit="account_auto_only",
+    )
+
+
+@pytest.mark.parametrize("tier,inventory,profile", [
+    ("T0", ["gpt-6-luna", "deterministic", "auto:balance"], "auto:balance"),
+    ("T1", None, "auto:balance"),
+    ("T1", ["gpt-6-luna", "auto:balance", "auto:intelligence"], "auto:balance"),
+    ("T1", ["gpt-6-luna", "auto:intelligence"], "auto:intelligence"),
+    ("T2", ["gpt-6-luna", "auto:balance", "auto:intelligence"], "auto:intelligence"),
+    ("T3", ["gpt-6-luna", "auto:intelligence"], "auto:intelligence"),
+])
+def test_auto_only_flexible_non_auto_request_falls_back_only_to_authorized_auto(policy, tier, inventory, profile):
+    route = select_route("copilot", tier, "gpt-6-luna", available_profiles=inventory,
+                         policy_path=policy, account_mode="auto_only")
+    assert route == expected(
+        policy, platform="copilot", tier=tier, requested="gpt-6-luna", effective=profile,
+        decision="FALLBACK", fallback=True,
+        account_mode="auto_only", capability_limit="account_auto_only_fallback",
+    )
+
+
+@pytest.mark.parametrize("tier,inventory", [
+    ("T0", ["deterministic", "gpt-6-luna"]), ("T1", []), ("T1", ["gpt-6-luna"]),
+    ("T2", ["gpt-6-luna", "auto:balance"]), ("T3", ["auto:efficiency", "gpt-6-luna"]),
+])
+def test_auto_only_flexible_request_holds_without_eligible_auto(policy, tier, inventory):
+    route = select_route("copilot", tier, "gpt-6-luna", available_profiles=inventory,
+                         policy_path=policy, account_mode="auto_only")
+    assert route == expected(
+        policy, platform="copilot", tier=tier, requested="gpt-6-luna", effective=None,
+        decision="HOLD", reason="no_authorized_profile_available",
+        account_mode="auto_only", capability_limit="account_auto_only",
+    )
+
+
+@pytest.mark.parametrize("tier,source,decision", [("T2", "T1", "FALLBACK"), ("T3", "T2", "HOLD")])
+def test_auto_only_direct_escalation_cannot_authorize_explicit_request(policy, tier, source, decision):
+    route = select_route("copilot", tier, "gpt-6-luna", escalation_from=source,
+                         available_profiles=["gpt-6-luna", "auto:balance", "auto:intelligence"],
+                         policy_path=policy, account_mode="auto_only")
+    assert route["decision"] == decision
+    assert route["effective_profile"] == ("auto:intelligence" if decision == "FALLBACK" else None)
+    assert route["fallback_used"] is (decision == "FALLBACK")
+    assert route["capability_limit"] == ("account_auto_only_fallback" if decision == "FALLBACK" else "account_auto_only")
+
+
+@pytest.mark.parametrize("tier,profile", [
+    ("T0", "deterministic"), ("T1", "auto:balance"),
+    ("T2", "auto:intelligence"), ("T3", "auto:intelligence"),
+])
+@pytest.mark.parametrize("strict", [False, True])
+def test_auto_only_default_selection_respects_tier_and_preserves_local_t0(policy, tier, profile, strict):
+    route = select_route("copilot", tier, strict_profile=strict, policy_path=policy, account_mode="auto_only")
+    assert route == expected(
+        policy, platform="copilot", tier=tier, effective=profile,
+        account_mode="auto_only", capability_limit="account_auto_only",
+    )
+
+
+@pytest.mark.parametrize("profile,tier,decision,effective", [
+    ("auto:balance", "T1", "SELECTED", "auto:balance"),
+    ("auto:intelligence", "T1", "SELECTED", "auto:intelligence"),
+    ("auto:intelligence", "T2", "SELECTED", "auto:intelligence"),
+    ("auto:balance", "T2", "HOLD", None),
+])
+def test_auto_only_explicit_auto_request_still_obeys_strict_tier_rules(policy, profile, tier, decision, effective):
+    route = select_route("copilot", tier, profile, True, [profile], policy_path=policy, account_mode="auto_only")
+    assert route["decision"] == decision and route["effective_profile"] == effective
+    assert route["hold_reason"] == (f"required_profile_unavailable: {profile}" if decision == "HOLD" else None)
+    assert route["capability_limit"] == "account_auto_only"
+
+
+@pytest.mark.parametrize("mode", ["full", "auto_only"])
+def test_auto_only_escalation_preserves_restriction_and_stops_after_intelligence(policy, mode):
+    first = select_route("copilot", "T1", policy_path=policy, account_mode="auto_only")
+    before = copy.deepcopy(first)
+    second = escalate_route(first, account_mode=mode)
+    third = escalate_route(second)
+    fourth = escalate_route(third, ["gpt-6-luna", "auto:intelligence"])
+    assert first == before
+    assert second == expected(
+        policy, platform="copilot", tier="T2", effective="auto:intelligence", decision="ESCALATED",
+        escalated=True, account_mode="auto_only", capability_limit="account_auto_only",
+    )
+    assert third == expected(
+        policy, platform="copilot", tier="T3", effective=None, decision="HOLD",
+        reason="no_stronger_profile_available", account_mode="auto_only", capability_limit="account_auto_only",
+    )
+    assert fourth["hold_reason"] == "previous_route_on_hold" and fourth["effective_profile"] is None
+    assert fourth["account_mode"] == "auto_only" and fourth["capability_limit"] == "account_auto_only"
+
+
+@pytest.mark.parametrize("inventory", [[], ["auto:balance"], ["gpt-6-luna", "auto:balance"]])
+def test_auto_only_escalation_cannot_use_explicit_models_when_stronger_auto_missing(policy, inventory):
+    first = select_route("copilot", "T1", policy_path=policy, account_mode="auto_only")
+    route = escalate_route(first, inventory)
+    assert route["decision"] == "HOLD" and route["effective_profile"] is None
+    assert route["hold_reason"] == "no_stronger_profile_available"
+    assert route["capability_limit"] == "account_auto_only"
+
+
+def test_auto_only_escalation_compares_actual_fallback_and_rechecks_policy(policy):
+    first = select_route("copilot", "T1", "gpt-6-luna", available_profiles=["auto:intelligence"],
+                         policy_path=policy, account_mode="auto_only")
+    assert first["capability_limit"] == "account_auto_only_fallback"
+    assert escalate_route(first)["hold_reason"] == "no_stronger_profile_available"
+    policy.write_text("revoked", encoding="utf-8")
+    route = escalate_route(first)
+    assert route["decision"] == "HOLD" and route["hold_reason"].startswith("policy_")
+    assert route["capability_limit"] == "account_auto_only"
+
+
+def test_escalate_auto_only_can_restrict_legacy_full_route_without_relaxing_it(policy):
+    first = select_route("copilot", "T1", policy_path=policy)
+    del first["account_mode"]
+    assert escalate_route(first, account_mode="auto_only")["account_mode"] == "auto_only"
+    assert escalate_route(first)["capability_limit"] is None
+
+
+@pytest.mark.parametrize("mode", ["unknown", "AUTO_ONLY", "", None, False, 1, [], {}])
+def test_invalid_account_mode_raises_for_selection_and_escalation_even_without_policy(policy, tmp_path, mode):
+    first = select_route("copilot", "T1", policy_path=policy)
+    with pytest.raises(ValueError, match="account_mode"):
+        select_route("copilot", "T1", policy_path=tmp_path / "absent", account_mode=mode)
+    with pytest.raises(ValueError, match="account_mode"):
+        escalate_route(first, account_mode=mode)
+    first["account_mode"] = mode
+    with pytest.raises(ValueError, match="account_mode"):
+        escalate_route(first, account_mode="auto_only")
+
+
+@pytest.mark.parametrize("platform,profile", [("codex", "gpt-6-luna"), ("claude", "haiku"), ("antigravity", "flash_lite")])
+def test_auto_only_capability_restriction_is_copilot_specific(policy, platform, profile):
+    route = select_route(platform, "T1", profile, True, [profile], policy_path=policy, account_mode="auto_only")
+    assert route["decision"] == "SELECTED" and route["effective_profile"] == profile
+    assert route["capability_limit"] is None
+
+
+def test_full_mode_remains_default_and_allows_explicit_copilot_model(policy):
+    args = dict(requested_profile="gpt-6-luna", strict_profile=True,
+                available_profiles=["gpt-6-luna"], policy_path=policy)
+    implicit = select_route("copilot", "T1", **args)
+    assert implicit == select_route("copilot", "T1", account_mode="full", **args)
+    assert implicit["effective_profile"] == "gpt-6-luna" and implicit["capability_limit"] is None
+
+
+@pytest.mark.parametrize("strict,decision,profile,capability,exit_code", [
+    (True, "HOLD", None, "account_auto_only", 2),
+    (False, "FALLBACK", "auto:balance", "account_auto_only_fallback", 0),
+])
+def test_cli_auto_only_strict_hold_or_flexible_fallback(policy, strict, decision, profile, capability, exit_code):
+    result = run_cli("--platform", "copilot", "--tier", "T1", "--account-mode", "auto_only",
+                     "--policy-path", str(policy), "--requested-profile", "gpt-6-luna",
+                     "--available-profiles", "gpt-6-luna", "auto:balance", *(["--strict-profile"] if strict else []))
+    route = json.loads(result.stdout)
+    assert result.returncode == exit_code and result.stderr == ""
+    assert route["decision"] == decision and route["effective_profile"] == profile
+    assert route["capability_limit"] == capability and route["account_mode"] == "auto_only"
+
+
+def test_cli_invalid_account_mode_has_no_route_json():
+    result = run_cli("--platform", "copilot", "--tier", "T1", "--account-mode", "unknown")
+    assert result.returncode == 2 and result.stdout == "" and "invalid choice" in result.stderr

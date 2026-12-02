@@ -96,6 +96,23 @@ Use the same routing step when advancing a pending reviewer handoff. If a
 route is held, record the blocker in the existing run state and preserve the
 required review.
 
+## Mandatory model dispatch integration
+
+Route every stage through `governance_tools.model_select_router` before launch.
+Use `governance_tools.model_select_dispatch.dispatch_task` (or its CLI) for
+built-in executors; native Antigravity handoffs use an injected executor with
+the same routing and audit contract. T0 runs deterministic tools only. Preserve
+the initial route, requested and effective profiles, every attempt and bounded
+escalation, observed `effective_model`, `model_verified`, usage and native
+session/evidence paths in the linked Run State. Unknown measurements stay
+unknown; a requested profile or successful exit is not effective-model evidence.
+Codex requires its exact thread's rollout binding. Copilot CLI requires its own
+native CLI session telemetry; for VS Code use
+`verify_vscode_session_telemetry` against the matching VS Code envelope and
+native session, never substitute a CLI run. Require verified model evidence
+when accepting model work. Honor strict-profile HOLD and unavailable evidence;
+do not bypass routing or silently substitute a model after HOLD.
+
 ## Lite loop
 
 1. Receive or create a task packet.
