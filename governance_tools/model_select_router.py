@@ -54,9 +54,9 @@ PROFILE_REGISTRY = MappingProxyType({
         ),
         "antigravity": (
             AuthorizedProfile("deterministic", 0),
-            AuthorizedProfile("delegated", 1),
-            AuthorizedProfile("delegated", 1),
-            AuthorizedProfile("delegated", 1),
+            AuthorizedProfile("flash_lite", 1),
+            AuthorizedProfile("flash", 2),
+            AuthorizedProfile("pro", 3),
         ),
     }.items()
 })
@@ -130,6 +130,12 @@ def _strength(platform: str, name: str) -> int:
     return max(i for i, tier in enumerate(TIERS) if PROFILE_REGISTRY[platform][tier].name == name)
 
 
+def _native_copilot_profile(name):
+    # Short aliases from other platforms are not Copilot native model IDs.
+    return (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) is not None
+            and name not in {"auto", "deterministic", "haiku", "sonnet", "delegated", "flash_lite", "flash", "pro"})
+
+
 def _result(platform, tier, requested_profile, policy_path, *, decision="HOLD",
             effective_profile=None, fallback_used=False, hold_reason=None):
     return {
@@ -175,6 +181,13 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
     available_candidates = [p for p in candidates if available is None or p.name in available]
     wanted = requested_profile if requested_profile is not None else PROFILE_REGISTRY[platform][tier].name
     selected = next((p for p in available_candidates if p.name == wanted), None)
+    # Native Copilot model names are opt-in: both an explicit request and an
+    # explicit inventory are required. Availability alone never changes defaults
+    # or establishes an unregistered model's relative strength.
+    if (platform == "copilot" and requested_profile is not None
+            and available is not None and wanted in available
+            and _native_copilot_profile(wanted) and previous_profile is None and tier != "T0"):
+        selected = AuthorizedProfile(wanted, PROFILE_REGISTRY[platform][tier].cost_rank)
     if selected is None:
         if strict_profile:
             return hold(f"required_profile_unavailable: {wanted}")
@@ -227,6 +240,13 @@ def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] |
     if decision == "HOLD":
         if effective is not None:
             raise ValueError("previous_result HOLD must not have an effective_profile")
+    elif (platform == "copilot" and tier != "T0"
+          and effective == previous_result.get("requested_profile")
+          and _native_copilot_profile(effective)):
+        # No evidence establishes a stronger replacement for an explicit native
+        # model; do not silently substitute an Auto tier after its failure.
+        return _result(platform, tier, None, source,
+                       hold_reason=_policy_error(Path(source)) or "no_stronger_profile_available")
     elif not isinstance(effective, str) or effective not in {p.name for p in _candidates(platform, tier)}:
         raise ValueError("previous_result has an unauthorized effective_profile")
     error = _policy_error(Path(source))

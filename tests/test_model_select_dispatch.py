@@ -56,6 +56,12 @@ def observation(model="gpt-6-luna", *, rc=0, cost=0.25, duration=10):
                       "reasoning_tokens": 2, "cost_usd": cost, "duration_ms": duration}}
 
 
+def write_jsonl(path, events):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    return path
+
+
 def scripted(*results):
     return Mock(side_effect=copy.deepcopy(results))
 
@@ -547,12 +553,16 @@ def test_repeated_injected_observations_produce_identical_audits(policy):
     ("claude", "summary", ["claude.cmd", "-p", "--model", "haiku", "--output-format", "json"], CLAUDE),
     ("codex", "summary", ["codex.cmd", "exec", "-m", "gpt-6-luna", "-C", str(ROOT), "-s", "read-only", "--json", "-"], CODEX),
 ])
-def test_live_model_executor_uses_selected_profile_safe_argv_and_stdin(policy, platform, kind, command, fixture):
+def test_live_model_executor_uses_selected_profile_safe_argv_and_stdin(policy, tmp_path, platform, kind, command, fixture):
     stdout = json.dumps(fixture) if platform == "claude" else "\n".join(json.dumps(e) for e in fixture)
+    sessions = tmp_path / "sessions"
+    if platform == "codex":
+        write_jsonl(sessions / "2026/12/02/rollout-fixed-fixed.jsonl",
+                    [{"type": "turn_context", "payload": {"model": "gpt-6-luna"}}])
     with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess(command, 0, stdout, "")) as run:
         with patch.object(dispatch.time, "perf_counter", side_effect=[10, 10.125]):
             result = dispatch.dispatch_task("summary; $(not shell text)", platform=platform, cwd=ROOT,
-                                            task_kind=kind, policy_path=policy)
+                                            task_kind=kind, policy_path=policy, codex_sessions_root=sessions)
     run.assert_called_once_with(command, input="summary; $(not shell text)", cwd=str(ROOT), text=True,
                                 encoding="utf-8", errors="replace", capture_output=True, shell=False)
     assert result["status"] == "COMPLETED" and result["model_verified"] is True
@@ -584,7 +594,7 @@ def test_t0_real_subprocess_integration_uses_cwd_without_any_model(policy, tmp_p
     assert result["total_cost_usd"] == 0 and result["total_duration_ms"] >= 0
 
 
-@pytest.mark.parametrize("platform,kind", [("codex", "git_sha"), ("copilot", "summary"), ("antigravity", "summary")])
+@pytest.mark.parametrize("platform,kind", [("codex", "git_sha"), ("antigravity", "summary")])
 def test_missing_deterministic_command_or_unsupported_executor_fails_without_process(policy, platform, kind):
     with patch.object(dispatch.subprocess, "run") as run:
         result = dispatch.dispatch_task("operation", task_kind=kind, platform=platform, policy_path=policy, max_escalations=0)
@@ -672,6 +682,485 @@ def test_cli_missing_policy_exits_two_without_spawn(tmp_path, capsys):
         rc = dispatch.main(["--task", "summary", "--platform", "codex", "--policy-path", str(tmp_path / "absent")])
     assert rc == 2 and json.loads(capsys.readouterr().out)["hold_reason"] == "policy_unreadable"
     run.assert_not_called()
+
+
+def codex_stdout(sid="thread-1", model=None):
+    events = [{"type": "thread.started", "thread_id": sid}, CODEX[-1]]
+    if model is not None:
+        events[0]["model"] = model
+    return "\n".join(json.dumps(event) for event in events)
+
+
+def live_codex(policy, sessions, stdout=None, **kwargs):
+    stdout = codex_stdout() if stdout is None else stdout
+    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout, "")) as run:
+        result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
+                                        codex_sessions_root=sessions, max_escalations=0, **kwargs)
+    assert run.call_count == 1
+    return result
+
+
+@pytest.mark.parametrize("field", ["payload", "top", "both"])
+def test_codex_binds_thread_to_all_matching_rollouts_and_ignores_other_threads(policy, tmp_path, field):
+    sessions = tmp_path / "sessions"
+    event = {"type": "turn_context"}
+    if field in ("payload", "both"):
+        event["payload"] = {"model": "gpt-6-luna"}
+    if field in ("top", "both"):
+        event["model"] = "gpt-6-luna"
+    paths = [write_jsonl(sessions / f"{day}/rollout-2026-thread-1.jsonl", [event]) for day in ("01", "02")]
+    write_jsonl(sessions / "02/rollout-2026-thread-2.jsonl", [{"model": "unrelated"}])
+    result = live_codex(policy, sessions)
+    assert result["status"] == "COMPLETED" and result["model_verified"] is True
+    assert result["final_effective_model"] == "gpt-6-luna"
+    attempt = result["attempts"][0]
+    assert attempt["model_evidence"]["session_id"] == "thread-1"
+    assert attempt["model_evidence"]["paths"] == [str(path) for path in paths]
+    assert attempt["model_evidence"]["observed_models"] == ["gpt-6-luna"]
+    assert attempt["usage"]["input_tokens"] == 120 and attempt["usage"]["reasoning_tokens"] == 10
+    assert result["total_cost_usd"] is None
+
+
+def test_codex_sessions_root_defaults_to_native_home(policy, tmp_path, monkeypatch):
+    monkeypatch.setattr(dispatch.Path, "home", lambda: tmp_path)
+    write_jsonl(tmp_path / ".codex/sessions/2026/rollout-fixed-thread-1.jsonl",
+                [{"payload": {"model": "gpt-6-luna"}}])
+    assert live_codex(policy, None)["model_verified"] is True
+
+
+@pytest.mark.parametrize("events,stdout_model", [
+    ([{"payload": {"model": "gpt-6-luna"}, "model": "gpt-6.1-sol"}], None),
+    ([{"payload": {"model": "gpt-6-luna"}}, {"payload": {"model": "gpt-6.1-sol"}}], None),
+    ([{"model": "gpt-6-luna"}], "gpt-6.1-sol"),
+    ([{"payload": {"model": "gpt-6.1-sol"}}], None),
+    ([{"type": "session_meta", "payload": {"id": "other", "model": "gpt-6-luna"}}], None),
+    ([{"type": "turn_context", "payload": {}}], "gpt-6-luna"),
+])
+def test_codex_missing_conflicting_or_wrong_profile_native_evidence_rejects_success(policy, tmp_path, events, stdout_model):
+    write_jsonl(tmp_path / "rollout-fixed-thread-1.jsonl", events)
+    acceptance = Mock(return_value=(True, "cannot override identity failure"))
+    result = live_codex(policy, tmp_path, codex_stdout(model=stdout_model), acceptance_check=acceptance)
+    assert result["status"] == "FAILED" and result["model_verified"] is False
+    assert result["attempts"][0]["accepted"] is False
+    assert result["attempts"][0]["acceptance_reason"].startswith("telemetry_verification_failed:")
+    assert result["attempts"][0]["usage"]["input_tokens"] == 120
+    acceptance.assert_not_called()
+
+
+def test_codex_conflict_across_matching_files_cannot_be_hidden_by_stdout(policy, tmp_path):
+    write_jsonl(tmp_path / "a/rollout-a-thread-1.jsonl", [{"model": "gpt-6-luna"}])
+    write_jsonl(tmp_path / "b/rollout-b-thread-1.jsonl", [{"model": "gpt-6.1-sol"}])
+    result = live_codex(policy, tmp_path, codex_stdout(model="gpt-6-luna"))
+    assert result["status"] == "FAILED" and result["final_effective_model"] is None
+    assert result["attempts"][0]["model_evidence"]["observed_models"] == ["gpt-6-luna", "gpt-6.1-sol"]
+
+
+@pytest.mark.parametrize("content", [None, "", "{bad json}\n", '{"model":"gpt-6-luna"}\n{truncated',
+    '{"model":"gpt-6.1-sol","model":"gpt-6-luna"}\n',
+    '{"model":"gpt-6-luna","payload":{"model":null}}\n', "[]\n", "null\n", "42\n"])
+def test_codex_missing_empty_or_malformed_rollout_fails_closed(policy, tmp_path, content):
+    if content is not None:
+        (tmp_path / "rollout-fixed-thread-1.jsonl").write_text(content, encoding="utf-8")
+    result = live_codex(policy, tmp_path, codex_stdout(model="gpt-6-luna"))
+    assert result["status"] == "FAILED" and not result["model_verified"]
+    assert result["attempts"][0]["rc"] == 0
+
+
+@pytest.mark.parametrize("sid", [None, "", "../outside", "a/b", "a\\b", "*", "?", "a" * 129, 7])
+def test_codex_invalid_thread_id_never_selects_rollout(policy, tmp_path, sid):
+    with patch.object(Path, "rglob") as lookup:
+        result = live_codex(policy, tmp_path, codex_stdout(sid))
+    assert result["status"] == "FAILED" and not result["model_verified"]
+    lookup.assert_not_called()
+
+
+@pytest.mark.parametrize("started", [[], [{"type": "thread.started"}],
+    [{"type": "thread.started", "thread_id": "a"}, {"type": "thread.started", "thread_id": "b"}],
+    [{"type": "thread.started", "thread_id": "a"}, {"type": "thread.started", "thread_id": "a"}],
+])
+def test_codex_missing_or_ambiguous_thread_binding_is_not_replaced_by_latest_rollout(policy, tmp_path, started):
+    write_jsonl(tmp_path / "rollout-fixed-a.jsonl", [{"model": "gpt-6-luna"}])
+    result = live_codex(policy, tmp_path, "\n".join(json.dumps(event) for event in started))
+    assert result["status"] == "FAILED" and not result["model_verified"]
+
+
+COPILOT_SID = "12345678-1234-1234-1234-123456789abc"
+COPILOT_MODEL = "mai-code-2-flash"
+COPILOT_USAGE = {"inputTokens": 12, "outputTokens": 3, "cacheReadTokens": 4, "reasoningTokens": 2}
+
+
+def copilot_events(repo, sid=COPILOT_SID, *, selected="auto", response=COPILOT_MODEL, tier="balance"):
+    start = {"sessionId": sid, "context": {"cwd": str(repo), "gitRoot": str(repo)}, "selectedModel": selected}
+    if tier is not None:
+        start["autoTier"] = tier
+    return [
+        {"id": "start", "type": "session.start", "data": start},
+        {"id": "message", "type": "assistant.message", "data": {"responseModel": response}},
+        {"id": "usage", "type": "assistant.usage", "data": {"model": response, **COPILOT_USAGE}},
+        {"id": "shutdown", "type": "session.shutdown",
+         "data": {"modelMetrics": {response: {"usage": COPILOT_USAGE}}}},
+    ]
+
+
+def copilot_state(state_root, repo, *, sid=COPILOT_SID, client="github/cli", events=None):
+    events = copilot_events(repo, sid) if events is None else events
+    path = write_jsonl(state_root / sid / "events.jsonl", events)
+    (path.parent / "workspace.yaml").write_text(f'id: {sid}\nclient_name: "{client}"\n', encoding="utf-8")
+    return path
+
+
+def vscode_fixture(tmp_path):
+    repo, state = tmp_path / "repo", tmp_path / "state"
+    envelope = repo / f"artifacts/runtime/sessions/{COPILOT_SID}/session-envelope.json"
+    envelope.parent.mkdir(parents=True)
+    envelope.write_text(json.dumps({"schema_version": "1.1", "session_id": COPILOT_SID,
+        "provider": "github-copilot-vscode", "repo_binding": {
+            "consumer_root": str(repo), "source": "vscode_session_start"}}), encoding="utf-8")
+    path = copilot_state(state, repo, client="vscode-agent-host")
+    return repo, state, envelope, path
+
+
+@pytest.mark.parametrize("profile,model,tier", [
+    ("auto:balance", COPILOT_MODEL, "balance"),
+    ("auto:intelligence", "gpt-6-luna", "intelligence"),
+    ("gpt-6-luna", "gpt-6-luna", None),
+])
+def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(policy, tmp_path, profile, model, tier):
+    state = tmp_path / "state"
+    task = "summary; $(never shell text)"
+    def run(command, **kwargs):
+        assert command[:5] == ["copilot.cmd", "--session-id", COPILOT_SID, "--output-format", "json"]
+        assert command[5:7] == ["-p", task] and kwargs["input"] is None and kwargs["shell"] is False
+        assert kwargs["cwd"] == str(tmp_path)
+        assert command[7:] == (["--model", "auto", "--auto-tier", tier] if tier else ["--model", model])
+        copilot_state(state, tmp_path, events=copilot_events(tmp_path, selected="auto" if tier else model,
+                                                          response=model, tier=tier))
+        # Incidental stdout cannot supply a model or tokens for native Copilot.
+        return subprocess.CompletedProcess(command, 0, json.dumps({"model": "untrusted", "usage": {"cost_usd": 99}}), "")
+    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch.subprocess, "run", side_effect=run):
+        result = dispatch.dispatch_task(task, platform="copilot", cwd=tmp_path, task_kind="summary", policy_path=policy,
+                                        requested_profile=profile, available_profiles=[profile], strict_profile=True,
+                                        copilot_state_root=state)
+    assert result["status"] == "COMPLETED" and result["model_verified"] is True
+    assert result["final_profile"] == profile and result["final_effective_model"] == model
+    attempt = result["attempts"][0]
+    assert {key: attempt["usage"][key] for key in dispatch._COPILOT_TOKENS} == {
+        "input_tokens": 12, "output_tokens": 3, "cache_read_tokens": 4, "reasoning_tokens": 2}
+    assert attempt["model_evidence"]["provider"] == "github-copilot"
+    assert attempt["model_evidence"]["session_id"] == COPILOT_SID
+    assert result["total_cost_usd"] is None and result["total_duration_ms"] >= 0
+
+
+def test_builtin_copilot_never_resumes_an_existing_generated_id(policy, tmp_path):
+    copilot_state(tmp_path, tmp_path)
+    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch.subprocess, "run") as run:
+        result = dispatch.dispatch_task("summary", platform="copilot", policy_path=policy,
+                                        copilot_state_root=tmp_path, max_escalations=0)
+    assert result["status"] == "FAILED" and "already_exists" in result["attempts"][0]["stderr"]
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("client,create", [("vscode-agent-host", True), ("unknown", True), ("github/cli", False)])
+def test_builtin_copilot_rejects_wrong_surface_or_missing_native_session(policy, tmp_path, client, create):
+    def run(command, **kwargs):
+        if create:
+            copilot_state(tmp_path / "state", tmp_path, client=client)
+        return subprocess.CompletedProcess(command, 0, "answer", "")
+    acceptance = Mock(return_value=(True, "cannot override binding"))
+    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch.subprocess, "run", side_effect=run):
+        result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
+                                        copilot_state_root=tmp_path / "state", max_escalations=0, acceptance_check=acceptance)
+    assert result["status"] == "FAILED" and not result["model_verified"]
+    assert result["attempts"][0]["rc"] == 0 and not result["attempts"][0]["accepted"]
+    acceptance.assert_not_called()
+
+
+@pytest.mark.parametrize("expected_profile", [None, "auto:balance", COPILOT_MODEL])
+def test_vscode_telemetry_verifies_exact_envelope_native_surface_and_usage_readonly(tmp_path, expected_profile):
+    repo, state, envelope, events = vscode_fixture(tmp_path)
+    if expected_profile == COPILOT_MODEL:
+        write_jsonl(events, copilot_events(repo, selected=COPILOT_MODEL, tier=None))
+    before = {path: path.read_bytes() for path in (envelope, events)}
+    with patch.object(dispatch.subprocess, "run") as run:
+        result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, expected_profile=expected_profile,
+                                                         copilot_state_root=state)
+    assert result["verified"] is True and result["model_verified"] is True and result["reason"] is None
+    assert result["effective_model"] == COPILOT_MODEL
+    assert result["usage"] == {"input_tokens": 12, "output_tokens": 3, "cache_read_tokens": 4,
+                               "reasoning_tokens": 2, "cost_usd": None, "duration_ms": None}
+    assert result["model_evidence"]["envelope_path"] == str(envelope)
+    assert result["model_evidence"]["provider"] == "github-copilot-vscode"
+    assert before == {path: path.read_bytes() for path in before}
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("case", [
+    "cli_envelope", "foreign_envelope", "wrong_envelope_id", "wrong_envelope_root", "wrong_envelope_source",
+    "missing_envelope", "malformed_envelope", "invalid_binding", "cli_workspace", "unknown_workspace",
+    "wrong_workspace_id", "duplicate_workspace_id", "missing_workspace", "missing_events", "empty_events",
+    "malformed_events", "nonobject_event", "malformed_data", "wrong_start_id", "wrong_later_id",
+    "missing_start", "duplicate_start", "start_not_first", "wrong_cwd", "wrong_git_root", "missing_context",
+    "wrong_later_cwd", "wrong_input_id", "duplicate_event_id", "conflicting_model", "multiple_models",
+    "missing_response_model", "auto_response", "bad_model_metadata", "duplicate_shutdown", "conflicting_auto_tier",
+])
+def test_vscode_binding_and_native_telemetry_negative_cases(tmp_path, case):
+    repo, state, envelope_path, events_path = vscode_fixture(tmp_path)
+    envelope = json.loads(envelope_path.read_text(encoding="utf-8"))
+    events = copilot_events(repo)
+    workspace = events_path.parent / "workspace.yaml"
+    if case == "cli_envelope": envelope["provider"] = "github-copilot"
+    if case == "foreign_envelope": envelope["provider"] = "codex"
+    if case == "wrong_envelope_id": envelope["session_id"] = "other"
+    if case == "wrong_envelope_root": envelope["repo_binding"]["consumer_root"] = str(tmp_path / "other")
+    if case == "wrong_envelope_source": envelope["repo_binding"]["source"] = "copilot_cli_session_start"
+    if case == "invalid_binding": envelope["repo_binding"] = None
+    if case == "cli_workspace": workspace.write_text(f"id: {COPILOT_SID}\nclient_name: github/cli\n", encoding="utf-8")
+    if case == "unknown_workspace": workspace.write_text(f"id: {COPILOT_SID}\nclient_name: unknown\n", encoding="utf-8")
+    if case == "wrong_workspace_id": workspace.write_text("id: other\nclient_name: vscode-agent-host\n", encoding="utf-8")
+    if case == "duplicate_workspace_id": workspace.write_text(workspace.read_text() + f"id: {COPILOT_SID}\n", encoding="utf-8")
+    if case == "missing_workspace": workspace.unlink()
+    if case == "wrong_start_id": events[0]["data"]["sessionId"] = "other"
+    if case == "wrong_later_id": events[1]["data"]["sessionId"] = "other"
+    if case == "missing_start": events.pop(0)
+    if case == "duplicate_start": events.insert(1, copy.deepcopy(events[0]))
+    if case == "start_not_first": events[0], events[1] = events[1], events[0]
+    if case == "wrong_cwd": events[0]["data"]["context"]["cwd"] = str(tmp_path / "other")
+    if case == "wrong_git_root": events[0]["data"]["context"]["gitRoot"] = str(tmp_path / "other")
+    if case == "missing_context": del events[0]["data"]["context"]
+    if case == "wrong_later_cwd": events[1]["data"]["input"] = {"cwd": str(tmp_path / "other")}
+    if case == "wrong_input_id": events[1]["data"]["input"] = {"sessionId": "other"}
+    if case == "duplicate_event_id": events[1]["id"] = events[0]["id"]
+    if case == "conflicting_model": events[1]["data"]["responseModel"] = "gpt-6-luna"
+    if case == "multiple_models": events[-1]["data"]["modelMetrics"]["gpt-6-luna"] = {"usage": COPILOT_USAGE}
+    if case == "missing_response_model": events = events[:1]
+    if case == "auto_response": events = copilot_events(repo, response="auto")
+    if case == "bad_model_metadata": events[1]["data"]["responseModel"] = None
+    if case == "duplicate_shutdown": events.append({**events[-1], "id": "other-shutdown"})
+    if case == "conflicting_auto_tier": events[0]["data"].update(selectedModel="auto:intelligence", autoTier="balance")
+    if case == "malformed_data": events[1]["data"] = None
+    if case == "nonobject_event": events.append([])
+    envelope_path.write_text(json.dumps(envelope), encoding="utf-8")
+    write_jsonl(events_path, events)
+    if case == "missing_envelope": envelope_path.unlink()
+    if case == "malformed_envelope": envelope_path.write_text("{bad", encoding="utf-8")
+    if case == "missing_events": events_path.unlink()
+    if case == "empty_events": events_path.write_text("", encoding="utf-8")
+    if case == "malformed_events": events_path.write_text(events_path.read_text() + "{truncated", encoding="utf-8")
+    result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, copilot_state_root=state)
+    assert result["verified"] is False and result["model_verified"] is False
+    assert result["effective_model"] is None and result["reason"]
+
+
+@pytest.mark.parametrize("profile", ["auto:intelligence", "gpt-6-luna", "", 4])
+def test_vscode_expected_profile_mismatch_fails_closed(tmp_path, profile):
+    repo, state, _, _ = vscode_fixture(tmp_path)
+    result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, expected_profile=profile, copilot_state_root=state)
+    assert not result["verified"] and not result["model_verified"]
+
+
+@pytest.mark.parametrize("sid", [None, "", "../other", "a/b", "*", 2])
+def test_vscode_bad_session_id_returns_unverified_without_reading_any_file(tmp_path, sid):
+    with patch.object(Path, "read_text") as read:
+        result = dispatch.verify_vscode_session_telemetry(tmp_path, sid, copilot_state_root=tmp_path)
+    assert result["verified"] is False and "invalid_session_id" in result["reason"]
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize("field", list(COPILOT_USAGE))
+@pytest.mark.parametrize("bad", [None, True, -1, "3", float("inf"), "missing"])
+def test_copilot_unknown_or_invalid_tokens_do_not_become_zero_or_fallback_to_turn_usage(tmp_path, field, bad):
+    repo, state, _, path = vscode_fixture(tmp_path)
+    events = copilot_events(repo)
+    usage = copy.deepcopy(COPILOT_USAGE)
+    if bad == "missing": del usage[field]
+    else: usage[field] = bad
+    events[-1]["data"]["modelMetrics"][COPILOT_MODEL]["usage"] = usage
+    write_jsonl(path, events)
+    result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, copilot_state_root=state)
+    assert result["verified"] is True
+    key = next(key for key, alias in dispatch._COPILOT_TOKENS.items() if alias == field)
+    assert result["usage"][key] is None
+    assert sum(value is None for value in result["usage"].values()) == 3
+    json.dumps(result, allow_nan=False)
+
+
+def test_copilot_turn_usage_fallback_sums_with_unknown_propagation_and_ignores_message_content(tmp_path):
+    repo, state, _, path = vscode_fixture(tmp_path)
+    events = copilot_events(repo)[:-1]
+    events.append({"id": "usage-2", "type": "assistant.usage", "data": {"model": COPILOT_MODEL, "inputTokens": 0, "outputTokens": 0}})
+    events.append({"id": "user", "type": "user.message", "data": {"responseModel": "fake", **COPILOT_USAGE}})
+    write_jsonl(path, events)
+    result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, copilot_state_root=state)
+    assert result["verified"] is True and result["effective_model"] == COPILOT_MODEL
+    assert result["usage"]["input_tokens"] == 12 and result["usage"]["output_tokens"] == 3
+    assert result["usage"]["cache_read_tokens"] is None and result["usage"]["reasoning_tokens"] is None
+
+
+def test_vscode_default_copilot_state_root_uses_native_home(tmp_path, monkeypatch):
+    repo, state, _, _ = vscode_fixture(tmp_path)
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "home"))
+    copilot_state(tmp_path / "home/session-state", repo, client="vscode-agent-host")
+    assert dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID)["verified"] is True
+
+
+@pytest.mark.parametrize("kind,profile", [("git_sha", "deterministic"), ("summary", "flash_lite"), ("implement", "flash"), ("security", "pro")])
+def test_antigravity_dispatch_native_tiers_with_observed_models(policy, kind, profile):
+    result = dispatch.dispatch_task("operation", platform="antigravity", task_kind=kind, policy_path=policy,
+                                    executor=scripted(observation(profile)))
+    assert result["status"] == "COMPLETED" and result["model_verified"] is True
+    assert result["final_profile"] == result["final_effective_model"] == profile
+
+
+def test_antigravity_dispatch_escalates_through_each_native_profile(policy):
+    executor = scripted(observation("flash_lite", rc=1), observation("flash", rc=1), observation("pro"))
+    result = dispatch.dispatch_task("summary", platform="antigravity", policy_path=policy, executor=executor)
+    assert result["status"] == "COMPLETED" and result["model_verified"] is True
+    assert result["escalation_count"] == 2 and result["final_tier"] == "T3"
+    assert [a["route"]["effective_profile"] for a in result["attempts"]] == ["flash_lite", "flash", "pro"]
+
+
+@pytest.mark.parametrize("profile", ["flash_lite", "flash", "pro"])
+def test_antigravity_strict_failure_holds_without_substitution(policy, profile):
+    executor = scripted(observation(profile, rc=1))
+    result = dispatch.dispatch_task("summary", platform="antigravity", policy_path=policy, requested_profile=profile,
+                                    strict_profile=True, executor=executor)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "strict_profile_escalation_blocked"
+    assert result["escalation_count"] == 0 and executor.call_count == 1
+
+
+@pytest.mark.parametrize("kind,profile,inventory", [("summary", "delegated", ["delegated"]),
+    ("implement", "flash_lite", ["flash_lite", "flash", "pro"]), ("security", "flash", ["flash", "pro"]),
+    ("summary", "flash_lite", ["pro"])])
+def test_antigravity_invalid_or_unavailable_strict_profile_never_executes(policy, kind, profile, inventory):
+    executor = Mock()
+    result = dispatch.dispatch_task("operation", platform="antigravity", task_kind=kind, policy_path=policy,
+                                    requested_profile=profile, strict_profile=True, available_profiles=inventory, executor=executor)
+    assert result["status"] == "HOLD" and result["executed"] is False
+    executor.assert_not_called()
+
+
+def test_antigravity_t0_never_falls_back_to_model_or_interprets_stdout(policy):
+    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"model":"pro"}', "")) as run:
+        result = dispatch.dispatch_task("status", platform="antigravity", policy_path=policy, deterministic_cmd=["git", "status"])
+    assert result["model_verified"] is True and result["final_effective_model"] == "deterministic"
+    assert result["total_cost_usd"] == 0 and run.call_args.args[0] == ["git", "status"]
+    executor = Mock()
+    result = dispatch.dispatch_task("status", platform="antigravity", policy_path=policy,
+                                    available_profiles=["flash_lite", "flash", "pro"], executor=executor)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "t0_requires_deterministic"
+    executor.assert_not_called()
+
+
+@pytest.mark.parametrize("model", [None, "delegated", "flash", "pro", "flash_lite-other"])
+def test_antigravity_strict_profile_requires_verified_execution_before_acceptance(policy, model):
+    acceptance = Mock(return_value=(True, "cannot waive strict identity"))
+    result = dispatch.dispatch_task("summary", platform="antigravity", policy_path=policy,
+                                    requested_profile="flash_lite", strict_profile=True,
+                                    executor=scripted(observation(model)), acceptance_check=acceptance)
+    assert result["status"] == "HOLD" and not result["model_verified"]
+    assert result["hold_reason"] == "strict_profile_escalation_blocked"
+    assert result["attempts"][0]["acceptance_reason"] == "model_verification_required"
+    acceptance.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["missing_tier", "wrong_tier", "wrong_auto_marker", "conflicting_selection", "bad_concrete_name"])
+def test_copilot_auto_profile_verification_needs_observed_policy_and_concrete_model(tmp_path, case):
+    repo, state, _, path = vscode_fixture(tmp_path)
+    events = copilot_events(repo)
+    if case == "missing_tier": del events[0]["data"]["autoTier"]
+    if case == "wrong_tier": events[0]["data"]["autoTier"] = "intelligence"
+    if case == "wrong_auto_marker": events[0]["data"]["selectedModel"] = "auto:intelligence"
+    if case == "conflicting_selection": events[0]["data"]["selectedModel"] = "gpt-6-luna"
+    if case == "bad_concrete_name": events = copilot_events(repo, response="not a model name")
+    write_jsonl(path, events)
+    result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, expected_profile="auto:balance", copilot_state_root=state)
+    assert not result["verified"] and result["reason"]
+
+
+def test_copilot_auto_marker_itself_can_supply_the_native_tier(tmp_path):
+    repo, state, _, path = vscode_fixture(tmp_path)
+    write_jsonl(path, copilot_events(repo, selected="auto:balance", tier=None))
+    assert dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, expected_profile="auto:balance",
+                                                   copilot_state_root=state)["verified"] is True
+
+
+@pytest.mark.parametrize("case", ["zero", "missing_usage", "direct_shutdown"])
+def test_copilot_usage_summary_preserves_measured_zero_and_absence(tmp_path, case):
+    repo, state, _, path = vscode_fixture(tmp_path)
+    events = copilot_events(repo)
+    if case == "zero":
+        events[-1]["data"]["modelMetrics"][COPILOT_MODEL]["usage"] = {key: 0 for key in COPILOT_USAGE}
+    elif case == "missing_usage":
+        events[-1]["data"]["modelMetrics"][COPILOT_MODEL] = {}
+    else:
+        events[-1]["data"] = {"selectedModel": "auto", "responseModel": COPILOT_MODEL, **COPILOT_USAGE}
+    write_jsonl(path, events)
+    result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, copilot_state_root=state)
+    assert result["verified"] is True
+    assert [result["usage"][key] for key in dispatch._COPILOT_TOKENS] == (
+        [0, 0, 0, 0] if case == "zero" else [None] * 4 if case == "missing_usage" else [12, 3, 4, 2])
+    assert result["usage"]["cost_usd"] is None
+
+
+@pytest.mark.parametrize("case", ["events_duplicate_keys", "envelope_duplicate_keys", "invalid_utf8", "unreadable"])
+def test_vscode_corrupt_native_evidence_never_verifies(tmp_path, case):
+    repo, state, envelope, path = vscode_fixture(tmp_path)
+    if case == "events_duplicate_keys":
+        path.write_text(path.read_text().replace('"responseModel": "mai-code-2-flash"',
+                        '"responseModel": "gpt-6-luna", "responseModel": "mai-code-2-flash"'), encoding="utf-8")
+    if case == "envelope_duplicate_keys":
+        envelope.write_text(envelope.read_text().replace('"provider":', '"provider": "github-copilot", "provider":'), encoding="utf-8")
+    if case == "invalid_utf8": path.write_bytes(b"\xff")
+    if case == "unreadable":
+        with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+            result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, copilot_state_root=state)
+    else:
+        result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, copilot_state_root=state)
+    assert not result["verified"] and not result["model_verified"] and result["reason"]
+
+
+@pytest.mark.parametrize("target", ["envelope", "directory", "events", "workspace"])
+def test_vscode_rejects_relocated_native_or_envelope_paths(tmp_path, target):
+    repo, state, envelope, events = vscode_fixture(tmp_path)
+    redirect = {"envelope": envelope, "directory": events.parent, "events": events,
+                "workspace": events.parent / "workspace.yaml"}[target]
+    resolve = Path.resolve
+    def resolved(path, *args, **kwargs):
+        return tmp_path / "elsewhere" if path == redirect else resolve(path, *args, **kwargs)
+    with patch.object(Path, "resolve", resolved):
+        result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, copilot_state_root=state)
+    assert not result["verified"] and "path_mismatch" in result["reason"]
+
+
+def test_copilot_native_escalation_keeps_each_sessions_identity_and_usage(policy, tmp_path):
+    sids = [COPILOT_SID, "aaaaaaaa-1234-1234-1234-123456789abc"]
+    state = tmp_path / "state"
+    def run(command, **kwargs):
+        sid = command[2]
+        first = sid == sids[0]
+        tier = "balance" if first else "intelligence"
+        model = COPILOT_MODEL if first else "gpt-6-luna"
+        copilot_state(state, tmp_path, sid=sid, events=copilot_events(tmp_path, sid, response=model, tier=tier))
+        return subprocess.CompletedProcess(command, 7 if first else 0, "answer", "failed" if first else "")
+    with patch.object(dispatch.uuid, "uuid4", side_effect=sids), patch.object(dispatch.subprocess, "run", side_effect=run) as execute:
+        result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy, copilot_state_root=state)
+    assert result["status"] == "COMPLETED" and result["model_verified"] is True and execute.call_count == 2
+    assert result["escalation_count"] == 1 and result["final_profile"] == "auto:intelligence"
+    assert [a["model_evidence"]["session_id"] for a in result["attempts"]] == sids
+    assert [a["usage"]["input_tokens"] for a in result["attempts"]] == [12, 12]
+    assert result["attempts"][0]["accepted"] is False and result["total_cost_usd"] is None
+
+
+def test_codex_rollout_path_escape_cannot_supply_model(policy, tmp_path):
+    path = write_jsonl(tmp_path / "rollout-fixed-thread-1.jsonl", [{"model": "gpt-6-luna"}])
+    resolve = Path.resolve
+    def resolved(candidate, *args, **kwargs):
+        return tmp_path.parent / "outside.jsonl" if candidate == path else resolve(candidate, *args, **kwargs)
+    with patch.object(Path, "resolve", resolved):
+        result = live_codex(policy, tmp_path)
+    assert result["status"] == "FAILED" and "path_mismatch" in result["attempts"][0]["telemetry_error"]
+
+
 
 
 def test_cli_unwritable_out_reports_failure(tmp_path, capsys):

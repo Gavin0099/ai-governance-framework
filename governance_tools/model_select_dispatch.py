@@ -21,7 +21,9 @@ import math
 import re
 import subprocess
 import time
+import uuid
 from collections.abc import Mapping, Sequence
+from functools import partial
 from pathlib import Path
 
 from .model_select_router import (
@@ -92,15 +94,7 @@ def _number(value):
     return None
 
 
-def _observations(result, *, parse_stdout=True):
-    """Read Claude JSON, Codex JSONL, or normalized executor observations.
-
-    Codex's turn usage is per turn; a missing measurement makes its sum unknown.
-    Metadata-only events do not contribute usage. Every model observation must
-    agree, including Claude modelUsage keys and normalized executor evidence.
-    No requested profile is used as evidence of an effective model.
-    """
-    stdout = result.get("stdout", "") if parse_stdout else ""
+def _json_events(stdout):
     try:
         payload = json.loads(stdout)
         events = payload if isinstance(payload, list) else [payload]
@@ -111,16 +105,261 @@ def _observations(result, *, parse_stdout=True):
                 events.append(json.loads(line))
             except ValueError:
                 continue
-    events = [event for event in events if isinstance(event, dict)]
+    return [event for event in events if isinstance(event, dict)]
+
+
+def _models(events):
     models = set()
-    for event in [*events, result]:
-        for field in ("effective_model", "model"):
-            model = event.get(field)
-            if isinstance(model, str) and model.strip():
-                models.add(model)
+    for event in events:
+        payload = event.get("payload")
+        for holder in (event, payload if isinstance(payload, dict) else {}):
+            for field in ("effective_model", "model"):
+                model = holder.get(field)
+                if isinstance(model, str) and model.strip():
+                    models.add(model)
         model_usage = event.get("modelUsage")
         if isinstance(model_usage, dict):
             models.update(name for name in model_usage if isinstance(name, str) and name.strip())
+    return models
+
+
+def _safe_session_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value):
+        raise ValueError("invalid_session_id")
+    return value
+
+
+def _read_jsonl(path):
+    # Native evidence is stricter than incidental stdout: a truncated or corrupt
+    # record must not hide a later conflicting observation.
+    events = [json.loads(line, object_pairs_hook=_unique_fields)
+              for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not events or any(not isinstance(event, dict) for event in events):
+        raise ValueError("malformed_or_empty_telemetry")
+    return events
+
+
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate_telemetry_field")
+        result[key] = value
+    return result
+
+
+def _codex_model_evidence(stdout, sessions_root):
+    started = [event for event in _json_events(stdout) if event.get("type") == "thread.started"]
+    if len(started) != 1:
+        raise ValueError("codex_thread_binding_missing_or_ambiguous")
+    sid = _safe_session_id(started[0].get("thread_id"))
+    root = (Path(sessions_root).expanduser() if sessions_root is not None
+            else Path.home() / ".codex/sessions").resolve()
+    paths = sorted(root.rglob(f"rollout-*-{sid}.jsonl"))
+    if not paths:
+        raise ValueError("codex_rollout_missing")
+    models = set()
+    for path in paths:
+        if not path.resolve().is_relative_to(root):
+            raise ValueError("codex_rollout_path_mismatch")
+        events = _read_jsonl(path)
+        for event in events:
+            payload = event.get("payload")
+            for holder in (event, payload if isinstance(payload, dict) else {}):
+                if "model" in holder and (not isinstance(holder["model"], str) or not holder["model"].strip()):
+                    raise ValueError("codex_model_metadata_malformed")
+            if (event.get("type") == "session_meta" and isinstance(payload, dict)
+                    and "id" in payload and payload["id"] != sid):
+                raise ValueError("codex_rollout_session_mismatch")
+        models.update(_models(events))
+    return {"provider": "codex", "session_id": sid, "paths": [str(path) for path in paths],
+            "observed_models": sorted(models), "stdout_models": sorted(_models(_json_events(stdout)))}
+
+
+_COPILOT_TOKENS = {
+    "input_tokens": "inputTokens", "output_tokens": "outputTokens",
+    "cache_read_tokens": "cacheReadTokens", "reasoning_tokens": "reasoningTokens",
+}
+
+
+def _copilot_root(state_root):
+    from .copilot_session_state import copilot_home
+    return (Path(state_root).expanduser() if state_root is not None
+            else copilot_home() / "session-state").resolve()
+
+
+def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, state_root):
+    """Read only the named native session, never the newest session or stdout.
+
+    workspace.yaml distinguishes CLI from VS Code in their shared runtime.
+    Shutdown modelMetrics are cumulative; assistant.usage is a fallback, never
+    added to those same totals. Missing measurements remain unknown.
+    """
+    from .copilot_session_state import PROVIDER_BY_CLIENT
+    sid = _safe_session_id(session_id)
+    root = Path(repo_root).resolve()
+    directory = _copilot_root(state_root) / sid
+    if directory.resolve() != directory:
+        raise ValueError("copilot_session_path_mismatch")
+    fields = {}
+    workspace = directory / "workspace.yaml"
+    if workspace.resolve() != workspace:
+        raise ValueError("copilot_workspace_path_mismatch")
+    for line in workspace.read_text(encoding="utf-8").splitlines():
+        match = re.fullmatch(r"(id|client_name):\s*(.*?)\s*", line)
+        if match:
+            key, value = match.groups()
+            if key in fields:
+                raise ValueError("copilot_workspace_ambiguous")
+            fields[key] = value[1:-1] if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'" else value
+    if fields.get("id") != sid or PROVIDER_BY_CLIENT.get(fields.get("client_name")) != provider:
+        raise ValueError("copilot_session_or_provider_mismatch")
+    path = directory / "events.jsonl"
+    if path.resolve() != path:
+        raise ValueError("copilot_transcript_path_mismatch")
+    events = _read_jsonl(path)
+    starts = [event for event in events if event.get("type") == "session.start"]
+    if len(starts) != 1 or events[0] is not starts[0] or starts[0].get("data", {}).get("sessionId") != sid:
+        raise ValueError("copilot_session_binding_missing_or_ambiguous")
+    context = starts[0]["data"].get("context")
+    if not isinstance(context, dict) or not (context.get("cwd") or context.get("gitRoot")):
+        raise ValueError("copilot_repository_binding_missing")
+    selected, responses, auto_tiers, event_ids = set(), set(), set(), set()
+    if sum(event.get("type") == "session.shutdown" for event in events) > 1:
+        raise ValueError("copilot_shutdown_ambiguous")
+    turns, shutdowns = [], []
+    for event in events:
+        data = event.get("data")
+        if not isinstance(data, dict):
+            raise ValueError("copilot_event_data_malformed")
+        if "id" in event:
+            if not isinstance(event["id"], str) or not event["id"] or event["id"] in event_ids:
+                raise ValueError("copilot_event_id_ambiguous")
+            event_ids.add(event["id"])
+        inner, context = data.get("input", {}), data.get("context", {})
+        for holder in (event, data, inner if isinstance(inner, dict) else {}):
+            for key in ("sessionId", "session_id"):
+                if key in holder and holder[key] != sid:
+                    raise ValueError("copilot_event_session_mismatch")
+        for holder, keys in ((data, ("workingDirectory",)), (inner, ("cwd",)), (context, ("cwd", "gitRoot"))):
+            if isinstance(holder, dict):
+                for key in keys:
+                    if key in holder and (not isinstance(holder[key], str) or not holder[key].strip()
+                                          or Path(holder[key]).resolve() != root):
+                        raise ValueError("copilot_event_repository_mismatch")
+        # Message content and tool output cannot supply model/usage evidence.
+        if event.get("type") not in {"session.start", "session.resume", "session.model_change",
+                                     "assistant.message", "assistant.usage", "session.shutdown"}:
+            continue
+        for key, target in (("selectedModel", selected), ("responseModel", responses), ("autoTier", auto_tiers)):
+            if key in data:
+                if not isinstance(data[key], str) or not data[key].strip():
+                    raise ValueError("copilot_model_metadata_malformed")
+                target.add(data[key])
+        if event["type"] == "assistant.usage":
+            if "model" in data:
+                if not isinstance(data["model"], str) or not data["model"].strip():
+                    raise ValueError("copilot_model_metadata_malformed")
+                responses.add(data["model"])
+            turns.append({key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()})
+        if event["type"] == "session.shutdown":
+            metrics = data.get("modelMetrics")
+            if metrics is not None:
+                if not isinstance(metrics, dict) or not metrics:
+                    raise ValueError("copilot_model_metrics_malformed")
+                measurements = []
+                for model, metric in metrics.items():
+                    if not isinstance(model, str) or not model.strip() or not isinstance(metric, dict):
+                        raise ValueError("copilot_model_metrics_malformed")
+                    responses.add(model)
+                    usage = metric.get("usage", {})
+                    measurements.append({key: _number(usage.get(alias)) if isinstance(usage, dict) else None
+                                         for key, alias in _COPILOT_TOKENS.items()})
+                shutdowns.append(measurements)
+            elif any(alias in data for alias in _COPILOT_TOKENS.values()):
+                shutdowns.append([{key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()}])
+    markers = {"auto", "auto:balance", "auto:intelligence"}
+    models = responses | (selected - markers)
+    if (len(models) != 1 or not responses or responses & markers or "deterministic" in models
+            or any(model.startswith("auto:") for model in models)):
+        raise ValueError("copilot_model_missing_or_conflicting")
+    model = next(iter(models))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):
+        raise ValueError("copilot_concrete_model_invalid")
+    if expected_profile is not None:
+        if not isinstance(expected_profile, str) or not expected_profile.strip():
+            raise ValueError("expected_profile_invalid")
+        if expected_profile in ("auto:balance", "auto:intelligence"):
+            tier = expected_profile.split(":")[1]
+            if selected & (markers - {"auto", expected_profile}) or auto_tiers - {tier}:
+                raise ValueError("copilot_auto_tier_mismatch")
+            if auto_tiers != {tier} and expected_profile not in selected:
+                raise ValueError("copilot_auto_tier_missing")
+        elif model != expected_profile or selected & markers:
+            raise ValueError("copilot_profile_mismatch")
+    if len(auto_tiers) > 1 or len(selected & (markers - {"auto"})) > 1:
+        raise ValueError("copilot_auto_tier_conflict")
+    if any(name.startswith("auto:") and auto_tiers - {name.split(":")[1]} for name in selected):
+        raise ValueError("copilot_auto_tier_conflict")
+    measurements = shutdowns[0] if shutdowns else turns
+    usage = dict.fromkeys(_USAGE_ALIASES)
+    for key in _COPILOT_TOKENS:
+        values = [measurement[key] for measurement in measurements]
+        usage[key] = _number(sum(values)) if values and all(value is not None for value in values) else None
+    return {"effective_model": model, "usage": usage,
+            "model_evidence": {"provider": provider, "session_id": sid, "events_path": str(path),
+                               "workspace_path": str(workspace),
+                               "selected_models": sorted(selected), "response_models": sorted(responses),
+                               "auto_tiers": sorted(auto_tiers)}}
+
+
+def verify_vscode_session_telemetry(repo_root, session_id, *, expected_profile=None, copilot_state_root=None) -> dict:
+    """Verify one VS Code envelope against that session's native telemetry.
+
+    This is a read-only verifier, never a Copilot CLI launch or lifecycle proof.
+    The state-root override names the session-state directory, not COPILOT_HOME.
+    """
+    result = {"verified": False, "model_verified": False, "effective_model": None,
+              "usage": dict.fromkeys(_USAGE_ALIASES), "reason": None}
+    try:
+        sid = _safe_session_id(session_id)
+        root = Path(repo_root).resolve()
+        path = root / "artifacts/runtime/sessions" / sid / "session-envelope.json"
+        if path.resolve() != path:
+            raise ValueError("vscode_envelope_path_mismatch")
+        envelope = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+        if (not isinstance(envelope, dict) or envelope.get("session_id") != sid
+                or envelope.get("provider") != "github-copilot-vscode"):
+            raise ValueError("vscode_envelope_session_or_provider_mismatch")
+        binding = envelope.get("repo_binding")
+        if binding is not None or envelope.get("schema_version") == "1.1":
+            if (not isinstance(binding, dict) or binding.get("source") != "vscode_session_start"
+                    or not isinstance(binding.get("consumer_root"), str)
+                    or not binding["consumer_root"].strip() or Path(binding["consumer_root"]).resolve() != root):
+                raise ValueError("vscode_envelope_repository_mismatch")
+        telemetry = _copilot_telemetry(root, sid, provider="github-copilot-vscode",
+                                       expected_profile=expected_profile, state_root=copilot_state_root)
+        telemetry["model_evidence"]["envelope_path"] = str(path)
+        result.update(telemetry, verified=True, model_verified=True)
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+        result["reason"] = f"{type(exc).__name__}: {exc}"
+    return result
+
+
+def _observations(result, *, parse_stdout=True):
+    """Read Claude JSON, Codex JSONL, or normalized executor observations.
+
+    Codex's turn usage is per turn; a missing measurement makes its sum unknown.
+    Metadata-only events do not contribute usage. Every model observation must
+    agree, including Claude modelUsage keys and normalized executor evidence.
+    No requested profile is used as evidence of an effective model.
+    """
+    stdout = result.get("stdout", "") if parse_stdout else ""
+    events = _json_events(stdout)
+    models = _models([*events, result])
+    evidence = result.get("model_evidence")
+    if isinstance(evidence, dict):
+        models.update(evidence.get("observed_models", []))
     measurements = []
     for event in events:
         if (event.get("type") not in ("turn.completed", "turn.failed", "result")
@@ -159,11 +398,14 @@ def _model_matches(platform, profile, model):
         return False
     if platform == "claude" and profile in ("haiku", "sonnet"):
         return model.startswith(f"claude-{profile}-") and len(model) > len(f"claude-{profile}-")
+    if platform == "copilot" and profile in ("auto:balance", "auto:intelligence"):
+        return bool(model.strip()) and model not in ("auto", "auto:balance", "auto:intelligence", "deterministic")
     return model == profile
 
 
-def _live_executor(route, task_description, *, cwd, deterministic_cmd):
-    """Invoke only the selected adapter. Prompts are stdin, never shell text."""
+def _live_executor(route, task_description, *, cwd, deterministic_cmd,
+                   codex_sessions_root=None, copilot_state_root=None):
+    """Invoke only the selected adapter, without shell interpolation."""
     profile = route["effective_profile"]
     if route["tier"] == "T0":
         if not deterministic_cmd:
@@ -175,23 +417,55 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd):
     elif route["platform"] == "codex":
         command = ["codex.cmd", "exec", "-m", profile, "-C", cwd, "-s", "read-only", "--json", "-"]
         prompt = task_description
+    elif route["platform"] == "copilot":
+        sid = str(uuid.uuid4())
+        if (_copilot_root(copilot_state_root) / sid).exists():
+            raise ValueError("copilot_session_already_exists")
+        command = ["copilot.cmd", "--session-id", sid, "--output-format", "json", "-p", task_description]
+        if profile in ("auto:balance", "auto:intelligence"):
+            command += ["--model", "auto", "--auto-tier", profile.split(":")[1]]
+        elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", profile) and profile not in ("auto", "deterministic"):
+            command += ["--model", profile]
+        else:
+            raise ValueError("unsupported_copilot_profile")
+        prompt = None
     else:
         raise ValueError(f"No built-in executor for {route['platform']}")
     start = time.perf_counter()
     completed = subprocess.run(command, input=prompt, cwd=cwd, text=True,
                                encoding="utf-8", errors="replace", capture_output=True, shell=False)
     result = {"rc": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
-    _, usage = _observations(result, parse_stdout=route["tier"] != "T0")
+    _, usage = _observations(result, parse_stdout=route["tier"] != "T0" and route["platform"] != "copilot")
     if route["tier"] == "T0":
         result["effective_model"] = "deterministic"
         usage = {key: 0 for key in _USAGE_ALIASES}
+    elif route["platform"] in ("codex", "copilot"):
+        # Keep accounting and process output even when identity verification
+        # fails; an unverified call may already have consumed provider usage.
+        try:
+            if route["platform"] == "codex":
+                evidence = _codex_model_evidence(completed.stdout, codex_sessions_root)
+                result["model_evidence"] = evidence
+                if not evidence["observed_models"] or len(set(evidence["observed_models"] + evidence["stdout_models"])) != 1:
+                    raise ValueError("codex_model_missing_or_conflicting")
+                model = evidence["observed_models"][0]
+                result.update(effective_model=model, model_evidence=evidence)
+                if not _model_matches("codex", profile, model):
+                    raise ValueError("codex_profile_mismatch")
+            else:
+                telemetry = _copilot_telemetry(cwd, sid, provider="github-copilot",
+                                               expected_profile=profile, state_root=copilot_state_root)
+                usage = telemetry.pop("usage")
+                result.update(telemetry)
+        except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+            result["telemetry_error"] = f"{type(exc).__name__}: {exc}"
     if usage["duration_ms"] is None or route["tier"] == "T0":
         usage["duration_ms"] = round((time.perf_counter() - start) * 1000, 3)
     result["usage"] = usage
     return result
 
 
-def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptance_check):
+def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptance_check, *, require_model=False):
     attempt = {"route": dict(route)}
     try:
         result = executor(dict(route), task_description, cwd=cwd, deterministic_cmd=deterministic_cmd)
@@ -205,13 +479,20 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
         stdout, stderr = result.get("stdout", ""), result.get("stderr", "")
         if not isinstance(stdout, str) or not isinstance(stderr, str):
             raise ValueError("executor stdout and stderr must be strings")
-        model, usage = _observations(result, parse_stdout=route["tier"] != "T0")
+        model, usage = _observations(result, parse_stdout=route["tier"] != "T0" and route["platform"] != "copilot")
+        for key in ("model_evidence", "telemetry_error"):
+            if key in result:
+                attempt[key] = copy.deepcopy(result[key])
     except Exception as exc:
         rc, stdout, stderr = 1, "", f"{type(exc).__name__}: {exc}"
         model, usage = None, dict.fromkeys(_USAGE_ALIASES)
     attempt.update(rc=rc, stdout=stdout, stderr=stderr, effective_model=model, usage=usage,
-                   model_verified=_model_matches(route["platform"], route["effective_profile"], model))
+                   model_verified=not attempt.get("telemetry_error") and _model_matches(route["platform"], route["effective_profile"], model))
     accepted, reason = rc == 0, None if rc == 0 else f"executor_exit: {rc}"
+    if accepted and attempt.get("telemetry_error"):
+        accepted, reason = False, f"telemetry_verification_failed: {attempt['telemetry_error']}"
+    if accepted and require_model and not attempt["model_verified"]:
+        accepted, reason = False, "model_verification_required"
     if accepted and acceptance_check is not None:
         try:
             verdict = acceptance_check(copy.deepcopy(attempt))
@@ -254,14 +535,18 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
 def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_level=None,
                   requested_profile=None, strict_profile=False, available_profiles=None,
                   policy_path=DEFAULT_POLICY_PATH, executor=None, acceptance_check=None,
-                  max_escalations=2, deterministic_cmd=None) -> dict:
+                  max_escalations=2, deterministic_cmd=None,
+                  codex_sessions_root=None, copilot_state_root=None) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
     audited attempts. A T0 fallback to a model is held to guarantee zero LLM
-    calls. A model mismatch is reported, not silently treated as verification;
-    callers may require verification in their acceptance check. A strict explicit
-    profile request holds after failure instead of executing a replacement.
+    calls. Built-in Codex/Copilot executors require bound native model evidence;
+    injected executors report unverified observations unless their acceptance
+    check requires verification. A strict explicit profile requires model
+    verification and holds after failure instead of executing a replacement.
+    Copilot explicit native names require requested_profile and an explicit
+    available_profiles inventory; no relative strength is inferred for them.
     """
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
     if not isinstance(max_escalations, int) or isinstance(max_escalations, bool) or max_escalations < 0:
@@ -290,7 +575,10 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
             return _audit("HOLD", tier, reason, route, attempts, escalations,
                           hold_reason or "t0_requires_deterministic")
         attempt = _attempt(route, task_description, str(Path.cwd() if cwd is None else cwd),
-                           deterministic_cmd, _live_executor if executor is None else executor, acceptance_check)
+                           deterministic_cmd, partial(_live_executor, codex_sessions_root=codex_sessions_root,
+                                                      copilot_state_root=copilot_state_root)
+                           if executor is None else executor, acceptance_check,
+                           require_model=strict_profile and requested_profile is not None)
         attempts.append(attempt)
         if attempt["accepted"]:
             return _audit("COMPLETED", tier, reason, route, attempts, escalations)
@@ -315,6 +603,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--strict-profile", action="store_true")
     parser.add_argument("--policy-path", type=Path, default=DEFAULT_POLICY_PATH)
     parser.add_argument("--cwd", type=Path)
+    parser.add_argument("--codex-sessions-root", type=Path)
+    parser.add_argument("--copilot-state-root", type=Path)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--max-escalations", type=int, default=2)

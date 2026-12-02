@@ -74,9 +74,9 @@ def expected(policy, *, platform="codex", tier="T1", requested=None,
     ("copilot", "T2", "auto:intelligence"),
     ("copilot", "T3", "auto:intelligence"),
     ("antigravity", "T0", "deterministic"),
-    ("antigravity", "T1", "delegated"),
-    ("antigravity", "T2", "delegated"),
-    ("antigravity", "T3", "delegated"),
+    ("antigravity", "T1", "flash_lite"),
+    ("antigravity", "T2", "flash"),
+    ("antigravity", "T3", "pro"),
 ])
 def test_select_route_platform_tier_defaults(policy, platform, tier, profile):
     assert select_route(platform, tier, policy_path=policy) == expected(
@@ -321,7 +321,7 @@ def test_select_route_escalation_cannot_skip_repeat_or_lower_tier(policy, tier, 
     ("codex", "T2", ["gpt-6.1-sol"], "no_stronger_profile_available"),
     ("claude", "T2", ["sonnet"], "no_stronger_profile_available"),
     ("copilot", "T2", ["auto:intelligence"], "no_stronger_profile_available"),
-    ("antigravity", "T1", ["delegated"], "no_stronger_profile_available"),
+    ("antigravity", "T1", ["flash_lite"], "no_stronger_profile_available"),
     ("codex", "T3", None, "escalation_tier_limit"),
     ("antigravity", "T0", None, "escalation_tier_limit"),
 ])
@@ -450,3 +450,69 @@ def test_cli_bad_arguments_exit_two_without_success_json(args):
     assert result.returncode == 2
     assert result.stdout == ""
     assert "error:" in result.stderr
+
+
+@pytest.mark.parametrize("tier,profile,allowed", [
+    ("T0", "deterministic", True),
+    ("T1", "flash_lite", True), ("T1", "flash", True), ("T1", "pro", True),
+    ("T2", "flash_lite", False), ("T2", "flash", True), ("T2", "pro", True),
+    ("T3", "flash_lite", False), ("T3", "flash", False), ("T3", "pro", True),
+    ("T1", "delegated", False), ("T1", "sonnet", False),
+])
+def test_antigravity_native_profile_authorization_matrix(policy, tier, profile, allowed):
+    route = select_route("antigravity", tier, requested_profile=profile, strict_profile=True,
+                         available_profiles=[profile], policy_path=policy)
+    assert route["decision"] == ("SELECTED" if allowed else "HOLD")
+    assert route["effective_profile"] == (profile if allowed else None)
+    assert route["hold_reason"] == (None if allowed else f"required_profile_unavailable: {profile}")
+
+
+@pytest.mark.parametrize("tier,inventory,profile", [
+    ("T1", ["pro", "flash", "flash_lite"], "flash_lite"),
+    ("T1", ["pro", "flash"], "flash"), ("T1", ["pro"], "pro"),
+    ("T2", ["pro", "flash_lite", "flash"], "flash"), ("T2", ["pro"], "pro"),
+    ("T3", ["flash", "pro"], "pro"),
+])
+def test_antigravity_uses_cheapest_native_profile_at_or_above_tier(policy, tier, inventory, profile):
+    route = select_route("antigravity", tier, available_profiles=inventory, policy_path=policy)
+    assert route["effective_profile"] == profile
+    assert route["fallback_used"] == (profile != PROFILE_REGISTRY["antigravity"][tier].name)
+
+
+def test_antigravity_escalates_flash_lite_to_flash_to_pro_then_holds(policy):
+    first = select_route("antigravity", "T1", policy_path=policy)
+    second = escalate_route(first)
+    third = escalate_route(second)
+    assert [route["effective_profile"] for route in (first, second, third)] == ["flash_lite", "flash", "pro"]
+    assert [route["tier"] for route in (first, second, third)] == ["T1", "T2", "T3"]
+    assert [route["decision"] for route in (first, second, third)] == ["SELECTED", "ESCALATED", "ESCALATED"]
+    assert escalate_route(third)["hold_reason"] == "escalation_tier_limit"
+
+
+@pytest.mark.parametrize("profile,next_profile", [("flash", "pro"), ("pro", None)])
+def test_antigravity_escalation_compares_actual_explicit_native_profile(policy, profile, next_profile):
+    first = select_route("antigravity", "T1", requested_profile=profile, policy_path=policy)
+    second = escalate_route(first)
+    assert second["effective_profile"] == next_profile
+    assert second["decision"] == ("ESCALATED" if next_profile else "HOLD")
+    if next_profile is None:
+        assert second["hold_reason"] == "no_stronger_profile_available"
+
+
+@pytest.mark.parametrize("profile", ["gpt-6-luna", "claude-sonnet-5", "mai-code-2-flash"])
+@pytest.mark.parametrize("tier", ["T1", "T2", "T3"])
+def test_copilot_explicit_native_model_requires_request_and_inventory(policy, profile, tier):
+    route = select_route("copilot", tier, requested_profile=profile, strict_profile=True,
+                         available_profiles=[profile], policy_path=policy)
+    assert route["decision"] == "SELECTED" and route["effective_profile"] == profile
+    assert select_route("copilot", tier, available_profiles=[profile], policy_path=policy)["decision"] == "HOLD"
+    assert select_route("copilot", tier, requested_profile=profile, strict_profile=True,
+                        policy_path=policy)["decision"] == "HOLD"
+    assert escalate_route(route)["hold_reason"] == "no_stronger_profile_available"
+
+
+@pytest.mark.parametrize("profile", ["auto", "auto:efficiency", "--model=other", "model with spaces", "deterministic", "flash_lite"])
+def test_copilot_native_inventory_cannot_authorize_policy_markers_or_invalid_names(policy, profile):
+    route = select_route("copilot", "T1", requested_profile=profile, strict_profile=True,
+                         available_profiles=[profile], policy_path=policy)
+    assert route["decision"] == "HOLD" and route["effective_profile"] is None
