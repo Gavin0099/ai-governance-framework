@@ -304,7 +304,10 @@ echo "[governance]   framework_root=$FRAMEWORK_ROOT"
 echo "[governance]   target_repo_root=$TARGET_REPO_ROOT"
 echo "[governance]   smoke_project_root=$SELF_SMOKE_ROOT"
 echo "[governance]   checked_plan_path=$SELF_SMOKE_ROOT/PLAN.md"
-if ! (cd "$SELF_SMOKE_ROOT" && /bin/bash "$SELF_SMOKE_SCRIPT" --mode smoke); then
+# Clear only the variables Git itself injects into a pre-push hook before
+# crossing into the framework self-smoke repo; leave any other GIT_* overrides
+# (e.g. GIT_CONFIG_PARAMETERS, GIT_WORK_TREE) intact so #413 still rejects them.
+if ! (cd "$SELF_SMOKE_ROOT" && unset GIT_DIR GIT_EXEC_PATH GIT_PREFIX && /bin/bash "$SELF_SMOKE_SCRIPT" --mode smoke); then
     echo ""
     echo "[governance] runtime-governance enforcement failed"
     echo "  fix the runtime governance failures before push"
