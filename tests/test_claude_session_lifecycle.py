@@ -226,6 +226,106 @@ def test_owner_note_when_another_session_holds_the_closeout(repo):
     assert f"session {SID_A} still owns the shared closeout" in context
 
 
+def test_runtime_digest_measures_unicode_crlf_blank_lines_and_unterminated_tail(repo):
+    memory = repo / "memory/01_active_task.md"
+    memory.parent.mkdir()
+    memory.write_bytes("\u6e2c\u8a66\r\n\r\nlast".encode("utf-8"))
+    context = start(repo)["additional_context"]
+    assert "memory/01_active_task.md: SAFE (3 lines; 8 chars)" in context
+    assert "[Governance Runtime Digest]" in context
+    assert "Owner Gate before merge/push/delete" in context
+    assert "[Governance Contract]: only docs actually read; no fabricated evidence." in context
+
+
+@pytest.mark.parametrize("content,measurement", [
+    ("", "SAFE (0 lines; 0 chars)"),
+    ("\n" * 179, "SAFE (179 lines; 179 chars)"),
+    ("\n" * 180, "WARNING (180 lines; 180 chars)"),
+    ("\n" * 199, "WARNING (199 lines; 199 chars)"),
+    ("\n" * 200, "CRITICAL (200 lines; 200 chars)"),
+    ("\n" * 249, "CRITICAL (249 lines; 249 chars)"),
+    ("\n" * 250, "EMERGENCY (250 lines; 250 chars)"),
+    ("x" * 7999, "SAFE (1 lines; 7999 chars)"),
+    ("x" * 8000, "WARNING (1 lines; 8000 chars)"),
+    ("x" * 9999, "WARNING (1 lines; 9999 chars)"),
+    ("x" * 10000, "CRITICAL (1 lines; 10000 chars)"),
+    ("x" * 11999, "CRITICAL (1 lines; 11999 chars)"),
+    ("x" * 12000, "EMERGENCY (1 lines; 12000 chars)"),
+], ids=["empty", "lines-179", "lines-180", "lines-199", "lines-200", "lines-249", "lines-250",
+        "chars-7999", "chars-8000", "chars-9999", "chars-10000", "chars-11999", "chars-12000"])
+def test_runtime_digest_uses_exact_pressure_thresholds(repo, content, measurement):
+    memory = repo / "memory/01_active_task.md"
+    memory.parent.mkdir()
+    memory.write_text(content, encoding="utf-8")
+    result = start(repo)
+    assert result["binding"] == "root_bound"
+    assert f"memory/01_active_task.md: {measurement}" in result["additional_context"]
+
+
+def test_runtime_digest_absent_memory_and_framework_prompt_fallback(repo, monkeypatch):
+    framework = repo / "framework"
+    (framework / "governance").mkdir(parents=True)
+    (framework / "governance/SYSTEM_PROMPT.md").write_text("canonical")
+    monkeypatch.setattr(lc, "FRAMEWORK_ROOT", framework)
+    context = start(repo)["additional_context"]
+    assert "memory/01_active_task.md: ABSENT" in context
+    assert "SYSTEM_PROMPT: framework/governance/SYSTEM_PROMPT.md" in context
+    assert "quick_closeout.py" not in context
+
+
+def test_runtime_digest_prefers_consumer_prompt_and_prefills_quick_command(repo, monkeypatch):
+    # Space-containing framework paths exercise the same quoting used by the hook.
+    framework = repo / "framework with spaces"
+    (framework / "governance_tools").mkdir(parents=True)
+    (framework / "governance_tools/quick_closeout.py").touch()
+    (repo / "governance").mkdir()
+    (repo / "governance/SYSTEM_PROMPT.md").write_text("consumer canonical")
+    monkeypatch.setattr(lc, "FRAMEWORK_ROOT", framework)
+    context = start(repo)["additional_context"]
+    digest = context.split("[Governance Runtime Digest]", 1)[1]
+    assert len("[Governance Runtime Digest]" + digest) <= 450
+    assert "SYSTEM_PROMPT: governance/SYSTEM_PROMPT.md" in digest
+    argv = lc.shlex.split(next(line for line in digest.splitlines() if line.startswith("python ")))
+    assert argv == ["python", "framework with spaces/governance_tools/quick_closeout.py",
+                    "--consumer-root", ".", "--framework-root", "framework with spaces",
+                    "--session-id", SID_A, "--task-intent", "<intent>", "--work-summary", "<summary>"]
+    assert f"relative to {repo.as_posix()}" in context
+
+
+def test_runtime_digest_keeps_long_paths_complete_outside_compact_section(repo, monkeypatch):
+    framework = repo / ("long-" * 30)
+    (framework / "governance_tools").mkdir(parents=True)
+    (framework / "governance_tools/quick_closeout.py").touch()
+    monkeypatch.setattr(lc, "FRAMEWORK_ROOT", framework)
+    context = start(repo)["additional_context"]
+    digest = context.split("[Governance Runtime Digest]", 1)[1].split("[Governance Runtime Details]", 1)[0]
+    assert len("[Governance Runtime Digest]" + digest.rstrip()) <= 450
+    assert "see details below" in digest
+    assert f"SYSTEM_PROMPT: {framework.name}/governance/SYSTEM_PROMPT.md" in context
+    assert f"--framework-root {framework.name}" in context
+    assert f"--session-id {SID_A}" in context
+
+
+def test_runtime_digest_unreadable_memory_is_unknown_without_losing_identity(repo, monkeypatch):
+    original = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == repo / "memory/01_active_task.md":
+            raise PermissionError("fixture unreadable memory")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    result = start(repo)
+    assert result["binding"] == "root_bound"
+    assert "memory/01_active_task.md: UNKNOWN (unreadable)" in result["additional_context"]
+
+
+def test_runtime_digest_is_not_injected_without_root_bound_identity(repo):
+    assert "[Governance Runtime Digest]" not in start(repo, source="resume")["additional_context"]
+    readback = dict(state="UNKNOWN", session_id=None, source=None, summary=None)
+    assert "[Governance Runtime Digest]" not in lc._context(repo, SID_A, "startup", "legacy", readback)
+
+
 # ── real prepare entry: exit -> resume -> save again -> exit -> read back latest ──
 
 @pytest.fixture(scope="module")

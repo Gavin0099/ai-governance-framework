@@ -23,6 +23,7 @@ SUMMARY = {"passed": 3, "failed": 0, "skipped": 0}
 EVIDENCE = {"summary": SUMMARY, "warnings": [], "errors": [], "ok": True}
 IDENTITY = {"relative_path": "candidate.json", "sha256": "a" * 64}
 TOOLS = ["python", "test_result_ingestor", "prepare_closeout_candidate", "quick_closeout"]
+CLEAN_DELIVERY = dict(state="CLEAN", head_commit="b" * 40, dirty_paths=[], fingerprint=None)
 
 
 def write_evidence(root, data=EVIDENCE):
@@ -52,6 +53,7 @@ def unit(tmp_path, monkeypatch):
     monkeypatch.setattr(quick.preparation, "validate_framework_binding",
                         lambda consumer, framework: (consumer, framework))
     monkeypatch.setattr(quick.preparation, "_preflight_session", lambda root, sid: None)
+    monkeypatch.setattr(quick, "_inspect_delivery_worktree", lambda root: copy.deepcopy(CLEAN_DELIVERY))
 
     def prepare(root, framework, sid, payload):
         calls.append(copy.deepcopy(payload))
@@ -71,11 +73,141 @@ def assert_rejected(report, calls, status="REJECTED"):
     assert calls == []
 
 
+@pytest.fixture
+def delivery_repo(tmp_path, monkeypatch):
+    for name in list(os.environ):
+        if name.upper().startswith("GIT_"):
+            monkeypatch.delenv(name)
+    fixtures.git(tmp_path, "init", "--quiet")
+    (tmp_path / "tracked.txt").write_text("original\n", encoding="utf-8")
+    fixtures.git(tmp_path, "add", ".")
+    fixtures.git(tmp_path, "commit", "-qm", "delivery fixture")
+    return tmp_path
+
+
+def test_delivery_clean_reports_exact_head_without_fingerprint(delivery_repo):
+    root = delivery_repo
+    assert quick._inspect_delivery_worktree(root) == dict(
+        state="CLEAN", head_commit=fixtures.git(root, "rev-parse", "HEAD"),
+        dirty_paths=[], fingerprint=None)
+
+
+@pytest.mark.parametrize("stage", [False, True])
+def test_delivery_dirty_tracks_content_and_status_deterministically(delivery_repo, stage):
+    root = delivery_repo
+    target = root / "tracked.txt"
+    target.write_text("first edit\n", encoding="utf-8")
+    if stage:
+        fixtures.git(root, "add", "tracked.txt")
+    first = quick._inspect_delivery_worktree(root)
+    assert first["state"] == "UNCOMMITTED_HANDOFF"
+    assert first["head_commit"] == fixtures.git(root, "rev-parse", "HEAD")
+    assert first["dirty_paths"] == ["tracked.txt"]
+    assert len(first["fingerprint"]) == 64
+    assert quick._inspect_delivery_worktree(root) == first
+    target.write_text("second edit\n", encoding="utf-8")
+    assert quick._inspect_delivery_worktree(root)["fingerprint"] != first["fingerprint"]
+    target.write_text("first edit\n", encoding="utf-8")
+    assert quick._inspect_delivery_worktree(root) == first
+    fixtures.git(root, "reset", "--quiet", "HEAD", "tracked.txt")
+    unstaged = quick._inspect_delivery_worktree(root)
+    fixtures.git(root, "add", "tracked.txt")
+    assert quick._inspect_delivery_worktree(root)["fingerprint"] != unstaged["fingerprint"]
+
+
+def test_delivery_deleted_and_untracked_paths_are_sorted_and_missing_is_stable(delivery_repo):
+    root = delivery_repo
+    (root / "tracked.txt").unlink()
+    (root / 'new file "quoted".txt' if os.name != "nt" else root / "new file.txt").write_text("new")
+    (root / "unicode-\u6e2c\u8a66.txt").write_text("evidence", encoding="utf-8")
+    result = quick._inspect_delivery_worktree(root)
+    expected = sorted(["tracked.txt", "unicode-\u6e2c\u8a66.txt",
+                       'new file "quoted".txt' if os.name != "nt" else "new file.txt"])
+    assert result["dirty_paths"] == expected
+    assert result["state"] == "UNCOMMITTED_HANDOFF"
+    assert quick._inspect_delivery_worktree(root) == result
+    fixtures.git(root, "add", "-u")
+    assert quick._inspect_delivery_worktree(root)["fingerprint"] != result["fingerprint"]
+
+
+@pytest.mark.parametrize("runtime_file", ["artifacts/runtime", "artifacts/runtime/sessions/a/session.json"])
+def test_delivery_ignores_runtime_itself_and_nested_artifacts(delivery_repo, runtime_file):
+    root = delivery_repo
+    runtime = root / runtime_file
+    runtime.parent.mkdir(parents=True, exist_ok=True)
+    runtime.write_text("runtime")
+    assert quick._inspect_delivery_worktree(root)["state"] == "CLEAN"
+    fixtures.git(root, "add", runtime_file)
+    assert quick._inspect_delivery_worktree(root)["state"] == "CLEAN"
+    (root / "artifacts/runtime-other.txt").write_text("delivery")
+    first = quick._inspect_delivery_worktree(root)
+    assert first["dirty_paths"] == ["artifacts/runtime-other.txt"]
+    runtime.write_text("changed runtime")
+    assert quick._inspect_delivery_worktree(root) == first
+
+
+@pytest.mark.parametrize("into_runtime", [False, True])
+def test_delivery_rename_across_runtime_boundary_keeps_nonruntime_path(delivery_repo, into_runtime):
+    root = delivery_repo
+    if into_runtime:
+        (root / "artifacts/runtime").mkdir(parents=True)
+        fixtures.git(root, "mv", "tracked.txt", "artifacts/runtime/moved.txt")
+        expected = ["tracked.txt"]
+    else:
+        fixtures.git(root, "mv", "tracked.txt", "renamed file.txt")
+        expected = ["renamed file.txt", "tracked.txt"]
+    result = quick._inspect_delivery_worktree(root)
+    assert result["state"] == "UNCOMMITTED_HANDOFF" and result["dirty_paths"] == expected
+    assert quick._inspect_delivery_worktree(root) == result
+
+
+def test_delivery_git_children_are_isolated_and_do_not_lock(delivery_repo, monkeypatch):
+    actual_run, commands = subprocess.run, []
+    monkeypatch.setenv("GIT_EDITOR", "false")
+    before = dict(os.environ)
+
+    def inspect(args, **kwargs):
+        commands.append(args)
+        assert not any(key.upper().startswith("GIT_") for key in kwargs["env"])
+        assert args[:4] == ["git", "--no-optional-locks", "-C", str(delivery_repo)]
+        return actual_run(args, **kwargs)
+
+    monkeypatch.setattr(quick.subprocess, "run", inspect)
+    assert quick._inspect_delivery_worktree(delivery_repo)["state"] == "CLEAN"
+    assert commands[0][4:] == ["rev-parse", "HEAD"]
+    assert commands[1][4:] == ["status", "--porcelain=v1", "--untracked-files=all", "-z"]
+    assert dict(os.environ) == before
+
+
+def test_delivery_unsupported_git_override_is_not_used(delivery_repo, monkeypatch):
+    monkeypatch.setenv("GIT_INDEX_FILE", "untrusted")
+    monkeypatch.setattr(quick.subprocess, "run", lambda *a, **k: pytest.fail("must not execute"))
+    with pytest.raises(ValueError, match="Git environment overrides unsupported"):
+        quick._inspect_delivery_worktree(delivery_repo)
+
+
+def test_uncommitted_handoff_prepares_and_appends_risk_without_mutating_caller(unit, monkeypatch):
+    root, calls = unit
+    delivery = dict(state="UNCOMMITTED_HANDOFF", head_commit="12345678" + "a" * 32,
+                    dirty_paths=["one.txt", "two.txt"], fingerprint="f" * 64)
+    monkeypatch.setattr(quick, "_inspect_delivery_worktree", lambda root: delivery)
+    risks = ["Pending review"]
+    report = call(root, open_risks=risks)
+    assert report["status"] == "PREPARED" and report["delivery_worktree"] == delivery
+    assert risks == ["Pending review"]
+    assert calls[0]["open_risks"] == [
+        "Pending review",
+        "UNCOMMITTED_HANDOFF: 2 path(s) uncommitted at HEAD 12345678 "
+        "(fingerprint=ffffffffffffffff); not committed final delivery",
+    ]
+
+
 def test_complete_eight_key_defaults_use_real_counts_without_invented_tools(unit):
     root, calls = unit
     result = call(root)
     assert result == dict(status="PREPARED", session_id="session-A", generation=7,
-                          candidate_identity=IDENTITY, test_summary=SUMMARY, ingestor_warnings=[])
+                          candidate_identity=IDENTITY, test_summary=SUMMARY, ingestor_warnings=[],
+                          delivery_worktree=CLEAN_DELIVERY)
     assert calls == [dict(
         task_intent="Implement #334", work_summary="Closeout accelerator 已實作。",
         tools_used=TOOLS, artifacts_referenced=[], open_risks=[], not_done="None",
@@ -183,7 +315,7 @@ def test_captured_stderr_is_ingested_and_both_children_strip_git_environment(uni
     monkeypatch.setattr(quick.subprocess, "run", checked_run)
     cmd = [sys.executable, "-B", "-c", "import sys; print('3 passed',file=sys.stderr)"]
     assert call(root, test_cmd=cmd)["status"] == "PREPARED"
-    assert commands[0] == cmd and len(commands) == 2
+    assert commands[0] == [str(Path(cmd[0]).resolve()), *cmd[1:]] and len(commands) == 2
     assert len(calls) == 1 and dict(os.environ) == before
 
 
@@ -492,6 +624,25 @@ def test_cli_junit_file_option_and_coverage_complete_exit_zero(consumer):
     assert report["test_summary"] == dict(passed=1, failed=0, skipped=0)
     assert report["ingestor_warnings"] == []
     assert json.loads((consumer / LATEST).read_bytes())["ok"] is True
+    delivery = report["delivery_worktree"]
+    assert delivery["state"] == "UNCOMMITTED_HANDOFF"
+    assert delivery["dirty_paths"] == ["results.xml"]
+    candidate = json.loads((consumer / report["candidate_identity"]["relative_path"]).read_bytes())
+    assert candidate["open_risks"] == [
+        f"UNCOMMITTED_HANDOFF: 1 path(s) uncommitted at HEAD {delivery['head_commit'][:8]} "
+        f"(fingerprint={delivery['fingerprint'][:16]}); not committed final delivery"]
+
+
+def test_cli_script_hint_runs_without_pythonpath(unit):
+    root, calls = unit
+    env = fixtures.environment()
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        [sys.executable, "-B", "-S", str(fixtures.FRAMEWORK / "governance_tools/quick_closeout.py"), "--help"],
+        cwd=root, env=env, capture_output=True, encoding="utf-8", timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert "--consumer-root" in result.stdout and "--session-id" in result.stdout
+    assert calls == []
 
 
 def test_binding_changed_by_test_command_is_rechecked_by_real_preparer(consumer):

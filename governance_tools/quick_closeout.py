@@ -7,6 +7,7 @@ Without test_cmd or junit_xml, an existing latest.json is validated and reused.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,9 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from governance_tools import prepare_closeout_candidate as preparation
 from governance_tools import shared_closeout_ownership as ownership
@@ -139,6 +143,41 @@ def _test_evidence(latest: Path) -> tuple[dict, list[str], list[str]]:
     return summary, warnings, errors
 
 
+def _inspect_delivery_worktree(root: Path) -> dict:
+    """Describe uncommitted delivery bytes without imposing a cleanliness gate."""
+    env = isolated_git_environment()
+    command = ["git", "--no-optional-locks", "-C", str(root)]
+    head = subprocess.run(command + ["rev-parse", "HEAD"], env=env, check=True,
+                          capture_output=True).stdout.decode("ascii").strip()
+    # NUL records preserve spaces, Unicode, newlines and rename source paths.
+    raw = subprocess.run(command + ["status", "--porcelain=v1", "--untracked-files=all", "-z"],
+                         env=env, check=True, capture_output=True).stdout
+    records = iter(raw.split(b"\0"))
+    entries = set()
+    for record in records:
+        if not record:
+            continue
+        status = record[:2].decode("ascii")
+        paths = [os.fsdecode(record[3:])]
+        if "R" in status or "C" in status:
+            paths.append(os.fsdecode(next(records)))
+        for path in paths:
+            if path == "artifacts/runtime" or path.startswith("artifacts/runtime/"):
+                continue
+            target = root / path
+            try:
+                digest = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else "MISSING"
+            except FileNotFoundError:
+                digest = "MISSING"
+            entries.add((status, path, digest))
+    dirty_paths = sorted({path for _, path, _ in entries})
+    fingerprint = (hashlib.sha256(json.dumps(sorted(entries), ensure_ascii=True,
+                                            separators=(",", ":")).encode("utf-8")).hexdigest()
+                   if entries else None)
+    return dict(state="UNCOMMITTED_HANDOFF" if entries else "CLEAN", head_commit=head,
+                dirty_paths=dirty_paths, fingerprint=fingerprint)
+
+
 def quick_closeout(consumer_root, framework_root, session_id, *, task_intent,
                    work_summary, artifacts_referenced=(), open_risks=(),
                    not_done="None", recommended_memory_update=None, checks_run=None,
@@ -149,7 +188,8 @@ def quick_closeout(consumer_root, framework_root, session_id, *, task_intent,
     remains intact, and prepare() retains every ownership and Strict Gate check.
     """
     report = dict(status="REJECTED", session_id=session_id, generation=None,
-                  candidate_identity=None, test_summary=None, ingestor_warnings=[])
+                  candidate_identity=None, test_summary=None, ingestor_warnings=[],
+                  delivery_worktree=None)
     try:
         _require(isinstance(session_id, str) and bool(session_id.strip()), "session_id must be nonempty")
         _require(test_kind in _KINDS, "unsupported test kind")
@@ -196,6 +236,12 @@ def quick_closeout(consumer_root, framework_root, session_id, *, task_intent,
         if checks_run is None:
             payload["checks_run"] = (f"Tests: {summary['passed']} passed; {summary['failed']} failed; "
                                      f"{summary['skipped']} skipped ({_LATEST})")
+        delivery = report["delivery_worktree"] = _inspect_delivery_worktree(root)
+        if delivery["state"] == "UNCOMMITTED_HANDOFF":
+            payload["open_risks"].append(
+                f"UNCOMMITTED_HANDOFF: {len(delivery['dirty_paths'])} path(s) uncommitted "
+                f"at HEAD {delivery['head_commit'][:8]} (fingerprint={delivery['fingerprint'][:16]}); "
+                "not committed final delivery")
         prepared = preparation.prepare(root, framework, session_id, payload)
         _require(prepared.get("status") == "PREPARED", "candidate preparation did not succeed")
         report.update(status="PREPARED", generation=prepared["generation"],
