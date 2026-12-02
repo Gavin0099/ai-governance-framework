@@ -166,8 +166,8 @@ def test_dispatch_selects_real_route_before_executor_and_returns_full_audit(poli
     assert result == {
         "status": "COMPLETED", "executed": True, "initial_tier": "T1", "final_tier": "T1",
         "tier_reason": "description: T1", "escalated": False, "escalation_count": 0,
-        "final_profile": "gpt-6-luna", "final_effective_model": "gpt-6-luna", "model_verified": True,
-        "hold_reason": None, "capability_limit": None, "total_cost_usd": 0.25, "total_duration_ms": 10,
+        "final_profile": "gpt-6-luna", "final_effort": "low", "final_effective_model": "gpt-6-luna",
+        "model_verified": True, "hold_reason": None, "capability_limit": None, "total_cost_usd": 0.25, "total_duration_ms": 10,
         "attempts": [{"route": real_select("codex", "T1", policy_path=policy), **observation(),
                       "model_verified": True, "accepted": True, "acceptance_reason": None}],
     }
@@ -916,7 +916,7 @@ def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(
                                                           response=model, tier=tier))
         # Incidental stdout cannot supply a model or tokens for native Copilot.
         return subprocess.CompletedProcess(command, 0, json.dumps({"model": "untrusted", "usage": {"cost_usd": 99}}), "")
-    with patch.object(dispatch, "os", SimpleNamespace(name=host)), \
+    with patch.object(dispatch, "os", SimpleNamespace(name=host, environ={})), \
             patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), \
             patch.object(dispatch.subprocess, "run", side_effect=run):
         result = dispatch.dispatch_task(task, platform="copilot", cwd=tmp_path, task_kind="summary", policy_path=policy,
@@ -941,7 +941,7 @@ def test_copilot_cmd_metacharacters_never_reach_batch_wrapper_argv(
     wrapper.write_text("@echo off\n", encoding="utf-8")
     def which(name):
         return str(wrapper) if name == "copilot" or lookup_returns_wrapper else None
-    with patch.object(dispatch, "os", SimpleNamespace(name="nt")), \
+    with patch.object(dispatch, "os", SimpleNamespace(name="nt", environ={})), \
             patch.object(dispatch.shutil, "which", side_effect=which) as lookup, \
             patch.object(dispatch.subprocess, "run") as run:
         result = dispatch.dispatch_task("summary&ver|echo pwned %PATH%", platform="copilot",
@@ -1508,4 +1508,26 @@ def test_antigravity_live_executor_refuses_shell_shims(tmp_path, monkeypatch, na
     with patch.object(dispatch.subprocess, "run") as run, pytest.raises(ValueError, match="antigravity_native_executable_required"):
         dispatch._live_executor({"tier": "T1", "platform": "antigravity", "effective_profile": "gemini-4-hydrogen-low"},
                                 "task", cwd=str(tmp_path), deterministic_cmd=None)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("platform,profile,effort", [
+    ("codex", "gpt-6.1-terra", "medium"), ("claude", "sonnet", None),
+    ("copilot", "gemini-4-hydrogen", "medium"), ("antigravity", "gemini-4-hydrogen-medium", None),
+])
+def test_dry_run_reports_the_effort_a_native_subagent_must_apply(capsys, platform, profile, effort):
+    assert dispatch.main(["--dry-run", "--platform", platform, "--task-kind", "implement", "--task", "fix it"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result["final_profile"], result["final_effort"]) == (profile, effort)
+
+
+@pytest.mark.parametrize("name", ["copilot.cmd", "copilot.BAT"])
+def test_copilot_bin_override_still_refuses_shell_shims(tmp_path, monkeypatch, name):
+    shim = tmp_path / name
+    shim.write_text("@echo off\n", encoding="utf-8")
+    monkeypatch.setenv("MODEL_SELECT_COPILOT_BIN", str(shim))
+    with patch.object(dispatch.subprocess, "run") as run, pytest.raises(ValueError, match="copilot_native_executable_required"):
+        dispatch._live_executor({"tier": "T1", "platform": "copilot", "effective_profile": "claude-haiku-5.5",
+                                 "effective_effort": "medium"}, "task", cwd=str(tmp_path), deterministic_cmd=None,
+                                copilot_state_root=tmp_path / "state")
     run.assert_not_called()

@@ -100,6 +100,10 @@ only when native telemetry records it: Codex rollout `turn_context`, Copilot
 `usage_record`, and the Antigravity configured model ID. Claude Code subagent
 transcripts and Copilot custom agents do not record or apply effort, so report
 it as unknown there.
+When a CLI is not on `PATH`, point `MODEL_SELECT_CLAUDE_BIN`,
+`MODEL_SELECT_CODEX_BIN`, `MODEL_SELECT_COPILOT_BIN` or `MODEL_SELECT_AGY_BIN`
+at it. Copilot and Antigravity take the prompt in argv, so they need the
+native executable, not a `.cmd` shim.
 
 ## Codex Desktop dispatch
 

@@ -56,6 +56,10 @@ claim a complete AI Governance update report.
 
 Route every stage before you delegate it to a subagent or run it on a model.
 Do not let a delegated stage inherit the session model by default.
+Treat a user request as one stage unless it has separable parts. Do a stage
+in the session only when the session model is its routed `final_profile` or
+the stage is `T0`. Otherwise delegate it to that profile, also when the
+session model is stronger.
 
 1. Classify the stage. Run
    `python -m governance_tools.model_select_dispatch --dry-run --platform <codex|claude|copilot|antigravity> --task "<stage>"`

@@ -519,7 +519,8 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         sid = str(uuid.uuid4())
         if (_copilot_root(copilot_state_root) / sid).exists():
             raise ValueError("copilot_session_already_exists")
-        executable = shutil.which("copilot.exe" if os.name == "nt" else "copilot")
+        executable = (os.environ.get("MODEL_SELECT_COPILOT_BIN")
+                      or shutil.which("copilot.exe" if os.name == "nt" else "copilot"))
         if executable is None:
             raise ValueError("copilot_native_executable_required")
         executable = Path(executable).resolve()
@@ -649,6 +650,8 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
         "escalated": escalation_count > 0,
         "escalation_count": escalation_count,
         "final_profile": last["route"]["effective_profile"] if last else route["effective_profile"],
+        # The registered effort to apply; None when the profile sets none.
+        "final_effort": (last["route"] if last else route).get("effective_effort"),
         "final_effective_model": last["effective_model"] if last else None,
         "model_verified": last["model_verified"] if last else False,
         "hold_reason": hold_reason,
