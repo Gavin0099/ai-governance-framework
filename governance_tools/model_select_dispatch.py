@@ -56,6 +56,11 @@ _PATTERNS = (
     ("T2", r"\b(?:implement(?:ation)?|bugfix|fix(?:ing)?|refactor(?:ing)?|review|test[-_ ]author|write tests?|author tests?)\b"),
     ("T1", r"\b(?:summary|summarize|list|format|lookup|look up)\b"),
     ("T0", r"\b(?:git\s+(?:sha|status|diff|rev-parse)|commit\s+sha|ci\s+(?:status|query)|query\s+ci|check\s+ci|test[-_ ]run|run\s+(?:the\s+)?tests?|pytest|arithmetic)\b"),
+    # Chinese task wording (the owner writes zh-TW); \b does not apply to CJK.
+    ("T3", r"安全(?:審查|性|漏洞|風險)|資安|架構|資料完整性|治理權限|根本原因|根因"),
+    ("T2", r"實作|修正|修好|修復|修改|重構|審查|檢閱|除錯|寫測試|補測試"),
+    ("T1", r"摘要|總結|列出|清單|格式化|查詢|查找"),
+    ("T0", r"跑測試|執行測試|提交\s*sha"),
 )
 _USAGE_ALIASES = {
     "input_tokens": ("input_tokens",),

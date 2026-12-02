@@ -1531,3 +1531,17 @@ def test_copilot_bin_override_still_refuses_shell_shims(tmp_path, monkeypatch, n
                                  "effective_effort": "medium"}, "task", cwd=str(tmp_path), deterministic_cmd=None,
                                 copilot_state_root=tmp_path / "state")
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("text,tier", [
+    ("列出 q2_validator.py 裡所有以 _check 開頭的函式名稱", "T1"),
+    ("整理這份報告的摘要", "T1"),
+    ("驗證器測試有一個失敗，請找出原因修好，並跑測試確認。", "T2"),
+    ("重構這個模組", "T2"),
+    ("對邊界驗證器做安全審查", "T3"),
+    ("找出這個錯誤的根本原因", "T3"),
+    ("跑測試", "T0"),
+])
+def test_classify_zh_tw_task_wording(text, tier):
+    # The owner writes zh-TW; without these patterns every request fell back to T2.
+    assert dispatch.classify_task_tier(text) == (tier, f"description: {tier}")
