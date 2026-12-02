@@ -201,6 +201,55 @@ def test_test_command_launch_failure_rejects(unit):
     assert_rejected(call(root, test_cmd=[str(root / "missing-executable")]), calls)
 
 
+@pytest.mark.parametrize("suffix", [".bat", ".cmd", ".BAT", ".CmD"])
+@pytest.mark.parametrize("relative", [False, True])
+def test_batch_test_command_path_rejected_before_execution(unit, monkeypatch, suffix, relative):
+    root, calls = unit
+    target = root / ("test-runner" + suffix)
+    target.write_text("@echo 3 passed\n", encoding="utf-8")
+    monkeypatch.setattr(quick.subprocess, "run", lambda *a, **k: pytest.fail("must not execute"))
+    executable = "./" + target.name if relative else str(target)
+    result = call(root, test_cmd=[executable, "value & echo injected"])
+    assert_rejected(result, calls)
+    assert "batch" in result["error"] and ".exe" in result["error"]
+    assert result["test_summary"] is None
+
+
+@pytest.mark.parametrize("suffix", [".bat", ".cmd", ".BAT", ".CmD"])
+def test_resolved_batch_launcher_rejected_before_execution(unit, monkeypatch, suffix):
+    root, calls = unit
+    target = root / ("test-runner" + suffix)
+    target.write_text("@echo 3 passed\n", encoding="utf-8")
+    lookups = []
+
+    def which(name):
+        lookups.append(name)
+        return str(target)
+
+    monkeypatch.setattr(quick.shutil, "which", which)
+    monkeypatch.setattr(quick.subprocess, "run", lambda *a, **k: pytest.fail("must not execute"))
+    result = call(root, test_cmd=["test-runner", "value & echo injected"])
+    assert_rejected(result, calls)
+    assert "batch" in result["error"] and ".exe" in result["error"]
+    assert result["test_summary"] is None
+    assert lookups == ["test-runner"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PATH/PATHEXT resolution")
+@pytest.mark.parametrize("suffix", [".bat", ".cmd"])
+def test_windows_path_batch_launcher_rejected_before_execution(unit, monkeypatch, suffix):
+    root, calls = unit
+    target = root / ("test-runner" + suffix)
+    target.write_text("@echo 3 passed\n", encoding="utf-8")
+    monkeypatch.setenv("PATH", str(root))
+    monkeypatch.setenv("PATHEXT", suffix.upper())
+    monkeypatch.setattr(quick.subprocess, "run", lambda *a, **k: pytest.fail("must not execute"))
+    result = call(root, test_cmd=["test-runner", "value & echo injected"])
+    assert_rejected(result, calls)
+    assert "batch" in result["error"] and ".exe" in result["error"]
+    assert result["test_summary"] is None
+
+
 def test_test_command_preserves_literal_empty_and_shell_arguments(unit):
     root, calls = unit
     cmd = [sys.executable, "-B", "-c",

@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,6 +33,22 @@ _COVERAGE_ERROR = re.compile(
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
+
+
+def _resolve_test_executable(command: str, root: Path) -> str:
+    """Resolve once and reject Windows batch launchers before starting a process."""
+    if os.path.dirname(command):
+        executable = Path(command)
+        if not executable.is_absolute():
+            executable = root / executable
+    else:
+        resolved = shutil.which(command)
+        _require(resolved is not None, "test command executable could not be resolved")
+        executable = Path(resolved)
+    executable = executable.resolve(strict=True)
+    _require(executable.suffix.lower() not in (".cmd", ".bat"),
+             "Windows batch test commands are unsupported; use a native executable (e.g. .exe)")
+    return str(executable)
 
 
 def _generic_junit(text: str) -> str:
@@ -153,7 +171,8 @@ def quick_closeout(consumer_root, framework_root, session_id, *, task_intent,
         latest = ownership._path(root, _LATEST)
         output = ""
         if test_cmd is not None:
-            result = subprocess.run(test_cmd, cwd=root, shell=False,
+            executable = _resolve_test_executable(test_cmd[0], root)
+            result = subprocess.run([executable, *test_cmd[1:]], cwd=root, shell=False,
                                     env=isolated_git_environment(), capture_output=True,
                                     encoding="utf-8", errors="replace")
             if result.returncode != 0:
