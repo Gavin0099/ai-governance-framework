@@ -10,6 +10,12 @@ Unknown usage stays None, including totals containing unknown measurements.
 Escalation count counts successful route replacements, not refused requests.
 The final tier is the last routing tier; final model/profile describe the last
 execution (or the selected profile when no execution occurred).
+
+Historical operator calls that omit a scoped grant retain their existing
+behavior and explicitly make no isolation claim. Scoped model read, command
+and write requests HOLD before launch. Agent entrypoints always select scoped
+mode and cannot supply operator commands or callbacks. Route-source metadata
+does not authenticate a human caller or create a security boundary.
 """
 
 from __future__ import annotations
@@ -509,7 +515,79 @@ def _npm_native_copilot(shim):
     return None
 
 
+TOOL_GRANTS = ("read", "verify", "write")
 DEFAULT_TIMEOUT_SECONDS = 1800
+_COMMAND_PREFIX = re.compile(r"[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*")
+_AGENT_FILESYSTEM_INPUTS = ("cwd", "policy_path", "codex_sessions_root", "copilot_state_root")
+
+
+def _validate_tool_grant(platform_name, tool_grant, allowed_commands, allow_code_execution=False):
+    """Validate request shape, without treating it as confinement evidence.
+
+    Every command prefix requests code execution, including versioned or
+    suffixed interpreters, test runners, build recipes and unknown programs.
+    A program-name blacklist cannot turn those capabilities into read-only
+    verification. ``allow_code_execution`` is retained for caller compatibility;
+    a caller boolean never establishes a native isolation boundary.
+    """
+    if tool_grant is not None and tool_grant not in TOOL_GRANTS:
+        raise ValueError(f"tool_grant must be one of {', '.join(TOOL_GRANTS)} or None")
+    if isinstance(allowed_commands, (str, bytes)) or not isinstance(allowed_commands, Sequence):
+        raise ValueError("allowed_commands must be a sequence of command prefixes")
+    commands = tuple(allowed_commands)
+    if any(not isinstance(cmd, str) or not _COMMAND_PREFIX.fullmatch(cmd) for cmd in commands):
+        raise ValueError("allowed_commands entries must be plain command prefixes")
+    if not isinstance(allow_code_execution, bool):
+        raise ValueError("allow_code_execution must be a bool")
+    if tool_grant is None and (commands or allow_code_execution):
+        raise ValueError("execution requests require an explicit tool_grant")
+    if tool_grant == "read" and commands:
+        raise ValueError("allowed_commands require tool_grant verify or write")
+    if tool_grant == "verify" and not commands:
+        raise ValueError("tool_grant verify requires allowed_commands")
+    return commands
+
+
+def _execution_request(tool_grant, invocation_source):
+    """Select a compatibility route; this is not caller authentication."""
+    if invocation_source not in ("operator", "agent"):
+        raise ValueError("invocation_source must be operator or agent")
+    if invocation_source == "agent":
+        return "read" if tool_grant is None else tool_grant, "scoped_agent"
+    return tool_grant, "legacy_operator" if tool_grant is None else "scoped_operator"
+
+
+def _execution_boundary_hold(route, *, tool_grant, allowed_commands, executor,
+                             allow_code_execution=False, execution_mode="scoped_operator"):
+    """Refuse capabilities for which this dispatcher has no native boundary.
+
+    Tier selection and an injected executor cannot grant model code execution
+    or workspace writes. Fixed T0 argv is a separate, trusted Orchestrator input;
+    it is never assembled from a model response or a command prefix grant.
+    """
+    if (execution_mode == "legacy_operator" and tool_grant is None
+            and not allowed_commands and not allow_code_execution):
+        return None
+    if tool_grant != "read" or allowed_commands or allow_code_execution:
+        return "tool_grant_isolation_unavailable"
+    if execution_mode == "scoped_agent" and route["tier"] == "T0":
+        return "agent_execution_requires_operator"
+    if route["tier"] == "T0":
+        return "scoped_t0_requires_operator"
+    return None
+
+
+def _native_read_preflight(route, *, timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
+    """Fail closed until a native adapter confines data and ambient authority.
+
+    Shell/write tool denies and a read-only write sandbox do not constrain
+    reads, persisted provider grants, credentials, configuration or extensions.
+    None of the built-in plaintext CLI adapters currently provides the required
+    boundary. Do not discover a provider, inspect its home, or launch it here.
+    A future adapter needs independently verified native isolation; a caller
+    boolean, prompt, sanitized environment or command blacklist cannot supply it.
+    """
+    return "native_isolation_unavailable"
 
 
 def _text(value):
@@ -576,8 +654,18 @@ def cli_acceptance_check(patterns=(), command=None, *, cwd=None, timeout_seconds
 
 def _live_executor(route, task_description, *, cwd, deterministic_cmd,
                    codex_sessions_root=None, copilot_state_root=None,
-                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
+                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS, tool_grant=None, allowed_commands=(),
+                   execution_mode="legacy_operator"):
     """Invoke only the selected adapter, without shell interpolation."""
+    hold = _execution_boundary_hold(route, tool_grant=tool_grant,
+                                    allowed_commands=allowed_commands, executor=None,
+                                    execution_mode=execution_mode)
+    if hold:
+        raise ValueError(hold)
+    native_hold = (_native_read_preflight(route, timeout_seconds=timeout_seconds)
+                   if tool_grant is not None else None)
+    if native_hold:
+        raise ValueError(native_hold)
     profile = route["effective_profile"]
     if route["tier"] == "T0":
         if not deterministic_cmd:
@@ -699,7 +787,8 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
     return attempt
 
 
-def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count, hold_reason=None):
+def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count, hold_reason=None,
+           tool_grant=None, allowed_commands=(), execution_mode="legacy_operator"):
     last = attempts[-1] if attempts else None
 
     def total(key):
@@ -721,6 +810,9 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
         "capability_limit": route["capability_limit"],
         "total_cost_usd": total("cost_usd"),
         "total_duration_ms": total("duration_ms"),
+        "tool_grant": tool_grant,
+        "execution_mode": execution_mode,
+        "allowed_commands": list(allowed_commands),
         "attempts": attempts,
     }
 
@@ -730,7 +822,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   policy_path=DEFAULT_POLICY_PATH, executor=None, acceptance_check=None,
                   max_escalations=2, deterministic_cmd=None,
                   codex_sessions_root=None, copilot_state_root=None, account_mode="full",
-                  timeout_seconds=DEFAULT_TIMEOUT_SECONDS) -> dict:
+                  timeout_seconds=DEFAULT_TIMEOUT_SECONDS, tool_grant=None, allowed_commands=(),
+                  allow_code_execution=False, invocation_source="operator") -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -744,12 +837,39 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     Auto-only Copilot accounts hold unsupported strict requests before invoking
     any executor, and retain their capability restriction during escalation.
     Each built-in executor call is bounded by ``timeout_seconds``; a timeout is
-    a rejected attempt.
+    a rejected attempt. ``tool_grant``/``allowed_commands`` come from the task
+    authorization and apply unchanged at every tier. Model command-prefix and
+    write requests are held before any executor because this dispatcher has no
+    native boundary that confines those capabilities. This includes injected
+    executors: dependency injection does not attest isolation. The T0 command
+    is exact argv supplied by the trusted Orchestrator, never model output.
+    Explicit model read requests hold even with injected executors until a
+    native adapter confines data and ambient provider authority. Historical
+    operator calls that omit a grant retain their existing behavior; their
+    audit is ``legacy_operator`` with no read or isolation claim. Agent routes
+    always select a scoped request and cannot supply operator code. The source
+    selects behavior; it does not authenticate the caller. Externally confined
+    agents must not be given the general operator API/CLI or shell.
     """
+    tool_grant, execution_mode = _execution_request(tool_grant, invocation_source)
+    if invocation_source == "agent":
+        for name, value in (("deterministic_cmd", deterministic_cmd), ("executor", executor),
+                            ("acceptance_check", acceptance_check)):
+            if value is not None:
+                raise ValueError(f"agent routes cannot supply operator {name}")
+        if policy_path != DEFAULT_POLICY_PATH:
+            raise ValueError("agent routes cannot override operator policy_path")
+        for name, value in (("cwd", cwd), ("codex_sessions_root", codex_sessions_root),
+                            ("copilot_state_root", copilot_state_root)):
+            if value is not None:
+                raise ValueError(f"agent routes cannot override operator {name}")
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
+    allowed_commands = _validate_tool_grant(platform, tool_grant, allowed_commands, allow_code_execution)
     if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
             or not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
         raise ValueError("timeout_seconds must be a positive number")
+    audit = partial(_audit, tool_grant=tool_grant, allowed_commands=allowed_commands,
+                    execution_mode=execution_mode)
     if not isinstance(max_escalations, int) or isinstance(max_escalations, bool) or max_escalations < 0:
         raise ValueError("max_escalations must be a non-negative integer")
     for name, callback in (("executor", executor), ("acceptance_check", acceptance_check)):
@@ -773,28 +893,58 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     while True:
         hold_reason = route["hold_reason"]
         if route["decision"] == "HOLD" or (tier == "T0" and route["effective_profile"] != "deterministic"):
-            return _audit("HOLD", tier, reason, route, attempts, escalations,
+            return audit("HOLD", tier, reason, route, attempts, escalations,
                           hold_reason or "t0_requires_deterministic")
+        boundary_hold = _execution_boundary_hold(
+            route, tool_grant=tool_grant, allowed_commands=allowed_commands,
+            executor=executor, allow_code_execution=allow_code_execution,
+            execution_mode=execution_mode)
+        if boundary_hold:
+            return audit("HOLD", tier, reason, route, attempts, escalations, boundary_hold)
+        if tool_grant is not None:
+            native_hold = _native_read_preflight(route, timeout_seconds=timeout_seconds)
+            if native_hold:
+                return audit("HOLD", tier, reason, route, attempts, escalations, native_hold)
         attempt = _attempt(route, task_description, str(Path.cwd() if cwd is None else cwd),
                            deterministic_cmd, partial(_live_executor, codex_sessions_root=codex_sessions_root,
                                                       copilot_state_root=copilot_state_root,
-                                                      timeout_seconds=timeout_seconds)
+                                                      timeout_seconds=timeout_seconds, tool_grant=tool_grant,
+                                                      allowed_commands=allowed_commands,
+                                                      execution_mode=execution_mode)
                            if executor is None else executor, acceptance_check,
                            require_model=strict_profile and requested_profile is not None)
         attempts.append(attempt)
         if str(attempt.get("telemetry_error", "")).endswith("copilot_model_unattributed"):
             # Usage already spent on an unattributed model is not retried away.
-            return _audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
+            return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
         if attempt["accepted"]:
-            return _audit("COMPLETED", tier, reason, route, attempts, escalations)
+            return audit("COMPLETED", tier, reason, route, attempts, escalations)
         if strict_profile and requested_profile is not None:
-            return _audit("HOLD", tier, reason, route, attempts, escalations,
+            return audit("HOLD", tier, reason, route, attempts, escalations,
                           "strict_profile_escalation_blocked")
         if escalations >= max_escalations:
-            return _audit("FAILED", tier, reason, route, attempts, escalations)
+            return audit("FAILED", tier, reason, route, attempts, escalations)
         route = escalate_route(route, available_profiles=available_profiles, account_mode=account_mode)
         if route["decision"] != "HOLD":
             escalations += 1
+
+
+def dispatch_agent_task(task_description, *, tool_grant="read", **kwargs) -> dict:
+    """Dedicated guarded route; the surrounding tool must withhold operator APIs.
+
+    Only expose task/routing data through a model-facing tool schema. Trusted
+    platform configuration may supply the remaining data options. This wrapper
+    cannot authenticate callers or prevent arbitrary Python code from invoking
+    the separate operator API; external confinement must enforce that boundary.
+    """
+    if tool_grant is None:
+        raise ValueError("agent tool_grant cannot be None")
+    if "invocation_source" in kwargs:
+        raise ValueError("agent invocation_source is reserved")
+    for name in _AGENT_FILESYSTEM_INPUTS:
+        if name in kwargs:
+            raise ValueError(f"agent {name} is reserved for the operator")
+    return dispatch_task(task_description, tool_grant=tool_grant, invocation_source="agent", **kwargs)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -807,7 +957,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--requested-profile")
     parser.add_argument("--strict-profile", action="store_true")
     parser.add_argument("--account-mode", choices=ACCOUNT_MODES, default="full")
-    parser.add_argument("--policy-path", type=Path, default=DEFAULT_POLICY_PATH)
+    parser.add_argument("--policy-path", type=Path, default=None)
     parser.add_argument("--cwd", type=Path)
     parser.add_argument("--codex-sessions-root", type=Path)
     parser.add_argument("--copilot-state-root", type=Path)
@@ -816,22 +966,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-escalations", type=int, default=2)
     parser.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS,
                         help="bound on each executor and acceptance command")
+    parser.add_argument("--agent", action="store_const", const="agent", dest="invocation_source",
+                        default="operator", help="guarded agent route; never permits operator code inputs")
+    parser.add_argument("--tool-grant", choices=TOOL_GRANTS, default=None,
+                        help="explicit scoped capability; omission is legacy operator mode, not read/isolation")
+    parser.add_argument("--allow-command", dest="allowed_commands", action="append", default=[],
+                        help="requested command prefix; execution grants HOLD without native isolation")
+    parser.add_argument("--allow-code-execution", action="store_true",
+                        help="legacy execution request; cannot attest isolation and will HOLD")
     parser.add_argument("--accept-pattern", action="append", default=[],
                         help="regex the final answer must match; a miss triggers escalation")
     parser.add_argument("--accept-cmd-json",
                         help="JSON argv run with the attempt on stdin; non-zero exit triggers escalation")
     parser.add_argument("--deterministic-cmd", nargs=argparse.REMAINDER,
-                        help="T0 command argv; must be the last option")
+                        help="trusted Orchestrator's exact T0 argv, never model output; must be last")
     args = vars(parser.parse_args(argv))
     dry_run, out = args.pop("dry_run"), args.pop("out")
     task = args.pop("task")
     patterns, accept_cmd = args.pop("accept_pattern"), args.pop("accept_cmd_json")
     try:
+        if args["invocation_source"] == "agent" and (
+                args["deterministic_cmd"] is not None or accept_cmd is not None or patterns or out is not None
+                or any(args[name] is not None for name in _AGENT_FILESYSTEM_INPUTS)):
+            raise ValueError("agent CLI cannot supply operator commands, acceptance helpers or filesystem inputs")
+        if args["policy_path"] is None:
+            args["policy_path"] = DEFAULT_POLICY_PATH
         command = json.loads(accept_cmd) if accept_cmd is not None else None
         args["acceptance_check"] = cli_acceptance_check(
             patterns, command, cwd=None if args["cwd"] is None else str(args["cwd"]),
             timeout_seconds=args["timeout_seconds"])
         if dry_run:
+            args["tool_grant"], execution_mode = _execution_request(
+                args["tool_grant"], args["invocation_source"])
             tier, reason = classify_task_tier(task, task_kind=args["task_kind"], risk_level=args["risk_level"])
             if args["max_escalations"] < 0:
                 raise ValueError("max_escalations must be a non-negative integer")
@@ -841,8 +1007,17 @@ def main(argv: list[str] | None = None) -> int:
             hold = route["hold_reason"]
             if tier == "T0" and route["effective_profile"] not in (None, "deterministic"):
                 hold = "t0_requires_deterministic"
+            grant = _validate_tool_grant(args["platform"], args["tool_grant"], args["allowed_commands"],
+                                         args["allow_code_execution"])
+            hold = hold or _execution_boundary_hold(
+                route, tool_grant=args["tool_grant"], allowed_commands=grant, executor=None,
+                allow_code_execution=args["allow_code_execution"], execution_mode=execution_mode)
+            if args["tool_grant"] is not None:
+                hold = hold or _native_read_preflight(route, timeout_seconds=args["timeout_seconds"])
             status = "HOLD" if route["decision"] == "HOLD" or hold else "DRY_RUN"
-            result = _audit(status, tier, reason, route, [], 0, hold)
+            result = _audit(status, tier, reason, route, [], 0, hold,
+                            tool_grant=args["tool_grant"], allowed_commands=grant,
+                            execution_mode=execution_mode)
         else:
             result = dispatch_task(task, **args)
         rendered = json.dumps(result, sort_keys=True, allow_nan=False) + "\n"
@@ -853,6 +1028,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(rendered, end="")
     return {"COMPLETED": 0, "DRY_RUN": 0, "HOLD": 2, "FAILED": 1}[result["status"]]
+
+
+def agent_main(argv: list[str] | None = None) -> int:
+    """Fixed CLI wrapper for a confined caller; source selection is reserved."""
+    import sys
+    return main(["--agent", *(sys.argv[1:] if argv is None else argv)])
 
 
 if __name__ == "__main__":
