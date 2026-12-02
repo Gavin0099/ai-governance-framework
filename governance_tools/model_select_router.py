@@ -1,0 +1,260 @@
+"""Local, stdlib-only model routing; selects profiles without invoking them.
+
+The Markdown policy is a required metadata gate, not executable configuration.
+The owner-authorized registry below supplies profiles and relative cost order;
+cost ranks are routing preferences, not measured prices. ``None`` availability
+means the registered profiles are available; an empty inventory means none are.
+Tier records the requested task tier, even when a stronger fallback is selected.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+
+
+DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[1] / ".agent" / "model-routing.md"
+TIERS = ("T0", "T1", "T2", "T3")
+_REQUIRED_SECTIONS = ("Task Routing Table", "Replacement and hold")
+
+
+@dataclass(frozen=True)
+class AuthorizedProfile:
+    name: str
+    cost_rank: int
+
+
+# Each tier has an authorized default. A repeated name does not establish a
+# stronger profile for escalation. Delegation likewise provides no such proof.
+PROFILE_REGISTRY = MappingProxyType({
+    platform: MappingProxyType(dict(zip(TIERS, profiles)))
+    for platform, profiles in {
+        "codex": (
+            AuthorizedProfile("deterministic", 0),
+            AuthorizedProfile("gpt-6-luna", 1),
+            AuthorizedProfile("gpt-6.1-sol", 2),
+            AuthorizedProfile("gpt-6.1-sol", 2),
+        ),
+        "claude": (
+            AuthorizedProfile("deterministic", 0),
+            AuthorizedProfile("haiku", 1),
+            AuthorizedProfile("sonnet", 2),
+            AuthorizedProfile("sonnet", 2),
+        ),
+        "copilot": (
+            AuthorizedProfile("deterministic", 0),
+            AuthorizedProfile("auto:balance", 1),
+            AuthorizedProfile("auto:intelligence", 2),
+            AuthorizedProfile("auto:intelligence", 2),
+        ),
+        "antigravity": (
+            AuthorizedProfile("deterministic", 0),
+            AuthorizedProfile("delegated", 1),
+            AuthorizedProfile("delegated", 1),
+            AuthorizedProfile("delegated", 1),
+        ),
+    }.items()
+})
+
+
+def _validate_route(platform: str, tier: str) -> None:
+    if not isinstance(platform, str) or platform not in PROFILE_REGISTRY:
+        raise ValueError(f"Unknown platform: {platform!r}")
+    if not isinstance(tier, str) or tier not in TIERS:
+        raise ValueError(f"Unknown tier: {tier!r}")
+
+
+def _inventory(available_profiles: Iterable[str] | None) -> set[str] | None:
+    if available_profiles is None:
+        return None
+    if isinstance(available_profiles, (str, bytes)):
+        raise ValueError("available_profiles must be an iterable of profile names")
+    try:
+        names = set(available_profiles)
+    except TypeError as exc:
+        raise ValueError("available_profiles must be an iterable of profile names") from exc
+    if any(not isinstance(name, str) or not name.strip() for name in names):
+        raise ValueError("available_profiles must contain non-empty profile names")
+    return names
+
+
+def _policy_error(policy_path: Path) -> str | None:
+    try:
+        content = policy_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError, ValueError):
+        return "policy_unreadable"
+
+    # Mentions inside comments or fenced examples cannot authorize a route.
+    content = re.sub(r"<!--.*?(?:-->|\Z)", "", content, flags=re.DOTALL)
+    sections: dict[str, list[str]] = {}
+    section = None
+    fence = None
+    for line in content.splitlines():
+        marker = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
+        if fence is not None:
+            if re.fullmatch(r"\s{0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*", line):
+                fence = None
+            continue
+        if marker:
+            fence = marker.group(1)
+            continue
+        heading = re.match(r"^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if heading:
+            section = heading.group(1).casefold()
+            if section in sections and section in {s.casefold() for s in _REQUIRED_SECTIONS}:
+                return "policy_duplicate_section"
+            sections[section] = []
+        elif section is not None:
+            sections[section].append(line)
+    for required in _REQUIRED_SECTIONS:
+        body = sections.get(required.casefold())
+        if body is None:
+            return f"policy_missing_section: {required}"
+        if not "\n".join(body).strip():
+            return f"policy_empty_section: {required}"
+    return None
+
+
+def _candidates(platform: str, tier: str) -> list[AuthorizedProfile]:
+    profiles = PROFILE_REGISTRY[platform]
+    unique = {profiles[t].name: profiles[t] for t in TIERS[TIERS.index(tier):]}
+    return sorted(unique.values(), key=lambda p: (p.cost_rank, p.name))
+
+
+def _strength(platform: str, name: str) -> int:
+    return max(i for i, tier in enumerate(TIERS) if PROFILE_REGISTRY[platform][tier].name == name)
+
+
+def _result(platform, tier, requested_profile, policy_path, *, decision="HOLD",
+            effective_profile=None, fallback_used=False, hold_reason=None):
+    return {
+        "decision": decision,
+        "platform": platform,
+        "tier": tier,
+        "requested_profile": requested_profile,
+        "effective_profile": effective_profile,
+        "fallback_used": fallback_used,
+        "escalated": decision == "ESCALATED",
+        "hold_reason": hold_reason,
+        "policy_source": str(policy_path),
+    }
+
+
+def _select(platform, tier, requested_profile, strict_profile, available_profiles,
+            escalation_from, policy_path, previous_profile=None):
+    _validate_route(platform, tier)
+    if requested_profile is not None and (
+        not isinstance(requested_profile, str) or not requested_profile.strip()
+    ):
+        raise ValueError("requested_profile must be a non-empty profile name or None")
+    if not isinstance(strict_profile, bool):
+        raise ValueError("strict_profile must be a bool")
+    if escalation_from is not None:
+        _validate_route(platform, escalation_from)
+        if (escalation_from, tier) not in (("T1", "T2"), ("T2", "T3")):
+            raise ValueError("Escalation must be T1 -> T2 or T2 -> T3")
+        if previous_profile is None:
+            previous_profile = PROFILE_REGISTRY[platform][escalation_from].name
+    available = _inventory(available_profiles)
+    policy_path = Path(policy_path)
+
+    def hold(reason):
+        return _result(platform, tier, requested_profile, policy_path, hold_reason=reason)
+
+    error = _policy_error(policy_path)
+    if error:
+        return hold(error)
+    candidates = _candidates(platform, tier)
+    if previous_profile is not None:
+        candidates = [p for p in candidates if _strength(platform, p.name) > _strength(platform, previous_profile)]
+    available_candidates = [p for p in candidates if available is None or p.name in available]
+    wanted = requested_profile if requested_profile is not None else PROFILE_REGISTRY[platform][tier].name
+    selected = next((p for p in available_candidates if p.name == wanted), None)
+    if selected is None:
+        if strict_profile:
+            return hold(f"required_profile_unavailable: {wanted}")
+        if not available_candidates:
+            return hold("no_stronger_profile_available" if escalation_from else "no_authorized_profile_available")
+        selected = available_candidates[0]
+    fallback = selected.name != wanted
+    return _result(
+        platform, tier, requested_profile, policy_path,
+        decision="ESCALATED" if escalation_from else "FALLBACK" if fallback else "SELECTED",
+        effective_profile=selected.name, fallback_used=fallback,
+    )
+
+
+def select_route(platform: str, tier: str, requested_profile: str | None = None,
+                 strict_profile: bool = False, available_profiles: Iterable[str] | None = None,
+                 escalation_from: str | None = None,
+                 policy_path: str | Path = DEFAULT_POLICY_PATH) -> dict:
+    """Select the requested authorized profile or the cheapest eligible fallback.
+
+    Invalid platform/tier or malformed arguments raise ValueError. Policy or
+    availability failures return HOLD. An explicit request cannot authorize a
+    foreign or lower-tier profile, even if it appears in the inventory.
+    ``escalation_from`` names the preceding task tier and compares against that
+    tier's default. Use ``escalate_route`` to compare an actual prior selection.
+    """
+    return _select(platform, tier, requested_profile, strict_profile, available_profiles,
+                   escalation_from, policy_path)
+
+
+def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] | None = None) -> dict:
+    """Attempt one tier increase using the prior effective profile and policy.
+
+    No stronger registered profile, T0, T3, or a previous HOLD produces HOLD.
+    The policy is read again, so a removed or damaged policy revokes routing.
+    Malformed prior records raise ValueError; no record is modified in place.
+    """
+    required = ("platform", "tier", "decision", "effective_profile", "policy_source")
+    if not isinstance(previous_result, Mapping) or any(k not in previous_result for k in required):
+        raise ValueError("previous_result is missing routing fields")
+    platform, tier = previous_result["platform"], previous_result["tier"]
+    _validate_route(platform, tier)
+    decision, effective = previous_result["decision"], previous_result["effective_profile"]
+    if decision not in ("SELECTED", "FALLBACK", "ESCALATED", "HOLD"):
+        raise ValueError("previous_result has an invalid decision")
+    source = previous_result["policy_source"]
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("previous_result has an invalid policy_source")
+    available = _inventory(available_profiles)
+    if decision == "HOLD":
+        if effective is not None:
+            raise ValueError("previous_result HOLD must not have an effective_profile")
+    elif not isinstance(effective, str) or effective not in {p.name for p in _candidates(platform, tier)}:
+        raise ValueError("previous_result has an unauthorized effective_profile")
+    error = _policy_error(Path(source))
+    reason = error or ("previous_route_on_hold" if decision == "HOLD" else
+                       "escalation_tier_limit" if tier in ("T0", "T3") else None)
+    if reason:
+        return _result(platform, tier, None, source, hold_reason=reason)
+    next_tier = TIERS[TIERS.index(tier) + 1]
+    return _select(platform, next_tier, None, False, available, tier, source, effective)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--platform", required=True, choices=tuple(PROFILE_REGISTRY))
+    parser.add_argument("--tier", required=True, choices=TIERS)
+    parser.add_argument("--requested-profile", "--profile")
+    parser.add_argument("--strict-profile", action="store_true")
+    parser.add_argument("--available-profiles", nargs="*", default=None)
+    parser.add_argument("--escalation-from", choices=TIERS)
+    parser.add_argument("--policy-path", default=DEFAULT_POLICY_PATH, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        result = select_route(**vars(args))
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, sort_keys=True))
+    return 2 if result["decision"] == "HOLD" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
