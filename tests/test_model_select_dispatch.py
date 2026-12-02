@@ -948,8 +948,82 @@ def test_copilot_cmd_metacharacters_never_reach_batch_wrapper_argv(
                                         task_kind="summary", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=tmp_path / "state", max_escalations=0)
     run.assert_not_called()
-    lookup.assert_called_once_with("copilot.exe")
+    # The native name is looked up first; the shim lookup may follow, but a
+    # wrapper without the npm native package is never executed.
+    assert lookup.call_args_list[0].args == ("copilot.exe",)
+    assert all(call.args[0] in ("copilot.exe", "copilot.cmd") for call in lookup.call_args_list)
     assert result["status"] == "FAILED" and not result["model_verified"]
+    assert "copilot_native_executable_required" in result["attempts"][0]["stderr"]
+
+
+def _npm_install(root, *, hoisted=False, arch="x64"):
+    root.mkdir(parents=True, exist_ok=True)
+    shim = root / "copilot.cmd"
+    shim.write_text("@echo off\nnode npm-loader.js %*\n", encoding="utf-8")
+    package = root / "node_modules" / "@github"
+    package = package if hoisted else package / "copilot" / "node_modules" / "@github"
+    native = package / f"copilot-win32-{arch}" / "copilot.exe"
+    native.parent.mkdir(parents=True)
+    native.write_bytes(b"native executable fixture")
+    return shim, native
+
+
+def _run_npm_copilot(policy, tmp_path, shim, machine):
+    def which(name):
+        return str(shim) if name == "copilot.cmd" else None
+    failed = subprocess.CompletedProcess([], 1, "", "provider failed")
+    with patch.object(dispatch, "os", SimpleNamespace(name="nt", environ={})), \
+            patch.object(dispatch.platform, "machine", return_value=machine), \
+            patch.object(dispatch.shutil, "which", side_effect=which), \
+            patch.object(dispatch.subprocess, "run", return_value=failed) as run:
+        result = dispatch.dispatch_task("summary&ver|echo pwned %PATH%", platform="copilot",
+                                        task_kind="summary", cwd=tmp_path, policy_path=policy,
+                                        copilot_state_root=tmp_path / "state", max_escalations=0)
+    return result, run
+
+
+@pytest.mark.parametrize("hoisted", [False, True])
+@pytest.mark.parametrize("machine, arch", [("AMD64", "x64"), ("ARM64", "arm64")])
+def test_npm_shim_runs_the_packaged_native_binary_never_the_shim(policy, tmp_path, hoisted, machine, arch):
+    shim, native = _npm_install(tmp_path / "npm", hoisted=hoisted, arch=arch)
+    result, run = _run_npm_copilot(policy, tmp_path, shim, machine)
+    run.assert_called_once()
+    command = run.call_args.args[0]
+    assert command[0] == str(native) and command[0].endswith("copilot.exe")
+    assert str(shim) not in command and run.call_args.kwargs["shell"] is False
+    assert command[5:7] == ["-p", "summary&ver|echo pwned %PATH%"]
+    assert result["status"] == "FAILED" and result["attempts"][0]["rc"] == 1
+
+
+def test_npm_shim_without_native_package_is_refused(policy, tmp_path):
+    shim, native = _npm_install(tmp_path / "npm")
+    native.unlink()
+    result, run = _run_npm_copilot(policy, tmp_path, shim, "AMD64")
+    run.assert_not_called()
+    assert "copilot_native_executable_required" in result["attempts"][0]["stderr"]
+
+
+def test_npm_shim_on_unknown_architecture_is_refused(policy, tmp_path):
+    shim, _native = _npm_install(tmp_path / "npm")
+    result, run = _run_npm_copilot(policy, tmp_path, shim, "riscv64")
+    run.assert_not_called()
+    assert "copilot_native_executable_required" in result["attempts"][0]["stderr"]
+
+
+def test_npm_shim_lookup_is_windows_only(policy, tmp_path):
+    shim, _native = _npm_install(tmp_path / "npm")
+    lookups = []
+    def which(name):
+        lookups.append(name)
+        return str(shim) if name == "copilot.cmd" else None
+    with patch.object(dispatch, "os", SimpleNamespace(name="posix", environ={})), \
+            patch.object(dispatch.shutil, "which", side_effect=which), \
+            patch.object(dispatch.subprocess, "run") as run:
+        result = dispatch.dispatch_task("summary", platform="copilot", task_kind="summary", cwd=tmp_path,
+                                        policy_path=policy, copilot_state_root=tmp_path / "state",
+                                        max_escalations=0)
+    run.assert_not_called()
+    assert lookups == ["copilot"]
     assert "copilot_native_executable_required" in result["attempts"][0]["stderr"]
 
 
