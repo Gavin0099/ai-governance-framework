@@ -62,8 +62,9 @@ the stage is `T0`. Otherwise delegate it to that profile, also when the
 session model is stronger.
 
 1. Classify the stage. Run
-   `python -m governance_tools.model_select_dispatch --dry-run --platform <codex|claude|copilot|antigravity> --task "<stage>"`
-   with the framework root as the working directory or on `PYTHONPATH`.
+   `python <framework>/governance_tools/model_select_dispatch.py --dry-run --platform <codex|claude|copilot|antigravity> --task "<stage>"`,
+   where `<framework>` is the framework root. Run it as a plain `python`
+   command with no environment-variable prefix.
    Add `--task-kind <kind>` when the stage kind is known.
 2. `T0` covers SHA, status, and diff retrieval, CI queries, test runs, and
    arithmetic. Run the deterministic command directly. Do not spend a model

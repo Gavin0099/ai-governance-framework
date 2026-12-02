@@ -25,7 +25,7 @@ BASES = (REPO_ROOT / "AGENTS.base.md", REPO_ROOT / "baselines" / "repo-min" / "A
 
 ENTRY_HEADING = "## Delegation and Model Routing (MANDATORY)"
 BASE_HEADING = "## Delegation and Model Routing"
-COMMAND = "python -m governance_tools.model_select_dispatch --dry-run --platform"
+COMMAND = "governance_tools/model_select_dispatch.py --dry-run --platform"
 
 
 def _text(path: Path) -> str:
@@ -57,6 +57,7 @@ def test_both_entry_templates_carry_the_routing_rule_inside_their_managed_block(
         # D11: an Opus session fixed a T2 bug itself instead of delegating.
         assert "also when your session model is\nstronger" in section
         assert "`final_effort`" in section
+        assert "no environment-variable prefix" in section
 
 
 def test_entry_templates_share_one_routing_text() -> None:

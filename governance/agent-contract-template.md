@@ -153,7 +153,7 @@ yourself only when your session model is its routed `final_profile` or it is
 `T0`; otherwise delegate it to that profile, also when your session model is
 stronger.
 
-- Classify it with `python -m governance_tools.model_select_dispatch --dry-run --platform <codex|claude|copilot|antigravity> --task "<stage>"`, with the framework checkout on `PYTHONPATH` (in a consumer, the `ai-governance-framework` submodule).
+- Classify it with `python <framework>/governance_tools/model_select_dispatch.py --dry-run --platform <codex|claude|copilot|antigravity> --task "<stage>"`, where `<framework>` is the `ai-governance-framework` submodule in a consumer and `.` in the framework. Run it as a plain `python` command with no environment-variable prefix.
 - `T0` (SHA, status or diff retrieval, CI query, test run, arithmetic): run the command yourself, with no model and no subagent.
 - `T1`-`T3`: execute the returned `final_profile` at `final_effort` when it is set. The same command without `--dry-run` runs it and records the effective model; Copilot `auto:*` profiles require that path. Use a native subagent only when its tool takes the profile as an explicit model.
 - Change the profile only through the command's bounded escalation after a failed acceptance check, and honor `HOLD`.

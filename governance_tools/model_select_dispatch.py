@@ -23,13 +23,20 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 import uuid
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
 
-from .model_select_router import (
+# Runnable as `python <framework>/governance_tools/model_select_dispatch.py`
+# without PYTHONPATH: an env-prefixed command did not match a consumer's
+# `python ...` allow rule and was denied in Antigravity headless mode (D11).
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from governance_tools.model_select_router import (
     ACCOUNT_MODES,
     DEFAULT_POLICY_PATH,
     PROFILE_REGISTRY,
