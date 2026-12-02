@@ -25,7 +25,7 @@ BASES = (REPO_ROOT / "AGENTS.base.md", REPO_ROOT / "baselines" / "repo-min" / "A
 
 ENTRY_HEADING = "## Delegation and Model Routing (MANDATORY)"
 BASE_HEADING = "## Delegation and Model Routing"
-COMMAND = "python -m governance_tools.model_select_dispatch --dry-run --platform"
+COMMAND = "governance_tools/model_select_dispatch.py --dry-run --platform"
 
 
 def _text(path: Path) -> str:
@@ -54,6 +54,10 @@ def test_both_entry_templates_carry_the_routing_rule_inside_their_managed_block(
         assert "`T0`" in section and "no model and no subagent" in section
         assert "honor `HOLD`" in section
         assert "`UNKNOWN`" in section
+        # D11: an Opus session fixed a T2 bug itself instead of delegating.
+        assert "also when your session model is\nstronger" in section
+        assert "`final_effort`" in section
+        assert "no environment-variable prefix" in section
 
 
 def test_entry_templates_share_one_routing_text() -> None:
@@ -72,6 +76,7 @@ def test_framework_and_consumer_bases_carry_the_same_routing_section() -> None:
     assert sections[0] == sections[1]
     assert COMMAND in sections[0]
     assert "Do not let a delegated stage inherit the session model by default." in sections[0]
+    assert "also when the\nsession model is stronger" in sections[0]
 
 
 def test_installed_consumer_entry_files_receive_the_rule(tmp_path: Path) -> None:
@@ -96,4 +101,4 @@ def test_documented_command_routes_a_test_run_to_deterministic_t0(capsys) -> Non
     t1 = json.loads(capsys.readouterr().out)
 
     assert (rc, t0["status"], t0["initial_tier"], t0["final_profile"]) == (0, "DRY_RUN", "T0", "deterministic")
-    assert (rc_list, t1["initial_tier"], t1["final_profile"], t1["executed"]) == (0, "T1", "auto:balance", False)
+    assert (rc_list, t1["initial_tier"], t1["final_profile"], t1["executed"]) == (0, "T1", "claude-haiku-5.5", False)

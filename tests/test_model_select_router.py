@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from governance_tools.model_select_router import (
+    COPILOT_AUTO_REGISTRY,
     DEFAULT_POLICY_PATH,
     PROFILE_REGISTRY,
     escalate_route,
@@ -59,26 +60,32 @@ def expected(policy, *, platform="codex", tier="T1", requested=None,
         "policy_source": str(policy),
         "account_mode": account_mode,
         "capability_limit": capability_limit,
+        "effective_effort": registered_effort(platform, effective, account_mode),
     }
+
+
+def registered_effort(platform, name, account_mode="full"):
+    table = COPILOT_AUTO_REGISTRY if (platform, account_mode) == ("copilot", "auto_only") else PROFILE_REGISTRY[platform]
+    return next((p.effort for p in table.values() if p.name == name), None)
 
 
 @pytest.mark.parametrize("platform,tier,profile", [
     ("codex", "T0", "deterministic"),
     ("codex", "T1", "gpt-6-luna"),
-    ("codex", "T2", "gpt-6.1-sol"),
-    ("codex", "T3", "gpt-6.1-sol"),
+    ("codex", "T2", "gpt-6.1-terra"),
+    ("codex", "T3", "gpt-6.2-sol"),
     ("claude", "T0", "deterministic"),
     ("claude", "T1", "haiku"),
     ("claude", "T2", "sonnet"),
-    ("claude", "T3", "sonnet"),
+    ("claude", "T3", "opus"),
     ("copilot", "T0", "deterministic"),
-    ("copilot", "T1", "auto:balance"),
-    ("copilot", "T2", "auto:intelligence"),
-    ("copilot", "T3", "auto:intelligence"),
+    ("copilot", "T1", "claude-haiku-5.5"),
+    ("copilot", "T2", "gemini-4-hydrogen"),
+    ("copilot", "T3", "gemini-4-neon"),
     ("antigravity", "T0", "deterministic"),
-    ("antigravity", "T1", "flash_lite"),
-    ("antigravity", "T2", "flash"),
-    ("antigravity", "T3", "pro"),
+    ("antigravity", "T1", "gemini-4-hydrogen-low"),
+    ("antigravity", "T2", "gemini-4-hydrogen-medium"),
+    ("antigravity", "T3", "gemini-4-hydrogen-xhigh"),
 ])
 def test_select_route_platform_tier_defaults(policy, platform, tier, profile):
     assert select_route(platform, tier, policy_path=policy) == expected(
@@ -95,26 +102,26 @@ def test_registry_has_structured_profiles_and_cannot_be_modified():
 
 
 def test_select_route_available_exact_request_is_preserved(policy):
-    assert select_route("codex", "T1", "gpt-6.1-sol", True,
-                        ["gpt-6-luna", "gpt-6.1-sol"], policy_path=policy) == expected(
-        policy, requested="gpt-6.1-sol", effective="gpt-6.1-sol",
+    assert select_route("codex", "T1", "gpt-6.1-terra", True,
+                        ["gpt-6-luna", "gpt-6.1-terra"], policy_path=policy) == expected(
+        policy, requested="gpt-6.1-terra", effective="gpt-6.1-terra",
     )
 
 
 @pytest.mark.parametrize("requested", [None, "missing", "sonnet"])
 def test_select_route_unavailable_request_falls_back_upward(policy, requested):
     assert select_route("codex", "T1", requested,
-                        available_profiles=["gpt-6.1-sol"], policy_path=policy) == expected(
-        policy, requested=requested, effective="gpt-6.1-sol",
+                        available_profiles=["gpt-6.1-terra"], policy_path=policy) == expected(
+        policy, requested=requested, effective="gpt-6.1-terra",
         decision="FALLBACK", fallback=True,
     )
 
 
 @pytest.mark.parametrize("inventory", [
-    ["gpt-6.1-sol", "gpt-6-luna"],
-    ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-luna"],
-    {"gpt-6.1-sol", "gpt-6-luna"},
-    ("gpt-6.1-sol", "gpt-6-luna"),
+    ["gpt-6.1-terra", "gpt-6-luna"],
+    ["gpt-6-luna", "gpt-6.1-terra", "gpt-6-luna"],
+    {"gpt-6.1-terra", "gpt-6-luna"},
+    ("gpt-6.1-terra", "gpt-6-luna"),
 ])
 def test_select_route_fallback_uses_cost_order_not_inventory_order(policy, inventory):
     assert select_route("codex", "T1", "missing",
@@ -133,7 +140,7 @@ def test_select_route_generator_inventory_is_supported(policy):
 def test_select_route_strict_missing_request_holds_despite_fallback(policy, requested):
     wanted = "gpt-6-luna" if requested is None else requested
     assert select_route("codex", "T1", requested, True,
-                        ["gpt-6.1-sol"], policy_path=policy) == expected(
+                        ["gpt-6.1-terra"], policy_path=policy) == expected(
         policy, requested=requested, effective=None, decision="HOLD",
         reason=f"required_profile_unavailable: {wanted}",
     )
@@ -157,9 +164,9 @@ def test_select_route_never_authorizes_foreign_or_lower_profiles(policy, platfor
 
 
 def test_select_route_lower_tier_request_replaced_with_authorized_profile(policy):
-    assert select_route("claude", "T3", "haiku", available_profiles=["haiku", "sonnet"],
+    assert select_route("claude", "T3", "haiku", available_profiles=["haiku", "opus"],
                         policy_path=policy) == expected(
-        policy, platform="claude", tier="T3", requested="haiku", effective="sonnet",
+        policy, platform="claude", tier="T3", requested="haiku", effective="opus",
         decision="FALLBACK", fallback=True,
     )
 
@@ -171,7 +178,7 @@ def test_select_route_empty_inventory_is_not_unspecified_availability(policy):
 
 
 def test_select_route_t0_fallback_can_only_use_same_or_higher_authorized_profiles(policy):
-    assert select_route("codex", "T0", available_profiles=["gpt-6.1-sol", "gpt-6-luna"],
+    assert select_route("codex", "T0", available_profiles=["gpt-6.1-terra", "gpt-6-luna"],
                         policy_path=policy) == expected(
         policy, tier="T0", decision="FALLBACK", fallback=True,
     )
@@ -276,7 +283,7 @@ def test_select_route_default_policy_is_repo_relative_not_cwd(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize("platform,profile", [
-    ("codex", "gpt-6.1-sol"), ("claude", "sonnet"), ("copilot", "auto:intelligence"),
+    ("codex", "gpt-6.1-terra"), ("claude", "sonnet"), ("copilot", "gemini-4-hydrogen"),
 ])
 def test_escalate_route_t1_to_t2_selects_stronger_profile(policy, platform, profile):
     previous = select_route(platform, "T1", policy_path=policy)
@@ -292,13 +299,13 @@ def test_escalate_route_t1_to_t2_selects_stronger_profile(policy, platform, prof
 
 def test_select_route_explicit_escalation_marks_decision_and_flags(policy):
     assert select_route("codex", "T2", escalation_from="T1", policy_path=policy) == expected(
-        policy, tier="T2", effective="gpt-6.1-sol", decision="ESCALATED", escalated=True,
+        policy, tier="T2", effective="gpt-6.1-terra", decision="ESCALATED", escalated=True,
     )
 
 
 def test_select_route_escalation_with_unavailable_request_records_fallback(policy):
     assert select_route("codex", "T2", "missing", escalation_from="T1", policy_path=policy) == expected(
-        policy, tier="T2", requested="missing", effective="gpt-6.1-sol",
+        policy, tier="T2", requested="missing", effective="gpt-6.1-terra",
         decision="ESCALATED", fallback=True, escalated=True,
     )
 
@@ -320,10 +327,10 @@ def test_select_route_escalation_cannot_skip_repeat_or_lower_tier(policy, tier, 
     ("codex", "T1", [], "no_stronger_profile_available"),
     ("claude", "T1", ["haiku"], "no_stronger_profile_available"),
     ("copilot", "T1", ["sonnet"], "no_stronger_profile_available"),
-    ("codex", "T2", ["gpt-6.1-sol"], "no_stronger_profile_available"),
+    ("codex", "T2", ["gpt-6.1-terra"], "no_stronger_profile_available"),
     ("claude", "T2", ["sonnet"], "no_stronger_profile_available"),
     ("copilot", "T2", ["auto:intelligence"], "no_stronger_profile_available"),
-    ("antigravity", "T1", ["flash_lite"], "no_stronger_profile_available"),
+    ("antigravity", "T1", ["gemini-4-hydrogen-low"], "no_stronger_profile_available"),
     ("codex", "T3", None, "escalation_tier_limit"),
     ("antigravity", "T0", None, "escalation_tier_limit"),
 ])
@@ -336,9 +343,9 @@ def test_escalate_route_without_stronger_profile_holds(policy, platform, tier, i
 
 
 def test_escalate_route_compares_actual_fallback_instead_of_tier_default(policy):
-    previous = select_route("codex", "T1", available_profiles=["gpt-6.1-sol"], policy_path=policy)
+    previous = select_route("codex", "T1", available_profiles=["gpt-6.1-terra"], policy_path=policy)
     assert previous["decision"] == "FALLBACK"
-    assert escalate_route(previous) == expected(
+    assert escalate_route(previous, ["gpt-6-luna", "gpt-6.1-terra"]) == expected(
         policy, tier="T2", effective=None, decision="HOLD", reason="no_stronger_profile_available",
     )
 
@@ -347,17 +354,23 @@ def test_escalate_route_sequence_stops_after_stronger_profile_is_exhausted(polic
     first = select_route("codex", "T1", policy_path=policy)
     second = escalate_route(first)
     third = escalate_route(second)
-    assert second["decision"] == "ESCALATED"
-    assert third == expected(policy, tier="T3", effective=None, decision="HOLD",
-                             reason="no_stronger_profile_available")
+    assert second["decision"] == "ESCALATED" and second["effective_profile"] == "gpt-6.1-terra"
+    assert third == expected(policy, tier="T3", effective="gpt-6.2-sol", decision="ESCALATED",
+                             escalated=True)
     assert escalate_route(third) == expected(
+        policy, tier="T3", effective=None, decision="HOLD", reason="escalation_tier_limit",
+    )
+    exhausted = escalate_route(second, ["gpt-6.1-terra"])
+    assert exhausted == expected(policy, tier="T3", effective=None, decision="HOLD",
+                                 reason="no_stronger_profile_available")
+    assert escalate_route(exhausted) == expected(
         policy, tier="T3", effective=None, decision="HOLD", reason="previous_route_on_hold",
     )
 
 
 def test_escalate_route_cannot_resume_previous_hold_even_if_inventory_recovers(policy):
     previous = select_route("codex", "T1", available_profiles=[], policy_path=policy)
-    assert escalate_route(previous, ["gpt-6.1-sol"]) == expected(
+    assert escalate_route(previous, ["gpt-6.1-terra"]) == expected(
         policy, effective=None, decision="HOLD", reason="previous_route_on_hold",
     )
 
@@ -396,10 +409,10 @@ def test_escalate_route_contradictory_hold_record_raises(policy):
 
 
 def test_select_route_result_and_inventory_do_not_leak_mutable_state(policy):
-    inventory = ["gpt-6-luna", "gpt-6.1-sol"]
+    inventory = ["gpt-6-luna", "gpt-6.1-terra"]
     first = select_route("codex", "T1", available_profiles=inventory, policy_path=policy)
     first["effective_profile"] = "tampered"
-    assert inventory == ["gpt-6-luna", "gpt-6.1-sol"]
+    assert inventory == ["gpt-6-luna", "gpt-6.1-terra"]
     assert select_route("codex", "T1", available_profiles=inventory, policy_path=policy) == expected(policy)
 
 
@@ -413,8 +426,8 @@ def run_cli(*args, cwd=ROOT):
 
 @pytest.mark.parametrize("args,wanted", [
     ([], {"decision": "SELECTED", "effective_profile": "gpt-6-luna", "fallback_used": False, "escalated": False}),
-    (["--available-profiles", "gpt-6.1-sol"], {"decision": "FALLBACK", "effective_profile": "gpt-6.1-sol", "fallback_used": True, "escalated": False}),
-    (["--tier", "T2", "--escalation-from", "T1"], {"decision": "ESCALATED", "effective_profile": "gpt-6.1-sol", "fallback_used": False, "escalated": True}),
+    (["--available-profiles", "gpt-6.1-terra"], {"decision": "FALLBACK", "effective_profile": "gpt-6.1-terra", "fallback_used": True, "escalated": False}),
+    (["--tier", "T2", "--escalation-from", "T1"], {"decision": "ESCALATED", "effective_profile": "gpt-6.1-terra", "fallback_used": False, "escalated": True}),
     (["--requested-profile", "missing", "--strict-profile"], {"decision": "HOLD", "effective_profile": None, "fallback_used": False, "escalated": False}),
     (["--available-profiles"], {"decision": "HOLD", "effective_profile": None, "fallback_used": False, "escalated": False}),
 ])
@@ -456,9 +469,9 @@ def test_cli_bad_arguments_exit_two_without_success_json(args):
 
 @pytest.mark.parametrize("tier,profile,allowed", [
     ("T0", "deterministic", True),
-    ("T1", "flash_lite", True), ("T1", "flash", True), ("T1", "pro", True),
-    ("T2", "flash_lite", False), ("T2", "flash", True), ("T2", "pro", True),
-    ("T3", "flash_lite", False), ("T3", "flash", False), ("T3", "pro", True),
+    ("T1", "gemini-4-hydrogen-low", True), ("T1", "gemini-4-hydrogen-medium", True), ("T1", "gemini-4-hydrogen-xhigh", True),
+    ("T2", "gemini-4-hydrogen-low", False), ("T2", "gemini-4-hydrogen-medium", True), ("T2", "gemini-4-hydrogen-xhigh", True),
+    ("T3", "gemini-4-hydrogen-low", False), ("T3", "gemini-4-hydrogen-medium", False), ("T3", "gemini-4-hydrogen-xhigh", True),
     ("T1", "delegated", False), ("T1", "sonnet", False),
 ])
 def test_antigravity_native_profile_authorization_matrix(policy, tier, profile, allowed):
@@ -470,10 +483,10 @@ def test_antigravity_native_profile_authorization_matrix(policy, tier, profile, 
 
 
 @pytest.mark.parametrize("tier,inventory,profile", [
-    ("T1", ["pro", "flash", "flash_lite"], "flash_lite"),
-    ("T1", ["pro", "flash"], "flash"), ("T1", ["pro"], "pro"),
-    ("T2", ["pro", "flash_lite", "flash"], "flash"), ("T2", ["pro"], "pro"),
-    ("T3", ["flash", "pro"], "pro"),
+    ("T1", ["gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low"], "gemini-4-hydrogen-low"),
+    ("T1", ["gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-medium"], "gemini-4-hydrogen-medium"), ("T1", ["gemini-4-hydrogen-xhigh"], "gemini-4-hydrogen-xhigh"),
+    ("T2", ["gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"], "gemini-4-hydrogen-medium"), ("T2", ["gemini-4-hydrogen-xhigh"], "gemini-4-hydrogen-xhigh"),
+    ("T3", ["gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh"], "gemini-4-hydrogen-xhigh"),
 ])
 def test_antigravity_uses_cheapest_native_profile_at_or_above_tier(policy, tier, inventory, profile):
     route = select_route("antigravity", tier, available_profiles=inventory, policy_path=policy)
@@ -485,13 +498,13 @@ def test_antigravity_escalates_flash_lite_to_flash_to_pro_then_holds(policy):
     first = select_route("antigravity", "T1", policy_path=policy)
     second = escalate_route(first)
     third = escalate_route(second)
-    assert [route["effective_profile"] for route in (first, second, third)] == ["flash_lite", "flash", "pro"]
+    assert [route["effective_profile"] for route in (first, second, third)] == ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh"]
     assert [route["tier"] for route in (first, second, third)] == ["T1", "T2", "T3"]
     assert [route["decision"] for route in (first, second, third)] == ["SELECTED", "ESCALATED", "ESCALATED"]
     assert escalate_route(third)["hold_reason"] == "escalation_tier_limit"
 
 
-@pytest.mark.parametrize("profile,next_profile", [("flash", "pro"), ("pro", None)])
+@pytest.mark.parametrize("profile,next_profile", [("gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh"), ("gemini-4-hydrogen-xhigh", None)])
 def test_antigravity_escalation_compares_actual_explicit_native_profile(policy, profile, next_profile):
     first = select_route("antigravity", "T1", requested_profile=profile, policy_path=policy)
     second = escalate_route(first)
@@ -664,7 +677,7 @@ def test_invalid_account_mode_raises_for_selection_and_escalation_even_without_p
         escalate_route(first, account_mode="auto_only")
 
 
-@pytest.mark.parametrize("platform,profile", [("codex", "gpt-6-luna"), ("claude", "haiku"), ("antigravity", "flash_lite")])
+@pytest.mark.parametrize("platform,profile", [("codex", "gpt-6-luna"), ("claude", "haiku"), ("antigravity", "gemini-4-hydrogen-low")])
 def test_auto_only_capability_restriction_is_copilot_specific(policy, platform, profile):
     route = select_route(platform, "T1", profile, True, [profile], policy_path=policy, account_mode="auto_only")
     assert route["decision"] == "SELECTED" and route["effective_profile"] == profile
@@ -696,3 +709,67 @@ def test_cli_auto_only_strict_hold_or_flexible_fallback(policy, strict, decision
 def test_cli_invalid_account_mode_has_no_route_json():
     result = run_cli("--platform", "copilot", "--tier", "T1", "--account-mode", "unknown")
     assert result.returncode == 2 and result.stdout == "" and "invalid choice" in result.stderr
+
+
+# --- Candidate profile registry (MS-D03a) -----------------------------------
+
+from governance_tools.model_select_router import (  # noqa: E402
+    ANTIGRAVITY_SUBAGENT_ALIASES,
+    PROFILE_CANDIDATES,
+    TIERS,
+    main as router_main,
+    profile_records,
+)
+
+_FIELDS = ("platform", "model_id", "tier", "effort", "roles", "availability", "cost",
+           "fallback", "evidence", "last_verified", "status")
+
+
+def test_candidate_records_carry_every_registry_field():
+    assert PROFILE_CANDIDATES
+    for record in PROFILE_CANDIDATES:
+        assert record.platform in PROFILE_REGISTRY and record.tier in TIERS[1:]
+        assert record.status in {"candidate", "qualified", "unavailable"}
+        assert len(record.last_verified) == 10 and record.last_verified[4] == "-"
+        for field in _FIELDS:
+            value = getattr(record, field)
+            assert value and (field != "roles" or all(isinstance(r, str) and r for r in value)), field
+
+
+def test_every_platform_has_a_candidate_for_each_model_tier():
+    for platform in PROFILE_REGISTRY:
+        tiers = {r.tier for r in PROFILE_CANDIDATES if r.platform == platform and r.status in {"candidate", "qualified"}}
+        assert tiers == {"T1", "T2", "T3"}, platform
+
+
+def test_candidates_do_not_change_authorized_defaults(policy):
+    # A candidate model is not selectable through the default route.
+    for record in PROFILE_CANDIDATES:
+        route = select_route(record.platform, record.tier, policy_path=policy)
+        assert route["effective_profile"] == PROFILE_REGISTRY[record.platform][record.tier].name
+
+
+def test_policy_document_mirrors_candidate_records():
+    text = DEFAULT_POLICY_PATH.read_text(encoding="utf-8")
+    for r in PROFILE_CANDIDATES:
+        row = "| " + " | ".join([r.platform, f"`{r.model_id}`", r.tier, r.effort, ", ".join(r.roles),
+                                 r.availability, r.cost, r.fallback, r.evidence, r.last_verified,
+                                 r.status]) + " |"
+        assert row in text, row
+    assert sum(text.count(f"| {s} |") for s in ("candidate", "qualified", "unavailable")) == len(PROFILE_CANDIDATES)
+
+
+def test_antigravity_aliases_cannot_satisfy_a_t3_profile():
+    assert set(ANTIGRAVITY_SUBAGENT_ALIASES) == {"flash_lite", "flash", "pro"}
+    for model in ANTIGRAVITY_SUBAGENT_ALIASES.values():
+        assert not any(strong in model for strong in ("neon", "carbon", "opus"))
+    t3 = [r.model_id for r in PROFILE_CANDIDATES if r.platform == "antigravity" and r.tier == "T3"]
+    assert t3 and not set(t3) & set(ANTIGRAVITY_SUBAGENT_ALIASES)
+
+
+def test_list_profiles_cli_filters_by_platform(capsys):
+    assert router_main(["--list-profiles", "--platform", "claude"]) == 0
+    records = json.loads(capsys.readouterr().out)
+    assert records == profile_records("claude") and {r["platform"] for r in records} == {"claude"}
+    with pytest.raises(ValueError):
+        profile_records("vscode")

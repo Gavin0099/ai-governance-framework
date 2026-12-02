@@ -23,13 +23,20 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 import uuid
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
 
-from .model_select_router import (
+# Runnable as `python <framework>/governance_tools/model_select_dispatch.py`
+# without PYTHONPATH: an env-prefixed command did not match a consumer's
+# `python ...` allow rule and was denied in Antigravity headless mode (D11).
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from governance_tools.model_select_router import (
     ACCOUNT_MODES,
     DEFAULT_POLICY_PATH,
     PROFILE_REGISTRY,
@@ -49,6 +56,11 @@ _PATTERNS = (
     ("T2", r"\b(?:implement(?:ation)?|bugfix|fix(?:ing)?|refactor(?:ing)?|review|test[-_ ]author|write tests?|author tests?)\b"),
     ("T1", r"\b(?:summary|summarize|list|format|lookup|look up)\b"),
     ("T0", r"\b(?:git\s+(?:sha|status|diff|rev-parse)|commit\s+sha|ci\s+(?:status|query)|query\s+ci|check\s+ci|test[-_ ]run|run\s+(?:the\s+)?tests?|pytest|arithmetic)\b"),
+    # Chinese task wording (the owner writes zh-TW); \b does not apply to CJK.
+    ("T3", r"安全(?:審查|性|漏洞|風險)|資安|架構|資料完整性|治理權限|根本原因|根因"),
+    ("T2", r"實作|修正|修好|修復|修改|重構|審查|檢閱|除錯|寫測試|補測試"),
+    ("T1", r"摘要|總結|列出|清單|格式化|查詢|查找"),
+    ("T0", r"跑測試|執行測試|提交\s*sha"),
 )
 _USAGE_ALIASES = {
     "input_tokens": ("input_tokens",),
@@ -423,32 +435,104 @@ def _observations(result, *, parse_stdout=True):
 def _model_matches(platform, profile, model):
     if not isinstance(model, str):
         return False
-    if platform == "claude" and profile in ("haiku", "sonnet"):
+    if platform == "claude" and profile in ("haiku", "sonnet", "opus"):
         return model.startswith(f"claude-{profile}-") and len(model) > len(f"claude-{profile}-")
     if platform == "copilot" and profile in ("auto:balance", "auto:intelligence"):
         return bool(model.strip()) and model not in ("auto", "auto:balance", "auto:intelligence", "deterministic")
     return model == profile
 
 
+_AGY_MODEL_RE = re.compile(rb"gemini-[0-9.]+-[a-z]+(?:-[a-z]+)*|claude-[a-z]+-5-5(?:-[a-z]+)*")
+# agy 1.5.10 conversation records: each generation row names only the base
+# model it called; one large row holds the session's configuration, including
+# the configured model id (base + effort). Observed, not a documented format.
+_AGY_GENERATION_ROW_MAX = 20000
+
+
+def _antigravity_evidence(stdout, conversations_root, profile):
+    """Bind the run to its conversation record and verify the called model."""
+    lines = [line for line in stdout.splitlines() if line.strip().startswith("{")]
+    try:
+        payload = json.loads(lines[-1])
+    except (ValueError, IndexError) as exc:
+        raise ValueError("antigravity_result_missing") from exc
+    if not isinstance(payload, dict) or payload.get("status") != "SUCCESS":
+        raise ValueError("antigravity_result_not_success")
+    cid = _safe_session_id(payload.get("conversation_id"))
+    root = (Path(conversations_root).expanduser() if conversations_root is not None
+            else Path.home() / ".gemini" / "antigravity-cli" / "conversations").resolve()
+    path = root / f"{cid}.db"
+    if path.resolve() != path or not path.is_file():
+        raise ValueError("antigravity_conversation_missing")
+    import sqlite3
+    db = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    try:
+        blobs = [row[0] for row in db.execute("select data from gen_metadata")]
+    except sqlite3.Error as exc:
+        raise ValueError("antigravity_conversation_unreadable") from exc
+    finally:
+        db.close()
+    generations, configured = [], set()
+    for blob in blobs:
+        blob = blob if isinstance(blob, bytes) else str(blob).encode()
+        names = {m.decode() for m in _AGY_MODEL_RE.findall(blob)}
+        if len(blob) < _AGY_GENERATION_ROW_MAX:
+            generations.append(names)
+        else:
+            configured |= names
+    base = re.sub(r"-(?:low|medium|high|xhigh)$", "", profile)
+    called = set().union(*generations) if generations else set()
+    if not generations or not called or called - {base, profile} or profile not in configured:
+        raise ValueError("antigravity_profile_mismatch")
+    tokens = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+    usage = dict.fromkeys(_USAGE_ALIASES)
+    for key, alias in (("input_tokens", "input_tokens"), ("output_tokens", "output_tokens"),
+                       ("cache_read_tokens", "cache_read_tokens"), ("reasoning_tokens", "thinking_tokens")):
+        usage[key] = _number(tokens.get(alias))
+    return profile, usage, {"provider": "antigravity", "session_id": cid, "path": str(path),
+                            "generations": len(generations), "called_models": sorted(called),
+                            "configured_model": profile}
+
+
+def _cli(name):
+    """Resolve a model CLI: MODEL_SELECT_<NAME>_BIN, else PATH (.cmd shim first).
+
+    The prompt goes to these CLIs on stdin, never argv, so a .cmd shim cannot
+    reinterpret task text.
+    """
+    found = (os.environ.get(f"MODEL_SELECT_{name.upper()}_BIN") or shutil.which(f"{name}.cmd")
+             or shutil.which(name))
+    if not found:
+        raise ValueError(f"{name}_executable_required")
+    return found
+
+
 def _live_executor(route, task_description, *, cwd, deterministic_cmd,
-                   codex_sessions_root=None, copilot_state_root=None):
+                   codex_sessions_root=None, copilot_state_root=None, antigravity_conversations_root=None):
     """Invoke only the selected adapter, without shell interpolation."""
     profile = route["effective_profile"]
+    effort = route.get("effective_effort")
     if route["tier"] == "T0":
         if not deterministic_cmd:
             raise ValueError("T0 requires deterministic_cmd (an argument sequence)")
         command, prompt = list(deterministic_cmd), None
     elif route["platform"] == "claude":
-        command = ["claude.cmd", "-p", "--model", profile, "--output-format", "json"]
+        command = [_cli("claude"), "-p", "--model", profile, "--output-format", "json"]
+        if effort:
+            command += ["--effort", effort]
         prompt = task_description
     elif route["platform"] == "codex":
-        command = ["codex.cmd", "exec", "-m", profile, "-C", cwd, "-s", "read-only", "--json", "-"]
+        command = [_cli("codex"), "exec", "-m", profile]
+        if effort:
+            command += ["-c", f"model_reasoning_effort={effort}"]
+        command += ["-C", cwd, "-s", "read-only", "--json", "-"]
         prompt = task_description
     elif route["platform"] == "copilot":
         sid = str(uuid.uuid4())
         if (_copilot_root(copilot_state_root) / sid).exists():
             raise ValueError("copilot_session_already_exists")
-        executable = shutil.which("copilot.exe" if os.name == "nt" else "copilot")
+        executable = (os.environ.get("MODEL_SELECT_COPILOT_BIN")
+                      or shutil.which("copilot.exe" if os.name == "nt" else "copilot"))
         if executable is None:
             raise ValueError("copilot_native_executable_required")
         executable = Path(executable).resolve()
@@ -461,8 +545,20 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
             command += ["--model", "auto", "--auto-tier", profile.split(":")[1]]
         elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", profile) and profile not in ("auto", "deterministic"):
             command += ["--model", profile]
+            if effort:
+                command += ["--reasoning-effort", effort]
         else:
             raise ValueError("unsupported_copilot_profile")
+        prompt = None
+    elif route["platform"] == "antigravity":
+        # agy takes the prompt in argv; only a native executable may receive it.
+        executable = os.environ.get("MODEL_SELECT_AGY_BIN") or shutil.which("agy.exe" if os.name == "nt" else "agy")
+        if executable is None or Path(executable).suffix.casefold() in {".cmd", ".bat"}:
+            raise ValueError("antigravity_native_executable_required")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", profile):
+            raise ValueError("unsupported_antigravity_profile")
+        command = [str(executable), "-p", task_description, "--model", profile,
+                   "--output-format", "json", "--print-timeout", "1800s"]
         prompt = None
     else:
         raise ValueError(f"No built-in executor for {route['platform']}")
@@ -470,10 +566,17 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     completed = subprocess.run(command, input=prompt, cwd=cwd, text=True,
                                encoding="utf-8", errors="replace", capture_output=True, shell=False)
     result = {"rc": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
-    _, usage = _observations(result, parse_stdout=route["tier"] != "T0" and route["platform"] != "copilot")
+    _, usage = _observations(result, parse_stdout=route["tier"] != "T0"
+                             and route["platform"] not in ("copilot", "antigravity"))
     if route["tier"] == "T0":
         result["effective_model"] = "deterministic"
         usage = {key: 0 for key in _USAGE_ALIASES}
+    elif route["platform"] == "antigravity":
+        try:
+            model, usage, evidence = _antigravity_evidence(completed.stdout, antigravity_conversations_root, profile)
+            result.update(effective_model=model, model_evidence=evidence)
+        except (OSError, ValueError, TypeError) as exc:
+            result["telemetry_error"] = f"{type(exc).__name__}: {exc}"
     elif route["platform"] in ("codex", "copilot"):
         # Keep accounting and process output even when identity verification
         # fails; an unverified call may already have consumed provider usage.
@@ -514,7 +617,8 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
         stdout, stderr = result.get("stdout", ""), result.get("stderr", "")
         if not isinstance(stdout, str) or not isinstance(stderr, str):
             raise ValueError("executor stdout and stderr must be strings")
-        model, usage = _observations(result, parse_stdout=route["tier"] != "T0" and route["platform"] != "copilot")
+        model, usage = _observations(result, parse_stdout=route["tier"] != "T0"
+                                     and route["platform"] not in ("copilot", "antigravity"))
         for key in ("model_evidence", "telemetry_error"):
             if key in result:
                 attempt[key] = copy.deepcopy(result[key])
@@ -558,6 +662,8 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
         "escalated": escalation_count > 0,
         "escalation_count": escalation_count,
         "final_profile": last["route"]["effective_profile"] if last else route["effective_profile"],
+        # The registered effort to apply; None when the profile sets none.
+        "final_effort": (last["route"] if last else route).get("effective_effort"),
         "final_effective_model": last["effective_model"] if last else None,
         "model_verified": last["model_verified"] if last else False,
         "hold_reason": hold_reason,
@@ -572,7 +678,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   requested_profile=None, strict_profile=False, available_profiles=None,
                   policy_path=DEFAULT_POLICY_PATH, executor=None, acceptance_check=None,
                   max_escalations=2, deterministic_cmd=None,
-                  codex_sessions_root=None, copilot_state_root=None, account_mode="full") -> dict:
+                  codex_sessions_root=None, copilot_state_root=None, account_mode="full",
+                  antigravity_conversations_root=None) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -614,7 +721,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                           hold_reason or "t0_requires_deterministic")
         attempt = _attempt(route, task_description, str(Path.cwd() if cwd is None else cwd),
                            deterministic_cmd, partial(_live_executor, codex_sessions_root=codex_sessions_root,
-                                                      copilot_state_root=copilot_state_root)
+                                                      copilot_state_root=copilot_state_root,
+                                                      antigravity_conversations_root=antigravity_conversations_root)
                            if executor is None else executor, acceptance_check,
                            require_model=strict_profile and requested_profile is not None)
         attempts.append(attempt)
