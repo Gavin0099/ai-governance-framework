@@ -28,6 +28,10 @@ def route_hint(prompt: str, platform: str = "claude") -> str | None:
     if not isinstance(prompt, str) or not prompt.strip():
         return None
     tier, reason = classify_task_tier(prompt)
+    if reason.startswith("conservative fallback"):
+        # Unrecognized text ("ok", "continue", a follow-up) gives no task signal;
+        # a T2 instruction there would be noise. The entry rule still applies.
+        return None
     route = select_route(platform, tier)
     profile = route.get("effective_profile")
     if route.get("decision") == "HOLD" or not profile:

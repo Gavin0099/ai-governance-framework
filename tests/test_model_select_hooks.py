@@ -105,3 +105,17 @@ def test_dispatch_runs_as_a_plain_script_without_pythonpath(tmp_path):
                           env={k: v for k, v in __import__("os").environ.items() if k != "PYTHONPATH"})
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout)["final_profile"] == "gemini-4-hydrogen-medium"
+
+
+def test_unrecognized_follow_up_prompts_get_no_hint():
+    for prompt in ("ok", "continue", "好"):
+        assert hint.route_hint(prompt) is None, prompt
+
+
+def test_baseline_hash_for_agents_base_is_lf_canonical():
+    # Review finding (D12): a CRLF working-tree hash would fail on LF checkouts.
+    from governance_tools.protected_file_hash import canonical_lf_bytes
+    import hashlib, re
+    digest = hashlib.sha256(canonical_lf_bytes((ROOT / "AGENTS.base.md").read_bytes())).hexdigest()
+    baseline = (ROOT / ".governance/baseline.yaml").read_text(encoding="utf-8")
+    assert re.search(r"sha256\.AGENTS\.base\.md: ([0-9a-f]{64})", baseline).group(1) == digest
