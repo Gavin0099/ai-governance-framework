@@ -74,6 +74,26 @@ def stop(root, sid=SID, transcript_path=None):
     return run_lifecycle_event(payload, event_type="agent_stop", surface="vscode")
 
 
+def vscode_end(root, sid=SID, *, surface="auto", camel_case=False, transcript_path=None):
+    payload = ({"sessionId": sid, "hookEventName": "sessionEnd"} if camel_case else
+               {"session_id": sid, "hook_event_name": "SessionEnd"})
+    payload["cwd"] = str(root)
+    if transcript_path is not None:
+        payload["transcript_path"] = str(transcript_path)
+    return run_lifecycle_event(payload, event_type="session_end", surface=surface)
+
+
+def formal_prepare(root, sid):
+    """Execute prepare() from the consumer's registered, clean framework checkout."""
+    framework = root / SUBMODULE
+    return subprocess.run(
+        [sys.executable, "-B", str(framework / "governance_tools/prepare_closeout_candidate.py"),
+         "--consumer-root", str(root), "--framework-root", str(framework), "--session-id", sid],
+        input=json.dumps(INPUT), cwd=root, env=_env(),
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+
+
 def runtime_bytes(root):
     base = root / "artifacts"
     return {p.relative_to(root).as_posix(): p.read_bytes()
@@ -94,6 +114,104 @@ def test_ordinary_stop_without_a_prepared_candidate_does_nothing(repo):
     for _ in range(3):  # every turn ends with Stop
         result = stop(repo, transcript_path=transcript(repo))
         assert result["ok"] and result["status"] == "no_prepared_candidate"
+    assert runtime_bytes(repo) == before
+
+
+@pytest.mark.parametrize("surface,camel_case", [("vscode", False), ("auto", False), ("auto", True)])
+def test_unprepared_vscode_end_leaves_no_orphans_and_next_session_prepares_and_releases(
+    consumer_repo, monkeypatch, surface, camel_case,
+):
+    from runtime_hooks.adapters.copilot import lifecycle
+
+    root = consumer_repo
+    monkeypatch.setattr(lifecycle, "resolve_framework_root", lambda _root: root / SUBMODULE)
+    register("unprepared-vscode")
+    payload = ({"sessionId": "unprepared-vscode", "hookEventName": "sessionStart"} if camel_case else
+               {"session_id": "unprepared-vscode", "hook_event_name": "SessionStart"})
+    started = run_lifecycle_event({**payload, "cwd": str(root)},
+                                  event_type="session_start", surface=surface)
+    assert started["ok"] and started["provider"] == "github-copilot-vscode", started
+    before = runtime_bytes(root)
+    ended = vscode_end(root, "unprepared-vscode", surface=surface, camel_case=camel_case)
+    assert ended["ok"] and ended["status"] == "no_prepared_candidate", ended
+    assert runtime_bytes(root) == before
+    assert not (root / own.AREA / "owner.json").exists()
+    for directory in ("candidates", "closeout_candidates", "closeouts"):
+        assert not (root / "artifacts/runtime" / directory).exists()
+
+    start_vscode(root, "next-vscode")
+    prepared = formal_prepare(root, "next-vscode")
+    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
+    assert json.loads(prepared.stdout)["status"] == "PREPARED"
+    closed = stop(root, "next-vscode", transcript_path=transcript(root, "next-vscode"))
+    assert closed["ok"] and closed["closeout_status"] == "valid", closed
+    assert owner(root)["state"] == "RELEASED" and owner(root)["session_id"] == "next-vscode"
+
+
+@pytest.mark.parametrize("name", ["GIT_DIR", "GIT_CONFIG_GLOBAL"])
+def test_unprepared_vscode_session_end_rejects_unsafe_git_environment(repo, monkeypatch, name):
+    start_vscode(repo)
+    before = runtime_bytes(repo)
+    monkeypatch.setenv(name, "elsewhere")
+    with pytest.raises(ValueError, match="Git environment overrides unsupported"):
+        vscode_end(repo)
+    assert runtime_bytes(repo) == before
+
+
+@pytest.mark.parametrize("directory", ["candidates", "closeouts"])
+def test_genuine_orphan_legacy_evidence_still_blocks_vscode_preparation(consumer_repo, directory):
+    root = consumer_repo
+    orphan = root / "artifacts/runtime" / directory / "orphan.json"
+    orphan.parent.mkdir(parents=True)
+    orphan.write_text(json.dumps({"session_id": "orphan", "closeout_status": "valid"}), encoding="utf-8")
+    original = orphan.read_bytes()
+    start_vscode(root, "unprepared-vscode")
+    before = runtime_bytes(root)
+    assert vscode_end(root, "unprepared-vscode")["status"] == "no_prepared_candidate"
+    assert runtime_bytes(root) == before
+
+    start_vscode(root, "next-vscode")
+    prepared = formal_prepare(root, "next-vscode")
+    assert prepared.returncode == 1, prepared.stdout + prepared.stderr
+    rejected = json.loads(prepared.stdout)
+    assert rejected["status"] == "REJECTED"
+    assert "AMBIGUOUS_LEGACY_STATE: active or orphan lifecycle evidence" in rejected["error"]
+    assert orphan.read_bytes() == original
+    assert not (root / own.AREA / "owner.json").exists()
+    assert not (root / "artifacts/runtime/closeout_candidates").exists()
+
+
+@pytest.mark.parametrize("owner_state", ["other_session", "HOLD", "busy"])
+def test_vscode_session_end_preserves_unavailable_or_unprepared_ownership(repo, owner_state):
+    prepare(repo, SID, session_start=start_vscode)
+    sid = SID
+    if owner_state == "other_session":
+        sid = "another-vscode"
+        start_vscode(repo, sid)
+    elif owner_state == "HOLD":
+        with own.execution_exclusion(repo) as lease:
+            own.begin_closeout(lease, SID)
+    before = runtime_bytes(repo)
+    if owner_state == "busy":
+        with own.execution_exclusion(repo):
+            result = vscode_end(repo, sid)
+        assert result["ok"] is False and result["status"] == "ownership_unavailable", result
+    else:
+        result = vscode_end(repo, sid)
+        assert result["ok"] and result["status"] == "no_prepared_candidate", result
+    assert runtime_bytes(repo) == before
+    assert owner(repo)["state"] == ("HOLD" if owner_state == "HOLD" else "OWNED")
+
+
+@pytest.mark.parametrize("surface,camel_case", [("vscode", False), ("auto", False), ("auto", True)])
+def test_prepared_vscode_session_end_uses_protected_closeout(repo, surface, camel_case):
+    prepare(repo, SID, session_start=start_vscode)
+    result = vscode_end(repo, surface=surface, camel_case=camel_case, transcript_path=transcript(repo))
+    assert result["ok"] and result["status"] == "closeout_invoked", result
+    assert result["closeout_status"] == "valid" and owner(repo)["state"] == "RELEASED"
+    before = runtime_bytes(repo)
+    again = vscode_end(repo, surface=surface, camel_case=camel_case)
+    assert again["ok"] and again["status"] == "no_prepared_candidate", again
     assert runtime_bytes(repo) == before
 
 

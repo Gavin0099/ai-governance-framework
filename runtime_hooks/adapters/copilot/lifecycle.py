@@ -395,8 +395,8 @@ def _prepared_session_end(normalized: dict[str, Any], framework_root: Path) -> d
     through the protected entry; the direct session_end hook never produces release proof
     and would leave the owner OWNED. The transcript is the runtime's own record of the
     session (session-state/<id>/events.jsonl) when the payload names none; the entry
-    validates it exactly as for VS Code. None means no prepared candidate: the existing
-    session_end path runs unchanged.
+    validates it exactly as for VS Code. None leaves dispatch to the unprepared
+    session-end handling; only CLI sessions retain the legacy closeout path.
     """
     root = normalized["project_root"]
     sid = normalized["session_id"]
@@ -650,6 +650,15 @@ def run_lifecycle_event(
             "status": "turn_stop_ignored",
             "hook_event_name": normalized["hook_event_name"],
         }
+
+    # VS Code also loads the shared sessionEnd hook, whose camelCase payload can
+    # resolve to the CLI surface. Without a prepared R2 owner, neither form may
+    # write legacy evidence that would block the next session's preparation.
+    from runtime_hooks.core._canonical_closeout import read_session_envelope
+
+    envelope = read_session_envelope(normalized["session_id"], normalized["project_root"]) or {}
+    if normalized["surface"] == "vscode" or envelope.get("provider") == VSCODE_PROVIDER:
+        return {**common, "ok": True, "status": "no_prepared_candidate"}
 
     result = _run_session_end(
         normalized["project_root"],
