@@ -19,6 +19,7 @@ import copy
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import stat
@@ -430,6 +431,29 @@ def _model_matches(platform, profile, model):
     return model == profile
 
 
+_NPM_COPILOT_ARCH = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
+
+
+def _npm_native_copilot(shim):
+    """Return the native binary an npm ``copilot.cmd`` shim would launch.
+
+    npm installs only batch/PowerShell shims on PATH; the shim runs
+    ``npm-loader.js``, which spawns ``@github/copilot-win32-<arch>/copilot.exe``.
+    The candidates are fixed paths next to the shim, never derived from task
+    text, and the shim itself is never executed.
+    """
+    arch = _NPM_COPILOT_ARCH.get(platform.machine().casefold())
+    if shim is None or arch is None:
+        return None
+    modules = Path(shim).resolve().parent / "node_modules" / "@github"
+    package = f"copilot-win32-{arch}"
+    for candidate in (modules / "copilot" / "node_modules" / "@github" / package / "copilot.exe",
+                      modules / package / "copilot.exe"):
+        if not candidate.is_symlink() and candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def _live_executor(route, task_description, *, cwd, deterministic_cmd,
                    codex_sessions_root=None, copilot_state_root=None):
     """Invoke only the selected adapter, without shell interpolation."""
@@ -449,6 +473,8 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         if (_copilot_root(copilot_state_root) / sid).exists():
             raise ValueError("copilot_session_already_exists")
         executable = shutil.which("copilot.exe" if os.name == "nt" else "copilot")
+        if executable is None and os.name == "nt":
+            executable = _npm_native_copilot(shutil.which("copilot.cmd"))
         if executable is None:
             raise ValueError("copilot_native_executable_required")
         executable = Path(executable).resolve()
