@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,6 +63,123 @@ PROFILE_REGISTRY = MappingProxyType({
         ),
     }.items()
 })
+
+
+@dataclass(frozen=True)
+class ProfileRecord:
+    """One candidate model profile with its evidence; never selectable by itself.
+
+    ``status`` stays ``candidate`` until a live qualification task on that
+    platform passes acceptance with the actual model and effort verified.
+    ``availability`` is what was observed locally, not a plan claim.
+    """
+    platform: str
+    model_id: str
+    tier: str
+    effort: str
+    roles: tuple[str, ...]
+    availability: str
+    cost: str
+    fallback: str
+    evidence: str
+    last_verified: str
+    status: str = "candidate"
+
+
+_R = ProfileRecord
+_OFFICIAL = "official model docs and pricing as of 2026-12-02"
+_LIGHT = ("inventory", "summary", "simple_edit")
+_MAIN = ("implement", "debug", "unit_test", "code_review")
+_DEEP = ("architecture", "complex_bug", "security_review", "cross_module")
+# Tiering weighs coding, reasoning, tool use, cost and platform availability.
+# Inclusion grants nothing: PROFILE_REGISTRY above remains the authorized
+# default until a record is qualified live and the owner adopts it.
+PROFILE_CANDIDATES: tuple[ProfileRecord, ...] = (
+    _R("codex", "gpt-6-luna", "T1", "low", _LIGHT, "local Codex CLI absent",
+       "USD 0.10/0.50 per 1M in/out", "gpt-6.1-terra", _OFFICIAL, "2026-12-02"),
+    _R("codex", "gpt-6.2-sol", "T2", "medium", _MAIN, "local Codex CLI absent",
+       "USD 2/10 per 1M in/out", "gpt-6.1-sol medium", _OFFICIAL, "2026-12-02"),
+    _R("codex", "gpt-6.2-sol", "T3", "xhigh", _DEEP, "local Codex CLI absent",
+       "USD 2/10 per 1M in/out", "gpt-6.2-astra high", _OFFICIAL, "2026-12-02"),
+    _R("codex", "gpt-6.2-astra", "T3", "high", _DEEP, "local Codex CLI absent",
+       "USD 8/40 per 1M in/out", "hold", _OFFICIAL, "2026-12-02"),
+    _R("claude", "claude-haiku-5-5", "T1", "medium", _LIGHT,
+       "Claude Code native subagent alias haiku; claude CLI absent",
+       "from USD 0.10/0.50 per 1M in/out", "claude-sonnet-5-5", _OFFICIAL, "2026-12-02"),
+    _R("claude", "claude-sonnet-5-5", "T2", "high", _MAIN,
+       "Claude Code native subagent alias sonnet; claude CLI absent",
+       "USD 2/10 per 1M in/out", "claude-opus-5-5", _OFFICIAL, "2026-12-02"),
+    _R("claude", "claude-opus-5-5", "T3", "high", _DEEP,
+       "Claude Code native subagent alias opus; claude CLI absent",
+       "USD 4/20 per 1M in/out", "claude-fable-5-2", _OFFICIAL, "2026-12-02"),
+    _R("claude", "claude-fable-5-2", "T3", "high", _DEEP,
+       "Claude Code native subagent alias fable; claude CLI absent",
+       "USD 8/40 per 1M in/out", "hold", _OFFICIAL, "2026-12-02"),
+    _R("copilot", "claude-haiku-5.5", "T1", "medium", _LIGHT,
+       "Copilot CLI 1.0.105 billed; effort medium in usage_record",
+       "USD 0.10/0.50 per 1M in/out up to 100K; probe 0.318 AIU", "gpt-6-luna",
+       "local probe; " + _OFFICIAL, "2026-12-02"),
+    _R("copilot", "gpt-6-luna", "T1", "low", _LIGHT, "Copilot CLI 1.0.105 billed",
+       "USD 0.10/0.50 per 1M in/out", "mai-code-2-flash",
+       "S45 billed usage; " + _OFFICIAL, "2026-12-02"),
+    _R("copilot", "mai-code-2-flash", "T1", "default", ("inventory", "summary"),
+       "Copilot CLI auto availableModels", "unknown", "claude-haiku-5.5",
+       "auto-routed T1 audit 5/5 in the cross-platform pilot", "2026-12-02"),
+    _R("copilot", "claude-sonnet-5.5", "T2", "medium", _MAIN, "Copilot CLI 1.0.105 billed",
+       "unknown", "gpt-6.2-sol", "S54 billed usage", "2026-12-02"),
+    _R("copilot", "gpt-6.2-sol", "T2", "medium", _MAIN, "Copilot CLI 1.0.105 billed",
+       "USD 2/10 per 1M in/out", "gemini-4-hydrogen",
+       "S54 billed usage; " + _OFFICIAL, "2026-12-02"),
+    _R("copilot", "gemini-4-hydrogen", "T2", "medium", ("implement", "debug", "unit_test"),
+       "Copilot CLI 1.0.105 billed; effort medium in usage_record",
+       "USD 1.50/7.50 per 1M in/out; probe 2.56 AIU", "claude-sonnet-5.5",
+       "local probe; " + _OFFICIAL, "2026-12-02"),
+    _R("copilot", "gemini-4-neon", "T3", "high", _DEEP,
+       "Copilot CLI 1.0.105 billed at effort medium; high not yet observed",
+       "USD 3/15 per 1M in/out; probe 5.12 AIU", "gemini-4-carbon",
+       "local probe; " + _OFFICIAL, "2026-12-02"),
+    _R("copilot", "gemini-4-carbon", "T3", "high", _DEEP, "Copilot CLI 1.0.105 billed",
+       "USD 4/20 per 1M in/out after the promotion ended 2026-12-01; S54 233.3 AIU", "hold",
+       "S54 T3 security review passed acceptance, n=1", "2026-12-02"),
+    _R("copilot", "gpt-6.2-astra", "T3", "high", ("architecture", "security_review"),
+       "rejected by Copilot CLI 1.0.105 --model for this account", "USD 8/40 per 1M in/out",
+       "gemini-4-neon", "local probe rejection", "2026-12-02", "unavailable"),
+    _R("copilot", "claude-opus-5.5", "T3", "high", ("architecture", "security_review"),
+       "listed by CLI config help but rejected by --model for this account",
+       "USD 4/20 per 1M in/out", "gemini-4-neon", "local probe rejection", "2026-12-02",
+       "unavailable"),
+    _R("antigravity", "gemini-4-hydrogen-low", "T1", "low", _LIGHT,
+       "agy 1.5.10 models; main model recorded in conversation gen_metadata",
+       "plan quota; per-task cost unknown", "gemini-4-hydrogen-medium", "local probe",
+       "2026-12-02"),
+    _R("antigravity", "gemini-4-hydrogen-medium", "T2", "medium", _MAIN, "agy 1.5.10 models",
+       "plan quota; per-task cost unknown", "gemini-4-hydrogen-high", "agy models listing",
+       "2026-12-02"),
+    _R("antigravity", "gemini-4-neon-high", "T3", "high", _DEEP,
+       "agy 1.5.10 models; neon main model recorded in conversation gen_metadata",
+       "plan quota; per-task cost unknown", "gemini-pro-orchestrator",
+       "local probe; agy models listing", "2026-12-02"),
+    _R("antigravity", "claude-opus-5-5-high", "T3", "high", ("architecture", "security_review"),
+       "agy 1.5.10 models", "plan quota; per-task cost unknown", "gemini-4-neon-xhigh",
+       "agy models listing", "2026-12-02"),
+)
+
+# Antigravity subagent frontmatter aliases resolve to fixed models (agy 1.5.10,
+# identical under Hydrogen and Neon main sessions). ``pro`` is Hydrogen at
+# xhigh effort, not Neon or Carbon, so no alias satisfies a T3 profile.
+ANTIGRAVITY_SUBAGENT_ALIASES = MappingProxyType({
+    "flash_lite": "gemini-3.5-flash-lite",
+    "flash": "gemini-4-hydrogen-tiered-high",
+    "pro": "gemini-4-hydrogen-tiered-xhigh",
+})
+
+
+def profile_records(platform: str | None = None) -> list[dict]:
+    """Return candidate records as plain dicts, optionally for one platform."""
+    if platform is not None and platform not in PROFILE_REGISTRY:
+        raise ValueError(f"Unknown platform: {platform!r}")
+    return [{**r.__dict__, "roles": list(r.roles)}
+            for r in PROFILE_CANDIDATES if platform is None or r.platform == platform]
 
 
 def _validate_route(platform: str, tier: str) -> None:
@@ -297,6 +415,14 @@ def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] |
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if "--list-profiles" in argv:
+        listing = argparse.ArgumentParser(description="List candidate profile records.")
+        listing.add_argument("--list-profiles", action="store_true", required=True)
+        listing.add_argument("--platform", choices=tuple(PROFILE_REGISTRY))
+        options = listing.parse_args(argv)
+        print(json.dumps(profile_records(options.platform), ensure_ascii=False, sort_keys=True))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", required=True, choices=tuple(PROFILE_REGISTRY))
     parser.add_argument("--tier", required=True, choices=TIERS)

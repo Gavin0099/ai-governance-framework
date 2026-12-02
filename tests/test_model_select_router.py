@@ -696,3 +696,67 @@ def test_cli_auto_only_strict_hold_or_flexible_fallback(policy, strict, decision
 def test_cli_invalid_account_mode_has_no_route_json():
     result = run_cli("--platform", "copilot", "--tier", "T1", "--account-mode", "unknown")
     assert result.returncode == 2 and result.stdout == "" and "invalid choice" in result.stderr
+
+
+# --- Candidate profile registry (MS-D03a) -----------------------------------
+
+from governance_tools.model_select_router import (  # noqa: E402
+    ANTIGRAVITY_SUBAGENT_ALIASES,
+    PROFILE_CANDIDATES,
+    TIERS,
+    main as router_main,
+    profile_records,
+)
+
+_FIELDS = ("platform", "model_id", "tier", "effort", "roles", "availability", "cost",
+           "fallback", "evidence", "last_verified", "status")
+
+
+def test_candidate_records_carry_every_registry_field():
+    assert PROFILE_CANDIDATES
+    for record in PROFILE_CANDIDATES:
+        assert record.platform in PROFILE_REGISTRY and record.tier in TIERS[1:]
+        assert record.status in {"candidate", "unavailable"}
+        assert len(record.last_verified) == 10 and record.last_verified[4] == "-"
+        for field in _FIELDS:
+            value = getattr(record, field)
+            assert value and (field != "roles" or all(isinstance(r, str) and r for r in value)), field
+
+
+def test_every_platform_has_a_candidate_for_each_model_tier():
+    for platform in PROFILE_REGISTRY:
+        tiers = {r.tier for r in PROFILE_CANDIDATES if r.platform == platform and r.status == "candidate"}
+        assert tiers == {"T1", "T2", "T3"}, platform
+
+
+def test_candidates_do_not_change_authorized_defaults(policy):
+    # A candidate model is not selectable through the default route.
+    for record in PROFILE_CANDIDATES:
+        route = select_route(record.platform, record.tier, policy_path=policy)
+        assert route["effective_profile"] == PROFILE_REGISTRY[record.platform][record.tier].name
+
+
+def test_policy_document_mirrors_candidate_records():
+    text = DEFAULT_POLICY_PATH.read_text(encoding="utf-8")
+    for r in PROFILE_CANDIDATES:
+        row = "| " + " | ".join([r.platform, f"`{r.model_id}`", r.tier, r.effort, ", ".join(r.roles),
+                                 r.availability, r.cost, r.fallback, r.evidence, r.last_verified,
+                                 r.status]) + " |"
+        assert row in text, row
+    assert text.count("| candidate |") + text.count("| unavailable |") == len(PROFILE_CANDIDATES)
+
+
+def test_antigravity_aliases_cannot_satisfy_a_t3_profile():
+    assert set(ANTIGRAVITY_SUBAGENT_ALIASES) == {"flash_lite", "flash", "pro"}
+    for model in ANTIGRAVITY_SUBAGENT_ALIASES.values():
+        assert not any(strong in model for strong in ("neon", "carbon", "opus"))
+    t3 = [r.model_id for r in PROFILE_CANDIDATES if r.platform == "antigravity" and r.tier == "T3"]
+    assert t3 and not set(t3) & set(ANTIGRAVITY_SUBAGENT_ALIASES)
+
+
+def test_list_profiles_cli_filters_by_platform(capsys):
+    assert router_main(["--list-profiles", "--platform", "claude"]) == 0
+    records = json.loads(capsys.readouterr().out)
+    assert records == profile_records("claude") and {r["platform"] for r in records} == {"claude"}
+    with pytest.raises(ValueError):
+        profile_records("vscode")

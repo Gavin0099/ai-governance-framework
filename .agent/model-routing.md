@@ -34,6 +34,51 @@ candidates until task- and platform-specific evidence and authorization support
 adoption. Recheck on changes to support, availability, or the underlying model.
 Record unobserved cost or quota usage as unknown. [D1 design](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7234469571), [D1 inventory](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7236598572), [D2 fixture record](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7237373571), [cross-platform pilot record](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7253473126)
 
+## Candidate Profile Registry
+
+Each row is a candidate profile, not an authorization. Tiers weigh coding,
+reasoning, tool use, cost and platform availability rather than price or
+model name alone. The authorized defaults in `PROFILE_REGISTRY`
+(`governance_tools/model_select_router.py`) apply until a candidate passes a
+live qualification task on its platform, with the actual model and effort
+verified from native telemetry, and is adopted under the existing Owner process.
+A model that starts successfully is not qualified. Choose the lowest-cost profile
+that meets the task's quality requirements. Do not downgrade security
+review, complex architecture or other high-risk work to save cost. The
+rows mirror `PROFILE_CANDIDATES`. List them with
+`python -m governance_tools.model_select_router --list-profiles`.
+
+| Platform | Model ID | Tier | Effort | Roles | Availability | Cost | Fallback | Evidence | Last verified | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| codex | `gpt-6-luna` | T1 | low | inventory, summary, simple_edit | local Codex CLI absent | USD 0.10/0.50 per 1M in/out | gpt-6.1-terra | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| codex | `gpt-6.2-sol` | T2 | medium | implement, debug, unit_test, code_review | local Codex CLI absent | USD 2/10 per 1M in/out | gpt-6.1-sol medium | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| codex | `gpt-6.2-sol` | T3 | xhigh | architecture, complex_bug, security_review, cross_module | local Codex CLI absent | USD 2/10 per 1M in/out | gpt-6.2-astra high | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| codex | `gpt-6.2-astra` | T3 | high | architecture, complex_bug, security_review, cross_module | local Codex CLI absent | USD 8/40 per 1M in/out | hold | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| claude | `claude-haiku-5-5` | T1 | medium | inventory, summary, simple_edit | Claude Code native subagent alias haiku; claude CLI absent | from USD 0.10/0.50 per 1M in/out | claude-sonnet-5-5 | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| claude | `claude-sonnet-5-5` | T2 | high | implement, debug, unit_test, code_review | Claude Code native subagent alias sonnet; claude CLI absent | USD 2/10 per 1M in/out | claude-opus-5-5 | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| claude | `claude-opus-5-5` | T3 | high | architecture, complex_bug, security_review, cross_module | Claude Code native subagent alias opus; claude CLI absent | USD 4/20 per 1M in/out | claude-fable-5-2 | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| claude | `claude-fable-5-2` | T3 | high | architecture, complex_bug, security_review, cross_module | Claude Code native subagent alias fable; claude CLI absent | USD 8/40 per 1M in/out | hold | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| copilot | `claude-haiku-5.5` | T1 | medium | inventory, summary, simple_edit | Copilot CLI 1.0.105 billed; effort medium in usage_record | USD 0.10/0.50 per 1M in/out up to 100K; probe 0.318 AIU | gpt-6-luna | local probe; official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| copilot | `gpt-6-luna` | T1 | low | inventory, summary, simple_edit | Copilot CLI 1.0.105 billed | USD 0.10/0.50 per 1M in/out | mai-code-2-flash | S45 billed usage; official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| copilot | `mai-code-2-flash` | T1 | default | inventory, summary | Copilot CLI auto availableModels | unknown | claude-haiku-5.5 | auto-routed T1 audit 5/5 in the cross-platform pilot | 2026-12-02 | candidate |
+| copilot | `claude-sonnet-5.5` | T2 | medium | implement, debug, unit_test, code_review | Copilot CLI 1.0.105 billed | unknown | gpt-6.2-sol | S54 billed usage | 2026-12-02 | candidate |
+| copilot | `gpt-6.2-sol` | T2 | medium | implement, debug, unit_test, code_review | Copilot CLI 1.0.105 billed | USD 2/10 per 1M in/out | gemini-4-hydrogen | S54 billed usage; official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| copilot | `gemini-4-hydrogen` | T2 | medium | implement, debug, unit_test | Copilot CLI 1.0.105 billed; effort medium in usage_record | USD 1.50/7.50 per 1M in/out; probe 2.56 AIU | claude-sonnet-5.5 | local probe; official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| copilot | `gemini-4-neon` | T3 | high | architecture, complex_bug, security_review, cross_module | Copilot CLI 1.0.105 billed at effort medium; high not yet observed | USD 3/15 per 1M in/out; probe 5.12 AIU | gemini-4-carbon | local probe; official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| copilot | `gemini-4-carbon` | T3 | high | architecture, complex_bug, security_review, cross_module | Copilot CLI 1.0.105 billed | USD 4/20 per 1M in/out after the promotion ended 2026-12-01; S54 233.3 AIU | hold | S54 T3 security review passed acceptance, n=1 | 2026-12-02 | candidate |
+| copilot | `gpt-6.2-astra` | T3 | high | architecture, security_review | rejected by Copilot CLI 1.0.105 --model for this account | USD 8/40 per 1M in/out | gemini-4-neon | local probe rejection | 2026-12-02 | unavailable |
+| copilot | `claude-opus-5.5` | T3 | high | architecture, security_review | listed by CLI config help but rejected by --model for this account | USD 4/20 per 1M in/out | gemini-4-neon | local probe rejection | 2026-12-02 | unavailable |
+| antigravity | `gemini-4-hydrogen-low` | T1 | low | inventory, summary, simple_edit | agy 1.5.10 models; main model recorded in conversation gen_metadata | plan quota; per-task cost unknown | gemini-4-hydrogen-medium | local probe | 2026-12-02 | candidate |
+| antigravity | `gemini-4-hydrogen-medium` | T2 | medium | implement, debug, unit_test, code_review | agy 1.5.10 models | plan quota; per-task cost unknown | gemini-4-hydrogen-high | agy models listing | 2026-12-02 | candidate |
+| antigravity | `gemini-4-neon-high` | T3 | high | architecture, complex_bug, security_review, cross_module | agy 1.5.10 models; neon main model recorded in conversation gen_metadata | plan quota; per-task cost unknown | gemini-pro-orchestrator | local probe; agy models listing | 2026-12-02 | candidate |
+| antigravity | `claude-opus-5-5-high` | T3 | high | architecture, security_review | agy 1.5.10 models | plan quota; per-task cost unknown | gemini-4-neon-xhigh | agy models listing | 2026-12-02 | candidate |
+
+Antigravity subagent frontmatter aliases resolve to fixed models in agy 1.5.10,
+the same under Hydrogen and Neon main sessions: `flash_lite` is
+`gemini-3.5-flash-lite`, `flash` is `gemini-4-hydrogen-tiered-high`, and `pro`
+is `gemini-4-hydrogen-tiered-xhigh`. No alias reaches Neon, Carbon or Opus, so
+a T3 Antigravity route must set the main session model instead.
+
 ## Codex Desktop dispatch
 
 To apply an explicitly selected profile on a session that exposes `spawn_agent`
