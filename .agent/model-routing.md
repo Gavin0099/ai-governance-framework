@@ -105,6 +105,16 @@ When a CLI is not on `PATH`, point `MODEL_SELECT_CLAUDE_BIN`,
 at it. Copilot and Antigravity take the prompt in argv, so they need the
 native executable, not a `.cmd` shim.
 
+Daily dispatch differs by platform (isolated consumer runs, 2026-12-02/03,
+owner naming no model). Claude Code delegated only with the per-prompt route
+hint (`python -m governance_tools.model_select_hooks install --repo <consumer>`);
+with the entry rule alone it kept the work on its session model. Antigravity
+classified and dispatched through the executor on its own. Codex CLI classified
+and called the executor, but inside a `workspace-write` sandbox without network
+the nested `codex exec` never started, and `codex exec` has no native subagent
+tool; report the stage model as unknown there. Copilot CLI kept the work on its
+session model and has no prompt-context hook, so its routing is not automatic.
+
 ## Codex Desktop dispatch
 
 To apply an explicitly selected profile on a session that exposes `spawn_agent`
