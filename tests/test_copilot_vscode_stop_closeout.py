@@ -117,20 +117,32 @@ def test_ordinary_stop_without_a_prepared_candidate_does_nothing(repo):
     assert runtime_bytes(repo) == before
 
 
-@pytest.mark.parametrize("surface,camel_case", [("vscode", False), ("auto", False), ("auto", True)])
+@pytest.mark.parametrize(
+    "surface,camel_case,envelope",
+    [
+        ("vscode", False, "valid"),
+        ("auto", False, "valid"),
+        ("auto", True, "valid"),
+        ("auto", True, "missing"),
+        ("auto", True, "invalid"),
+    ],
+)
 def test_unprepared_vscode_end_leaves_no_orphans_and_next_session_prepares_and_releases(
-    consumer_repo, monkeypatch, surface, camel_case,
+    consumer_repo, monkeypatch, surface, camel_case, envelope,
 ):
     from runtime_hooks.adapters.copilot import lifecycle
 
     root = consumer_repo
     monkeypatch.setattr(lifecycle, "resolve_framework_root", lambda _root: root / SUBMODULE)
     register("unprepared-vscode")
-    payload = ({"sessionId": "unprepared-vscode", "hookEventName": "sessionStart"} if camel_case else
-               {"session_id": "unprepared-vscode", "hook_event_name": "SessionStart"})
-    started = run_lifecycle_event({**payload, "cwd": str(root)},
-                                  event_type="session_start", surface=surface)
-    assert started["ok"] and started["provider"] == "github-copilot-vscode", started
+    if envelope != "missing":
+        payload = ({"sessionId": "unprepared-vscode", "hookEventName": "sessionStart"} if camel_case else
+                   {"session_id": "unprepared-vscode", "hook_event_name": "SessionStart"})
+        started = run_lifecycle_event({**payload, "cwd": str(root)},
+                                      event_type="session_start", surface=surface)
+        assert started["ok"] and started["provider"] == "github-copilot-vscode", started
+        if envelope == "invalid":
+            Path(started["session_envelope_path"]).write_text("{", encoding="utf-8")
     before = runtime_bytes(root)
     ended = vscode_end(root, "unprepared-vscode", surface=surface, camel_case=camel_case)
     assert ended["ok"] and ended["status"] == "no_prepared_candidate", ended
@@ -585,6 +597,18 @@ def test_cli_end_cannot_use_a_vscode_record(repo):
 def test_cli_end_without_a_prepared_candidate_keeps_the_existing_path(repo):
     start_cli(repo, "cli-a")
     ended = cli_end(repo, "cli-a")
+    assert ended["status"] == "session_end_invoked", ended
+    assert not (repo / own.AREA / "owner.json").exists()
+
+
+@pytest.mark.parametrize("client", ["github/cli", None])
+def test_shared_cli_session_end_without_a_framework_envelope_keeps_legacy_path(repo, client):
+    if client is not None:
+        register("cli-a", client)
+    ended = run_lifecycle_event(
+        {"sessionId": "cli-a", "hookEventName": "sessionEnd", "cwd": str(repo)},
+        event_type="session_end", surface="auto",
+    )
     assert ended["status"] == "session_end_invoked", ended
     assert not (repo / own.AREA / "owner.json").exists()
 
