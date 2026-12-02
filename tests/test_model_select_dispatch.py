@@ -160,7 +160,7 @@ def test_dispatch_selects_real_route_before_executor_and_returns_full_audit(poli
         "status": "COMPLETED", "executed": True, "initial_tier": "T1", "final_tier": "T1",
         "tier_reason": "description: T1", "escalated": False, "escalation_count": 0,
         "final_profile": "gpt-6-luna", "final_effective_model": "gpt-6-luna", "model_verified": True,
-        "hold_reason": None, "total_cost_usd": 0.25, "total_duration_ms": 10,
+        "hold_reason": None, "capability_limit": None, "total_cost_usd": 0.25, "total_duration_ms": 10,
         "attempts": [{"route": real_select("codex", "T1", policy_path=policy), **observation(),
                       "model_verified": True, "accepted": True, "acceptance_reason": None}],
     }
@@ -1268,3 +1268,165 @@ def test_cli_semantic_invalid_arguments_report_failed_json(extra):
 def test_cli_argparse_errors_have_no_success_json(args):
     result = run_cli(*args)
     assert result.returncode == 2 and result.stdout == "" and "error:" in result.stderr
+
+
+@pytest.mark.parametrize("profile", ["gpt-6-luna", "claude-sonnet-5", "auto", "auto:efficiency", "deterministic"])
+@pytest.mark.parametrize("inventory", [None, [], ["gpt-6-luna", "auto:balance", "auto:intelligence"]])
+@pytest.mark.parametrize("injected", [False, True])
+def test_auto_only_strict_explicit_request_holds_with_zero_executor_or_api_calls(policy, profile, inventory, injected):
+    executor, acceptance = Mock(), Mock()
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch, "_attempt") as attempt,
+          patch.object(dispatch.subprocess, "run") as run):
+        audit = dispatch.dispatch_task(
+            "summary", platform="copilot", account_mode="auto_only", requested_profile=profile,
+            strict_profile=True, available_profiles=inventory, policy_path=policy,
+            executor=executor if injected else None, acceptance_check=acceptance,
+        )
+    for callback in (executor, acceptance, live, attempt, run):
+        callback.assert_not_called()
+    assert audit["status"] == "HOLD" and audit["executed"] is False
+    assert audit["hold_reason"] == f"account_auto_only_explicit_model_unsupported: {profile}"
+    assert audit["capability_limit"] == "account_auto_only"
+    assert audit["attempts"] == [] and audit["escalation_count"] == 0
+    assert audit["final_profile"] is None and audit["final_effective_model"] is None
+    assert audit["model_verified"] is False
+    assert audit["total_cost_usd"] == 0 and audit["total_duration_ms"] == 0
+
+
+@pytest.mark.parametrize("kind,inventory,profile", [
+    ("summary", None, "auto:balance"),
+    ("summary", ["gpt-6-luna", "auto:balance", "auto:intelligence"], "auto:balance"),
+    ("summary", ["gpt-6-luna", "auto:intelligence"], "auto:intelligence"),
+    ("implement", ["gpt-6-luna", "auto:balance", "auto:intelligence"], "auto:intelligence"),
+    ("security", ["gpt-6-luna", "auto:intelligence"], "auto:intelligence"),
+])
+def test_auto_only_flexible_fallback_executes_only_selected_auto_and_audits_limit(policy, kind, inventory, profile):
+    executor = scripted(observation("gpt-6-luna"))
+    audit = dispatch.dispatch_task(
+        "bounded operation", task_kind=kind, platform="copilot", requested_profile="gpt-6-luna",
+        available_profiles=inventory, policy_path=policy, executor=executor, account_mode="auto_only",
+    )
+    assert audit["status"] == "COMPLETED" and audit["executed"] is True
+    assert audit["final_profile"] == profile and audit["capability_limit"] == "account_auto_only_fallback"
+    assert audit["hold_reason"] is None and executor.call_count == 1
+    route = executor.call_args.args[0]
+    assert route == audit["attempts"][0]["route"]
+    assert route["decision"] == "FALLBACK" and route["fallback_used"] is True
+    assert route["effective_profile"] == profile and route["account_mode"] == "auto_only"
+    assert route["capability_limit"] == "account_auto_only_fallback"
+
+
+@pytest.mark.parametrize("kind,inventory", [
+    ("summary", []), ("summary", ["gpt-6-luna"]), ("implement", ["gpt-6-luna", "auto:balance"]),
+])
+def test_auto_only_flexible_request_holds_with_zero_calls_when_no_authorized_auto_exists(policy, kind, inventory):
+    executor = Mock()
+    audit = dispatch.dispatch_task(
+        "bounded operation", task_kind=kind, platform="copilot", requested_profile="gpt-6-luna",
+        available_profiles=inventory, account_mode="auto_only", policy_path=policy, executor=executor,
+    )
+    executor.assert_not_called()
+    assert audit["status"] == "HOLD" and audit["attempts"] == []
+    assert audit["hold_reason"] == "no_authorized_profile_available"
+    assert audit["capability_limit"] == "account_auto_only" and audit["final_profile"] is None
+
+
+@pytest.mark.parametrize("requested", [None, "gpt-6-luna"])
+def test_auto_only_dispatch_escalates_balance_to_intelligence_then_holds_without_third_call(policy, requested):
+    executor = scripted(observation("gpt-6-luna", rc=1), observation("claude-sonnet-5", rc=1))
+    audit = dispatch.dispatch_task(
+        "summary", platform="copilot", requested_profile=requested, account_mode="auto_only",
+        available_profiles=iter(["gpt-6-luna", "claude-sonnet-5", "auto:balance", "auto:intelligence"]),
+        policy_path=policy, executor=executor,
+    )
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "no_stronger_profile_available"
+    assert audit["final_tier"] == "T3" and audit["final_profile"] == "auto:intelligence"
+    assert audit["escalation_count"] == 1 and audit["escalated"] is True
+    assert audit["capability_limit"] == "account_auto_only"
+    assert len(audit["attempts"]) == executor.call_count == 2
+    routes = [call.args[0] for call in executor.call_args_list]
+    assert [route["effective_profile"] for route in routes] == ["auto:balance", "auto:intelligence"]
+    assert [route["account_mode"] for route in routes] == ["auto_only", "auto_only"]
+    assert routes[1]["decision"] == "ESCALATED" and routes[1]["capability_limit"] == "account_auto_only"
+
+
+def test_auto_only_dispatch_holds_after_balance_when_intelligence_is_unavailable(policy):
+    executor = scripted(observation("gpt-6-luna", rc=1))
+    audit = dispatch.dispatch_task(
+        "summary", platform="copilot", available_profiles=["gpt-6-luna", "auto:balance"],
+        account_mode="auto_only", policy_path=policy, executor=executor,
+    )
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "no_stronger_profile_available"
+    assert audit["final_profile"] == "auto:balance" and audit["escalation_count"] == 0
+    assert audit["capability_limit"] == "account_auto_only" and executor.call_count == 1
+
+
+def test_auto_only_dispatch_keeps_t0_deterministic_and_never_executes_auto_fallback(policy):
+    executor = scripted(observation("deterministic"))
+    audit = dispatch.dispatch_task("git sha", platform="copilot", account_mode="auto_only",
+                                   policy_path=policy, executor=executor)
+    assert audit["status"] == "COMPLETED" and audit["final_profile"] == "deterministic"
+    assert audit["capability_limit"] == "account_auto_only" and executor.call_count == 1
+    executor.reset_mock()
+    held = dispatch.dispatch_task("git sha", platform="copilot", account_mode="auto_only",
+                                  policy_path=policy, executor=executor, available_profiles=["auto:balance"])
+    assert held["status"] == "HOLD" and held["hold_reason"] == "t0_requires_deterministic"
+    executor.assert_not_called()
+
+
+@pytest.mark.parametrize("platform", ["copilot", "codex"])
+@pytest.mark.parametrize("mode", ["unknown", "AUTO_ONLY", "", None, False, 1, [], {}])
+def test_dispatch_invalid_account_mode_raises_before_any_execution(policy, platform, mode):
+    executor = Mock()
+    with patch.object(dispatch, "_live_executor") as live, pytest.raises(ValueError, match="account_mode"):
+        dispatch.dispatch_task("summary", platform=platform, policy_path=policy,
+                               account_mode=mode, executor=executor)
+    executor.assert_not_called()
+    live.assert_not_called()
+
+
+def test_dispatch_full_is_backward_compatible_default_with_explicit_copilot_model(policy):
+    kwargs = dict(platform="copilot", policy_path=policy, requested_profile="gpt-6-luna",
+                  strict_profile=True, available_profiles=["gpt-6-luna"])
+    default = dispatch.dispatch_task("summary", executor=scripted(observation()), **kwargs)
+    full = dispatch.dispatch_task("summary", account_mode="full", executor=scripted(observation()), **kwargs)
+    assert default == full and full["status"] == "COMPLETED"
+    assert full["final_profile"] == "gpt-6-luna" and full["capability_limit"] is None
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_cli_auto_only_strict_hold_has_zero_executor_calls(policy, capsys, dry_run):
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch, "_attempt") as attempt,
+          patch.object(dispatch.subprocess, "run") as run):
+        rc = dispatch.main([
+            "--task", "summary", "--platform", "copilot", "--account-mode", "auto_only",
+            "--policy-path", str(policy), "--requested-profile", "gpt-6-luna", "--strict-profile",
+            "--available-profiles", "gpt-6-luna", "auto:balance", *(["--dry-run"] if dry_run else []),
+        ])
+    audit = json.loads(capsys.readouterr().out)
+    assert rc == 2 and audit["status"] == "HOLD" and audit["executed"] is False
+    assert audit["hold_reason"] == "account_auto_only_explicit_model_unsupported: gpt-6-luna"
+    assert audit["capability_limit"] == "account_auto_only" and audit["attempts"] == []
+    for callback in (live, attempt, run):
+        callback.assert_not_called()
+
+
+def test_cli_auto_only_flexible_dry_run_surfaces_fallback_limit(policy):
+    result = run_cli("--task", "summary", "--platform", "copilot", "--account-mode", "auto_only",
+                     "--policy-path", str(policy), "--requested-profile", "gpt-6-luna", "--dry-run",
+                     "--available-profiles", "gpt-6-luna", "auto:balance")
+    audit = json.loads(result.stdout)
+    assert result.returncode == 0 and result.stderr == ""
+    assert audit["status"] == "DRY_RUN" and audit["executed"] is False
+    assert audit["final_profile"] == "auto:balance" and audit["capability_limit"] == "account_auto_only_fallback"
+
+
+def test_cli_invalid_account_mode_never_dispatches(capsys):
+    with patch.object(dispatch, "dispatch_task") as execute, pytest.raises(SystemExit) as exc:
+        dispatch.main(["--task", "summary", "--platform", "copilot", "--account-mode", "unknown"])
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "invalid choice" in captured.err
+    execute.assert_not_called()

@@ -30,6 +30,7 @@ from functools import partial
 from pathlib import Path
 
 from .model_select_router import (
+    ACCOUNT_MODES,
     DEFAULT_POLICY_PATH,
     PROFILE_REGISTRY,
     escalate_route,
@@ -560,6 +561,7 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
         "final_effective_model": last["effective_model"] if last else None,
         "model_verified": last["model_verified"] if last else False,
         "hold_reason": hold_reason,
+        "capability_limit": route["capability_limit"],
         "total_cost_usd": total("cost_usd"),
         "total_duration_ms": total("duration_ms"),
         "attempts": attempts,
@@ -570,7 +572,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   requested_profile=None, strict_profile=False, available_profiles=None,
                   policy_path=DEFAULT_POLICY_PATH, executor=None, acceptance_check=None,
                   max_escalations=2, deterministic_cmd=None,
-                  codex_sessions_root=None, copilot_state_root=None) -> dict:
+                  codex_sessions_root=None, copilot_state_root=None, account_mode="full") -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -581,6 +583,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     verification and holds after failure instead of executing a replacement.
     Copilot explicit native names require requested_profile and an explicit
     available_profiles inventory; no relative strength is inferred for them.
+    Auto-only Copilot accounts hold unsupported strict requests before invoking
+    any executor, and retain their capability restriction during escalation.
     """
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
     if not isinstance(max_escalations, int) or isinstance(max_escalations, bool) or max_escalations < 0:
@@ -601,7 +605,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
             raise ValueError("available_profiles must be an iterable of profile names") from exc
     route = select_route(platform, tier, requested_profile=requested_profile,
                          strict_profile=strict_profile, available_profiles=available_profiles,
-                         policy_path=policy_path)
+                         policy_path=policy_path, account_mode=account_mode)
     attempts, escalations = [], 0
     while True:
         hold_reason = route["hold_reason"]
@@ -621,7 +625,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                           "strict_profile_escalation_blocked")
         if escalations >= max_escalations:
             return _audit("FAILED", tier, reason, route, attempts, escalations)
-        route = escalate_route(route, available_profiles=available_profiles)
+        route = escalate_route(route, available_profiles=available_profiles, account_mode=account_mode)
         if route["decision"] != "HOLD":
             escalations += 1
 
@@ -635,6 +639,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--available-profiles", nargs="*", default=None)
     parser.add_argument("--requested-profile")
     parser.add_argument("--strict-profile", action="store_true")
+    parser.add_argument("--account-mode", choices=ACCOUNT_MODES, default="full")
     parser.add_argument("--policy-path", type=Path, default=DEFAULT_POLICY_PATH)
     parser.add_argument("--cwd", type=Path)
     parser.add_argument("--codex-sessions-root", type=Path)
@@ -654,7 +659,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("max_escalations must be a non-negative integer")
             route = select_route(args["platform"], tier, requested_profile=args["requested_profile"],
                                  strict_profile=args["strict_profile"], available_profiles=args["available_profiles"],
-                                 policy_path=args["policy_path"])
+                                 policy_path=args["policy_path"], account_mode=args["account_mode"])
             hold = route["hold_reason"]
             if tier == "T0" and route["effective_profile"] not in (None, "deterministic"):
                 hold = "t0_requires_deterministic"
