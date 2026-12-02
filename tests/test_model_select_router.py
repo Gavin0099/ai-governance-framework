@@ -1,0 +1,452 @@
+"""Behavior and refusal cases from the owner-specified routing contract."""
+
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import patch
+
+import pytest
+
+from governance_tools.model_select_router import (
+    DEFAULT_POLICY_PATH,
+    PROFILE_REGISTRY,
+    escalate_route,
+    select_route,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+POLICY = """# Model Routing
+
+## Task Routing Table
+
+| Tier | Work |
+| --- | --- |
+| T0 | Deterministic tools |
+| T1 | Bounded summaries |
+| T2 | Localized implementation |
+| T3 | Ambiguous root causes |
+
+## Replacement and hold
+
+Use an authorized replacement; hold when no authorized route is available.
+"""
+
+
+@pytest.fixture
+def policy(tmp_path):
+    path = tmp_path / "model-routing.md"
+    path.write_text(POLICY, encoding="utf-8")
+    return path
+
+
+def expected(policy, *, platform="codex", tier="T1", requested=None,
+             effective="gpt-6-luna", decision="SELECTED", fallback=False,
+             escalated=False, reason=None):
+    # A fixed output contract, with no selection or escalation algorithm.
+    return {
+        "decision": decision,
+        "platform": platform,
+        "tier": tier,
+        "requested_profile": requested,
+        "effective_profile": effective,
+        "fallback_used": fallback,
+        "escalated": escalated,
+        "hold_reason": reason,
+        "policy_source": str(policy),
+    }
+
+
+@pytest.mark.parametrize("platform,tier,profile", [
+    ("codex", "T0", "deterministic"),
+    ("codex", "T1", "gpt-6-luna"),
+    ("codex", "T2", "gpt-6.1-sol"),
+    ("codex", "T3", "gpt-6.1-sol"),
+    ("claude", "T0", "deterministic"),
+    ("claude", "T1", "haiku"),
+    ("claude", "T2", "sonnet"),
+    ("claude", "T3", "sonnet"),
+    ("copilot", "T0", "deterministic"),
+    ("copilot", "T1", "auto:balance"),
+    ("copilot", "T2", "auto:intelligence"),
+    ("copilot", "T3", "auto:intelligence"),
+    ("antigravity", "T0", "deterministic"),
+    ("antigravity", "T1", "delegated"),
+    ("antigravity", "T2", "delegated"),
+    ("antigravity", "T3", "delegated"),
+])
+def test_select_route_platform_tier_defaults(policy, platform, tier, profile):
+    assert select_route(platform, tier, policy_path=policy) == expected(
+        policy, platform=platform, tier=tier, effective=profile,
+    )
+
+
+def test_registry_has_structured_profiles_and_cannot_be_modified():
+    assert set(PROFILE_REGISTRY) == {"codex", "claude", "copilot", "antigravity"}
+    assert set(PROFILE_REGISTRY["codex"]) == {"T0", "T1", "T2", "T3"}
+    assert PROFILE_REGISTRY["codex"]["T1"].cost_rank < PROFILE_REGISTRY["codex"]["T2"].cost_rank
+    with pytest.raises(TypeError):
+        PROFILE_REGISTRY["codex"]["T1"] = PROFILE_REGISTRY["codex"]["T3"]
+
+
+def test_select_route_available_exact_request_is_preserved(policy):
+    assert select_route("codex", "T1", "gpt-6.1-sol", True,
+                        ["gpt-6-luna", "gpt-6.1-sol"], policy_path=policy) == expected(
+        policy, requested="gpt-6.1-sol", effective="gpt-6.1-sol",
+    )
+
+
+@pytest.mark.parametrize("requested", [None, "missing", "sonnet"])
+def test_select_route_unavailable_request_falls_back_upward(policy, requested):
+    assert select_route("codex", "T1", requested,
+                        available_profiles=["gpt-6.1-sol"], policy_path=policy) == expected(
+        policy, requested=requested, effective="gpt-6.1-sol",
+        decision="FALLBACK", fallback=True,
+    )
+
+
+@pytest.mark.parametrize("inventory", [
+    ["gpt-6.1-sol", "gpt-6-luna"],
+    ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-luna"],
+    {"gpt-6.1-sol", "gpt-6-luna"},
+    ("gpt-6.1-sol", "gpt-6-luna"),
+])
+def test_select_route_fallback_uses_cost_order_not_inventory_order(policy, inventory):
+    assert select_route("codex", "T1", "missing",
+                        available_profiles=inventory, policy_path=policy) == expected(
+        policy, requested="missing", decision="FALLBACK", fallback=True,
+    )
+
+
+def test_select_route_generator_inventory_is_supported(policy):
+    result = select_route("claude", "T1", available_profiles=iter(["sonnet"]), policy_path=policy)
+    assert result == expected(policy, platform="claude", effective="sonnet",
+                              decision="FALLBACK", fallback=True)
+
+
+@pytest.mark.parametrize("requested", [None, "missing", "sonnet"])
+def test_select_route_strict_missing_request_holds_despite_fallback(policy, requested):
+    wanted = "gpt-6-luna" if requested is None else requested
+    assert select_route("codex", "T1", requested, True,
+                        ["gpt-6.1-sol"], policy_path=policy) == expected(
+        policy, requested=requested, effective=None, decision="HOLD",
+        reason=f"required_profile_unavailable: {wanted}",
+    )
+
+
+@pytest.mark.parametrize("platform,tier,requested,inventory", [
+    ("codex", "T2", None, ["gpt-6-luna"]),
+    ("claude", "T3", "haiku", ["haiku"]),
+    ("copilot", "T2", "auto:balance", ["auto:balance"]),
+    ("antigravity", "T1", "deterministic", ["deterministic"]),
+    ("codex", "T1", "sonnet", ["sonnet"]),
+    ("claude", "T1", "invented", ["invented"]),
+    ("codex", "T3", None, []),
+])
+def test_select_route_never_authorizes_foreign_or_lower_profiles(policy, platform, tier, requested, inventory):
+    assert select_route(platform, tier, requested,
+                        available_profiles=inventory, policy_path=policy) == expected(
+        policy, platform=platform, tier=tier, requested=requested,
+        effective=None, decision="HOLD", reason="no_authorized_profile_available",
+    )
+
+
+def test_select_route_lower_tier_request_replaced_with_authorized_profile(policy):
+    assert select_route("claude", "T3", "haiku", available_profiles=["haiku", "sonnet"],
+                        policy_path=policy) == expected(
+        policy, platform="claude", tier="T3", requested="haiku", effective="sonnet",
+        decision="FALLBACK", fallback=True,
+    )
+
+
+def test_select_route_empty_inventory_is_not_unspecified_availability(policy):
+    assert select_route("codex", "T1", available_profiles=[], policy_path=policy) == expected(
+        policy, effective=None, decision="HOLD", reason="no_authorized_profile_available",
+    )
+
+
+def test_select_route_t0_fallback_can_only_use_same_or_higher_authorized_profiles(policy):
+    assert select_route("codex", "T0", available_profiles=["gpt-6.1-sol", "gpt-6-luna"],
+                        policy_path=policy) == expected(
+        policy, tier="T0", decision="FALLBACK", fallback=True,
+    )
+
+
+@pytest.mark.parametrize("platform,tier,message", [
+    ("gemini", "T1", "Unknown platform"),
+    ("CODEX", "T1", "Unknown platform"),
+    (None, "T1", "Unknown platform"),
+    ([], "T1", "Unknown platform"),
+    ("codex", "T4", "Unknown tier"),
+    ("codex", "t1", "Unknown tier"),
+    ("codex", 1, "Unknown tier"),
+    ("codex", None, "Unknown tier"),
+])
+def test_select_route_invalid_platform_or_tier_raises_even_without_policy(tmp_path, platform, tier, message):
+    with pytest.raises(ValueError, match=message):
+        select_route(platform, tier, policy_path=tmp_path / "absent.md")
+
+
+@pytest.mark.parametrize("kwargs,message", [
+    ({"requested_profile": ""}, "requested_profile"),
+    ({"requested_profile": "  "}, "requested_profile"),
+    ({"requested_profile": []}, "requested_profile"),
+    ({"strict_profile": "false"}, "strict_profile"),
+    ({"strict_profile": 1}, "strict_profile"),
+    ({"available_profiles": "gpt-6-luna"}, "available_profiles"),
+    ({"available_profiles": b"gpt-6-luna"}, "available_profiles"),
+    ({"available_profiles": 42}, "available_profiles"),
+    ({"available_profiles": [None]}, "available_profiles"),
+    ({"available_profiles": [[]]}, "available_profiles"),
+    ({"available_profiles": [""]}, "available_profiles"),
+])
+def test_select_route_malformed_arguments_raise(policy, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        select_route("codex", "T1", policy_path=policy, **kwargs)
+
+
+@pytest.mark.parametrize("text,reason", [
+    ("", "policy_missing_section: Task Routing Table"),
+    ("# Notes\nTask Routing Table\nReplacement and hold", "policy_missing_section: Task Routing Table"),
+    ("## Replacement and hold\nHold.", "policy_missing_section: Task Routing Table"),
+    ("## Task Routing Table\nT1 summary.", "policy_missing_section: Replacement and hold"),
+    ("## Task Routing Table\n\n## Replacement and hold\nHold.", "policy_empty_section: Task Routing Table"),
+    ("## Task Routing Table\nTable.\n## Replacement and hold\n", "policy_empty_section: Replacement and hold"),
+    ("```md\n" + POLICY + "```", "policy_missing_section: Task Routing Table"),
+    ("~~~~md\n" + POLICY + "~~~~", "policy_missing_section: Task Routing Table"),
+    ("<!--\n" + POLICY + "-->", "policy_missing_section: Task Routing Table"),
+    ("    ## Task Routing Table\nTable.\n## Replacement and hold\nHold.", "policy_missing_section: Task Routing Table"),
+    ("## Task Routing Table\n<!-- hidden -->\n## Replacement and hold\nHold.", "policy_empty_section: Task Routing Table"),
+    (POLICY + "\n## Replacement and hold\nOther rules.", "policy_duplicate_section"),
+])
+def test_select_route_incomplete_or_inert_policy_holds(policy, text, reason):
+    policy.write_text(text, encoding="utf-8")
+    assert select_route("codex", "T1", policy_path=policy) == expected(
+        policy, effective=None, decision="HOLD", reason=reason,
+    )
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "invalid_utf8", "unreadable"])
+def test_select_route_unreadable_policy_holds_without_substitution(policy, tmp_path, kind):
+    if kind == "missing":
+        policy = tmp_path / "absent.md"
+    elif kind == "directory":
+        policy = tmp_path
+    elif kind == "invalid_utf8":
+        policy.write_bytes(b"\xff\xfe")
+    if kind == "unreadable":
+        with patch.object(Path, "read_text", side_effect=PermissionError):
+            result = select_route("codex", "T1", policy_path=policy)
+    else:
+        result = select_route("codex", "T1", policy_path=policy)
+    assert result == expected(policy, effective=None, decision="HOLD", reason="policy_unreadable")
+
+
+def test_select_route_bom_crlf_and_markdown_heading_case_are_supported(policy):
+    text = POLICY.replace("Task Routing Table", "TASK ROUTING TABLE ###")
+    policy.write_bytes(b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode("utf-8"))
+    assert select_route("codex", "T1", policy_path=policy) == expected(policy)
+
+
+def test_select_route_reads_policy_each_time_and_does_not_use_cached_authority(policy):
+    assert select_route("codex", "T1", policy_path=policy)["decision"] == "SELECTED"
+    policy.write_text("# Revoked", encoding="utf-8")
+    assert select_route("codex", "T1", policy_path=policy) == expected(
+        policy, effective=None, decision="HOLD", reason="policy_missing_section: Task Routing Table",
+    )
+
+
+def test_select_route_markdown_cannot_add_an_authorized_profile(policy):
+    policy.write_text(POLICY + "\n## Registry\ncodex T3: invented\n", encoding="utf-8")
+    assert select_route("codex", "T3", "invented", True, ["invented"], policy_path=policy) == expected(
+        policy, tier="T3", requested="invented", effective=None, decision="HOLD",
+        reason="required_profile_unavailable: invented",
+    )
+
+
+def test_select_route_default_policy_is_repo_relative_not_cwd(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    assert DEFAULT_POLICY_PATH == ROOT / ".agent" / "model-routing.md"
+    assert select_route("codex", "T1") == expected(DEFAULT_POLICY_PATH)
+
+
+@pytest.mark.parametrize("platform,profile", [
+    ("codex", "gpt-6.1-sol"), ("claude", "sonnet"), ("copilot", "auto:intelligence"),
+])
+def test_escalate_route_t1_to_t2_selects_stronger_profile(policy, platform, profile):
+    previous = select_route(platform, "T1", policy_path=policy)
+    before = copy.deepcopy(previous)
+    inventory = [profile]
+    assert escalate_route(previous, inventory) == expected(
+        policy, platform=platform, tier="T2", effective=profile,
+        decision="ESCALATED", escalated=True,
+    )
+    assert previous == before
+    assert inventory == [profile]
+
+
+def test_select_route_explicit_escalation_marks_decision_and_flags(policy):
+    assert select_route("codex", "T2", escalation_from="T1", policy_path=policy) == expected(
+        policy, tier="T2", effective="gpt-6.1-sol", decision="ESCALATED", escalated=True,
+    )
+
+
+def test_select_route_escalation_with_unavailable_request_records_fallback(policy):
+    assert select_route("codex", "T2", "missing", escalation_from="T1", policy_path=policy) == expected(
+        policy, tier="T2", requested="missing", effective="gpt-6.1-sol",
+        decision="ESCALATED", fallback=True, escalated=True,
+    )
+
+
+def test_select_route_escalation_does_not_override_strict_request(policy):
+    assert select_route("codex", "T2", "missing", True, escalation_from="T1", policy_path=policy) == expected(
+        policy, tier="T2", requested="missing", effective=None, decision="HOLD",
+        reason="required_profile_unavailable: missing",
+    )
+
+
+@pytest.mark.parametrize("tier,source", [("T1", "T0"), ("T3", "T1"), ("T1", "T2"), ("T2", "T2"), ("T2", "T4")])
+def test_select_route_escalation_cannot_skip_repeat_or_lower_tier(policy, tier, source):
+    with pytest.raises(ValueError):
+        select_route("codex", tier, escalation_from=source, policy_path=policy)
+
+
+@pytest.mark.parametrize("platform,tier,inventory,reason", [
+    ("codex", "T1", [], "no_stronger_profile_available"),
+    ("claude", "T1", ["haiku"], "no_stronger_profile_available"),
+    ("copilot", "T1", ["sonnet"], "no_stronger_profile_available"),
+    ("codex", "T2", ["gpt-6.1-sol"], "no_stronger_profile_available"),
+    ("claude", "T2", ["sonnet"], "no_stronger_profile_available"),
+    ("copilot", "T2", ["auto:intelligence"], "no_stronger_profile_available"),
+    ("antigravity", "T1", ["delegated"], "no_stronger_profile_available"),
+    ("codex", "T3", None, "escalation_tier_limit"),
+    ("antigravity", "T0", None, "escalation_tier_limit"),
+])
+def test_escalate_route_without_stronger_profile_holds(policy, platform, tier, inventory, reason):
+    previous = select_route(platform, tier, policy_path=policy)
+    target = {"T1": "T2", "T2": "T3"}.get(tier, tier)
+    assert escalate_route(previous, inventory) == expected(
+        policy, platform=platform, tier=target, effective=None, decision="HOLD", reason=reason,
+    )
+
+
+def test_escalate_route_compares_actual_fallback_instead_of_tier_default(policy):
+    previous = select_route("codex", "T1", available_profiles=["gpt-6.1-sol"], policy_path=policy)
+    assert previous["decision"] == "FALLBACK"
+    assert escalate_route(previous) == expected(
+        policy, tier="T2", effective=None, decision="HOLD", reason="no_stronger_profile_available",
+    )
+
+
+def test_escalate_route_sequence_stops_after_stronger_profile_is_exhausted(policy):
+    first = select_route("codex", "T1", policy_path=policy)
+    second = escalate_route(first)
+    third = escalate_route(second)
+    assert second["decision"] == "ESCALATED"
+    assert third == expected(policy, tier="T3", effective=None, decision="HOLD",
+                             reason="no_stronger_profile_available")
+    assert escalate_route(third) == expected(
+        policy, tier="T3", effective=None, decision="HOLD", reason="previous_route_on_hold",
+    )
+
+
+def test_escalate_route_cannot_resume_previous_hold_even_if_inventory_recovers(policy):
+    previous = select_route("codex", "T1", available_profiles=[], policy_path=policy)
+    assert escalate_route(previous, ["gpt-6.1-sol"]) == expected(
+        policy, effective=None, decision="HOLD", reason="previous_route_on_hold",
+    )
+
+
+def test_escalate_route_rechecks_previous_policy_source(policy):
+    previous = select_route("codex", "T1", policy_path=policy)
+    policy.unlink()
+    assert escalate_route(previous) == expected(
+        policy, effective=None, decision="HOLD", reason="policy_unreadable",
+    )
+
+
+@pytest.mark.parametrize("previous", [None, [], {}, {"platform": "codex"}])
+def test_escalate_route_malformed_previous_record_raises(previous):
+    with pytest.raises(ValueError, match="missing routing fields"):
+        escalate_route(previous)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("platform", "unknown"), ("tier", "T4"), ("decision", "SUCCESS"),
+    ("effective_profile", "sonnet"), ("effective_profile", None), ("effective_profile", []),
+    ("policy_source", None), ("policy_source", ""),
+])
+def test_escalate_route_invalid_previous_fields_raise(policy, field, value):
+    previous = select_route("codex", "T1", policy_path=policy)
+    previous[field] = value
+    with pytest.raises(ValueError):
+        escalate_route(previous)
+
+
+def test_escalate_route_contradictory_hold_record_raises(policy):
+    previous = select_route("codex", "T1", policy_path=policy)
+    previous["decision"] = "HOLD"
+    with pytest.raises(ValueError, match="HOLD must not have an effective_profile"):
+        escalate_route(previous)
+
+
+def test_select_route_result_and_inventory_do_not_leak_mutable_state(policy):
+    inventory = ["gpt-6-luna", "gpt-6.1-sol"]
+    first = select_route("codex", "T1", available_profiles=inventory, policy_path=policy)
+    first["effective_profile"] = "tampered"
+    assert inventory == ["gpt-6-luna", "gpt-6.1-sol"]
+    assert select_route("codex", "T1", available_profiles=inventory, policy_path=policy) == expected(policy)
+
+
+def run_cli(*args, cwd=ROOT):
+    env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
+    return subprocess.run(
+        [sys.executable, "-B", "-m", "governance_tools.model_select_router", *args],
+        cwd=cwd, env=env, capture_output=True, text=True, timeout=20,
+    )
+
+
+@pytest.mark.parametrize("args,wanted", [
+    ([], {"decision": "SELECTED", "effective_profile": "gpt-6-luna", "fallback_used": False, "escalated": False}),
+    (["--available-profiles", "gpt-6.1-sol"], {"decision": "FALLBACK", "effective_profile": "gpt-6.1-sol", "fallback_used": True, "escalated": False}),
+    (["--tier", "T2", "--escalation-from", "T1"], {"decision": "ESCALATED", "effective_profile": "gpt-6.1-sol", "fallback_used": False, "escalated": True}),
+    (["--requested-profile", "missing", "--strict-profile"], {"decision": "HOLD", "effective_profile": None, "fallback_used": False, "escalated": False}),
+    (["--available-profiles"], {"decision": "HOLD", "effective_profile": None, "fallback_used": False, "escalated": False}),
+])
+def test_cli_json_and_exit_status_for_all_decisions(policy, args, wanted):
+    result = run_cli("--platform", "codex", "--tier", "T1", "--policy-path", str(policy), *args)
+    assert result.returncode == (2 if wanted["decision"] == "HOLD" else 0)
+    assert result.stderr == ""
+    payload = json.loads(result.stdout)
+    assert {key: payload[key] for key in wanted} == wanted
+    assert set(payload) == set(expected(policy))
+    assert payload["policy_source"] == str(policy)
+    assert len(result.stdout.splitlines()) == 1
+
+
+def test_cli_missing_policy_prints_hold_json_with_exit_two(tmp_path):
+    missing = tmp_path / "missing.md"
+    result = run_cli("--platform", "codex", "--tier", "T1", "--policy-path", str(missing))
+    assert result.returncode == 2
+    assert json.loads(result.stdout) == expected(missing, effective=None, decision="HOLD", reason="policy_unreadable")
+
+
+def test_cli_default_policy_works_from_another_directory(tmp_path):
+    result = run_cli("--platform", "claude", "--tier", "T1", cwd=tmp_path)
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == expected(DEFAULT_POLICY_PATH, platform="claude", effective="haiku")
+
+
+@pytest.mark.parametrize("args", [
+    [], ["--platform", "unknown", "--tier", "T1"],
+    ["--platform", "codex", "--tier", "T4"],
+    ["--platform", "codex", "--tier", "T3", "--escalation-from", "T1"],
+])
+def test_cli_bad_arguments_exit_two_without_success_json(args):
+    result = run_cli(*args)
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "error:" in result.stderr
