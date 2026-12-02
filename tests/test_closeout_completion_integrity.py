@@ -339,18 +339,23 @@ def test_real_entry_refuses_changed_accepted_closeout(
     capsys.readouterr()
     exit_code = None
     if entry.startswith("copilot-"):
-        identity = (
-            {"sessionId": SESSION, "hookEventName": "sessionEnd"}
-            if entry == "copilot-cli"
-            else {"session_id": SESSION, "hook_event_name": "SessionEnd"}
-        )
-        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**identity, "cwd": str(root)})))
+        payload = {"sessionId": SESSION, "hookEventName": "sessionEnd", "cwd": str(root)}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
         exit_code = lifecycle.main(["--event-type", "session_end", "--surface", "auto"])
         report = json.loads(capsys.readouterr().out)
-        assert report["status"] == "session_end_invoked", report
-        assert report["session_binding_status"] == "already_consumed"
-        assert report["surface"] == ("copilot" if entry == "copilot-cli" else "vscode")
-        assert report["provider"] == provider
+        assert report["surface"] == "copilot"
+        if entry == "copilot-shared-vscode":
+            # The shared hook identifies VS Code from its stored session envelope.
+            assert exit_code == 0
+            assert report["ok"] and report["status"] == "no_prepared_candidate", report
+            assert tree() == before
+            report = session_end_hook.run_session_end_hook(root, hook_session_id=SESSION)
+            assert report["session_binding"]["status"] == "already_consumed", report
+            exit_code = None
+        else:
+            assert report["status"] == "session_end_invoked", report
+            assert report["session_binding_status"] == "already_consumed"
+            assert report["provider"] == provider
     elif entry == "entry-run":
         report = session_closeout_entry.run(root, hook_session_id=SESSION)
     elif entry == "hook-cli":
