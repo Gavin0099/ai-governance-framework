@@ -166,7 +166,13 @@ def _inspect_delivery_worktree(root: Path) -> dict:
                 continue
             target = root / path
             try:
-                digest = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else "MISSING"
+                if target.is_symlink():
+                    link_text = os.fsencode(os.readlink(target))
+                    digest = "SYMLINK:" + hashlib.sha256(link_text).hexdigest()
+                elif target.is_file():
+                    digest = "FILE:" + hashlib.sha256(target.read_bytes()).hexdigest()
+                else:
+                    digest = "MISSING"
             except FileNotFoundError:
                 digest = "MISSING"
             entries.add((status, path, digest))

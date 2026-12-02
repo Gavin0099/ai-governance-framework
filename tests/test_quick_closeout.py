@@ -202,6 +202,36 @@ def test_uncommitted_handoff_prepares_and_appends_risk_without_mutating_caller(u
     ]
 
 
+def test_delivery_symlink_hashes_link_target_without_dereferencing(delivery_repo, monkeypatch):
+    link = delivery_repo / "link.txt"
+    link.write_text("same-content", encoding="utf-8")
+    runtime_target = delivery_repo / "artifacts" / "runtime" / "secret.txt"
+    runtime_target.parent.mkdir(parents=True, exist_ok=True)
+    runtime_target.write_text("v1", encoding="utf-8")
+    link_dest = {"value": "artifacts/runtime/secret.txt"}
+    real_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self):
+        return True if self == link else real_is_symlink(self)
+
+    def fake_readlink(path):
+        if Path(path) == link:
+            return link_dest["value"]
+        raise AssertionError(f"unexpected readlink: {path}")
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    monkeypatch.setattr(quick.os, "readlink", fake_readlink)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("must not dereference symlink")
+                        if self == link else Path.open(self, "rb").read())
+
+    fp_target_a = quick._inspect_delivery_worktree(delivery_repo)["fingerprint"]
+    runtime_target.write_text("v2-changed", encoding="utf-8")
+    assert quick._inspect_delivery_worktree(delivery_repo)["fingerprint"] == fp_target_a
+    link_dest["value"] = "other-target.txt"
+    fp_target_b = quick._inspect_delivery_worktree(delivery_repo)["fingerprint"]
+    assert fp_target_b != fp_target_a
+
+
 def test_complete_eight_key_defaults_use_real_counts_without_invented_tools(unit):
     root, calls = unit
     result = call(root)
