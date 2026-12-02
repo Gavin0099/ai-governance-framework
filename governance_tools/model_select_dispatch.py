@@ -509,91 +509,7 @@ def _npm_native_copilot(shim):
     return None
 
 
-TOOL_GRANTS = ("read", "verify", "write")
 DEFAULT_TIMEOUT_SECONDS = 1800
-_COMMAND_PREFIX = re.compile(r"[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*")
-_EXECUTABLE_SUFFIXES = (".exe", ".cmd", ".bat", ".com", ".ps1")
-# Shells, launchers and fetchers turn a prefix grant into an unrestricted shell.
-_FORBIDDEN_COMMANDS = frozenset({
-    "git", "sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh", "wsl",
-    "env", "xargs", "sudo", "runas", "start", "call", "nohup", "timeout", "time", "exec",
-    "npx", "npm", "pnpm", "yarn", "bunx", "pipx", "uvx", "curl", "wget", "ssh", "scp", "sftp",
-    "rsync", "nc", "ncat", "telnet", "ftp", "gh",
-})
-# Interpreters run arbitrary code: allowed only as an explicit code-execution grant.
-_CODE_INTERPRETERS = frozenset({
-    "python", "python3", "py", "pythonw", "node", "deno", "bun", "perl", "ruby", "php",
-    "lua", "java", "dotnet", "Rscript".casefold(), "osascript", "tclsh", "pytest", "uv",
-})
-
-
-def _command_name(command):
-    """Normalize the program token as Windows and POSIX would resolve it."""
-    name = command.split()[0].replace("\\", "/").rsplit("/", 1)[-1].casefold()
-    for suffix in _EXECUTABLE_SUFFIXES:
-        if name.endswith(suffix):
-            return name[: -len(suffix)]
-    name = re.sub(r"(?<=[a-z])[0-9.]+$", "", name) if name.startswith("python") else name
-    return name
-
-
-def _validate_tool_grant(platform_name, tool_grant, allowed_commands, allow_code_execution=False):
-    """Tool permission comes from task authorization, never from the model tier.
-
-    ``read`` denies the shell and file writes. ``verify`` adds only the named
-    command prefixes (for reproduction and tests) and still denies file
-    writes; ``write`` also allows edits inside the working tree. Shells,
-    launchers, fetchers and git are never granted. An interpreter can run
-    arbitrary code, so it is granted only with ``allow_code_execution``, which
-    the caller sets for an isolated working copy; pushing is always denied.
-    """
-    if tool_grant not in TOOL_GRANTS:
-        raise ValueError(f"tool_grant must be one of {', '.join(TOOL_GRANTS)}")
-    if isinstance(allowed_commands, (str, bytes)) or not isinstance(allowed_commands, Sequence):
-        raise ValueError("allowed_commands must be a sequence of command prefixes")
-    commands = tuple(allowed_commands)
-    if any(not isinstance(cmd, str) or not _COMMAND_PREFIX.fullmatch(cmd) for cmd in commands):
-        raise ValueError("allowed_commands entries must be plain command prefixes")
-    names = [_command_name(cmd) for cmd in commands]
-    if any(name in _FORBIDDEN_COMMANDS for name in names):
-        raise ValueError("allowed_commands must not grant git, a shell or a launcher")
-    if any(name in _CODE_INTERPRETERS for name in names) and allow_code_execution is not True:
-        raise ValueError("allowed_commands grant code execution; set allow_code_execution for an isolated copy")
-    if tool_grant == "read" and commands:
-        raise ValueError("allowed_commands require tool_grant verify or write")
-    if tool_grant == "verify" and not commands:
-        raise ValueError("tool_grant verify requires allowed_commands")
-    if tool_grant != "read" and platform_name != "copilot":
-        # No built-in mapping has been verified for the other executors.
-        raise ValueError("tool_grant_unsupported_for_platform")
-    return commands
-
-
-_GIT_DENIES = tuple(f"shell({git} {sub})" for git in ("git", "git.exe", "GIT") for sub in ("push", "remote"))
-
-
-def _copilot_tool_args(tool_grant, allowed_commands):
-    if tool_grant == "read":
-        return ["--deny-tool", "shell", "--deny-tool", "write"]
-    args = [arg for cmd in allowed_commands for arg in ("--allow-tool", f"shell({cmd})")]
-    args += ["--allow-tool", "write"] if tool_grant == "write" else ["--deny-tool", "write"]
-    return args + [arg for deny in _GIT_DENIES for arg in ("--deny-tool", deny)]
-
-
-def _grant_notice(tool_grant, allowed_commands):
-    """Tell the model what the task authorization allows.
-
-    S54: with only ``python`` authorized, a model whose first shell attempt
-    (a PowerShell cmdlet) was denied concluded it had no shell and skipped the
-    required reproduction. The permission itself is enforced by the flags;
-    this only makes it visible.
-    """
-    if tool_grant == "read":
-        return "\n\n[Executor permissions] Read-only: shell commands and file writes are denied."
-    names = ", ".join(f"`{cmd}`" for cmd in allowed_commands)
-    writes = "allowed inside the working tree" if tool_grant == "write" else "denied"
-    return (f"\n\n[Executor permissions] Shell commands starting with {names} are authorized; "
-            f"other shell commands are denied, so use these for any execution. File writes are {writes}.")
 
 
 def _text(value):
@@ -660,7 +576,7 @@ def cli_acceptance_check(patterns=(), command=None, *, cwd=None, timeout_seconds
 
 def _live_executor(route, task_description, *, cwd, deterministic_cmd,
                    codex_sessions_root=None, copilot_state_root=None,
-                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS, tool_grant="read", allowed_commands=()):
+                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
     """Invoke only the selected adapter, without shell interpolation."""
     profile = route["effective_profile"]
     if route["tier"] == "T0":
@@ -688,14 +604,13 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         # shell=False still lets Windows interpret .cmd/.bat arguments. Only a
         # native executable may receive untrusted prompt text in argv.
         command = [str(executable), "--session-id", sid, "--output-format", "json",
-                   "-p", task_description + _grant_notice(tool_grant, allowed_commands)]
+                   "-p", task_description]
         if profile in ("auto:balance", "auto:intelligence"):
             command += ["--model", "auto", "--auto-tier", profile.split(":")[1]]
         elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", profile) and profile not in ("auto", "deterministic"):
             command += ["--model", profile]
         else:
             raise ValueError("unsupported_copilot_profile")
-        command += _copilot_tool_args(tool_grant, allowed_commands)
         prompt = None
     else:
         raise ValueError(f"No built-in executor for {route['platform']}")
@@ -784,8 +699,7 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
     return attempt
 
 
-def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count, hold_reason=None,
-           tool_grant="read", allowed_commands=()):
+def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count, hold_reason=None):
     last = attempts[-1] if attempts else None
 
     def total(key):
@@ -807,8 +721,6 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
         "capability_limit": route["capability_limit"],
         "total_cost_usd": total("cost_usd"),
         "total_duration_ms": total("duration_ms"),
-        "tool_grant": tool_grant,
-        "allowed_commands": list(allowed_commands),
         "attempts": attempts,
     }
 
@@ -818,8 +730,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   policy_path=DEFAULT_POLICY_PATH, executor=None, acceptance_check=None,
                   max_escalations=2, deterministic_cmd=None,
                   codex_sessions_root=None, copilot_state_root=None, account_mode="full",
-                  timeout_seconds=DEFAULT_TIMEOUT_SECONDS, tool_grant="read", allowed_commands=(),
-                  allow_code_execution=False) -> dict:
+                  timeout_seconds=DEFAULT_TIMEOUT_SECONDS) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -833,15 +744,12 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     Auto-only Copilot accounts hold unsupported strict requests before invoking
     any executor, and retain their capability restriction during escalation.
     Each built-in executor call is bounded by ``timeout_seconds``; a timeout is
-    a rejected attempt. ``tool_grant``/``allowed_commands`` come from the task
-    authorization and apply unchanged at every tier.
+    a rejected attempt.
     """
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
-    allowed_commands = _validate_tool_grant(platform, tool_grant, allowed_commands, allow_code_execution)
     if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
             or not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
         raise ValueError("timeout_seconds must be a positive number")
-    audit = partial(_audit, tool_grant=tool_grant, allowed_commands=allowed_commands)
     if not isinstance(max_escalations, int) or isinstance(max_escalations, bool) or max_escalations < 0:
         raise ValueError("max_escalations must be a non-negative integer")
     for name, callback in (("executor", executor), ("acceptance_check", acceptance_check)):
@@ -865,26 +773,25 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     while True:
         hold_reason = route["hold_reason"]
         if route["decision"] == "HOLD" or (tier == "T0" and route["effective_profile"] != "deterministic"):
-            return audit("HOLD", tier, reason, route, attempts, escalations,
+            return _audit("HOLD", tier, reason, route, attempts, escalations,
                           hold_reason or "t0_requires_deterministic")
         attempt = _attempt(route, task_description, str(Path.cwd() if cwd is None else cwd),
                            deterministic_cmd, partial(_live_executor, codex_sessions_root=codex_sessions_root,
                                                       copilot_state_root=copilot_state_root,
-                                                      timeout_seconds=timeout_seconds, tool_grant=tool_grant,
-                                                      allowed_commands=allowed_commands)
+                                                      timeout_seconds=timeout_seconds)
                            if executor is None else executor, acceptance_check,
                            require_model=strict_profile and requested_profile is not None)
         attempts.append(attempt)
         if str(attempt.get("telemetry_error", "")).endswith("copilot_model_unattributed"):
             # Usage already spent on an unattributed model is not retried away.
-            return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
+            return _audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
         if attempt["accepted"]:
-            return audit("COMPLETED", tier, reason, route, attempts, escalations)
+            return _audit("COMPLETED", tier, reason, route, attempts, escalations)
         if strict_profile and requested_profile is not None:
-            return audit("HOLD", tier, reason, route, attempts, escalations,
+            return _audit("HOLD", tier, reason, route, attempts, escalations,
                           "strict_profile_escalation_blocked")
         if escalations >= max_escalations:
-            return audit("FAILED", tier, reason, route, attempts, escalations)
+            return _audit("FAILED", tier, reason, route, attempts, escalations)
         route = escalate_route(route, available_profiles=available_profiles, account_mode=account_mode)
         if route["decision"] != "HOLD":
             escalations += 1
@@ -909,12 +816,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-escalations", type=int, default=2)
     parser.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS,
                         help="bound on each executor and acceptance command")
-    parser.add_argument("--tool-grant", choices=TOOL_GRANTS, default="read",
-                        help="tool permission authorized for this task (not derived from the tier)")
-    parser.add_argument("--allow-command", dest="allowed_commands", action="append", default=[],
-                        help="command prefix the executor may run (verify/write grants); repeatable")
-    parser.add_argument("--allow-code-execution", action="store_true",
-                        help="authorize interpreter prefixes (e.g. python); use only on an isolated copy")
     parser.add_argument("--accept-pattern", action="append", default=[],
                         help="regex the final answer must match; a miss triggers escalation")
     parser.add_argument("--accept-cmd-json",
@@ -941,10 +842,7 @@ def main(argv: list[str] | None = None) -> int:
             if tier == "T0" and route["effective_profile"] not in (None, "deterministic"):
                 hold = "t0_requires_deterministic"
             status = "HOLD" if route["decision"] == "HOLD" or hold else "DRY_RUN"
-            grant = _validate_tool_grant(args["platform"], args["tool_grant"], args["allowed_commands"],
-                                         args["allow_code_execution"])
-            result = _audit(status, tier, reason, route, [], 0, hold,
-                            tool_grant=args["tool_grant"], allowed_commands=grant)
+            result = _audit(status, tier, reason, route, [], 0, hold)
         else:
             result = dispatch_task(task, **args)
         rendered = json.dumps(result, sort_keys=True, allow_nan=False) + "\n"

@@ -34,7 +34,11 @@ def test_native_task_dispatch_is_denied_with_the_dispatcher_named():
     done = run_gate(json.dumps(payload))
     decision = json.loads(done.stdout)
     assert done.returncode == 0 and decision["permissionDecision"] == "deny"
-    assert "governance_tools.model_select_dispatch" in decision["permissionDecisionReason"]
+    reason = decision["permissionDecisionReason"]
+    assert "governance_tools.model_select_dispatch" in reason
+    assert "ask the operator to approve an execution route" in reason
+    assert "within your existing authorization" in reason
+    assert "grants no tool, data-access, workspace-write or isolation authorization" in reason
 
 
 @pytest.mark.parametrize("tool", ["view", "powershell", "grep"])

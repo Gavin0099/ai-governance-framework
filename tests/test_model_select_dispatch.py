@@ -161,7 +161,6 @@ def test_dispatch_selects_real_route_before_executor_and_returns_full_audit(poli
         "tier_reason": "description: T1", "escalated": False, "escalation_count": 0,
         "final_profile": "gpt-6-luna", "final_effective_model": "gpt-6-luna", "model_verified": True,
         "hold_reason": None, "capability_limit": None, "total_cost_usd": 0.25, "total_duration_ms": 10,
-        "tool_grant": "read", "allowed_commands": [],
         "attempts": [{"route": real_select("codex", "T1", policy_path=policy), **observation(),
                       "model_verified": True, "accepted": True, "acceptance_reason": None}],
     }
@@ -851,10 +850,6 @@ def test_codex_missing_or_ambiguous_thread_binding_is_not_replaced_by_latest_rol
 
 
 COPILOT_SID = "12345678-1234-1234-1234-123456789abc"
-READ_NOTICE = "\n\n[Executor permissions] Read-only: shell commands and file writes are denied."
-READ_ARGS = ["--deny-tool", "shell", "--deny-tool", "write"]
-GIT_DENIES = [arg for deny in ("git push", "git remote", "git.exe push", "git.exe remote", "GIT push", "GIT remote")
-              for arg in ("--deny-tool", f"shell({deny})")]
 COPILOT_MODEL = "mai-code-2-flash"
 COPILOT_USAGE = {"inputTokens": 12, "outputTokens": 3, "cacheReadTokens": 4, "reasoningTokens": 2}
 
@@ -902,9 +897,9 @@ def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(
     task = "summary&ver|echo pwned %PATH%"
     def run(command, **kwargs):
         assert command[:5] == [str(native_copilot), "--session-id", COPILOT_SID, "--output-format", "json"]
-        assert command[5:7] == ["-p", task + READ_NOTICE] and kwargs["input"] is None and kwargs["shell"] is False
+        assert command[5:7] == ["-p", task] and kwargs["input"] is None and kwargs["shell"] is False
         assert kwargs["cwd"] == str(tmp_path)
-        assert command[7:] == (["--model", "auto", "--auto-tier", tier] if tier else ["--model", model]) + READ_ARGS
+        assert command[7:] == (["--model", "auto", "--auto-tier", tier] if tier else ["--model", model])
         copilot_state(state, tmp_path, events=copilot_events(tmp_path, selected="auto" if tier else model,
                                                           response=model, tier=tier))
         # Incidental stdout cannot supply a model or tokens for native Copilot.
@@ -984,7 +979,7 @@ def test_npm_shim_runs_the_packaged_native_binary_never_the_shim(policy, tmp_pat
     command = run.call_args.args[0]
     assert command[0] == str(native) and command[0].endswith("copilot.exe")
     assert str(shim) not in command and run.call_args.kwargs["shell"] is False
-    assert command[5:7] == ["-p", "summary&ver|echo pwned %PATH%" + READ_NOTICE]
+    assert command[5:7] == ["-p", "summary&ver|echo pwned %PATH%"]
     assert result["status"] == "FAILED" and result["attempts"][0]["rc"] == 1
 
 
@@ -1679,89 +1674,29 @@ def test_cli_rejects_malformed_acceptance_command():
                           "--accept-cmd-json", "{not json"]) == 1
 
 
-# --- S51: task-authorized tool permission ----------------------------------
-
-@pytest.mark.parametrize("grant,commands,expected", [
-    ("read", [], READ_ARGS),
-    ("verify", ["python", "python -m pytest"],
-     ["--allow-tool", "shell(python)", "--allow-tool", "shell(python -m pytest)", "--deny-tool", "write"]),
-    ("write", ["pytest"], ["--allow-tool", "shell(pytest)", "--allow-tool", "write"]),
-])
-def test_copilot_tool_grant_maps_to_exact_permission_flags(policy, tmp_path, native_copilot,
-                                                          grant, commands, expected):
-    result, mocked = run_copilot(policy, tmp_path, copilot_events(tmp_path), task_kind="summary",
-                                 max_escalations=0, tool_grant=grant, allowed_commands=commands,
-                                 allow_code_execution=True)
-    argv = mocked.call_args.args[0]
-    tail = expected if grant == "read" else expected + GIT_DENIES
-    assert argv[argv.index("balance") + 1:] == tail and "--allow-all-tools" not in argv
-    assert argv[6] == "summary" + dispatch._grant_notice(grant, tuple(commands))
-    if grant != "read":
-        assert all(f"`{cmd}`" in argv[6] for cmd in commands)
-    assert result["tool_grant"] == grant and result["allowed_commands"] == commands
-
-
-@pytest.mark.parametrize("platform_name,grant,commands,message", [
-    ("copilot", "admin", [], "tool_grant must be"),
-    ("copilot", "verify", [], "requires allowed_commands"),
-    ("copilot", "read", ["pytest"], "require tool_grant"),
-    ("copilot", "verify", ["*"], "plain command prefixes"),
-    ("copilot", "verify", ["python; rm"], "plain command prefixes"),
-    ("copilot", "verify", ["shell(python)"], "plain command prefixes"),
-    ("copilot", "verify", "python", "sequence"),
-    ("claude", "verify", ["pytest"], "unsupported_for_platform"),
-    ("codex", "write", ["pytest"], "unsupported_for_platform"),
-    # Review of #423: case, extension and launcher spellings must not reach git or a shell.
-    *[("copilot", "verify", [cmd], "must not grant git, a shell or a launcher") for cmd in (
-        "git status", "GIT status", "git.exe status", "Git.EXE push", "bash", "powershell -c x", "pwsh",
-        "cmd", "cmd.exe", "env git", "xargs", "sudo", "npx", "curl", "gh", "wsl")],
-])
-def test_tool_grant_rejects_unrestricted_or_unverified_permissions(policy, platform_name, grant,
-                                                                  commands, message):
-    executor = Mock()
-    with pytest.raises(ValueError, match=message):
-        dispatch.dispatch_task("summary", platform=platform_name, policy_path=policy, executor=executor,
-                               tool_grant=grant, allowed_commands=commands, allow_code_execution=True)
-    executor.assert_not_called()
-
-
-@pytest.mark.parametrize("cmd", ["python", "PYTHON.EXE -m pytest", "python3.13", "py", "node", "perl", "pytest"])
-def test_interpreter_prefix_requires_explicit_code_execution(policy, cmd):
-    with pytest.raises(ValueError, match="allow_code_execution"):
-        dispatch.dispatch_task("summary", platform="copilot", policy_path=policy, executor=Mock(),
-                               tool_grant="verify", allowed_commands=[cmd])
-    assert dispatch._validate_tool_grant("copilot", "verify", [cmd], True) == (cmd,)
-
-
-def test_non_interpreter_prefix_needs_no_code_execution_flag():
-    assert dispatch._validate_tool_grant("copilot", "verify", ["make test"]) == ("make test",)
-
-
-@pytest.mark.parametrize("kind,tier,grant", [("security", "intelligence", "read"),
-                                              ("summary", "balance", "verify")])
-def test_tool_grant_is_independent_of_tier(policy, tmp_path, native_copilot, kind, tier, grant):
-    # A T3 route does not widen permission; a T1 route keeps an authorized grant.
-    commands = ["python"] if grant == "verify" else []
-    _, mocked = run_copilot(policy, tmp_path, copilot_events(tmp_path, tier=tier), task_kind=kind,
-                            max_escalations=0, tool_grant=grant, allowed_commands=commands,
-                            allow_code_execution=True)
-    assert ("--allow-tool" in mocked.call_args.args[0]) is (grant == "verify")
-
-
-def test_cli_dry_run_reports_and_validates_tool_grant(capsys):
-    assert dispatch.main(["--task", "summary", "--platform", "copilot", "--dry-run",
-                          "--tool-grant", "verify", "--allow-command", "python"]) == 1
-    capsys.readouterr()
-    assert dispatch.main(["--task", "summary", "--platform", "copilot", "--dry-run", "--allow-code-execution",
-                          "--tool-grant", "verify", "--allow-command", "python"]) == 0
-    assert json.loads(capsys.readouterr().out)["allowed_commands"] == ["python"]
-    assert dispatch.main(["--task", "summary", "--platform", "claude", "--dry-run",
-                          "--tool-grant", "verify", "--allow-command", "python"]) == 1
-
-
 def test_copilot_t2_failure_cannot_escalate_to_an_identical_t3_profile(policy):
     executor = Mock(return_value={"rc": 1, "stdout": "", "stderr": ""})
     result = dispatch.dispatch_task("implement", platform="copilot", task_kind="implement",
                                     policy_path=policy, executor=executor, max_escalations=2)
     assert result["final_profile"] == "auto:intelligence" and executor.call_count == 1
     assert result["status"] == "HOLD" and result["escalation_count"] == 0
+
+
+@pytest.mark.parametrize("option", [
+    ["--tool-grant", "read"],
+    ["--allow-command", "python"],
+    ["--allow-code-execution"],
+])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_withdrawn_permission_flags_are_rejected_before_dispatch(option, dry_run, capsys):
+    with (patch.object(dispatch, "dispatch_task") as execute,
+          patch.object(dispatch, "select_route") as select,
+          patch.object(dispatch.subprocess, "run") as spawn,
+          pytest.raises(SystemExit) as exc):
+        dispatch.main(["--task", "summary", "--platform", "copilot",
+                       *(["--dry-run"] if dry_run else []), *option])
+    assert exc.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+    execute.assert_not_called()
+    select.assert_not_called()
+    spawn.assert_not_called()

@@ -4,9 +4,9 @@
 Copilot CLI's native ``task`` tool takes no model argument; a subagent it starts
 inherits the session model or an agent-definition default (observed:
 ``taskModelSource: unset``). A routed profile therefore cannot be applied to it,
-so this ``preToolUse`` hook denies the call before the subagent starts and names
-the controlled dispatcher, which runs the stage on its routed model and records
-the evidence.
+so this ``preToolUse`` hook denies the call before the subagent starts. The
+operator must approve the execution route, or the current agent can perform
+the stage directly within its existing authorization.
 
 The hook config limits it to the ``task`` tool (``matcher``), so other tool
 calls pay nothing. Repository hooks run only in a trusted folder; where they do
@@ -22,10 +22,11 @@ import sys
 GATED_TOOLS = frozenset({"task"})
 DENY_REASON = (
     "Model Select: native subagent dispatch is blocked because Copilot's task tool "
-    "cannot take a routed model. Do the stage yourself, or run it through the "
-    "controlled dispatcher, which applies the routed model and records tier, model "
-    "and usage: python -m governance_tools.model_select_dispatch --platform copilot "
-    "--task \"<stage>\" (with the ai-governance-framework checkout on PYTHONPATH)."
+    "cannot take a routed model. Do the stage yourself within your existing "
+    "authorization, or ask the operator to approve an execution route. "
+    "The Model Select dispatcher (governance_tools.model_select_dispatch) routes "
+    "models and records usage; this referral grants no tool, data-access, "
+    "workspace-write or isolation authorization."
 )
 
 
