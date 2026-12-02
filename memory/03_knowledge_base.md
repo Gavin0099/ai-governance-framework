@@ -697,3 +697,17 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: c792b84fa4b5253c33002b1e2f09e8715759f59f
 - Test evidence: artifacts/evidence/test-results/cap5-copilot-powershell-red.json (2 ParserError failures); artifacts/evidence/test-results/cap5-affected-adapters-green.json (352 passed), including actual PowerShell entry markers for entry exit 0 and 7. The post-repair native Copilot recheck still lacked the framework canonical chain.
 - Daily record: memory/2026-12-01.md (memory_record, commit c792b84fa4b5253c33002b1e2f09e8715759f59f)
+
+## CANDIDATE / UNREVIEWED: VS Code sessionEnd tests assumed an implicit legacy closeout (2026-12-02)
+- Root cause: Six regressions treated an unprepared VS Code lifecycle event as the explicit closeout that validated memory input and accepted record integrity.
+- Fix: Assert that the lifecycle event leaves artifacts and memory untouched. Exercise the same validation and replay guards through the explicit closeout entry and keep the standalone CLI lifecycle assertions.
+- Fix commit: ba74f7d188486a86f07c21af27d25e94c3cd50b3
+- Test evidence: artifacts/evidence/test-results/pr415-vscode-session-end-regressions.json (6 passed).
+- Daily record: memory/2026-12-02.md (memory_record, commit ba74f7d188486a86f07c21af27d25e94c3cd50b3)
+
+## CANDIDATE / UNREVIEWED: Shared Copilot sessionEnd can arrive before a usable VS Code envelope (2026-12-02)
+- Root cause: The shared camelCase payload was classified as CLI when the framework SessionStart envelope was missing or invalid, even though the runtime record identified VS Code. This let legacy closeout write orphan evidence and block the next R2 preparation.
+- Fix: For an unprepared shared event without a recognized framework provider, read the Copilot runtime client and skip legacy writes when it identifies VS Code. The existing prepared checks still authorize any protected closeout.
+- Fix commit: b1ac2b7b9660106080965b81ae107c646f2211fb
+- Test evidence: artifacts/evidence/test-results/pr415-shared-session-end-runtime-identity.json (4 passed, including the two cases that failed before the fix).
+- Daily record: memory/2026-12-02.md (memory_record, commit b1ac2b7b9660106080965b81ae107c646f2211fb)

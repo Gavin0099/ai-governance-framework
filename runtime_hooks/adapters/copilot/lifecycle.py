@@ -395,8 +395,8 @@ def _prepared_session_end(normalized: dict[str, Any], framework_root: Path) -> d
     through the protected entry; the direct session_end hook never produces release proof
     and would leave the owner OWNED. The transcript is the runtime's own record of the
     session (session-state/<id>/events.jsonl) when the payload names none; the entry
-    validates it exactly as for VS Code. None means no prepared candidate: the existing
-    session_end path runs unchanged.
+    validates it exactly as for VS Code. None leaves dispatch to the unprepared
+    session-end handling; only CLI sessions retain the legacy closeout path.
     """
     root = normalized["project_root"]
     sid = normalized["session_id"]
@@ -417,6 +417,32 @@ def _prepared_session_end(normalized: dict[str, Any], framework_root: Path) -> d
     if transcript is None:
         transcript = copilot_session_state.session_state_dir(sid) / "events.jsonl"
     return _protected_closeout(root, sid, transcript, framework_root)
+
+
+def _is_unprepared_vscode_end(normalized: dict[str, Any], *, surface: str) -> bool:
+    if normalized["surface"] == "vscode":
+        return True
+
+    from runtime_hooks.core._canonical_closeout import read_session_envelope
+
+    sid = normalized["session_id"]
+    envelope = read_session_envelope(sid, normalized["project_root"]) or {}
+    provider = envelope.get("provider")
+    if provider in COPILOT_PROVIDERS or surface != "auto":
+        return provider == VSCODE_PROVIDER
+
+    # The shared hook can receive a VS Code event before any valid session
+    # envelope exists. Runtime identity can select the no-write route.
+    try:
+        from governance_tools.copilot_session_state import provider_for_session
+    except ModuleNotFoundError as exc:
+        if exc.name != _SESSION_STATE_MODULE:
+            raise
+        return False
+    try:
+        return provider_for_session(sid) == VSCODE_PROVIDER
+    except ValueError:
+        return False
 
 
 def _session_id_context(result: dict[str, Any], *, verified_provider: str | None) -> dict[str, Any]:
@@ -650,6 +676,9 @@ def run_lifecycle_event(
             "status": "turn_stop_ignored",
             "hook_event_name": normalized["hook_event_name"],
         }
+
+    if _is_unprepared_vscode_end(normalized, surface=surface):
+        return {**common, "ok": True, "status": "no_prepared_candidate"}
 
     result = _run_session_end(
         normalized["project_root"],
