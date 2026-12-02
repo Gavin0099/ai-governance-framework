@@ -1,0 +1,37 @@
+{
+  "source": "official npm registry versioned tarballs; digest fixed before download",
+  "global_installation_changed": false,
+  "package_registry_signature_verification_claimed": false,
+  "packages": [
+    {
+      "package": "@github/copilot",
+      "version": "1.0.105",
+      "registry": "https://registry.npmjs.org/@github/copilot/-/copilot-1.0.105.tgz",
+      "integrity": "sha512-k5JPVZrc0Ms4YdAmYS80OGxDvwjDZNVqDS3dxphIFUVSTFJRwcHkbHh3yUKk7MEyBjKqQYKLKNAKSF+dVmjl7A==",
+      "archive_sha256": "fa380c181df70d4b83b55e723fc8c3ae819b30f0bb26d52b158eb679ffd32785",
+      "archive_bytes": 5436
+    },
+    {
+      "package": "@github/copilot-win32-x64",
+      "version": "1.0.105",
+      "registry": "https://registry.npmjs.org/@github/copilot-win32-x64/-/copilot-win32-x64-1.0.105.tgz",
+      "integrity": "sha512-Yiy3loRnNICCzmyTQLMs5KnVg1sQUTDkP5JBHu+YrFvzyWVtHIr4nfuLScx5e34qtxcuq/YOHHf0gk4fnxlHcg==",
+      "archive_sha256": "c13087d3ab7d29684db713dbd8a346f9ab53c82048145d1d3d2664d419b1c655",
+      "archive_bytes": 113558624
+    },
+    {
+      "native_sha256": "ab6d710d551c137c766a6c8ef6ee2e7779c106870c96b9a91a91fa17b9748624",
+      "native_bytes": 172637984
+    },
+    {
+      "package": "@github/copilot-linux-x64",
+      "version": "1.0.105",
+      "registry": "https://registry.npmjs.org/@github/copilot-linux-x64/-/copilot-linux-x64-1.0.105.tgz",
+      "integrity": "sha512-3trlyisQQAnlNy3CvYVRDVWC/WK+0CfDId7dDwNbxTFJ9IgM3aoCPyg+QbGPBUeuYNs4sjgtTqFn5l5yfyHVDg==",
+      "archive_sha256": "aa65846d4c0c6b83e8eb0726fef3de5f38a13b3f17bffeb7674882e79f4ec2d3",
+      "archive_bytes": 130166621,
+      "native_sha256": "3bd8bdc75670d7b4ec445725f6a5b9af66ee7ec49e6194646e4a40a0bc09091c",
+      "native_bytes": 198511424
+    }
+  ]
+}

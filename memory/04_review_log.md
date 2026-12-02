@@ -5855,3 +5855,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/pr423-core-61e2328c.json -> exit_code=0 (766 passed)
 - Next action: Keep #423 in draft. Verify each final PR head separately and retain the native and authentication limitations in the permission PR.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:35798f9668be5fda04342d13f768564bb5d315f803f8a5d99f8c164423973cce -->
+### Canonical memory checkpoint — cli-20261202-215736
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `35798f9668be5fda04342d13f768564bb5d315f803f8a5d99f8c164423973cce`
+- Commit binding: `ed671bf11cc231416a3210c8f6f5702dcccba877` (bound)
+- Record: Owner-authorized S51 permission split from PR #423. Model Select routed localized test authoring to Codex T2 medium, security implementation and native acceptance to T3 max, the fixed replay to deterministic T0, and independent review to a separate Codex T3 max reviewer. Codex T2 and T3 selected the same gpt-6.1-sol model identifier. Native agent requests specify a guarded entry that reserves operator executable and filesystem inputs. The existing operator transport remains available without a scoped permission claim. For ed671bf1 the independent reviewer APPROVED the bounded Draft. The original four blocking findings on command variants, build recipes, verify writes and inherited grants are addressed at this boundary by stopping before unconfined execution. Positive scoped provider execution, the deployment boundary that withholds the general operator CLI, and live Copilot quality and cost remain unqualified. Independent review caught and the patch corrected a regression that previously stopped all operator dispatch. The pinned Copilot 1.0.105 CLI completed nine synthetic authorization checks using a local responder. A T3 reviewer independently verified a failing and passing real telemetry parser with the same sanitized S45-shaped fixture. The runner was network-disabled and received no host mounts. A dedicated provider sign-in was unavailable. Zero genuine Copilot calls were made in that experiment.
+- Validation boundary: PASS: artifacts/evidence/test-results/pr423-s51-ed671bf1.json -> exit_code=0 (905 passed). Additional receipts: artifacts/evidence/test-results/pr423-s51-t0-replay-ed671bf1.json and artifacts/evidence/test-results/pr423-s51-native-evidence-ed671bf1.json.
+- Next action: Keep the permission PR in Draft. Positive scoped provider support requires an independently confined integration and dedicated provider authentication. Reuse the retained comparison evidence and review any new candidate head before live or cross-platform cost acceptance.
+- PLAN reconciliation: `not_applicable`

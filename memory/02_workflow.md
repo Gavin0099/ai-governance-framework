@@ -58,6 +58,8 @@
 
 ## 相關文件
 
+Model Select 的派工權限決策記在 [dispatcher 使用說明](../docs/model-select-dispatch.md)。自動代理入口遇到無法強制的權限要求時，會在啟動供應商前停止。固定驗證由取得授權的 Orchestrator 經 T0 執行，並將結果交給 Reviewer。舊有操作者入口沿用原本的平台權限。這項分工以 `ed671bf1` 的行為和測試為依據。
+
 | 文件 | 說明 |
 |------|------|
 | [SYSTEM_PROMPT.md](../governance/SYSTEM_PROMPT.md) | AI 核心意識，8 大法典 |

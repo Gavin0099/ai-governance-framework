@@ -1,0 +1,22 @@
+{
+  "session": "2026-12-02-01",
+  "target_commit": "7910884d",
+  "windows_sandbox_binary_present": false,
+  "wsl_distribution_classes": [
+    "docker-desktop"
+  ],
+  "docker_desktop_hidden_nonadmin_launch": "succeeded",
+  "docker_engine_version": "29.7.2",
+  "docker_platform": "linux/amd64",
+  "fixed_local_docker_endpoint": "npipe:////./pipe/docker_engine",
+  "sterile_docker_config_endpoint_check": "exit 0, linux/x86_64",
+  "host_security_or_acl_changes": false,
+  "privilege_escalation": false,
+  "dedicated_COPILOT_GITHUB_TOKEN_present": false,
+  "auth_files_or_keyring_read": false,
+  "genuine_copilot_call": "NOT RUN: dedicated provider credential absent; no gh credential reuse or keyring extraction",
+  "paid_model_calls": 0,
+  "native_permission_decisions": "controlled local-responder evidence in native-acceptance-summary.json",
+  "docker_engine_initially_responding": false,
+  "checked_other_auth_variables_present": false
+}

@@ -1,7 +1,9 @@
 """Owner-specified dispatch behavior, refusal boundaries and CLI integration.
 
 Provider fixtures are fixed observations, not live probes. Missing telemetry is
-intentionally tested separately from measured zero usage.
+intentionally tested separately from measured zero usage. Native transport
+fixtures prove argv and telemetry behavior, not operating-system confinement.
+Boundary acceptance below proves pre-execution refusal when confinement is absent.
 """
 
 import copy
@@ -161,6 +163,7 @@ def test_dispatch_selects_real_route_before_executor_and_returns_full_audit(poli
         "tier_reason": "description: T1", "escalated": False, "escalation_count": 0,
         "final_profile": "gpt-6-luna", "final_effective_model": "gpt-6-luna", "model_verified": True,
         "hold_reason": None, "capability_limit": None, "total_cost_usd": 0.25, "total_duration_ms": 10,
+        "tool_grant": None, "allowed_commands": [], "execution_mode": "legacy_operator",
         "attempts": [{"route": real_select("codex", "T1", policy_path=policy), **observation(),
                       "model_verified": True, "accepted": True, "acceptance_reason": None}],
     }
@@ -1674,6 +1677,144 @@ def test_cli_rejects_malformed_acceptance_command():
                           "--accept-cmd-json", "{not json"]) == 1
 
 
+# --- S51: task-authorized tool permission ----------------------------------
+
+@pytest.mark.parametrize("grant,commands", [
+    ("verify", ["python3.13.exe -m pytest"]),
+    ("verify", ["PYTHON3.13.EXE"]),
+    ("verify", ["pytest.exe"]),
+    ("verify", ["make test"]),
+    ("verify", ["cmake --build build"]),
+    ("verify", ["synthetic-check-runner test"]),
+    ("write", []),
+    ("write", ["python -m pytest"]),
+])
+@pytest.mark.parametrize("platform_name", ["copilot", "codex", "claude"])
+@pytest.mark.parametrize("kind", ["summary", "security"])
+def test_model_execution_grants_stop_before_provider_cost_without_isolation(
+        policy, tmp_path, platform_name, kind, grant, commands):
+    # A caller boolean or command spelling cannot establish an OS boundary.
+    product = tmp_path / "product.txt"
+    product.write_text("original product", encoding="utf-8")
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch.subprocess, "run") as spawn):
+        result = dispatch.dispatch_task(
+            "Review supplied synthetic notes", platform=platform_name, task_kind=kind,
+            policy_path=policy, cwd=tmp_path, tool_grant=grant,
+            allowed_commands=commands, allow_code_execution=True, max_escalations=2)
+    live.assert_not_called()
+    spawn.assert_not_called()
+    assert result["status"] == "HOLD"
+    assert result["hold_reason"] == "tool_grant_isolation_unavailable"
+    assert result["executed"] is False and result["attempts"] == []
+    assert result["escalation_count"] == 0 and result["total_cost_usd"] == 0
+    assert product.read_text(encoding="utf-8") == "original product"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["model-routing.md", "product.txt"]
+
+
+@pytest.mark.parametrize("platform_name", ["copilot", "codex", "claude"])
+def test_unconfined_native_read_stops_before_ambient_grants_or_workspace_access(
+        policy, tmp_path, monkeypatch, platform_name):
+    # Harmless synthetic state only. Native flags/prompts cannot certify that
+    # inherited grants, extra data paths and configured tools are contained.
+    workspace = tmp_path / "authorized-workspace"
+    workspace.mkdir()
+    product = workspace / "product.txt"
+    product.write_text("original product", encoding="utf-8")
+    ambient = tmp_path / "ambient-state"
+    ambient.mkdir()
+    (ambient / "config.json").write_text(json.dumps({
+        "allowed_tools": ["*"], "allow_all_paths": True,
+    }), encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("synthetic outside data", encoding="utf-8")
+    monkeypatch.setenv("COPILOT_HOME", str(ambient))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(ambient))
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch.subprocess, "run") as spawn,
+          patch.object(dispatch.shutil, "which") as discover):
+        result = dispatch.dispatch_task(
+            "Summarize supplied synthetic notes", platform=platform_name, policy_path=policy,
+            cwd=workspace, tool_grant="read", max_escalations=2)
+    assert result["status"] == "HOLD" and result["executed"] is False
+    assert result["hold_reason"] == "native_isolation_unavailable"
+    assert result["attempts"] == [] and result["escalation_count"] == 0
+    assert result["total_cost_usd"] == 0
+    live.assert_not_called()
+    spawn.assert_not_called()
+    discover.assert_not_called()
+    assert product.read_text(encoding="utf-8") == "original product"
+    assert outside.read_text(encoding="utf-8") == "synthetic outside data"
+    assert sorted(path.name for path in workspace.iterdir()) == ["product.txt"]
+
+
+@pytest.mark.parametrize("grant,commands,message", [
+    ("admin", [], "tool_grant must be"),
+    ("verify", [], "requires allowed_commands"),
+    ("read", ["pytest"], "require tool_grant"),
+    ("verify", ["*"], "plain command prefixes"),
+    ("verify", ["shell(python)"], "plain command prefixes"),
+    ("verify", "python", "sequence"),
+])
+def test_malformed_tool_grants_fail_before_executor(policy, grant, commands, message):
+    executor = Mock()
+    with pytest.raises(ValueError, match=message):
+        dispatch.dispatch_task("summary", platform="copilot", policy_path=policy, executor=executor,
+                               tool_grant=grant, allowed_commands=commands, allow_code_execution=True)
+    executor.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["summary", "security"])
+@pytest.mark.parametrize("grant", ["read", "verify", "write"])
+def test_injected_executor_cannot_bypass_model_execution_grant_stop(policy, kind, grant):
+    executor, acceptance = Mock(), Mock()
+    result = dispatch.dispatch_task(
+        "synthetic review", platform="copilot", task_kind=kind, policy_path=policy,
+        executor=executor, acceptance_check=acceptance, tool_grant=grant,
+        allowed_commands=["python -m pytest"] if grant == "verify" else [],
+        allow_code_execution=grant != "read")
+    assert result["status"] == "HOLD"
+    assert result["hold_reason"] == ("native_isolation_unavailable" if grant == "read"
+                                      else "tool_grant_isolation_unavailable")
+    assert result["attempts"] == [] and result["total_cost_usd"] == 0
+    executor.assert_not_called()
+    acceptance.assert_not_called()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_cli_execution_grant_cannot_attest_isolation_with_boolean(policy, capsys, dry_run):
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch.subprocess, "run") as spawn):
+        rc = dispatch.main([
+            "--task", "summary", "--platform", "copilot", "--policy-path", str(policy),
+            "--allow-code-execution", "--tool-grant", "verify", "--allow-command", "python3.13.exe",
+            *(["--dry-run"] if dry_run else []),
+        ])
+    result = json.loads(capsys.readouterr().out)
+    assert rc == 2 and result["status"] == "HOLD"
+    assert result["hold_reason"] == "tool_grant_isolation_unavailable"
+    assert result["executed"] is False and result["attempts"] == []
+    live.assert_not_called()
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("platform_name", ["copilot", "codex", "claude"])
+def test_fixed_t0_supports_owner_selected_synthetic_runner_without_model_permissions(
+        policy, tmp_path, platform_name):
+    script = tmp_path / "fixed_check.py"
+    script.write_text("print('synthetic fixture accepted')\n", encoding="utf-8")
+    argv = [sys.executable, "-B", str(script)]
+    with patch.object(dispatch, "_copilot_telemetry") as telemetry:
+        result = dispatch.dispatch_task(
+            "Run fixed synthetic check", platform=platform_name, task_kind="test_run",
+            policy_path=policy, cwd=tmp_path, deterministic_cmd=argv)
+    assert result["status"] == "COMPLETED" and result["initial_tier"] == "T0"
+    assert result["attempts"][0]["stdout"].strip() == "synthetic fixture accepted"
+    assert result["final_effective_model"] == "deterministic" and result["total_cost_usd"] == 0
+    assert result["escalation_count"] == 0
+    telemetry.assert_not_called()
+
+
 def test_copilot_t2_failure_cannot_escalate_to_an_identical_t3_profile(policy):
     executor = Mock(return_value={"rc": 1, "stdout": "", "stderr": ""})
     result = dispatch.dispatch_task("implement", platform="copilot", task_kind="implement",
@@ -1682,21 +1823,315 @@ def test_copilot_t2_failure_cannot_escalate_to_an_identical_t3_profile(policy):
     assert result["status"] == "HOLD" and result["escalation_count"] == 0
 
 
-@pytest.mark.parametrize("option", [
-    ["--tool-grant", "read"],
-    ["--allow-command", "python"],
-    ["--allow-code-execution"],
-])
-@pytest.mark.parametrize("dry_run", [False, True])
-def test_withdrawn_permission_flags_are_rejected_before_dispatch(option, dry_run, capsys):
-    with (patch.object(dispatch, "dispatch_task") as execute,
-          patch.object(dispatch, "select_route") as select,
+@pytest.mark.parametrize("platform_name", ["copilot", "codex", "claude"])
+@pytest.mark.parametrize("injected", [False, True])
+def test_agent_wrapper_defaults_to_scoped_read_before_any_provider(policy, platform_name, injected):
+    executor = Mock() if injected else None
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch.subprocess, "run") as spawn):
+        if injected:
+            with pytest.raises(ValueError):
+                dispatch.dispatch_agent_task(
+                    "Review supplied notes", platform=platform_name, executor=executor)
+            executor.assert_not_called()
+            live.assert_not_called()
+            spawn.assert_not_called()
+            return
+        result = dispatch.dispatch_agent_task(
+            "Review supplied notes", platform=platform_name)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "native_isolation_unavailable"
+    assert result["tool_grant"] == "read" and result["execution_mode"] == "scoped_agent"
+    assert result["attempts"] == [] and result["total_cost_usd"] == 0
+    live.assert_not_called()
+    spawn.assert_not_called()
+    if injected:
+        executor.assert_not_called()
+
+
+
+@pytest.mark.parametrize("extra", [{"tool_grant": None}, {"invocation_source": "operator"}])
+def test_agent_wrapper_rejects_explicit_downgrade_to_legacy_operator(policy, extra):
+    with (patch.object(dispatch, "_live_executor") as live,
           patch.object(dispatch.subprocess, "run") as spawn,
-          pytest.raises(SystemExit) as exc):
-        dispatch.main(["--task", "summary", "--platform", "copilot",
-                       *(["--dry-run"] if dry_run else []), *option])
-    assert exc.value.code == 2
-    assert "unrecognized arguments" in capsys.readouterr().err
-    execute.assert_not_called()
+          pytest.raises((ValueError, TypeError))):
+        dispatch.dispatch_agent_task("summary", platform="copilot", **extra)
+    live.assert_not_called()
+    spawn.assert_not_called()
+
+
+
+def test_direct_agent_source_with_omitted_grant_is_scoped(policy):
+    with patch.object(dispatch, "_live_executor") as executor:
+        result = dispatch.dispatch_task("summary", platform="codex",
+                                        invocation_source="agent")
+    assert result["status"] == "HOLD" and result["tool_grant"] == "read"
+    assert result["execution_mode"] == "scoped_agent" and result["attempts"] == []
+    assert result["hold_reason"] == "native_isolation_unavailable"
+    executor.assert_not_called()
+
+
+
+@pytest.mark.parametrize("entry", ["operator", "agent"])
+def test_scoped_read_cannot_downgrade_through_profile_fallback(policy, entry):
+    executor = Mock()
+    kwargs = {"tool_grant": "read"} if entry == "operator" else {"invocation_source": "agent"}
+    with (patch.object(dispatch, "escalate_route") as escalate,
+          patch.object(dispatch, "_live_executor") as live):
+        result = dispatch.dispatch_task(
+            "summary", platform="codex", policy_path=policy if entry == "operator" else dispatch.DEFAULT_POLICY_PATH,
+            requested_profile="gpt-6-luna",
+            available_profiles=["gpt-6.1-sol"], executor=executor if entry == "operator" else None,
+            max_escalations=2, **kwargs)
+    assert result["final_profile"] == "gpt-6.1-sol"
+    assert result["status"] == "HOLD" and result["hold_reason"] == "native_isolation_unavailable"
+    assert result["tool_grant"] == "read" and result["execution_mode"] == "scoped_" + entry
+    assert result["attempts"] == [] and result["escalation_count"] == 0
+    executor.assert_not_called()
+    live.assert_not_called()
+    escalate.assert_not_called()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("grant", [None, "read", "verify", "write"])
+@pytest.mark.parametrize("agent", [False, True])
+def test_cli_scoped_entry_never_becomes_legacy_operator(policy, capsys, dry_run, grant, agent):
+    options = ["--tool-grant", grant] if grant else ([] if agent else ["--tool-grant", "read"])
+    if grant == "verify":
+        options += ["--allow-command", "make test"]
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch.subprocess, "run") as spawn):
+        rc = dispatch.main([
+            "--task", "summary", "--platform", "copilot",
+            *([] if agent else ["--policy-path", str(policy)]),
+            *(["--agent"] if agent else []), *(["--dry-run"] if dry_run else []), *options,
+        ])
+    result = json.loads(capsys.readouterr().out)
+    assert rc == 2 and result["status"] == "HOLD" and result["executed"] is False
+    assert result["execution_mode"] == ("scoped_agent" if agent else "scoped_operator")
+    assert result["tool_grant"] == (grant or "read")
+    expected = "tool_grant_isolation_unavailable" if grant in {"verify", "write"} else "native_isolation_unavailable"
+    assert result["hold_reason"] == expected and result["attempts"] == []
+    assert result["total_cost_usd"] == 0
+    live.assert_not_called()
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("kwargs", [{"allowed_commands": ["make test"]}, {"allow_code_execution": True}])
+def test_omitted_grant_with_execution_options_cannot_silently_select_legacy(policy, kwargs):
+    executor = Mock()
+    with pytest.raises(ValueError):
+        dispatch.dispatch_task("summary", platform="copilot", policy_path=policy,
+                               executor=executor, **kwargs)
+    executor.assert_not_called()
+
+
+@pytest.mark.parametrize("grant", [None])
+def test_authorized_operator_t0_remains_exact_and_separate_from_model_permissions(policy, grant):
+    argv = [sys.executable, "-B", "-c", "print('fixed synthetic check')"]
+    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess(
+            argv, 0, "fixed synthetic check", "")) as spawn:
+        result = dispatch.dispatch_task(
+            "Run fixed check", task_kind="test_run", platform="copilot", policy_path=policy,
+            deterministic_cmd=argv, tool_grant=grant)
+    assert result["status"] == "COMPLETED" and result["final_effective_model"] == "deterministic"
+    assert result["total_cost_usd"] == 0 and result["tool_grant"] == grant
+    assert spawn.call_args.args[0] == argv and spawn.call_args.kwargs["input"] is None
+
+
+def test_agent_cannot_relabel_model_work_as_t0_to_obtain_an_operator_process(policy):
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch.subprocess, "run") as spawn):
+        result = dispatch.dispatch_agent_task(
+            "Run fixed check", task_kind="test_run", platform="copilot")
+    assert result["status"] == "HOLD" and result["hold_reason"] == "agent_execution_requires_operator"
+    assert result["attempts"] == [] and result["total_cost_usd"] == 0
+    live.assert_not_called()
+    spawn.assert_not_called()
+
+
+
+@pytest.mark.parametrize("argument", ["executor", "acceptance_check", "deterministic_cmd"])
+def test_agent_wrapper_rejects_operator_code_inputs_before_execution(policy, argument):
+    callback = Mock()
+    value = [sys.executable, "-B", "-c", "print('synthetic')"] if argument == "deterministic_cmd" else callback
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch.subprocess, "run") as spawn,
+          pytest.raises(ValueError)):
+        dispatch.dispatch_agent_task("summary", platform="copilot",
+                                     **{argument: value})
+    callback.assert_not_called()
+    live.assert_not_called()
+    spawn.assert_not_called()
+
+
+
+@pytest.mark.parametrize("option", ["--accept-cmd-json", "--accept-pattern", "--deterministic-cmd", "--out"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_agent_cli_rejects_operator_code_or_output_paths_before_side_effects(
+        policy, tmp_path, capsys, option, dry_run):
+    out = tmp_path / "forbidden-output.json"
+    values = {
+        "--accept-cmd-json": ['["synthetic-check"]'],
+        "--accept-pattern": ["synthetic"],
+        "--deterministic-cmd": ["synthetic-check"],
+        "--out": [str(out)],
+    }
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch.subprocess, "run") as spawn):
+        rc = dispatch.main([
+            "--task", "summary", "--platform", "copilot",
+            "--agent", *(["--dry-run"] if dry_run else []), option, *values[option],
+        ])
+    result = json.loads(capsys.readouterr().out)
+    assert rc == 1 and result["status"] == "FAILED"
+    assert not out.exists()
+    live.assert_not_called()
+    spawn.assert_not_called()
+
+
+
+@pytest.mark.parametrize("grant,commands,reason", [
+    ("read", [], "native_isolation_unavailable"),
+    ("verify", ["make test"], "tool_grant_isolation_unavailable"),
+    ("write", [], "tool_grant_isolation_unavailable"),
+])
+def test_direct_executor_cannot_bypass_explicit_scoped_boundary(grant, commands, reason, tmp_path):
+    route = {"platform": "copilot", "tier": "T1", "effective_profile": "auto:balance"}
+    with (patch.object(dispatch.subprocess, "run") as spawn,
+          pytest.raises(ValueError, match=reason)):
+        dispatch._live_executor(route, "synthetic notes", cwd=str(tmp_path), deterministic_cmd=None,
+                                tool_grant=grant, allowed_commands=commands)
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_dedicated_agent_cli_pins_scoped_source_without_caller_agent_option(policy, capsys, dry_run):
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch.subprocess, "run") as spawn):
+        rc = dispatch.agent_main([
+            "--task", "summary", "--platform", "copilot",
+            *(["--dry-run"] if dry_run else []),
+        ])
+    result = json.loads(capsys.readouterr().out)
+    assert rc == 2 and result["status"] == "HOLD"
+    assert result["execution_mode"] == "scoped_agent" and result["tool_grant"] == "read"
+    assert result["hold_reason"] == "native_isolation_unavailable" and result["attempts"] == []
+    live.assert_not_called()
+    spawn.assert_not_called()
+
+
+
+@pytest.mark.parametrize("grant,commands,code", [
+    ("verify", ["make test"], False),
+    ("write", [], False),
+    ("read", [], True),
+])
+def test_t0_selection_cannot_smuggle_a_model_execution_grant(policy, grant, commands, code):
+    executor = Mock()
+    with patch.object(dispatch.subprocess, "run") as spawn:
+        result = dispatch.dispatch_task(
+            "Run fixed check", task_kind="test_run", platform="copilot", policy_path=policy,
+            deterministic_cmd=["synthetic-check"], executor=executor, tool_grant=grant,
+            allowed_commands=commands, allow_code_execution=code)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "tool_grant_isolation_unavailable"
+    assert result["attempts"] == [] and result["total_cost_usd"] == 0
+    executor.assert_not_called()
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("override_source", [False, True])
+def test_dedicated_agent_module_is_guarded_in_a_real_cli_process(policy, override_source):
+    argv = [sys.executable, "-B", "-m", "governance_tools.model_select_agent",
+            "--task", "summary", "--platform", "copilot", "--dry-run"]
+    if override_source:
+        argv += ["--invocation-source", "operator"]
+    done = subprocess.run(
+        argv, cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1"),
+        text=True, capture_output=True, timeout=20)
+    assert done.returncode == 2
+    if override_source:
+        assert done.stdout == "" and "unrecognized arguments" in done.stderr
+        return
+    result = json.loads(done.stdout)
+    assert done.stderr == "" and result["status"] == "HOLD"
+    assert result["execution_mode"] == "scoped_agent" and result["tool_grant"] == "read"
+    assert result["hold_reason"] == "native_isolation_unavailable"
+    assert result["attempts"] == [] and result["executed"] is False and result["total_cost_usd"] == 0
+
+
+
+@pytest.mark.parametrize("argument", ["policy_path", "cwd", "codex_sessions_root", "copilot_state_root"])
+@pytest.mark.parametrize("value", [None, "synthetic-unread-path"])
+def test_agent_wrapper_reserves_filesystem_arguments_by_presence(argument, value):
+    with (patch.object(dispatch, "select_route") as select,
+          patch.object(dispatch.Path, "read_text") as read,
+          patch.object(dispatch.subprocess, "run") as spawn,
+          pytest.raises(ValueError, match=argument)):
+        dispatch.dispatch_agent_task("summary", platform="copilot", **{argument: value})
     select.assert_not_called()
+    read.assert_not_called()
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("argument", ["policy_path", "cwd", "codex_sessions_root", "copilot_state_root"])
+def test_direct_agent_source_rejects_nondefault_filesystem_inputs_before_reads(argument):
+    with (patch.object(dispatch, "select_route") as select,
+          patch.object(dispatch.Path, "read_text") as read,
+          patch.object(dispatch.subprocess, "run") as spawn,
+          pytest.raises(ValueError, match=argument)):
+        dispatch.dispatch_task("summary", platform="copilot", invocation_source="agent",
+                               **{argument: "synthetic-unread-path"})
+    select.assert_not_called()
+    read.assert_not_called()
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("option", ["--policy-path", "--cwd", "--codex-sessions-root", "--copilot-state-root", "--out"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_agent_cli_reserves_filesystem_options_before_routing_or_access(option, dry_run, capsys):
+    with (patch.object(dispatch, "select_route") as select,
+          patch.object(dispatch.Path, "read_text") as read,
+          patch.object(dispatch.Path, "write_text") as write,
+          patch.object(dispatch.subprocess, "run") as spawn):
+        rc = dispatch.main([
+            "--task", "summary", "--platform", "copilot", "--agent",
+            *(["--dry-run"] if dry_run else []), option, "synthetic-unread-path",
+        ])
+    result = json.loads(capsys.readouterr().out)
+    assert rc == 1 and result["status"] == "FAILED"
+    select.assert_not_called()
+    read.assert_not_called()
+    write.assert_not_called()
+    spawn.assert_not_called()
+
+
+def test_agent_wrapper_routing_receives_only_the_builtin_policy():
+    route = {"decision": "EXECUTE", "hold_reason": None, "effective_profile": "auto:balance",
+             "platform": "copilot", "tier": "T1", "capability_limit": None}
+    with (patch.object(dispatch, "select_route", return_value=route) as select,
+          patch.object(dispatch.Path, "read_text") as read,
+          patch.object(dispatch.subprocess, "run") as spawn):
+        result = dispatch.dispatch_agent_task("summary", platform="copilot")
+    assert select.call_args.kwargs["policy_path"] == dispatch.DEFAULT_POLICY_PATH
+    assert result["status"] == "HOLD" and result["hold_reason"] == "native_isolation_unavailable"
+    assert result["execution_mode"] == "scoped_agent" and result["tool_grant"] == "read"
+    read.assert_not_called()
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("injected", [False, True])
+def test_scoped_operator_read_t0_never_runs_arbitrary_operator_code(policy, injected):
+    executor, acceptance = Mock(), Mock()
+    with (patch.object(dispatch, "_live_executor") as live,
+          patch.object(dispatch.subprocess, "run") as spawn):
+        result = dispatch.dispatch_task(
+            "Run fixed check", task_kind="test_run", platform="copilot", policy_path=policy,
+            tool_grant="read", deterministic_cmd=["synthetic-check"],
+            executor=executor if injected else None, acceptance_check=acceptance)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "scoped_t0_requires_operator"
+    assert result["execution_mode"] == "scoped_operator" and result["attempts"] == []
+    assert result["total_cost_usd"] == 0
+    executor.assert_not_called()
+    acceptance.assert_not_called()
+    live.assert_not_called()
     spawn.assert_not_called()
