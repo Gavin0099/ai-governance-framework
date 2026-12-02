@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -X utf8 -m pytest -q tests/test_session_end_memory_input.py tests/test_closeout_completion_integrity.py -k \"vscode and (test_copilot_closeout_never_projects_invalid_input_as_work or test_valid_copilot_summary_keeps_the_existing_work_record or test_real_entry_refuses_changed_accepted_closeout)\"",
+  "exit_code": 0,
+  "started_at": "2026-12-02T06:33:54Z",
+  "finished_at": "2026-12-02T06:34:10Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "ba74f7d188486a86f07c21af27d25e94c3cd50b3",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/pr415-vscode-session-end-regressions.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}
