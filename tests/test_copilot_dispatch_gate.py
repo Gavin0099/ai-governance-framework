@@ -85,3 +85,8 @@ def test_installer_deploys_gate_and_records_it_in_the_manifest(tmp_path):
     manifest = json.loads((repo / hook_installer.MANAGED_MANIFEST_REL).read_text(encoding="utf-8"))
     assert {".github/hooks/ai-governance-dispatch-gate.py", ".github/hooks/ai-governance-dispatch-gate.json"} <= set(
         manifest.get("files", manifest))
+
+
+@pytest.mark.parametrize("tool", ["Task", "TASK", " task "])
+def test_task_tool_name_is_matched_case_insensitively(tool):
+    assert dispatch_gate.decide(json.dumps({"toolName": tool}))["permissionDecision"] == "deny"

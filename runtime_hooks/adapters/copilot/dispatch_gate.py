@@ -39,7 +39,7 @@ def decide(raw: str) -> dict | None:
         # The tool cannot be identified; a gated call must not slip through.
         return {"permissionDecision": "deny", "permissionDecisionReason": DENY_REASON}
     tool = payload.get("toolName", payload.get("tool_name"))
-    if tool in GATED_TOOLS or not isinstance(tool, str):
+    if not isinstance(tool, str) or tool.strip().casefold() in GATED_TOOLS:
         return {"permissionDecision": "deny", "permissionDecisionReason": DENY_REASON}
     return None
 
