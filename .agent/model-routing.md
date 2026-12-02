@@ -51,14 +51,15 @@ rows mirror `PROFILE_CANDIDATES`. List them with
 
 | Platform | Model ID | Tier | Effort | Roles | Availability | Cost | Fallback | Evidence | Last verified | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| codex | `gpt-6-luna` | T1 | low | inventory, summary, simple_edit | local Codex CLI absent | USD 0.10/0.50 per 1M in/out | gpt-6.1-terra | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
-| codex | `gpt-6.2-sol` | T2 | medium | implement, debug, unit_test, code_review | local Codex CLI absent | USD 2/10 per 1M in/out | gpt-6.1-sol medium | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
-| codex | `gpt-6.2-sol` | T3 | xhigh | architecture, complex_bug, security_review, cross_module | local Codex CLI absent | USD 2/10 per 1M in/out | gpt-6.2-astra high | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
-| codex | `gpt-6.2-astra` | T3 | high | architecture, complex_bug, security_review, cross_module | local Codex CLI absent | USD 8/40 per 1M in/out | hold | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
-| claude | `claude-haiku-5-5` | T1 | default | inventory, summary, simple_edit | Claude Code native subagent model haiku; claude CLI absent | from USD 0.10/0.50 per 1M in/out | claude-sonnet-5-5 | D03b live qualification 2026-12-02 n=1: K2 inventory accepted; transcript model claude-haiku-5-5; effort not recorded | 2026-12-02 | qualified |
-| claude | `claude-sonnet-5-5` | T2 | default | implement, debug, unit_test, code_review | Claude Code native subagent model sonnet; claude CLI absent | USD 2/10 per 1M in/out | claude-opus-5-5 | D03b live qualification 2026-12-02 n=1: Q2 debug fix accepted (patch applied, 4 tests pass); transcript model claude-sonnet-5-5 | 2026-12-02 | qualified |
-| claude | `claude-opus-5-5` | T3 | default | architecture, complex_bug, security_review, cross_module | Claude Code native subagent model opus; claude CLI absent | USD 4/20 per 1M in/out | claude-fable-5-2 | D03b live qualification 2026-12-02 n=1: K3 security review with python reproduction accepted; independent review by claude-sonnet-5-5 PASS | 2026-12-02 | qualified |
-| claude | `claude-fable-5-2` | T3 | high | architecture, complex_bug, security_review, cross_module | Claude Code native subagent alias fable; claude CLI absent | USD 8/40 per 1M in/out | hold | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| codex | `gpt-6-luna` | T1 | low | inventory, summary, simple_edit | Codex CLI 0.167 (plugin app-server build); the 0.171 sandbox build lacks code-mode-host | USD 0.10/0.50 per 1M in/out | gpt-6.1-terra | D03b live qualification 2026-12-02 n=1: K2 inventory accepted; rollout turn_context gpt-6-luna/low | 2026-12-02 | qualified |
+| codex | `gpt-6.1-terra` | T2 | medium | implement, debug, unit_test, code_review | Codex CLI 0.167 (plugin app-server build); the 0.171 sandbox build lacks code-mode-host | unknown (official price not checked) | gpt-6.2-sol medium | D03b live qualification 2026-12-02 n=1: Q2 debug fix accepted (patch applied, tests pass); rollout turn_context gpt-6.1-terra/medium | 2026-12-02 | qualified |
+| codex | `gpt-6.2-sol` | T2 | medium | implement, debug, unit_test, code_review | Codex CLI 0.167 (plugin app-server build); the 0.171 sandbox build lacks code-mode-host | USD 2/10 per 1M in/out | gpt-6.2-sol xhigh | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
+| codex | `gpt-6.2-sol` | T3 | xhigh | architecture, complex_bug, security_review, cross_module | Codex CLI 0.167 (plugin app-server build); the 0.171 sandbox build lacks code-mode-host | USD 2/10 per 1M in/out | gpt-6.2-astra high | D03b live qualification 2026-12-02 n=1: K3 accepted by rubric (python run, turn_context gpt-6.2-sol/xhigh) but independent review by gpt-6.2-astra/high FAIL: claimed bypass not reproduced | 2026-12-02 | candidate |
+| codex | `gpt-6.2-astra` | T3 | high | architecture, complex_bug, security_review, cross_module | Codex CLI 0.167 (plugin app-server build); the 0.171 sandbox build lacks code-mode-host | USD 8/40 per 1M in/out | hold | D03b used as reviewer; turn_context gpt-6.2-astra/high | 2026-12-02 | candidate |
+| claude | `claude-haiku-5-5` | T1 | default | inventory, summary, simple_edit | Claude Code native subagent model haiku; claude CLI not on PATH | from USD 0.10/0.50 per 1M in/out | claude-sonnet-5-5 | D03b live qualification 2026-12-02 n=1: K2 inventory accepted; transcript model claude-haiku-5-5; effort not recorded | 2026-12-02 | qualified |
+| claude | `claude-sonnet-5-5` | T2 | default | implement, debug, unit_test, code_review | Claude Code native subagent model sonnet; claude CLI not on PATH | USD 2/10 per 1M in/out | claude-opus-5-5 | D03b live qualification 2026-12-02 n=1: Q2 debug fix accepted (patch applied, 4 tests pass); transcript model claude-sonnet-5-5 | 2026-12-02 | qualified |
+| claude | `claude-opus-5-5` | T3 | default | architecture, complex_bug, security_review, cross_module | Claude Code native subagent model opus; claude CLI not on PATH | USD 4/20 per 1M in/out | claude-fable-5-2 | D03b live qualification 2026-12-02 n=1: K3 security review with python reproduction accepted; independent review by claude-sonnet-5-5 PASS | 2026-12-02 | qualified |
+| claude | `claude-fable-5-2` | T3 | high | architecture, complex_bug, security_review, cross_module | Claude Code native subagent alias fable; claude CLI not on PATH | USD 8/40 per 1M in/out | hold | official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
 | copilot | `claude-haiku-5.5` | T1 | medium | inventory, summary, simple_edit | Copilot CLI 1.0.105 billed; effort medium in usage_record | USD 0.10/0.50 per 1M in/out up to 100K; K2 0.74 AIU | gpt-6-luna | D03b live qualification 2026-12-02 n=1: K2 inventory accepted; usage_record claude-haiku-5.5/medium | 2026-12-02 | qualified |
 | copilot | `gpt-6-luna` | T1 | low | inventory, summary, simple_edit | Copilot CLI 1.0.105 billed | USD 0.10/0.50 per 1M in/out | mai-code-2-flash | S45 billed usage; official model docs and pricing as of 2026-12-02 | 2026-12-02 | candidate |
 | copilot | `mai-code-2-flash` | T1 | default | inventory, summary | Copilot CLI auto availableModels | unknown | claude-haiku-5.5 | auto-routed T1 audit 5/5 in the cross-platform pilot | 2026-12-02 | candidate |
@@ -72,13 +73,33 @@ rows mirror `PROFILE_CANDIDATES`. List them with
 | antigravity | `gemini-4-hydrogen-low` | T1 | low | inventory, summary, simple_edit | agy 1.5.10 models; main model recorded in conversation gen_metadata | plan quota; per-task cost unknown | gemini-4-hydrogen-medium | D03b live qualification 2026-12-02 n=1: K2 inventory accepted; gen_metadata gemini-4-hydrogen per generation | 2026-12-02 | qualified |
 | antigravity | `gemini-4-hydrogen-medium` | T2 | medium | implement, debug, unit_test, code_review | agy 1.5.10 models | plan quota; per-task cost unknown | gemini-4-hydrogen-high | D03b live qualification 2026-12-02 n=1: Q2 debug fix accepted (patch applied, 4 tests pass); gen_metadata gemini-4-hydrogen | 2026-12-02 | qualified |
 | antigravity | `gemini-4-neon-high` | T3 | high | architecture, complex_bug, security_review, cross_module | agy 1.5.10 models; neon main model recorded in conversation gen_metadata | plan quota; per-task cost unknown | gemini-pro-orchestrator | D03b live qualification 2026-12-02 n=1: K3 with python reproduction accepted; independent review by claude-sonnet-5-5-high PASS | 2026-12-02 | qualified |
+| antigravity | `gemini-4-hydrogen-xhigh` | T3 | xhigh | architecture, complex_bug, security_review, cross_module | agy 1.5.10 main session; commands ran only after the standard sandbox failed and the agent chose BypassSandbox | plan quota; per-task cost unknown | gemini-4-neon-high | D03b live qualification 2026-12-02 n=1: K3 with python reproduction accepted; independent review PASS; gen_metadata gemini-4-hydrogen | 2026-12-02 | qualified |
+| antigravity | `gemini-3.5-flash-lite` | T1 | default | inventory, summary | native subagent alias flash_lite; subagents cannot execute commands | plan quota; per-task cost unknown | gemini-4-hydrogen-low | D03b live qualification 2026-12-02 n=1: subagent K2 inventory accepted; child conversation gen_metadata gemini-3.5-flash-lite | 2026-12-02 | qualified |
+| antigravity | `gemini-4-hydrogen-tiered-high` | T2 | high | code_review | native subagent alias flash; command execution denied by pre-tool hook | plan quota; per-task cost unknown | gemini-4-hydrogen-medium | D03b live qualification 2026-12-02 n=1: subagent Q2 accepted statically only; tests could not run | 2026-12-02 | candidate |
+| antigravity | `gemini-4-hydrogen-tiered-xhigh` | T3 | xhigh | architecture | native subagent alias pro; not Neon; command execution denied | plan quota; per-task cost unknown | gemini-4-hydrogen-xhigh | D03b live qualification 2026-12-02 n=1: subagent K3 rejected: no reproduction possible without command execution | 2026-12-02 | unavailable |
 | antigravity | `claude-opus-5-5-high` | T3 | high | architecture, security_review | agy 1.5.10 models | plan quota; per-task cost unknown | gemini-4-neon-xhigh | agy models listing | 2026-12-02 | candidate |
 
 Antigravity subagent frontmatter aliases resolve to fixed models in agy 1.5.10,
 the same under Hydrogen and Neon main sessions: `flash_lite` is
 `gemini-3.5-flash-lite`, `flash` is `gemini-4-hydrogen-tiered-high`, and `pro`
 is `gemini-4-hydrogen-tiered-xhigh`. No alias reaches Neon, Carbon or Opus, so
-a T3 Antigravity route must set the main session model instead.
+a T3 Antigravity route must set the main session model instead. In agy 1.5.10 a
+subagent cannot run commands (its sandbox bypass is denied), so a stage that
+must run tests or reproduce a defect stays in the main session.
+
+## Routed defaults
+
+`model_select_dispatch` routes each tier to the `PROFILE_REGISTRY` profile and
+passes its effort where the platform accepts one: Codex
+`luna/low`, `terra/medium`, `sol/xhigh`; Claude `haiku`, `sonnet`, `opus` with
+`--effort` unset; Copilot `claude-haiku-5.5/medium`, `gemini-4-hydrogen/medium`,
+`gemini-4-neon/high`; Antigravity `gemini-4-hydrogen-low`, `-medium`, `-xhigh`
+(effort is part of the model ID). An account limited to Copilot auto routing
+uses `auto:balance` and `auto:intelligence` instead. Report effort as observed
+only when native telemetry records it: Codex rollout `turn_context`, Copilot
+`usage_record`, and the Antigravity configured model ID. Claude Code subagent
+transcripts and Copilot custom agents do not record or apply effort, so report
+it as unknown there.
 
 ## Codex Desktop dispatch
 

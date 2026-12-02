@@ -44,6 +44,13 @@ CODEX = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def model_clis(monkeypatch):
+    # Executable discovery is isolated from the host; subprocess is mocked per test.
+    monkeypatch.setenv("MODEL_SELECT_CLAUDE_BIN", "claude.cmd")
+    monkeypatch.setenv("MODEL_SELECT_CODEX_BIN", "codex.cmd")
+
+
 @pytest.fixture
 def policy(tmp_path):
     path = tmp_path / "model-routing.md"
@@ -171,7 +178,7 @@ def test_dispatch_selects_real_route_before_executor_and_returns_full_audit(poli
     ({"available_profiles": []}, "no_authorized_profile_available"),
     ({"requested_profile": "missing", "strict_profile": True}, "required_profile_unavailable: missing"),
     ({"task_kind": "git_sha", "available_profiles": ["gpt-6-luna"]}, "t0_requires_deterministic"),
-    ({"task_kind": "git_sha", "requested_profile": "gpt-6.1-sol"}, "t0_requires_deterministic"),
+    ({"task_kind": "git_sha", "requested_profile": "gpt-6.1-terra"}, "t0_requires_deterministic"),
 ])
 def test_dispatch_hold_never_calls_executor_or_acceptance(policy, kwargs, reason):
     executor, acceptance = Mock(), Mock()
@@ -219,14 +226,14 @@ def test_dispatch_rejected_attempt_escalates_with_same_task_and_acceptance(polic
 
 
 def test_dispatch_nonzero_exit_escalates_without_running_acceptance_on_failure(policy):
-    executor = scripted(observation(rc=7), observation("gpt-6.1-sol"))
+    executor = scripted(observation(rc=7), observation("gpt-6.1-terra"))
     acceptance = Mock(return_value=(True, "ok"))
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
                                     executor=executor, acceptance_check=acceptance)
     assert result["status"] == "COMPLETED" and len(result["attempts"]) == 2
     assert result["attempts"][0]["rc"] == 7
     assert result["attempts"][0]["acceptance_reason"] == "executor_exit: 7"
-    assert result["final_profile"] == "gpt-6.1-sol" and result["model_verified"] is True
+    assert result["final_profile"] == "gpt-6.1-terra" and result["model_verified"] is True
     acceptance.assert_called_once()
 
 
@@ -253,27 +260,28 @@ def test_dispatch_strict_requested_profile_holds_after_failure(policy, platform,
 
 @pytest.mark.parametrize("kwargs", [{"requested_profile": "gpt-6-luna"}, {"strict_profile": True}])
 def test_dispatch_escalation_remains_available_without_strict_explicit_request(policy, kwargs):
-    executor = scripted(observation(rc=1), observation("gpt-6.1-sol"))
+    executor = scripted(observation(rc=1), observation("gpt-6.1-terra"))
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=executor, **kwargs)
     assert result["status"] == "COMPLETED" and executor.call_count == 2
-    assert result["escalation_count"] == 1 and result["final_profile"] == "gpt-6.1-sol"
+    assert result["escalation_count"] == 1 and result["final_profile"] == "gpt-6.1-terra"
 
 
-@pytest.mark.parametrize("limit,expected_status,count", [(0, "FAILED", 1), (1, "FAILED", 2), (2, "HOLD", 2), (8, "HOLD", 2)])
+@pytest.mark.parametrize("limit,expected_status,count", [
+    (0, "FAILED", 1), (1, "FAILED", 2), (2, "FAILED", 3), (3, "HOLD", 3), (8, "HOLD", 3)])
 def test_dispatch_escalation_cap_and_no_stronger_profile(policy, limit, expected_status, count):
-    executor = scripted(observation(rc=1), observation("gpt-6.1-sol", rc=1))
+    executor = scripted(observation(rc=1), observation("gpt-6.1-terra", rc=1), observation("gpt-6.2-sol", rc=1))
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
                                     executor=executor, max_escalations=limit)
     assert result["status"] == expected_status and executor.call_count == count
     assert len(result["attempts"]) == count and result["escalation_count"] == count - 1
     if expected_status == "HOLD":
-        assert result["hold_reason"] == "no_stronger_profile_available"
-        assert result["final_tier"] == "T3" and result["final_profile"] == "gpt-6.1-sol"
+        assert result["hold_reason"] == "escalation_tier_limit"
+        assert result["final_tier"] == "T3" and result["final_profile"] == "gpt-6.2-sol"
     else:
         assert result["hold_reason"] is None
 
 
-@pytest.mark.parametrize("kind,profile", [("git_sha", "deterministic"), ("security", "gpt-6.1-sol")])
+@pytest.mark.parametrize("kind,profile", [("git_sha", "deterministic"), ("security", "gpt-6.1-terra")])
 def test_dispatch_terminal_tiers_hold_after_failure_without_reexecution(policy, kind, profile):
     executor = scripted(observation(profile, rc=1))
     result = dispatch.dispatch_task("operation", task_kind=kind, platform="codex", policy_path=policy, executor=executor)
@@ -328,7 +336,7 @@ def test_dispatch_malformed_executor_result_is_audited_failure(policy, result):
 
 
 def test_dispatch_executor_exception_is_recorded_then_replaced(policy):
-    executor = Mock(side_effect=[FileNotFoundError("CLI missing"), observation("gpt-6.1-sol")])
+    executor = Mock(side_effect=[FileNotFoundError("CLI missing"), observation("gpt-6.1-terra")])
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=executor)
     assert result["status"] == "COMPLETED" and len(result["attempts"]) == 2
     assert "CLI missing" in result["attempts"][0]["stderr"]
@@ -357,7 +365,7 @@ def test_dispatch_acceptance_exception_escalates_and_callbacks_cannot_mutate_aud
                                     acceptance_check=reject, max_escalations=1)
     assert result["status"] == "FAILED" and result["escalation_count"] == 1
     assert result["attempts"][0]["route"]["effective_profile"] == "gpt-6-luna"
-    assert result["attempts"][1]["route"]["effective_profile"] == "gpt-6.1-sol"
+    assert result["attempts"][1]["route"]["effective_profile"] == "gpt-6.1-terra"
     assert result["total_cost_usd"] == 0.5
     assert "RuntimeError: check failed" in result["attempts"][0]["acceptance_reason"]
 
@@ -440,12 +448,12 @@ def test_conflicting_or_multiple_models_are_not_verified(policy):
 
 
 @pytest.mark.parametrize("events,normalized", [
-    ([{"effective_model": "gpt-6-luna", "model": "gpt-6.1-sol"}], {}),
-    ([{"effective_model": "gpt-6.1-sol", "model": "gpt-6-luna"}], {}),
-    ([{"model": "gpt-6-luna"}, {"effective_model": "gpt-6.1-sol"}], {}),
-    ([{"effective_model": "gpt-6-luna", "modelUsage": {"gpt-6.1-sol": {}}}], {}),
-    ([{"model": "gpt-6.1-sol"}], {"effective_model": "gpt-6-luna"}),
-    ([{"effective_model": "gpt-6-luna"}], {"model": "gpt-6.1-sol"}),
+    ([{"effective_model": "gpt-6-luna", "model": "gpt-6.1-terra"}], {}),
+    ([{"effective_model": "gpt-6.1-terra", "model": "gpt-6-luna"}], {}),
+    ([{"model": "gpt-6-luna"}, {"effective_model": "gpt-6.1-terra"}], {}),
+    ([{"effective_model": "gpt-6-luna", "modelUsage": {"gpt-6.1-terra": {}}}], {}),
+    ([{"model": "gpt-6.1-terra"}], {"effective_model": "gpt-6-luna"}),
+    ([{"effective_model": "gpt-6-luna"}], {"model": "gpt-6.1-terra"}),
 ])
 @pytest.mark.parametrize("jsonl", [False, True])
 def test_all_conflicting_model_observations_fail_verification(policy, events, normalized, jsonl):
@@ -497,7 +505,7 @@ def test_unknown_turn_measurement_propagates_without_losing_other_totals(policy,
 ])
 def test_turn_without_usage_cannot_disappear_from_attempt_or_dispatch_totals(policy, incomplete):
     events = [{"type": "turn.completed", "usage": observation()["usage"]}, incomplete]
-    executor = scripted({"rc": 1, "stdout": json.dumps(events)}, observation("gpt-6.1-sol"))
+    executor = scripted({"rc": 1, "stdout": json.dumps(events)}, observation("gpt-6.1-terra"))
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=executor)
     assert result["status"] == "COMPLETED" and len(result["attempts"]) == 2
     assert all(value is None for value in result["attempts"][0]["usage"].values())
@@ -550,7 +558,7 @@ def test_usage_overflow_cannot_break_json_audit(policy):
 
 def test_unknown_cost_of_any_attempt_does_not_disappear_from_total(policy):
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
-                                    executor=scripted(observation(rc=1, cost=None), observation("gpt-6.1-sol", cost=0.4)))
+                                    executor=scripted(observation(rc=1, cost=None), observation("gpt-6.1-terra", cost=0.4)))
     assert result["status"] == "COMPLETED" and result["total_cost_usd"] is None
     assert result["attempts"][1]["usage"]["cost_usd"] == 0.4
 
@@ -563,7 +571,8 @@ def test_repeated_injected_observations_produce_identical_audits(policy):
 
 @pytest.mark.parametrize("platform,kind,command,fixture", [
     ("claude", "summary", ["claude.cmd", "-p", "--model", "haiku", "--output-format", "json"], CLAUDE),
-    ("codex", "summary", ["codex.cmd", "exec", "-m", "gpt-6-luna", "-C", str(ROOT), "-s", "read-only", "--json", "-"], CODEX),
+    ("codex", "summary", ["codex.cmd", "exec", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=low",
+                          "-C", str(ROOT), "-s", "read-only", "--json", "-"], CODEX),
 ])
 def test_live_model_executor_uses_selected_profile_safe_argv_and_stdin(policy, tmp_path, platform, kind, command, fixture):
     stdout = json.dumps(fixture) if platform == "claude" else "\n".join(json.dumps(e) for e in fixture)
@@ -607,7 +616,9 @@ def test_t0_real_subprocess_integration_uses_cwd_without_any_model(policy, tmp_p
 
 
 @pytest.mark.parametrize("platform,kind", [("codex", "git_sha"), ("antigravity", "summary")])
-def test_missing_deterministic_command_or_unsupported_executor_fails_without_process(policy, platform, kind):
+def test_missing_deterministic_command_or_unsupported_executor_fails_without_process(policy, platform, kind, monkeypatch):
+    monkeypatch.delenv("MODEL_SELECT_AGY_BIN", raising=False)
+    monkeypatch.setattr(dispatch.shutil, "which", lambda name: None)
     with patch.object(dispatch.subprocess, "run") as run:
         result = dispatch.dispatch_task("operation", task_kind=kind, platform=platform, policy_path=policy, max_escalations=0)
     assert result["status"] == "FAILED" and result["attempts"][0]["rc"] == 1
@@ -636,7 +647,7 @@ def run_cli(*args, cwd=ROOT):
 @pytest.mark.parametrize("extra,status,exit_code", [
     ([], "DRY_RUN", 0), (["--available-profiles"], "HOLD", 2),
     (["--requested-profile", "sonnet", "--strict-profile"], "HOLD", 2),
-    (["--available-profiles", "gpt-6.1-sol"], "DRY_RUN", 0),
+    (["--available-profiles", "gpt-6.1-terra"], "DRY_RUN", 0),
 ])
 def test_cli_dry_run_routes_without_execution_from_another_cwd(tmp_path, extra, status, exit_code):
     result = run_cli("--task", "summary", "--platform", "codex", "--dry-run", *extra, cwd=tmp_path)
@@ -651,12 +662,12 @@ def test_cli_dry_run_never_calls_any_executor_and_honors_options(policy, tmp_pat
     with patch.object(dispatch, "_live_executor") as execute, patch.object(dispatch, "_attempt") as attempt:
         rc = dispatch.main(["--task", "opaque", "--platform", "claude", "--task-kind", "summary", "--risk-level", "L2",
                             "--policy-path", str(policy), "--cwd", str(tmp_path), "--dry-run", "--out", str(out),
-                            "--available-profiles", "sonnet", "--requested-profile", "sonnet", "--strict-profile"])
+                            "--available-profiles", "opus", "--requested-profile", "opus", "--strict-profile"])
     assert rc == 0
     execute.assert_not_called()
     attempt.assert_not_called()
     audit = json.loads(capsys.readouterr().out)
-    assert audit["status"] == "DRY_RUN" and audit["initial_tier"] == "T3" and audit["final_profile"] == "sonnet"
+    assert audit["status"] == "DRY_RUN" and audit["initial_tier"] == "T3" and audit["final_profile"] == "opus"
     assert json.loads(out.read_text(encoding="utf-8")) == audit
 
 
@@ -743,7 +754,7 @@ def test_codex_sessions_root_defaults_to_native_home(policy, tmp_path, monkeypat
 def test_codex_directory_link_is_pruned_before_descent(policy, tmp_path):
     sessions, outside = tmp_path / "sessions", tmp_path / "outside"
     trusted = write_jsonl(sessions / "2026/rollout-good-thread-1.jsonl", [{"model": "gpt-6-luna"}])
-    write_jsonl(outside / "nested/rollout-bad-thread-1.jsonl", [{"model": "gpt-6.1-sol"}])
+    write_jsonl(outside / "nested/rollout-bad-thread-1.jsonl", [{"model": "gpt-6.1-terra"}])
     redirect = sessions / "redirect"
     if os.name == "nt":
         # Junction creation does not require the symlink privilege on Windows.
@@ -769,7 +780,7 @@ def test_codex_validates_each_directory_before_scandir(policy, tmp_path, monkeyp
     sessions = tmp_path / "sessions"
     trusted = write_jsonl(sessions / "2026/rollout-good-thread-1.jsonl", [{"model": "gpt-6-luna"}])
     redirect = sessions / "redirect"
-    write_jsonl(redirect / "nested/rollout-bad-thread-1.jsonl", [{"model": "gpt-6.1-sol"}])
+    write_jsonl(redirect / "nested/rollout-bad-thread-1.jsonl", [{"model": "gpt-6.1-terra"}])
     lstat, resolve, scandir = os.lstat, Path.resolve, os.scandir
     monkeypatch.setattr(dispatch.stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400, raising=False)
     def metadata(path, *args, **kwargs):
@@ -793,10 +804,10 @@ def test_codex_validates_each_directory_before_scandir(policy, tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("events,stdout_model", [
-    ([{"payload": {"model": "gpt-6-luna"}, "model": "gpt-6.1-sol"}], None),
-    ([{"payload": {"model": "gpt-6-luna"}}, {"payload": {"model": "gpt-6.1-sol"}}], None),
-    ([{"model": "gpt-6-luna"}], "gpt-6.1-sol"),
-    ([{"payload": {"model": "gpt-6.1-sol"}}], None),
+    ([{"payload": {"model": "gpt-6-luna"}, "model": "gpt-6.1-terra"}], None),
+    ([{"payload": {"model": "gpt-6-luna"}}, {"payload": {"model": "gpt-6.1-terra"}}], None),
+    ([{"model": "gpt-6-luna"}], "gpt-6.1-terra"),
+    ([{"payload": {"model": "gpt-6.1-terra"}}], None),
     ([{"type": "session_meta", "payload": {"id": "other", "model": "gpt-6-luna"}}], None),
     ([{"type": "turn_context", "payload": {}}], "gpt-6-luna"),
 ])
@@ -813,14 +824,14 @@ def test_codex_missing_conflicting_or_wrong_profile_native_evidence_rejects_succ
 
 def test_codex_conflict_across_matching_files_cannot_be_hidden_by_stdout(policy, tmp_path):
     write_jsonl(tmp_path / "a/rollout-a-thread-1.jsonl", [{"model": "gpt-6-luna"}])
-    write_jsonl(tmp_path / "b/rollout-b-thread-1.jsonl", [{"model": "gpt-6.1-sol"}])
+    write_jsonl(tmp_path / "b/rollout-b-thread-1.jsonl", [{"model": "gpt-6.1-terra"}])
     result = live_codex(policy, tmp_path, codex_stdout(model="gpt-6-luna"))
     assert result["status"] == "FAILED" and result["final_effective_model"] is None
-    assert result["attempts"][0]["model_evidence"]["observed_models"] == ["gpt-6-luna", "gpt-6.1-sol"]
+    assert result["attempts"][0]["model_evidence"]["observed_models"] == ["gpt-6-luna", "gpt-6.1-terra"]
 
 
 @pytest.mark.parametrize("content", [None, "", "{bad json}\n", '{"model":"gpt-6-luna"}\n{truncated',
-    '{"model":"gpt-6.1-sol","model":"gpt-6-luna"}\n',
+    '{"model":"gpt-6.1-terra","model":"gpt-6-luna"}\n',
     '{"model":"gpt-6-luna","payload":{"model":null}}\n', "[]\n", "null\n", "42\n"])
 def test_codex_missing_empty_or_malformed_rollout_fails_closed(policy, tmp_path, content):
     if content is not None:
@@ -885,20 +896,22 @@ def vscode_fixture(tmp_path):
 
 
 @pytest.mark.parametrize("host", ["nt", "posix"])
-@pytest.mark.parametrize("profile,model,tier", [
-    ("auto:balance", COPILOT_MODEL, "balance"),
-    ("auto:intelligence", "gpt-6-luna", "intelligence"),
-    ("gpt-6-luna", "gpt-6-luna", None),
+@pytest.mark.parametrize("profile,model,tier,effort", [
+    ("auto:balance", COPILOT_MODEL, "balance", None),
+    ("auto:intelligence", "gpt-6-luna", "intelligence", None),
+    ("gpt-6-luna", "gpt-6-luna", None, None),
+    ("claude-haiku-5.5", "claude-haiku-5.5", None, "medium"),
 ])
 def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(
-        policy, tmp_path, native_copilot, host, profile, model, tier):
+        policy, tmp_path, native_copilot, host, profile, model, tier, effort):
     state = tmp_path / "state"
     task = "summary&ver|echo pwned %PATH%"
     def run(command, **kwargs):
         assert command[:5] == [str(native_copilot), "--session-id", COPILOT_SID, "--output-format", "json"]
         assert command[5:7] == ["-p", task] and kwargs["input"] is None and kwargs["shell"] is False
         assert kwargs["cwd"] == str(tmp_path)
-        assert command[7:] == (["--model", "auto", "--auto-tier", tier] if tier else ["--model", model])
+        assert command[7:] == (["--model", "auto", "--auto-tier", tier] if tier else
+                               ["--model", model] + (["--reasoning-effort", effort] if effort else []))
         copilot_state(state, tmp_path, events=copilot_events(tmp_path, selected="auto" if tier else model,
                                                           response=model, tier=tier))
         # Incidental stdout cannot supply a model or tokens for native Copilot.
@@ -908,7 +921,7 @@ def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(
             patch.object(dispatch.subprocess, "run", side_effect=run):
         result = dispatch.dispatch_task(task, platform="copilot", cwd=tmp_path, task_kind="summary", policy_path=policy,
                                         requested_profile=profile, available_profiles=[profile], strict_profile=True,
-                                        copilot_state_root=state)
+                                        copilot_state_root=state, account_mode="auto_only" if tier else "full")
     dispatch.shutil.which.assert_called_once_with("copilot.exe" if host == "nt" else "copilot")
     assert result["status"] == "COMPLETED" and result["model_verified"] is True
     assert result["final_profile"] == profile and result["final_effective_model"] == model
@@ -1092,7 +1105,7 @@ def test_vscode_default_copilot_state_root_uses_native_home(tmp_path, monkeypatc
     assert dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID)["verified"] is True
 
 
-@pytest.mark.parametrize("kind,profile", [("git_sha", "deterministic"), ("summary", "flash_lite"), ("implement", "flash"), ("security", "pro")])
+@pytest.mark.parametrize("kind,profile", [("git_sha", "deterministic"), ("summary", "gemini-4-hydrogen-low"), ("implement", "gemini-4-hydrogen-medium"), ("security", "gemini-4-hydrogen-xhigh")])
 def test_antigravity_dispatch_native_tiers_with_observed_models(policy, kind, profile):
     result = dispatch.dispatch_task("operation", platform="antigravity", task_kind=kind, policy_path=policy,
                                     executor=scripted(observation(profile)))
@@ -1101,14 +1114,14 @@ def test_antigravity_dispatch_native_tiers_with_observed_models(policy, kind, pr
 
 
 def test_antigravity_dispatch_escalates_through_each_native_profile(policy):
-    executor = scripted(observation("flash_lite", rc=1), observation("flash", rc=1), observation("pro"))
+    executor = scripted(observation("gemini-4-hydrogen-low", rc=1), observation("gemini-4-hydrogen-medium", rc=1), observation("gemini-4-hydrogen-xhigh"))
     result = dispatch.dispatch_task("summary", platform="antigravity", policy_path=policy, executor=executor)
     assert result["status"] == "COMPLETED" and result["model_verified"] is True
     assert result["escalation_count"] == 2 and result["final_tier"] == "T3"
-    assert [a["route"]["effective_profile"] for a in result["attempts"]] == ["flash_lite", "flash", "pro"]
+    assert [a["route"]["effective_profile"] for a in result["attempts"]] == ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh"]
 
 
-@pytest.mark.parametrize("profile", ["flash_lite", "flash", "pro"])
+@pytest.mark.parametrize("profile", ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh"])
 def test_antigravity_strict_failure_holds_without_substitution(policy, profile):
     executor = scripted(observation(profile, rc=1))
     result = dispatch.dispatch_task("summary", platform="antigravity", policy_path=policy, requested_profile=profile,
@@ -1118,8 +1131,8 @@ def test_antigravity_strict_failure_holds_without_substitution(policy, profile):
 
 
 @pytest.mark.parametrize("kind,profile,inventory", [("summary", "delegated", ["delegated"]),
-    ("implement", "flash_lite", ["flash_lite", "flash", "pro"]), ("security", "flash", ["flash", "pro"]),
-    ("summary", "flash_lite", ["pro"])])
+    ("implement", "gemini-4-hydrogen-low", ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh"]), ("security", "gemini-4-hydrogen-medium", ["gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh"]),
+    ("summary", "gemini-4-hydrogen-low", ["gemini-4-hydrogen-xhigh"])])
 def test_antigravity_invalid_or_unavailable_strict_profile_never_executes(policy, kind, profile, inventory):
     executor = Mock()
     result = dispatch.dispatch_task("operation", platform="antigravity", task_kind=kind, policy_path=policy,
@@ -1129,22 +1142,22 @@ def test_antigravity_invalid_or_unavailable_strict_profile_never_executes(policy
 
 
 def test_antigravity_t0_never_falls_back_to_model_or_interprets_stdout(policy):
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"model":"pro"}', "")) as run:
+    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"model":"gemini-4-hydrogen-xhigh"}', "")) as run:
         result = dispatch.dispatch_task("status", platform="antigravity", policy_path=policy, deterministic_cmd=["git", "status"])
     assert result["model_verified"] is True and result["final_effective_model"] == "deterministic"
     assert result["total_cost_usd"] == 0 and run.call_args.args[0] == ["git", "status"]
     executor = Mock()
     result = dispatch.dispatch_task("status", platform="antigravity", policy_path=policy,
-                                    available_profiles=["flash_lite", "flash", "pro"], executor=executor)
+                                    available_profiles=["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh"], executor=executor)
     assert result["status"] == "HOLD" and result["hold_reason"] == "t0_requires_deterministic"
     executor.assert_not_called()
 
 
-@pytest.mark.parametrize("model", [None, "delegated", "flash", "pro", "flash_lite-other"])
+@pytest.mark.parametrize("model", [None, "delegated", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-low-other"])
 def test_antigravity_strict_profile_requires_verified_execution_before_acceptance(policy, model):
     acceptance = Mock(return_value=(True, "cannot waive strict identity"))
     result = dispatch.dispatch_task("summary", platform="antigravity", policy_path=policy,
-                                    requested_profile="flash_lite", strict_profile=True,
+                                    requested_profile="gemini-4-hydrogen-low", strict_profile=True,
                                     executor=scripted(observation(model)), acceptance_check=acceptance)
     assert result["status"] == "HOLD" and not result["model_verified"]
     assert result["hold_reason"] == "strict_profile_escalation_blocked"
@@ -1232,7 +1245,8 @@ def test_copilot_native_escalation_keeps_each_sessions_identity_and_usage(policy
         copilot_state(state, tmp_path, sid=sid, events=copilot_events(tmp_path, sid, response=model, tier=tier))
         return subprocess.CompletedProcess(command, 7 if first else 0, "answer", "failed" if first else "")
     with patch.object(dispatch.uuid, "uuid4", side_effect=sids), patch.object(dispatch.subprocess, "run", side_effect=run) as execute:
-        result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy, copilot_state_root=state)
+        result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
+                                        copilot_state_root=state, account_mode="auto_only")
     assert result["status"] == "COMPLETED" and result["model_verified"] is True and execute.call_count == 2
     assert result["escalation_count"] == 1 and result["final_profile"] == "auto:intelligence"
     assert [a["model_evidence"]["session_id"] for a in result["attempts"]] == sids
@@ -1430,3 +1444,68 @@ def test_cli_invalid_account_mode_never_dispatches(capsys):
     captured = capsys.readouterr()
     assert captured.out == "" and "invalid choice" in captured.err
     execute.assert_not_called()
+
+
+AGY_CID = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+
+
+def agy_conversation(root, *, called=("gemini-4-hydrogen",), configured="gemini-4-hydrogen-xhigh"):
+    import sqlite3
+    root.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(root / f"{AGY_CID}.db")
+    db.execute("create table gen_metadata (data blob)")
+    for name in called:
+        db.execute("insert into gen_metadata values (?)", (f'model "{name}" '.encode(),))
+    db.execute("insert into gen_metadata values (?)", (f'"{configured}" '.encode() + b"x" * 21000,))
+    db.commit()
+    db.close()
+
+
+def agy_stdout(status="SUCCESS"):
+    return "log line\n" + json.dumps({"conversation_id": AGY_CID, "status": status, "response": "ok",
+                                      "usage": {"input_tokens": 7, "output_tokens": 2, "thinking_tokens": 5}})
+
+
+def test_antigravity_evidence_verifies_called_and_configured_model(tmp_path):
+    agy_conversation(tmp_path)
+    model, usage, evidence = dispatch._antigravity_evidence(agy_stdout(), tmp_path, "gemini-4-hydrogen-xhigh")
+    assert model == "gemini-4-hydrogen-xhigh" and evidence["called_models"] == ["gemini-4-hydrogen"]
+    assert usage["input_tokens"] == 7 and usage["reasoning_tokens"] == 5 and usage["cost_usd"] is None
+
+
+@pytest.mark.parametrize("called,configured,status,reason", [
+    (("gemini-4-neon",), "gemini-4-hydrogen-xhigh", "SUCCESS", "antigravity_profile_mismatch"),
+    (("gemini-4-hydrogen",), "gemini-4-hydrogen-low", "SUCCESS", "antigravity_profile_mismatch"),
+    ((), "gemini-4-hydrogen-xhigh", "SUCCESS", "antigravity_profile_mismatch"),
+    (("gemini-4-hydrogen",), "gemini-4-hydrogen-xhigh", "ERROR", "antigravity_result_not_success"),
+])
+def test_antigravity_evidence_rejects_substitution_or_failed_run(tmp_path, called, configured, status, reason):
+    agy_conversation(tmp_path, called=called, configured=configured)
+    with pytest.raises(ValueError, match=reason):
+        dispatch._antigravity_evidence(agy_stdout(status), tmp_path, "gemini-4-hydrogen-xhigh")
+
+
+def test_antigravity_evidence_requires_conversation_record(tmp_path):
+    with pytest.raises(ValueError, match="antigravity_conversation_missing"):
+        dispatch._antigravity_evidence(agy_stdout(), tmp_path, "gemini-4-hydrogen-xhigh")
+
+
+def test_antigravity_live_executor_passes_model_and_verifies(tmp_path, monkeypatch):
+    agy_conversation(tmp_path / "conv", configured="gemini-4-hydrogen-medium")
+    monkeypatch.setenv("MODEL_SELECT_AGY_BIN", str(tmp_path / "agy.exe"))
+    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, agy_stdout(), "")) as run:
+        result = dispatch._live_executor({"tier": "T2", "platform": "antigravity", "effective_profile": "gemini-4-hydrogen-medium"},
+                                         "fix the bug", cwd=str(tmp_path), deterministic_cmd=None,
+                                         antigravity_conversations_root=tmp_path / "conv")
+    argv = run.call_args.args[0]
+    assert argv[argv.index("--model") + 1] == "gemini-4-hydrogen-medium" and run.call_args.kwargs["input"] is None
+    assert result["effective_model"] == "gemini-4-hydrogen-medium" and "telemetry_error" not in result
+
+
+@pytest.mark.parametrize("name", ["agy.cmd", "agy.bat"])
+def test_antigravity_live_executor_refuses_shell_shims(tmp_path, monkeypatch, name):
+    monkeypatch.setenv("MODEL_SELECT_AGY_BIN", str(tmp_path / name))
+    with patch.object(dispatch.subprocess, "run") as run, pytest.raises(ValueError, match="antigravity_native_executable_required"):
+        dispatch._live_executor({"tier": "T1", "platform": "antigravity", "effective_profile": "gemini-4-hydrogen-low"},
+                                "task", cwd=str(tmp_path), deterministic_cmd=None)
+    run.assert_not_called()

@@ -30,39 +30,66 @@ _REQUIRED_SECTIONS = ("Task Routing Table", "Replacement and hold")
 class AuthorizedProfile:
     name: str
     cost_rank: int
+    # Reasoning effort the executor requests; None leaves the platform default.
+    # A requested effort is not an observed one: executors verify it separately.
+    effort: str | None = None
 
 
-# Each tier has an authorized default. A repeated name does not establish a
-# stronger profile for escalation. Delegation likewise provides no such proof.
-PROFILE_REGISTRY = MappingProxyType({
-    platform: MappingProxyType(dict(zip(TIERS, profiles)))
-    for platform, profiles in {
-        "codex": (
-            AuthorizedProfile("deterministic", 0),
-            AuthorizedProfile("gpt-6-luna", 1),
-            AuthorizedProfile("gpt-6.1-sol", 2),
-            AuthorizedProfile("gpt-6.1-sol", 2),
-        ),
-        "claude": (
-            AuthorizedProfile("deterministic", 0),
-            AuthorizedProfile("haiku", 1),
-            AuthorizedProfile("sonnet", 2),
-            AuthorizedProfile("sonnet", 2),
-        ),
-        "copilot": (
-            AuthorizedProfile("deterministic", 0),
-            AuthorizedProfile("auto:balance", 1),
-            AuthorizedProfile("auto:intelligence", 2),
-            AuthorizedProfile("auto:intelligence", 2),
-        ),
-        "antigravity": (
-            AuthorizedProfile("deterministic", 0),
-            AuthorizedProfile("flash_lite", 1),
-            AuthorizedProfile("flash", 2),
-            AuthorizedProfile("pro", 3),
-        ),
-    }.items()
+def _registry(table):
+    return MappingProxyType({
+        platform: MappingProxyType(dict(zip(TIERS, profiles))) for platform, profiles in table.items()
+    })
+
+
+# Each tier has an authorized default (owner adoption 2026-12-02, MS-D03c, from
+# the live qualification evidence in PROFILE_CANDIDATES). A repeated name does
+# not establish a stronger profile for escalation; delegation provides no such
+# proof either.
+PROFILE_REGISTRY = _registry({
+    "codex": (
+        AuthorizedProfile("deterministic", 0),
+        AuthorizedProfile("gpt-6-luna", 1, "low"),
+        AuthorizedProfile("gpt-6.1-terra", 2, "medium"),
+        AuthorizedProfile("gpt-6.2-sol", 3, "xhigh"),
+    ),
+    "claude": (
+        AuthorizedProfile("deterministic", 0),
+        AuthorizedProfile("haiku", 1),
+        AuthorizedProfile("sonnet", 2),
+        AuthorizedProfile("opus", 3),
+    ),
+    "copilot": (
+        AuthorizedProfile("deterministic", 0),
+        AuthorizedProfile("claude-haiku-5.5", 1, "medium"),
+        AuthorizedProfile("gemini-4-hydrogen", 2, "medium"),
+        AuthorizedProfile("gemini-4-neon", 3, "high"),
+    ),
+    # Main-session model ids (effort is part of the id). Native subagent
+    # aliases cannot carry T2/T3 work: in agy 1.5.10 a subagent cannot execute
+    # commands (sandbox configuration error; bypass denied by a pre-tool hook).
+    "antigravity": (
+        AuthorizedProfile("deterministic", 0),
+        AuthorizedProfile("gemini-4-hydrogen-low", 1),
+        AuthorizedProfile("gemini-4-hydrogen-medium", 2),
+        AuthorizedProfile("gemini-4-hydrogen-xhigh", 3),
+    ),
 })
+
+# Copilot accounts limited to Auto cannot name a model; they keep Auto tiers.
+COPILOT_AUTO_REGISTRY = _registry({
+    "copilot": (
+        AuthorizedProfile("deterministic", 0),
+        AuthorizedProfile("auto:balance", 1),
+        AuthorizedProfile("auto:intelligence", 2),
+        AuthorizedProfile("auto:intelligence", 2),
+    ),
+})["copilot"]
+
+
+def _table(platform: str, account_mode: str = "full"):
+    if platform == "copilot" and account_mode == "auto_only":
+        return COPILOT_AUTO_REGISTRY
+    return PROFILE_REGISTRY[platform]
 
 
 @dataclass(frozen=True)
@@ -89,6 +116,7 @@ class ProfileRecord:
 
 _R = ProfileRecord
 _OFFICIAL = "official model docs and pricing as of 2026-12-02"
+_CODEX_CLI = "Codex CLI 0.167 (plugin app-server build); the 0.171 sandbox build lacks code-mode-host"
 _QUAL = "D03b live qualification 2026-12-02 n=1: "
 _LIGHT = ("inventory", "summary", "simple_edit")
 _MAIN = ("implement", "debug", "unit_test", "code_review")
@@ -97,31 +125,39 @@ _DEEP = ("architecture", "complex_bug", "security_review", "cross_module")
 # Inclusion grants nothing: PROFILE_REGISTRY above remains the authorized
 # default until a record is qualified live and the owner adopts it.
 PROFILE_CANDIDATES: tuple[ProfileRecord, ...] = (
-    _R("codex", "gpt-6-luna", "T1", "low", _LIGHT, "local Codex CLI absent",
-       "USD 0.10/0.50 per 1M in/out", "gpt-6.1-terra", _OFFICIAL, "2026-12-02"),
-    _R("codex", "gpt-6.2-sol", "T2", "medium", _MAIN, "local Codex CLI absent",
-       "USD 2/10 per 1M in/out", "gpt-6.1-sol medium", _OFFICIAL, "2026-12-02"),
-    _R("codex", "gpt-6.2-sol", "T3", "xhigh", _DEEP, "local Codex CLI absent",
-       "USD 2/10 per 1M in/out", "gpt-6.2-astra high", _OFFICIAL, "2026-12-02"),
-    _R("codex", "gpt-6.2-astra", "T3", "high", _DEEP, "local Codex CLI absent",
-       "USD 8/40 per 1M in/out", "hold", _OFFICIAL, "2026-12-02"),
+    _R("codex", "gpt-6-luna", "T1", "low", _LIGHT, _CODEX_CLI,
+       "USD 0.10/0.50 per 1M in/out", "gpt-6.1-terra",
+       _QUAL + "K2 inventory accepted; rollout turn_context gpt-6-luna/low", "2026-12-02", "qualified"),
+    _R("codex", "gpt-6.1-terra", "T2", "medium", _MAIN, _CODEX_CLI,
+       "unknown (official price not checked)", "gpt-6.2-sol medium",
+       _QUAL + "Q2 debug fix accepted (patch applied, tests pass); rollout turn_context gpt-6.1-terra/medium",
+       "2026-12-02", "qualified"),
+    _R("codex", "gpt-6.2-sol", "T2", "medium", _MAIN, _CODEX_CLI,
+       "USD 2/10 per 1M in/out", "gpt-6.2-sol xhigh", _OFFICIAL, "2026-12-02"),
+    _R("codex", "gpt-6.2-sol", "T3", "xhigh", _DEEP, _CODEX_CLI,
+       "USD 2/10 per 1M in/out", "gpt-6.2-astra high",
+       _QUAL + "K3 accepted by rubric (python run, turn_context gpt-6.2-sol/xhigh) but independent review "
+       "by gpt-6.2-astra/high FAIL: claimed bypass not reproduced", "2026-12-02"),
+    _R("codex", "gpt-6.2-astra", "T3", "high", _DEEP, _CODEX_CLI,
+       "USD 8/40 per 1M in/out", "hold",
+       "D03b used as reviewer; turn_context gpt-6.2-astra/high", "2026-12-02"),
     _R("claude", "claude-haiku-5-5", "T1", "default", _LIGHT,
-       "Claude Code native subagent model haiku; claude CLI absent",
+       "Claude Code native subagent model haiku; claude CLI not on PATH",
        "from USD 0.10/0.50 per 1M in/out", "claude-sonnet-5-5",
        _QUAL + "K2 inventory accepted; transcript model claude-haiku-5-5; effort not recorded",
        "2026-12-02", "qualified"),
     _R("claude", "claude-sonnet-5-5", "T2", "default", _MAIN,
-       "Claude Code native subagent model sonnet; claude CLI absent",
+       "Claude Code native subagent model sonnet; claude CLI not on PATH",
        "USD 2/10 per 1M in/out", "claude-opus-5-5",
        _QUAL + "Q2 debug fix accepted (patch applied, 4 tests pass); transcript model claude-sonnet-5-5",
        "2026-12-02", "qualified"),
     _R("claude", "claude-opus-5-5", "T3", "default", _DEEP,
-       "Claude Code native subagent model opus; claude CLI absent",
+       "Claude Code native subagent model opus; claude CLI not on PATH",
        "USD 4/20 per 1M in/out", "claude-fable-5-2",
        _QUAL + "K3 security review with python reproduction accepted; independent review by claude-sonnet-5-5 PASS",
        "2026-12-02", "qualified"),
     _R("claude", "claude-fable-5-2", "T3", "high", _DEEP,
-       "Claude Code native subagent alias fable; claude CLI absent",
+       "Claude Code native subagent alias fable; claude CLI not on PATH",
        "USD 8/40 per 1M in/out", "hold", _OFFICIAL, "2026-12-02"),
     _R("copilot", "claude-haiku-5.5", "T1", "medium", _LIGHT,
        "Copilot CLI 1.0.105 billed; effort medium in usage_record",
@@ -172,6 +208,25 @@ PROFILE_CANDIDATES: tuple[ProfileRecord, ...] = (
        "plan quota; per-task cost unknown", "gemini-pro-orchestrator",
        _QUAL + "K3 with python reproduction accepted; independent review by claude-sonnet-5-5-high PASS",
        "2026-12-02", "qualified"),
+    _R("antigravity", "gemini-4-hydrogen-xhigh", "T3", "xhigh", _DEEP,
+       "agy 1.5.10 main session; commands ran only after the standard sandbox failed and the agent chose BypassSandbox",
+       "plan quota; per-task cost unknown", "gemini-4-neon-high",
+       _QUAL + "K3 with python reproduction accepted; independent review PASS; gen_metadata gemini-4-hydrogen",
+       "2026-12-02", "qualified"),
+    _R("antigravity", "gemini-3.5-flash-lite", "T1", "default", ("inventory", "summary"),
+       "native subagent alias flash_lite; subagents cannot execute commands",
+       "plan quota; per-task cost unknown", "gemini-4-hydrogen-low",
+       _QUAL + "subagent K2 inventory accepted; child conversation gen_metadata gemini-3.5-flash-lite",
+       "2026-12-02", "qualified"),
+    _R("antigravity", "gemini-4-hydrogen-tiered-high", "T2", "high", ("code_review",),
+       "native subagent alias flash; command execution denied by pre-tool hook",
+       "plan quota; per-task cost unknown", "gemini-4-hydrogen-medium",
+       _QUAL + "subagent Q2 accepted statically only; tests could not run", "2026-12-02"),
+    _R("antigravity", "gemini-4-hydrogen-tiered-xhigh", "T3", "xhigh", ("architecture",),
+       "native subagent alias pro; not Neon; command execution denied", "plan quota; per-task cost unknown",
+       "gemini-4-hydrogen-xhigh",
+       _QUAL + "subagent K3 rejected: no reproduction possible without command execution", "2026-12-02",
+       "unavailable"),
     _R("antigravity", "claude-opus-5-5-high", "T3", "high", ("architecture", "security_review"),
        "agy 1.5.10 models", "plan quota; per-task cost unknown", "gemini-4-neon-xhigh",
        "agy models listing", "2026-12-02"),
@@ -258,24 +313,30 @@ def _policy_error(policy_path: Path) -> str | None:
     return None
 
 
-def _candidates(platform: str, tier: str) -> list[AuthorizedProfile]:
-    profiles = PROFILE_REGISTRY[platform]
+def _candidates(platform: str, tier: str, account_mode: str = "full") -> list[AuthorizedProfile]:
+    profiles = _table(platform, account_mode)
     unique = {profiles[t].name: profiles[t] for t in TIERS[TIERS.index(tier):]}
     return sorted(unique.values(), key=lambda p: (p.cost_rank, p.name))
 
 
-def _strength(platform: str, name: str) -> int:
-    return max(i for i, tier in enumerate(TIERS) if PROFILE_REGISTRY[platform][tier].name == name)
+def _strength(platform: str, name: str, account_mode: str = "full") -> int:
+    # A route selected under the full table and escalated under an Auto-only
+    # restriction is ranked by its full-table tier; Auto tiers above it remain.
+    for table in (_table(platform, account_mode), PROFILE_REGISTRY[platform]):
+        ranks = [i for i, tier in enumerate(TIERS) if table[tier].name == name]
+        if ranks:
+            return max(ranks)
+    raise ValueError(f"Unregistered profile: {name!r}")
 
 
 def _native_copilot_profile(name):
     # Short aliases from other platforms are not Copilot native model IDs.
     return (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) is not None
-            and name not in {"auto", "deterministic", "haiku", "sonnet", "delegated", "flash_lite", "flash", "pro"})
+            and name not in {"auto", "deterministic", "haiku", "sonnet", "opus", "delegated", "flash_lite", "flash", "pro"})
 
 
 def _result(platform, tier, requested_profile, policy_path, *, decision="HOLD",
-            effective_profile=None, fallback_used=False, hold_reason=None,
+            effective_profile=None, fallback_used=False, hold_reason=None, effective_effort=None,
             account_mode="full", capability_limit=None):
     return {
         "decision": decision,
@@ -283,6 +344,7 @@ def _result(platform, tier, requested_profile, policy_path, *, decision="HOLD",
         "tier": tier,
         "requested_profile": requested_profile,
         "effective_profile": effective_profile,
+        "effective_effort": effective_effort,
         "fallback_used": fallback_used,
         "escalated": decision == "ESCALATED",
         "hold_reason": hold_reason,
@@ -307,7 +369,7 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
         if (escalation_from, tier) not in (("T1", "T2"), ("T2", "T3")):
             raise ValueError("Escalation must be T1 -> T2 or T2 -> T3")
         if previous_profile is None:
-            previous_profile = PROFILE_REGISTRY[platform][escalation_from].name
+            previous_profile = _table(platform, account_mode)[escalation_from].name
     available = _inventory(available_profiles)
     policy_path = Path(policy_path)
     auto_only = platform == "copilot" and account_mode == "auto_only"
@@ -324,21 +386,21 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
     error = _policy_error(policy_path)
     if error:
         return hold(error)
-    candidates = _candidates(platform, tier)
+    candidates = _candidates(platform, tier, account_mode)
     if auto_only and (tier != "T0" or unsupported_request):
         candidates = [p for p in candidates if p.name in _COPILOT_AUTO_PROFILES]
     if previous_profile is not None:
-        candidates = [p for p in candidates if _strength(platform, p.name) > _strength(platform, previous_profile)]
+        candidates = [p for p in candidates if _strength(platform, p.name, account_mode) > _strength(platform, previous_profile, account_mode)]
     available_candidates = [p for p in candidates if available is None or p.name in available]
-    wanted = requested_profile if requested_profile is not None else PROFILE_REGISTRY[platform][tier].name
+    wanted = requested_profile if requested_profile is not None else _table(platform, account_mode)[tier].name
     selected = next((p for p in available_candidates if p.name == wanted), None)
     # Native Copilot model names are opt-in: both an explicit request and an
     # explicit inventory are required. Availability alone never changes defaults
     # or establishes an unregistered model's relative strength.
-    if (platform == "copilot" and not auto_only and requested_profile is not None
+    if (selected is None and platform == "copilot" and not auto_only and requested_profile is not None
             and available is not None and wanted in available
             and _native_copilot_profile(wanted) and previous_profile is None and tier != "T0"):
-        selected = AuthorizedProfile(wanted, PROFILE_REGISTRY[platform][tier].cost_rank)
+        selected = AuthorizedProfile(wanted, _table(platform, account_mode)[tier].cost_rank)
     if selected is None:
         if strict_profile:
             return hold(f"required_profile_unavailable: {wanted}")
@@ -350,7 +412,7 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
         platform, tier, requested_profile, policy_path,
         decision=("FALLBACK" if unsupported_request else "ESCALATED" if escalation_from
                   else "FALLBACK" if fallback else "SELECTED"),
-        effective_profile=selected.name, fallback_used=fallback,
+        effective_profile=selected.name, fallback_used=fallback, effective_effort=selected.effort,
         account_mode=account_mode,
         capability_limit="account_auto_only_fallback" if unsupported_request else capability_limit,
     )
@@ -414,7 +476,7 @@ def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] |
         return _result(platform, tier, None, source,
                        hold_reason=_policy_error(Path(source)) or "no_stronger_profile_available",
                        account_mode=account_mode, capability_limit=capability_limit)
-    elif not isinstance(effective, str) or effective not in {p.name for p in _candidates(platform, tier)}:
+    elif not isinstance(effective, str) or effective not in {p.name for p in _candidates(platform, tier, previous_mode)}:
         raise ValueError("previous_result has an unauthorized effective_profile")
     error = _policy_error(Path(source))
     reason = error or ("previous_route_on_hold" if decision == "HOLD" else

@@ -96,4 +96,4 @@ def test_documented_command_routes_a_test_run_to_deterministic_t0(capsys) -> Non
     t1 = json.loads(capsys.readouterr().out)
 
     assert (rc, t0["status"], t0["initial_tier"], t0["final_profile"]) == (0, "DRY_RUN", "T0", "deterministic")
-    assert (rc_list, t1["initial_tier"], t1["final_profile"], t1["executed"]) == (0, "T1", "auto:balance", False)
+    assert (rc_list, t1["initial_tier"], t1["final_profile"], t1["executed"]) == (0, "T1", "claude-haiku-5.5", False)
