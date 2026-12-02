@@ -18,7 +18,10 @@ import argparse
 import copy
 import json
 import math
+import os
 import re
+import shutil
+import stat
 import subprocess
 import time
 import uuid
@@ -155,7 +158,30 @@ def _codex_model_evidence(stdout, sessions_root):
     sid = _safe_session_id(started[0].get("thread_id"))
     root = (Path(sessions_root).expanduser() if sessions_root is not None
             else Path.home() / ".codex/sessions").resolve()
-    paths = sorted(root.rglob(f"rollout-*-{sid}.jsonl"))
+    paths, directories = [], [root]
+    while directories:
+        directory = directories.pop()
+        # Validate before scandir, rather than filtering files after a recursive
+        # glob has already traversed a junction or another redirected directory.
+        metadata = os.lstat(directory)
+        if (stat.S_ISLNK(metadata.st_mode)
+                or getattr(metadata, "st_file_attributes", 0)
+                & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
+            continue
+        resolved = directory.resolve()
+        if directory == root:
+            if resolved != root:
+                raise ValueError("codex_rollout_path_mismatch")
+        elif resolved == root or not resolved.is_relative_to(root):
+            continue
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    directories.append(Path(entry.path))
+                elif (entry.is_file(follow_symlinks=False)
+                      and Path(entry.name).match(f"rollout-*-{sid}.jsonl")):
+                    paths.append(Path(entry.path))
+    paths.sort()
     if not paths:
         raise ValueError("codex_rollout_missing")
     models = set()
@@ -421,7 +447,15 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         sid = str(uuid.uuid4())
         if (_copilot_root(copilot_state_root) / sid).exists():
             raise ValueError("copilot_session_already_exists")
-        command = ["copilot.cmd", "--session-id", sid, "--output-format", "json", "-p", task_description]
+        executable = shutil.which("copilot.exe" if os.name == "nt" else "copilot")
+        if executable is None:
+            raise ValueError("copilot_native_executable_required")
+        executable = Path(executable).resolve()
+        if executable.suffix.casefold() in {".cmd", ".bat"}:
+            raise ValueError("copilot_native_executable_required")
+        # shell=False still lets Windows interpret .cmd/.bat arguments. Only a
+        # native executable may receive untrusted prompt text in argv.
+        command = [str(executable), "--session-id", sid, "--output-format", "json", "-p", task_description]
         if profile in ("auto:balance", "auto:intelligence"):
             command += ["--model", "auto", "--auto-tier", profile.split(":")[1]]
         elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", profile) and profile not in ("auto", "deterministic"):

@@ -8,8 +8,10 @@ import copy
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -47,6 +49,16 @@ def policy(tmp_path):
     path = tmp_path / "model-routing.md"
     path.write_text(POLICY, encoding="utf-8")
     return path
+
+
+@pytest.fixture
+def native_copilot(tmp_path, monkeypatch):
+    # Discovery is isolated from the host installation; subprocess is mocked
+    # separately by each test so this fixture can never invoke a provider.
+    executable = tmp_path / "copilot.exe"
+    executable.write_bytes(b"native executable fixture")
+    monkeypatch.setattr(dispatch.shutil, "which", Mock(return_value=str(executable)))
+    return executable
 
 
 def observation(model="gpt-6-luna", *, rc=0, cost=0.25, duration=10):
@@ -728,6 +740,58 @@ def test_codex_sessions_root_defaults_to_native_home(policy, tmp_path, monkeypat
     assert live_codex(policy, None)["model_verified"] is True
 
 
+def test_codex_directory_link_is_pruned_before_descent(policy, tmp_path):
+    sessions, outside = tmp_path / "sessions", tmp_path / "outside"
+    trusted = write_jsonl(sessions / "2026/rollout-good-thread-1.jsonl", [{"model": "gpt-6-luna"}])
+    write_jsonl(outside / "nested/rollout-bad-thread-1.jsonl", [{"model": "gpt-6.1-sol"}])
+    redirect = sessions / "redirect"
+    if os.name == "nt":
+        # Junction creation does not require the symlink privilege on Windows.
+        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(redirect), str(outside)],
+                       check=True, capture_output=True, shell=False)
+    else:
+        redirect.symlink_to(outside, target_is_directory=True)
+    scandir, scanned = os.scandir, []
+    def scan(path):
+        directory = Path(path)
+        assert not directory.is_relative_to(redirect), "redirected directory was entered"
+        scanned.append(directory)
+        return scandir(path)
+    with patch.object(dispatch.os, "scandir", side_effect=scan):
+        result = live_codex(policy, sessions)
+    assert sessions in scanned and trusted.parent in scanned
+    assert result["status"] == "COMPLETED" and result["model_verified"] is True
+    assert result["attempts"][0]["model_evidence"]["paths"] == [str(trusted)]
+
+
+@pytest.mark.parametrize("redirect_kind", ["symlink", "reparse", "escape", "root_alias"])
+def test_codex_validates_each_directory_before_scandir(policy, tmp_path, monkeypatch, redirect_kind):
+    sessions = tmp_path / "sessions"
+    trusted = write_jsonl(sessions / "2026/rollout-good-thread-1.jsonl", [{"model": "gpt-6-luna"}])
+    redirect = sessions / "redirect"
+    write_jsonl(redirect / "nested/rollout-bad-thread-1.jsonl", [{"model": "gpt-6.1-sol"}])
+    lstat, resolve, scandir = os.lstat, Path.resolve, os.scandir
+    monkeypatch.setattr(dispatch.stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400, raising=False)
+    def metadata(path, *args, **kwargs):
+        observed = lstat(path, *args, **kwargs)
+        if Path(path) == redirect and redirect_kind in {"symlink", "reparse"}:
+            return SimpleNamespace(st_mode=stat.S_IFLNK if redirect_kind == "symlink" else observed.st_mode,
+                                   st_file_attributes=0x400 if redirect_kind == "reparse" else 0)
+        return observed
+    def resolved(path, *args, **kwargs):
+        if path == redirect and redirect_kind in {"escape", "root_alias"}:
+            return tmp_path / "outside" if redirect_kind == "escape" else sessions
+        return resolve(path, *args, **kwargs)
+    def scan(path):
+        assert not Path(path).is_relative_to(redirect), "unchecked directory was entered"
+        return scandir(path)
+    with patch.object(dispatch.os, "lstat", side_effect=metadata), patch.object(Path, "resolve", resolved), \
+            patch.object(dispatch.os, "scandir", side_effect=scan):
+        result = live_codex(policy, sessions)
+    assert result["status"] == "COMPLETED" and result["model_verified"] is True
+    assert result["attempts"][0]["model_evidence"]["paths"] == [str(trusted)]
+
+
 @pytest.mark.parametrize("events,stdout_model", [
     ([{"payload": {"model": "gpt-6-luna"}, "model": "gpt-6.1-sol"}], None),
     ([{"payload": {"model": "gpt-6-luna"}}, {"payload": {"model": "gpt-6.1-sol"}}], None),
@@ -768,7 +832,7 @@ def test_codex_missing_empty_or_malformed_rollout_fails_closed(policy, tmp_path,
 
 @pytest.mark.parametrize("sid", [None, "", "../outside", "a/b", "a\\b", "*", "?", "a" * 129, 7])
 def test_codex_invalid_thread_id_never_selects_rollout(policy, tmp_path, sid):
-    with patch.object(Path, "rglob") as lookup:
+    with patch.object(dispatch.os, "scandir") as lookup:
         result = live_codex(policy, tmp_path, codex_stdout(sid))
     assert result["status"] == "FAILED" and not result["model_verified"]
     lookup.assert_not_called()
@@ -820,16 +884,18 @@ def vscode_fixture(tmp_path):
     return repo, state, envelope, path
 
 
+@pytest.mark.parametrize("host", ["nt", "posix"])
 @pytest.mark.parametrize("profile,model,tier", [
     ("auto:balance", COPILOT_MODEL, "balance"),
     ("auto:intelligence", "gpt-6-luna", "intelligence"),
     ("gpt-6-luna", "gpt-6-luna", None),
 ])
-def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(policy, tmp_path, profile, model, tier):
+def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(
+        policy, tmp_path, native_copilot, host, profile, model, tier):
     state = tmp_path / "state"
-    task = "summary; $(never shell text)"
+    task = "summary&ver|echo pwned %PATH%"
     def run(command, **kwargs):
-        assert command[:5] == ["copilot.cmd", "--session-id", COPILOT_SID, "--output-format", "json"]
+        assert command[:5] == [str(native_copilot), "--session-id", COPILOT_SID, "--output-format", "json"]
         assert command[5:7] == ["-p", task] and kwargs["input"] is None and kwargs["shell"] is False
         assert kwargs["cwd"] == str(tmp_path)
         assert command[7:] == (["--model", "auto", "--auto-tier", tier] if tier else ["--model", model])
@@ -837,10 +903,13 @@ def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(policy, tm
                                                           response=model, tier=tier))
         # Incidental stdout cannot supply a model or tokens for native Copilot.
         return subprocess.CompletedProcess(command, 0, json.dumps({"model": "untrusted", "usage": {"cost_usd": 99}}), "")
-    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch.subprocess, "run", side_effect=run):
+    with patch.object(dispatch, "os", SimpleNamespace(name=host)), \
+            patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), \
+            patch.object(dispatch.subprocess, "run", side_effect=run):
         result = dispatch.dispatch_task(task, platform="copilot", cwd=tmp_path, task_kind="summary", policy_path=policy,
                                         requested_profile=profile, available_profiles=[profile], strict_profile=True,
                                         copilot_state_root=state)
+    dispatch.shutil.which.assert_called_once_with("copilot.exe" if host == "nt" else "copilot")
     assert result["status"] == "COMPLETED" and result["model_verified"] is True
     assert result["final_profile"] == profile and result["final_effective_model"] == model
     attempt = result["attempts"][0]
@@ -849,6 +918,26 @@ def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(policy, tm
     assert attempt["model_evidence"]["provider"] == "github-copilot"
     assert attempt["model_evidence"]["session_id"] == COPILOT_SID
     assert result["total_cost_usd"] is None and result["total_duration_ms"] >= 0
+
+
+@pytest.mark.parametrize("suffix", [".cmd", ".bat", ".CMD", ".BAT"])
+@pytest.mark.parametrize("lookup_returns_wrapper", [False, True])
+def test_copilot_cmd_metacharacters_never_reach_batch_wrapper_argv(
+        policy, tmp_path, suffix, lookup_returns_wrapper):
+    wrapper = tmp_path / ("copilot" + suffix)
+    wrapper.write_text("@echo off\n", encoding="utf-8")
+    def which(name):
+        return str(wrapper) if name == "copilot" or lookup_returns_wrapper else None
+    with patch.object(dispatch, "os", SimpleNamespace(name="nt")), \
+            patch.object(dispatch.shutil, "which", side_effect=which) as lookup, \
+            patch.object(dispatch.subprocess, "run") as run:
+        result = dispatch.dispatch_task("summary&ver|echo pwned %PATH%", platform="copilot",
+                                        task_kind="summary", cwd=tmp_path, policy_path=policy,
+                                        copilot_state_root=tmp_path / "state", max_escalations=0)
+    run.assert_not_called()
+    lookup.assert_called_once_with("copilot.exe")
+    assert result["status"] == "FAILED" and not result["model_verified"]
+    assert "copilot_native_executable_required" in result["attempts"][0]["stderr"]
 
 
 def test_builtin_copilot_never_resumes_an_existing_generated_id(policy, tmp_path):
@@ -861,7 +950,7 @@ def test_builtin_copilot_never_resumes_an_existing_generated_id(policy, tmp_path
 
 
 @pytest.mark.parametrize("client,create", [("vscode-agent-host", True), ("unknown", True), ("github/cli", False)])
-def test_builtin_copilot_rejects_wrong_surface_or_missing_native_session(policy, tmp_path, client, create):
+def test_builtin_copilot_rejects_wrong_surface_or_missing_native_session(policy, tmp_path, native_copilot, client, create):
     def run(command, **kwargs):
         if create:
             copilot_state(tmp_path / "state", tmp_path, client=client)
@@ -1132,7 +1221,7 @@ def test_vscode_rejects_relocated_native_or_envelope_paths(tmp_path, target):
     assert not result["verified"] and "path_mismatch" in result["reason"]
 
 
-def test_copilot_native_escalation_keeps_each_sessions_identity_and_usage(policy, tmp_path):
+def test_copilot_native_escalation_keeps_each_sessions_identity_and_usage(policy, tmp_path, native_copilot):
     sids = [COPILOT_SID, "aaaaaaaa-1234-1234-1234-123456789abc"]
     state = tmp_path / "state"
     def run(command, **kwargs):
