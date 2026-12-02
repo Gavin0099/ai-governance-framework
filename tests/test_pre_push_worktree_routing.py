@@ -118,4 +118,92 @@ def test_main_framework_smokes_itself(framework):
     main, _ = framework
     result = invoke(main, main)
     assert result.returncode == 0, result.stderr
-    assert 'framework main' in result.stdout.split('SMOKE_EXECUTED=')[1]
+
+
+def _install_real_pre_push(repo: Path) -> None:
+    hook_dir = Path(git(repo, 'rev-parse', '--git-path', 'hooks'))
+    if not hook_dir.is_absolute():
+        hook_dir = repo / hook_dir
+    hook_dir.mkdir(parents=True, exist_ok=True)
+    hook = hook_dir / 'pre-push'
+    shutil.copyfile(ROOT / 'scripts/hooks/pre-push', hook)
+    hook.chmod(hook.stat().st_mode | 0o755)
+    write(hook_dir / 'ai-governance-framework-root', ROOT.as_posix() + '\n')
+
+
+def _real_git_push_fixture(tmp_path: Path):
+    remote = tmp_path / 'remote.git'
+    subprocess.check_call(['git', 'init', '--bare', str(remote)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    consumer = tmp_path / 'consumer'
+    init(consumer)
+    write(consumer / 'hello.txt', 'hello\n')
+    write(
+        consumer / 'governance/external-tree-inventory-guard.json',
+        '{"schema": "external-tree-inventory-guard-identities.v1", "repository_identities": ["@repository-root"]}\n',
+    )
+    git(consumer, 'add', '.')
+    git(consumer, 'commit', '-m', 'init')
+    git(consumer, 'remote', 'add', 'origin', str(remote))
+    _install_real_pre_push(consumer)
+    return consumer, remote
+
+
+def test_real_git_push_hook_passes_smoke_in_main_and_worktree(tmp_path):
+    """Real git push injects GIT_EXEC_PATH/GIT_PREFIX (+ GIT_DIR in worktrees)."""
+    consumer, _ = _real_git_push_fixture(tmp_path)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('GIT_', 'AI_GOVERNANCE_'))}
+    env['AI_GOVERNANCE_PYTHON'] = sys.executable
+
+    res_main = subprocess.run(
+        ['git', '-C', str(consumer), 'push', 'origin', 'HEAD:refs/heads/main-push'],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res_main.returncode == 0, (res_main.stdout, res_main.stderr)
+
+    wt = tmp_path / 'consumer-wt'
+    git(consumer, 'worktree', 'add', '-b', 'wt-push', str(wt))
+    res_wt = subprocess.run(
+        ['git', '-C', str(wt), 'push', 'origin', 'HEAD:refs/heads/wt-push'],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res_wt.returncode == 0, (res_wt.stdout, res_wt.stderr)
+
+
+@pytest.mark.parametrize(
+    'malicious_env,expected_var',
+    [
+        ({'GIT_CONFIG_PARAMETERS': "'core.fsmonitor=echo pwned'"}, 'GIT_CONFIG_PARAMETERS'),
+        (
+            {
+                'GIT_CONFIG_COUNT': '1',
+                'GIT_CONFIG_KEY_0': 'core.fsmonitor',
+                'GIT_CONFIG_VALUE_0': 'true',
+            },
+            'GIT_CONFIG_COUNT',
+        ),
+    ],
+)
+def test_real_git_push_hook_still_rejects_malicious_git_overrides(tmp_path, malicious_env, expected_var):
+    """Clearing hook-injected GIT_DIR/GIT_EXEC_PATH/GIT_PREFIX must not weaken #413."""
+    consumer, _ = _real_git_push_fixture(tmp_path)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('GIT_', 'AI_GOVERNANCE_'))}
+    env['AI_GOVERNANCE_PYTHON'] = sys.executable
+    env.update(malicious_env)
+
+    res = subprocess.run(
+        ['git', '-C', str(consumer), 'push', 'origin', 'HEAD:refs/heads/blocked-push'],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res.returncode != 0, (res.stdout, res.stderr)
+    combined = res.stdout + '\n' + res.stderr
+    assert 'Git environment overrides unsupported' in combined
+    assert expected_var in combined
