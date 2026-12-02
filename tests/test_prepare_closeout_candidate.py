@@ -22,6 +22,7 @@ FRAMEWORK = Path(__file__).resolve().parents[1]
 SUBMODULE = "SubModule/framework with spaces"
 ENTRY = "governance_tools/prepare_closeout_candidate.py"
 SOURCES = [ENTRY, "governance_tools/shared_closeout_ownership.py",
+           "runtime_hooks/core/_git_environment.py",
            "governance_tools/framework_versioning.py", "runtime_hooks/core/_canonical_closeout.py",
            "runtime_hooks/adapters/codex/session_start.py", "runtime_hooks/core/_bound_session_start.py",
            "runtime_hooks/adapters/copilot/lifecycle.py", "governance_tools/session_end_hook.py"]
@@ -29,6 +30,13 @@ INPUT = dict(task_intent="Check summary delivery", work_summary="Inspected evide
              tools_used=["read"], artifacts_referenced=["evidence.txt"], open_risks=[],
              checks_run="NONE", not_done="Consumer activation remains pending",
              recommended_memory_update="NO_UPDATE")
+COPILOT_GIT_ENV = {
+    "GIT_ASKPASS": "", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_EDITOR": "false", "GIT_PAGER": "cat", "GIT_CONFIG_COUNT": "3",
+    "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit",
+    "GIT_CONFIG_KEY_1": "credential.interactive", "GIT_CONFIG_VALUE_1": "never",
+    "GIT_CONFIG_KEY_2": "core.fsmonitor", "GIT_CONFIG_VALUE_2": "false",
+}
 
 
 def environment():
@@ -329,6 +337,89 @@ def test_inherited_editor_override_does_not_block_preparation(consumer):
     assert owner(consumer)["state"] == "OWNED"
 
 
+def test_observed_copilot_git_environment_allows_preparation(consumer):
+    result = invoke(consumer, env={**environment(), **COPILOT_GIT_ENV})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["status"] == "PREPARED"
+    assert owner(consumer)["state"] == "OWNED"
+
+
+def test_observed_copilot_environment_is_stripped_from_all_closeout_git_children(consumer, monkeypatch):
+    from governance_tools import session_closeout_entry as entry
+    from runtime_hooks.adapters.copilot import lifecycle
+    from runtime_hooks.core import _canonical_closeout as core, _bound_session_start as bound
+
+    for key, value in COPILOT_GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("F4_NON_GIT_SENTINEL", "preserved")
+    parent = dict(os.environ)
+    real_run = subprocess.run
+    commands = []
+
+    def checked_run(command, **kwargs):
+        assert command[0] == "git"
+        assert not any(key.upper().startswith("GIT_") for key in kwargs["env"])
+        assert kwargs["env"]["F4_NON_GIT_SENTINEL"] == "preserved"
+        commands.append(command)
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", checked_run)
+    expected_head = preparation._git(consumer, "rev-parse", "HEAD")
+    assert core._consumer_worktree_root(consumer) == consumer
+    assert core._resolve_head_commit(consumer) == expected_head
+    assert entry._resolve_head_commit(consumer) == expected_head
+    assert bound.git_toplevel(consumer) == consumer
+    assert lifecycle._git_hook_config_path(consumer) is not None
+    lifecycle._require_installed_root(consumer, consumer)
+    assert len(commands) == 7
+    assert dict(os.environ) == parent
+
+
+@pytest.mark.parametrize("bundle", [
+    {"GIT_CONFIG_COUNT": "0"},
+    {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "CORE.FSMONITOR", "GIT_CONFIG_VALUE_0": "FALSE"},
+    COPILOT_GIT_ENV,
+])
+def test_exact_host_hardening_bundles_are_tolerated(bundle, monkeypatch):
+    for key, value in bundle.items():
+        monkeypatch.setenv(key, value)
+    assert preparation.inherited_git_overrides() == []
+
+
+@pytest.mark.parametrize("overrides", [
+    {"GIT_ASKPASS": "helper"}, {"GIT_TERMINAL_PROMPT": "1"}, {"GIT_OPTIONAL_LOCKS": "1"},
+    *({"GIT_CONFIG_COUNT": count} for count in ("", "-1", "+1", " 1", "1 ", "1.0", "01", "\u0661", "9" * 5000)),
+    {"GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false"},
+    {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor"},
+    {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_VALUE_0": "false"},
+    {"GIT_CONFIG_COUNT": "0", "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false"},
+    {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false"},
+    {**COPILOT_GIT_ENV, "GIT_CONFIG_KEY_3": "safe.bareRepository"},
+    {**COPILOT_GIT_ENV, "GIT_CONFIG_VALUE_3": "explicit"},
+    *({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": value}
+      for key, value in (
+          ("core.worktree", "/tmp/other"), ("core.gitdir", "/tmp/other"), ("core.bare", "true"),
+          ("core.hooksPath", "/tmp/hooks"), ("safe.directory", "*"),
+          ("core.fsmonitor", "true"), ("core.fsmonitor", "/bin/sh"),
+          ("safe.bareRepository", "all"), ("credential.interactive", "always"),
+          ("include.path", "/tmp/config"), ("core.fsmonitor ", "false"),
+          ("core.fsmonitor", "false\n"),
+      )),
+])
+def test_unsafe_or_malformed_host_settings_reject_before_git_or_runtime_writes(tmp_path, monkeypatch, overrides):
+    from runtime_hooks.core._git_environment import isolated_git_environment
+
+    for key, value in overrides.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: pytest.fail("unsafe input reached a child"))
+    assert preparation.inherited_git_overrides()
+    with pytest.raises(PreparationError, match="Git environment overrides unsupported"):
+        preparation.validate_framework_binding(tmp_path, tmp_path / "framework")
+    with pytest.raises(ValueError, match="Git environment overrides unsupported"):
+        isolated_git_environment()
+    assert not list(tmp_path.iterdir())
+
+
 def test_tolerated_override_is_dropped_from_every_git_child(consumer, monkeypatch):
     """Tolerating a name in the parent must not change what a child Git call does.
 
@@ -354,7 +445,10 @@ def test_interactive_helper_selectors_are_tolerated(name, monkeypatch):
 
 @pytest.mark.parametrize("name", ["GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE",
                                   "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR",
-                                  "GIT_CONFIG_GLOBAL", "GIT_OPTIONAL_LOCKS"])
+                                  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CEILING_DIRECTORIES",
+                                  "GIT_NAMESPACE", "GIT_SUPER_PREFIX", "GIT_CONFIG",
+                                  "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS",
+                                  "GIT_CONFIG_NOSYSTEM", "GIT_OPTIONAL_LOCKS"])
 def test_repository_and_object_selectors_stay_rejected(name, monkeypatch):
     from governance_tools import prepare_closeout_candidate as prepare
     monkeypatch.setenv(name, "x")

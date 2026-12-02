@@ -54,6 +54,7 @@ from governance_tools.memory_record import (
     daily_memory_contains_record_identity,
 )
 from runtime_hooks.core.session_end import resolve_ledger_write_allowed_from_no_write_flag
+from runtime_hooks.core._git_environment import isolated_git_environment
 
 ALLOWED_TRIGGER_MODES = {"native_hook", "manual_fallback", "wrapper", "synthetic_smoke", "unknown"}
 CLOSEOUT_RECEIPT_SCHEMA_VERSION = "1.5"
@@ -171,6 +172,7 @@ def _resolve_head_commit(project_root: Path) -> str:
             capture_output=True,
             text=True,
             timeout=5,
+            env=isolated_git_environment(),
         )
         if result.returncode == 0:
             return result.stdout.strip()
@@ -1010,4 +1012,15 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # This executable is also a native hook target without the Copilot bridge.
+    # Validate before stripping: every downstream Git reader in this process
+    # must see the same isolated environment, including provenance helpers.
+    try:
+        isolated_git_environment()
+    except ValueError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        raise SystemExit(1)
+    for name in tuple(os.environ):
+        if name.upper().startswith("GIT_"):
+            del os.environ[name]
     raise SystemExit(main())

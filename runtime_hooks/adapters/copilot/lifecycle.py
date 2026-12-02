@@ -121,6 +121,11 @@ def _git_hook_config_path(project_root: Path) -> Path | None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
+        # The copied bridge has no framework imports yet. Discover it with no
+        # inherited Git settings, then validate the original environment before
+        # lifecycle dispatch below. Never sanitize an unsafe setting into trust.
+        env={key: value for key, value in os.environ.items()
+             if not key.upper().startswith("GIT_")},
     )
     raw_path = (completed.stdout or "").strip()
     if completed.returncode != 0 or not raw_path:
@@ -129,6 +134,18 @@ def _git_hook_config_path(project_root: Path) -> Path | None:
     if not path.is_absolute():
         path = project_root / path
     return path.resolve()
+
+
+def _isolated_child_environment() -> dict[str, str]:
+    # A copied bridge can target a framework older than the Git-env validator.
+    # With no Git settings there is nothing to validate; preserve that legacy
+    # path. Any Git setting still requires the complete validator, fail-closed.
+    environment = dict(os.environ)
+    if not any(key.upper().startswith("GIT_") for key in environment):
+        return environment
+    from runtime_hooks.core._git_environment import isolated_git_environment
+
+    return isolated_git_environment()
 
 
 def resolve_framework_root(project_root: Path) -> Path:
@@ -188,6 +205,7 @@ def _require_installed_root(project_root: Path, installed_root: Path) -> None:
         ["git", "-C", str(project_root), "rev-parse", "--show-toplevel"],
         text=True, encoding="utf-8", errors="replace",
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=5,
+        env=_isolated_child_environment(),
     )
     toplevel = (completed.stdout or "").strip()
     expected = os.path.normcase(str(installed_root.resolve()))
@@ -332,6 +350,7 @@ def _protected_closeout(root: Path, sid: str, transcript: Path | None, framework
     completed = subprocess.run(
         command, input=json.dumps({"session_id": sid, "transcript_path": str(transcript) if transcript else None}),
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+        env=_isolated_child_environment(),
     )
     try:
         entry = json.loads(completed.stdout) if completed.stdout.strip() else {}
@@ -551,6 +570,8 @@ def run_lifecycle_event(
             "would_write_session_envelope": event_type == "session_start",
             "would_invoke_session_end": event_type == "session_end",
         }
+
+    _isolated_child_environment()  # Reject unsafe host settings before any lifecycle writes.
 
     if event_type == "agent_stop":
         return {**common, **_agent_stop(normalized, framework_root)}

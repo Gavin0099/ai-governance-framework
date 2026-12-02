@@ -155,6 +155,13 @@ KNOWN_RUNTIME_ENTRYPOINTS: dict[str, dict[str, Any]] = {
         "primary_output": "worktree-bound session identity result",
         "artifact_effect": "writes artifacts/runtime/sessions/{session_id}/session-envelope.json and .current-session-id",
     },
+    "_git_environment": {
+        "path": "runtime_hooks/core/_git_environment.py",
+        "category": "runtime-init",
+        "input_mode": "internal-library",
+        "primary_output": "validated and isolated child Git environment",
+        "artifact_effect": "none (fail-closed environment validation helper)",
+    },
     "dispatcher": {
         "path": "runtime_hooks/dispatcher.py",
         "category": "shared-dispatch",
