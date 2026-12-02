@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B -X utf8 memory/evidence/pr423-s51-acceptance/summarize-native-evidence.py",
+  "exit_code": 0,
+  "started_at": "2026-12-02T13:56:03Z",
+  "finished_at": "2026-12-02T13:56:03Z",
+  "runner": "codex",
+  "linked_commit": "ed671bf11cc231416a3210c8f6f5702dcccba877",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/pr423-s51-native-evidence-ed671bf1.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

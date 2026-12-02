@@ -1,0 +1,4 @@
+native-permission-fixture.mjs text eol=lf
+native-image.Dockerfile text eol=lf
+run-native-permission-fixture.py text eol=lf
+summarize-native-evidence.py text eol=lf

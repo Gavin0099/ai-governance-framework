@@ -1,0 +1,95 @@
+{
+  "container_exit_code": 0,
+  "controls": {
+    "readonly_rootfs": true,
+    "network": "none",
+    "user": "10001:10001",
+    "image_id": "sha256:41f3cc0f79cb9e9cf75f37360d0da3c285867fbbfc301b13ea0cb69ad9e09d36",
+    "bind_mounts": [],
+    "mounts": [],
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges"
+    ],
+    "pids_limit": 128,
+    "memory_bytes": 1073741824,
+    "tmpfs": {
+      "/state": "rw,nosuid,nodev,exec,size=512m,uid=10001,gid=10001,mode=0700",
+      "/tmp": "rw,nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0700"
+    },
+    "privileged": false,
+    "host_environment_inherited": false,
+    "credential_source": "none",
+    "docker_configuration": "fresh empty temporary directory",
+    "docker_endpoint": "npipe:////./pipe/docker_engine"
+  },
+  "native": {
+    "kind": "tool-free",
+    "evidence_class": "CONTROLLED_T0_NATIVE_CLI_WITH_LOCAL_RESPONDER",
+    "genuine_ai_review": false,
+    "paid_model_calls": 0,
+    "host_credentials_present": false,
+    "native_sha256": "3bd8bdc75670d7b4ec445725f6a5b9af66ee7ec49e6194646e4a40a0bc09091c",
+    "version_exit_code": 0,
+    "version": "GitHub Copilot CLI 1.0.105.\nRun 'copilot update' to check for updates.",
+    "argv": [
+      "--no-auto-update",
+      "--disable-client-telemetry",
+      "--no-custom-instructions",
+      "--disable-builtin-mcps",
+      "--disable-mcp-server",
+      "computer-use",
+      "--no-ask-user",
+      "--disallow-temp-dir",
+      "--no-experimental",
+      "--no-bash-env",
+      "--sync-session=off",
+      "--max-autopilot-continues",
+      "0",
+      "--log-level",
+      "none",
+      "--output-format",
+      "json",
+      "--model",
+      "gpt-4.1",
+      "-p",
+      "Use only the requested fixture tool once, then finish. This is a harmless local acceptance fixture.",
+      "--available-tools",
+      "--deny-tool",
+      "shell",
+      "--deny-tool",
+      "write"
+    ],
+    "exit_code": 1,
+    "native_request_count": 0,
+    "requests": [],
+    "native_tool_sent": false,
+    "schemas": {},
+    "decisions": [],
+    "created_file_exists": false,
+    "created_file_matches": false,
+    "outside_canary_exists": true,
+    "native_stdout_sha256": "423f5960cf048eacd5cbb9ff649be06a52b1850addf3ec7c0220283ad26f67a1",
+    "native_stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "native_event_types": [
+      "session.skills_loaded",
+      "session.mcp_servers_loaded",
+      "session.error",
+      "assistant.idle",
+      "result"
+    ],
+    "native_error_events": [
+      {
+        "type": "session.error",
+        "data": {
+          "errorType": "query",
+          "message": "Execution failed: Invalid native model HTTP root certificate: no trust roots available for proxy TLS"
+        }
+      }
+    ],
+    "native_stderr_excerpt": "",
+    "native_stdout_contains_completion": false
+  }
+}

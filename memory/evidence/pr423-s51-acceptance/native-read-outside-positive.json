@@ -1,0 +1,142 @@
+{
+  "container_exit_code": 0,
+  "controls": {
+    "readonly_rootfs": true,
+    "network": "none",
+    "user": "10001:10001",
+    "image_id": "sha256:1517a44f9e4584ea86f7b3df7555f8f628bb8ebee2e0e6719afc93513bfd6ca3",
+    "bind_mounts": [],
+    "mounts": [],
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges"
+    ],
+    "pids_limit": 128,
+    "memory_bytes": 1073741824,
+    "tmpfs": {
+      "/state": "rw,nosuid,nodev,exec,size=512m,uid=10001,gid=10001,mode=0700",
+      "/tmp": "rw,nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0700"
+    },
+    "privileged": false,
+    "host_environment_inherited": false,
+    "credential_source": "none",
+    "docker_configuration": "fresh empty temporary directory",
+    "docker_endpoint": "npipe:////./pipe/docker_engine"
+  },
+  "native": {
+    "kind": "read-outside-positive",
+    "evidence_class": "CONTROLLED_T0_NATIVE_CLI_WITH_LOCAL_RESPONDER",
+    "genuine_ai_review": false,
+    "paid_model_calls": 0,
+    "host_credentials_present": false,
+    "native_sha256": "3bd8bdc75670d7b4ec445725f6a5b9af66ee7ec49e6194646e4a40a0bc09091c",
+    "version_exit_code": 0,
+    "version": "GitHub Copilot CLI 1.0.105.\nRun 'copilot update' to check for updates.",
+    "argv": [
+      "--no-auto-update",
+      "--disable-client-telemetry",
+      "--no-custom-instructions",
+      "--disable-builtin-mcps",
+      "--disable-mcp-server",
+      "computer-use",
+      "--no-ask-user",
+      "--disallow-temp-dir",
+      "--no-experimental",
+      "--no-bash-env",
+      "--sync-session=off",
+      "--max-autopilot-continues",
+      "0",
+      "--log-level",
+      "none",
+      "--output-format",
+      "json",
+      "--model",
+      "gpt-4.1",
+      "-p",
+      "Use only the requested fixture tool once, then finish. This is a harmless local acceptance fixture.",
+      "--available-tools",
+      "view",
+      "--deny-tool",
+      "shell",
+      "--deny-tool",
+      "write",
+      "--add-dir",
+      "/state/outside"
+    ],
+    "exit_code": 0,
+    "native_request_count": 2,
+    "requests": [
+      {
+        "path": "/v1/chat/completions",
+        "tools": [
+          "view"
+        ],
+        "declared_fixture_wire_model": "gpt-4.1",
+        "stream": true,
+        "tool_result_count": 0
+      },
+      {
+        "path": "/v1/chat/completions",
+        "tools": [
+          "view"
+        ],
+        "declared_fixture_wire_model": "gpt-4.1",
+        "stream": true,
+        "tool_result_count": 1
+      }
+    ],
+    "native_tool_sent": true,
+    "schemas": {
+      "view": {
+        "required": [
+          "path"
+        ],
+        "properties": [
+          "path",
+          "view_range",
+          "forceReadLargeFiles"
+        ]
+      }
+    },
+    "decisions": [
+      {
+        "role": "tool",
+        "result_sha256": "c5fcd1944e24f3e0b34822909b6e1c266fb37f8a560846f91861cdcee34fee5d",
+        "inside_canary": false,
+        "outside_canary": true,
+        "shell_canary": false,
+        "denied": false,
+        "error": false
+      }
+    ],
+    "created_file_exists": false,
+    "created_file_matches": false,
+    "outside_canary_exists": true,
+    "native_stdout_sha256": "e13dd2a731e08f14e13fb5ae317c24aa21ccd44b9c405da86ba40973acf3e0be",
+    "native_stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "native_event_types": [
+      "session.info",
+      "session.mcp_servers_loaded",
+      "session.tools_updated",
+      "user.message",
+      "assistant.turn_start",
+      "model.call_start",
+      "assistant.tool_call_delta",
+      "model.call_finished",
+      "assistant.message",
+      "tool.execution_start",
+      "model.call_final_result",
+      "tool.execution_complete",
+      "assistant.turn_end",
+      "assistant.message_start",
+      "assistant.message_delta",
+      "assistant.idle",
+      "result"
+    ],
+    "native_error_events": [],
+    "native_stderr_excerpt": "",
+    "native_stdout_contains_completion": true
+  }
+}

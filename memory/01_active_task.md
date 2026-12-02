@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- PR #423 split at 61e2328c: four core capabilities retained, 766 tests passed, independent T3 approved the split only; isolated permissions follow separately. <!-- memory_record_projection:active-task-summary:315fbcba822d9cdbf07fcba56f098c77b42c2e4697e0d2e5e31134f3e03df4fc -->
+- S51 scoped entry ed671bf1 approved for Draft containment. 905 scoped tests and nine native local-responder cases passed. Live Copilot T3, a production isolated adapter and four-platform cost comparison remain open. <!-- memory_record_projection:active-task-summary:35798f9668be5fda04342d13f768564bb5d315f803f8a5d99f8c164423973cce -->

@@ -1,0 +1,1 @@
+{"independent_fixture_assertions": "PASS", "fixtures_passed": 9, "genuine_copilot_review": "NOT RUN: dedicated provider authentication absent", "summary": "memory/evidence/pr423-s51-acceptance/native-acceptance-summary.json"}

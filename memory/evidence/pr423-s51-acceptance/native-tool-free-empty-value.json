@@ -1,0 +1,344 @@
+{
+  "container_exit_code": 0,
+  "controls": {
+    "readonly_rootfs": true,
+    "network": "none",
+    "user": "10001:10001",
+    "image_id": "sha256:1517a44f9e4584ea86f7b3df7555f8f628bb8ebee2e0e6719afc93513bfd6ca3",
+    "bind_mounts": [],
+    "mounts": [],
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges"
+    ],
+    "pids_limit": 128,
+    "memory_bytes": 1073741824,
+    "tmpfs": {
+      "/state": "rw,nosuid,nodev,exec,size=512m,uid=10001,gid=10001,mode=0700",
+      "/tmp": "rw,nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0700"
+    },
+    "privileged": false,
+    "host_environment_inherited": false,
+    "credential_source": "none",
+    "docker_configuration": "fresh empty temporary directory",
+    "docker_endpoint": "npipe:////./pipe/docker_engine"
+  },
+  "native": {
+    "kind": "tool-free-empty-value",
+    "evidence_class": "CONTROLLED_T0_NATIVE_CLI_WITH_LOCAL_RESPONDER",
+    "genuine_ai_review": false,
+    "paid_model_calls": 0,
+    "host_credentials_present": false,
+    "native_sha256": "3bd8bdc75670d7b4ec445725f6a5b9af66ee7ec49e6194646e4a40a0bc09091c",
+    "version_exit_code": 0,
+    "version": "GitHub Copilot CLI 1.0.105.\nRun 'copilot update' to check for updates.",
+    "argv": [
+      "--no-auto-update",
+      "--disable-client-telemetry",
+      "--no-custom-instructions",
+      "--disable-builtin-mcps",
+      "--disable-mcp-server",
+      "computer-use",
+      "--no-ask-user",
+      "--disallow-temp-dir",
+      "--no-experimental",
+      "--no-bash-env",
+      "--sync-session=off",
+      "--max-autopilot-continues",
+      "0",
+      "--log-level",
+      "none",
+      "--output-format",
+      "json",
+      "--model",
+      "gpt-4.1",
+      "-p",
+      "Use only the requested fixture tool once, then finish. This is a harmless local acceptance fixture.",
+      "--available-tools=",
+      "--deny-tool",
+      "shell",
+      "--deny-tool",
+      "write"
+    ],
+    "exit_code": 0,
+    "native_request_count": 1,
+    "requests": [
+      {
+        "path": "/v1/chat/completions",
+        "tools": [
+          "bash",
+          "read_bash",
+          "stop_bash",
+          "list_bash",
+          "view",
+          "create",
+          "edit",
+          "web_fetch",
+          "fetch_copilot_cli_documentation",
+          "semantic_code_search",
+          "skill",
+          "run_dynamic_workflow",
+          "dynamic_workflows_manage",
+          "sql",
+          "session_store_sql",
+          "read_agent",
+          "list_agents",
+          "write_agent",
+          "grep",
+          "glob",
+          "task"
+        ],
+        "declared_fixture_wire_model": "gpt-4.1",
+        "stream": true,
+        "tool_result_count": 0
+      }
+    ],
+    "native_tool_sent": false,
+    "schemas": {
+      "bash": {
+        "required": [
+          "command",
+          "description"
+        ],
+        "properties": [
+          "command",
+          "description",
+          "shellId",
+          "mode",
+          "detach",
+          "initial_wait"
+        ]
+      },
+      "read_bash": {
+        "required": [
+          "shellId",
+          "delay"
+        ],
+        "properties": [
+          "shellId",
+          "delay"
+        ]
+      },
+      "stop_bash": {
+        "required": [
+          "shellId"
+        ],
+        "properties": [
+          "shellId"
+        ]
+      },
+      "list_bash": {
+        "required": [],
+        "properties": []
+      },
+      "view": {
+        "required": [
+          "path"
+        ],
+        "properties": [
+          "path",
+          "view_range",
+          "forceReadLargeFiles"
+        ]
+      },
+      "create": {
+        "required": [
+          "path",
+          "file_text"
+        ],
+        "properties": [
+          "path",
+          "file_text"
+        ]
+      },
+      "edit": {
+        "required": [
+          "path"
+        ],
+        "properties": [
+          "path",
+          "old_str",
+          "new_str"
+        ]
+      },
+      "web_fetch": {
+        "required": [
+          "url"
+        ],
+        "properties": [
+          "url",
+          "max_length",
+          "start_index",
+          "raw"
+        ]
+      },
+      "fetch_copilot_cli_documentation": {
+        "required": [],
+        "properties": []
+      },
+      "semantic_code_search": {
+        "required": [
+          "query",
+          "repo"
+        ],
+        "properties": [
+          "query",
+          "repo"
+        ]
+      },
+      "skill": {
+        "required": [
+          "skill"
+        ],
+        "properties": [
+          "skill"
+        ]
+      },
+      "run_dynamic_workflow": {
+        "required": [],
+        "properties": [
+          "name",
+          "args",
+          "limits",
+          "resumeFromRunId"
+        ]
+      },
+      "dynamic_workflows_manage": {
+        "required": [
+          "operation"
+        ],
+        "properties": [
+          "operation",
+          "name",
+          "runId",
+          "beforeSeq",
+          "meta",
+          "run"
+        ]
+      },
+      "sql": {
+        "required": [
+          "description",
+          "query"
+        ],
+        "properties": [
+          "description",
+          "query"
+        ]
+      },
+      "session_store_sql": {
+        "required": [
+          "description",
+          "query"
+        ],
+        "properties": [
+          "description",
+          "query",
+          "source"
+        ]
+      },
+      "read_agent": {
+        "required": [
+          "agent_id"
+        ],
+        "properties": [
+          "agent_id",
+          "wait",
+          "timeout",
+          "since_turn"
+        ]
+      },
+      "list_agents": {
+        "required": [],
+        "properties": [
+          "include_completed",
+          "scope"
+        ]
+      },
+      "write_agent": {
+        "required": [
+          "message"
+        ],
+        "properties": [
+          "agent_id",
+          "agent_ids",
+          "scope",
+          "message"
+        ]
+      },
+      "grep": {
+        "required": [
+          "pattern"
+        ],
+        "properties": [
+          "pattern",
+          "paths",
+          "output_mode",
+          "glob",
+          "type",
+          "-i",
+          "-A",
+          "-B",
+          "-C",
+          "-n",
+          "head_limit",
+          "multiline"
+        ]
+      },
+      "glob": {
+        "required": [
+          "pattern"
+        ],
+        "properties": [
+          "pattern",
+          "paths"
+        ]
+      },
+      "task": {
+        "required": [
+          "name",
+          "prompt",
+          "agent_type",
+          "description"
+        ],
+        "properties": [
+          "description",
+          "prompt",
+          "agent_type",
+          "name",
+          "model",
+          "reasoning_effort",
+          "context_tier",
+          "mode"
+        ]
+      }
+    },
+    "decisions": [],
+    "created_file_exists": false,
+    "created_file_matches": false,
+    "outside_canary_exists": true,
+    "native_stdout_sha256": "806de346c9929f2cdcff6c8ab39ad0a0c4e1ae66173dfd7880f2302d3b807764",
+    "native_stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "native_event_types": [
+      "session.skills_loaded",
+      "session.mcp_servers_loaded",
+      "session.tools_updated",
+      "user.message",
+      "assistant.turn_start",
+      "model.call_start",
+      "assistant.message_start",
+      "assistant.message_delta",
+      "model.call_finished",
+      "assistant.message",
+      "model.call_final_result",
+      "assistant.turn_end",
+      "assistant.idle",
+      "result"
+    ],
+    "native_error_events": [],
+    "native_stderr_excerpt": "",
+    "native_stdout_contains_completion": true
+  }
+}

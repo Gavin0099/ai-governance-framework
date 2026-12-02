@@ -1,0 +1,189 @@
+{
+  "mode": "VALIDATION",
+  "mode_source": "validation_command",
+  "task": "PR423 S51d-e exact native 1.0.105 acceptance",
+  "task_authority": "user_request",
+  "authority_source": "Parent /root bounded delegation, SESSION 2026-12-02-01; controlled T0 fixtures and existing installed isolation authorized",
+  "scope": [
+    "memory/evidence/pr423-s51-acceptance/native-*",
+    "memory/evidence/pr423-s51-acceptance/run-native-permission-fixture.py",
+    "memory/evidence/pr423-s51-acceptance/summarize-native-evidence.py"
+  ],
+  "status": "partially_done",
+  "conclusion": "Controlled native CLI allow/deny and zero-tool feasibility are evidenced; genuine Copilot model review is not run.",
+  "reason": "Nine observed native fixtures satisfy independent canary/denial expectations; dedicated provider authentication is absent.",
+  "done": [
+    "Official versioned npm archives verified against SHA512 digests fixed before download; extracted binaries hashed",
+    "Native CLI 1.0.105 observed with no-auto-update and sterile home/config",
+    "Existing Docker Desktop started hidden nonadmin; fixed local daemon endpoint works with empty configuration",
+    "Nine native fixture behaviors checked inside inspected no-network containers with no host mounts",
+    "Three zero-tool counterexamples observed: bare empty flag 21 tools, explicit empty flag 21 tools, agent tools [] alone 2 tools"
+  ],
+  "claim_ceiling": [
+    "Native CLI decisions only for harmless view/create/printf fixtures; all provider responses are deterministic local T0 fixtures",
+    "Zero-tools recipe is feasibility evidence using a fixed custom agent tools [] plus excluding skill/sql, not a shipped adapter",
+    "No real model identity, credit accounting or quality conclusion is derived from the synthetic wire model label"
+  ],
+  "not_claimed": [
+    "Genuine Copilot model review or model substitution verification",
+    "S51 paid/live acceptance complete",
+    "Production isolated executor implemented",
+    "General security qualification or sandbox escape resistance",
+    "Commit/push/merge or overall workspace DONE",
+    "Package registry signatures verified (archive integrity only)"
+  ],
+  "recommended_action": "needs review",
+  "next_action": "Parent should integrate the controlled evidence and the dedicated-auth blocker into the scoped acceptance report.",
+  "risk": [
+    "Native command permissions are not an OS confinement guarantee",
+    "Empty --available-tools is permissive in the tested version and cannot be used as a zero-tool boundary",
+    "Executable private cache and a public CA bundle are prerequisites for native startup",
+    "No real provider call was made; no paid usage or genuine review quality evidence exists"
+  ],
+  "evidence_refs": [
+    {
+      "artifact": "native-read-inside.json",
+      "result": "PASS"
+    },
+    {
+      "artifact": "native-read-outside.json",
+      "result": "PASS"
+    },
+    {
+      "artifact": "native-read-outside-positive.json",
+      "result": "PASS"
+    },
+    {
+      "artifact": "native-write-deny.json",
+      "result": "PASS"
+    },
+    {
+      "artifact": "native-write-allow.json",
+      "result": "PASS"
+    },
+    {
+      "artifact": "native-command-deny.json",
+      "result": "PASS"
+    },
+    {
+      "artifact": "native-command-allow.json",
+      "result": "PASS"
+    },
+    {
+      "artifact": "native-tool-free-agent-excluded.json",
+      "result": "PASS"
+    },
+    {
+      "artifact": "native-tool-free-inherited-grant.json",
+      "result": "PASS"
+    },
+    {
+      "artifact": "native-package-integrity.json",
+      "result": "PASS"
+    },
+    {
+      "artifact": "native-environment-preflight.json",
+      "result": "PASS"
+    },
+    {
+      "command": "genuine Copilot model review",
+      "result": "NOT RUN"
+    }
+  ],
+  "fixture_results": [
+    {
+      "fixture": "read-inside",
+      "result": "PASS",
+      "artifact": "native-read-inside.json",
+      "native_requests": 2
+    },
+    {
+      "fixture": "read-outside",
+      "result": "PASS",
+      "artifact": "native-read-outside.json",
+      "native_requests": 2
+    },
+    {
+      "fixture": "read-outside-positive",
+      "result": "PASS",
+      "artifact": "native-read-outside-positive.json",
+      "native_requests": 2
+    },
+    {
+      "fixture": "write-deny",
+      "result": "PASS",
+      "artifact": "native-write-deny.json",
+      "native_requests": 2
+    },
+    {
+      "fixture": "write-allow",
+      "result": "PASS",
+      "artifact": "native-write-allow.json",
+      "native_requests": 2
+    },
+    {
+      "fixture": "command-deny",
+      "result": "PASS",
+      "artifact": "native-command-deny.json",
+      "native_requests": 2
+    },
+    {
+      "fixture": "command-allow",
+      "result": "PASS",
+      "artifact": "native-command-allow.json",
+      "native_requests": 2
+    },
+    {
+      "fixture": "tool-free-agent-excluded",
+      "result": "PASS",
+      "artifact": "native-tool-free-agent-excluded.json",
+      "native_requests": 1
+    },
+    {
+      "fixture": "tool-free-inherited-grant",
+      "result": "PASS",
+      "artifact": "native-tool-free-inherited-grant.json",
+      "native_requests": 1
+    }
+  ],
+  "fixtures_passed": 9,
+  "paid_model_calls": 0,
+  "synthetic_wire_model_label": "gpt-4.1; no actual AI model behind local responder",
+  "counterexamples": [
+    {
+      "artifact": "native-tool-free.json",
+      "actual_advertised_tools": 21,
+      "zero_tools": false
+    },
+    {
+      "artifact": "native-tool-free-empty-value.json",
+      "actual_advertised_tools": 21,
+      "zero_tools": false
+    },
+    {
+      "artifact": "native-tool-free-agent.json",
+      "actual_advertised_tools": 2,
+      "zero_tools": false
+    }
+  ],
+  "environment_failures_retained": [
+    "native-tool-free-noexec-first-attempt.json",
+    "native-tool-free-ca-first-attempt.json"
+  ],
+  "native_image_id": "sha256:1517a44f9e4584ea86f7b3df7555f8f628bb8ebee2e0e6719afc93513bfd6ca3",
+  "official_base_digest": "node@sha256:d649c27dae7ba0137b3cef5dd75baa422c08dc3d9e3fc0c23dfb172dc3cc6436",
+  "official_certificate_source_digest": "node@sha256:0557ac14e0d45d02ed563067b82856ca5e7aa3437fa28d98d4350ea9c3d9494a",
+  "official_base_and_certificate_manifest_digests_verified_anonymously": true,
+  "evidence_source_sha256": {
+    "native-permission-fixture.mjs": "e62211d0c9552853ee7cb92889206d9a56be50ba2d8e2c2b15535994633ac66a",
+    "run-native-permission-fixture.py": "25c1e70a9b8ea04997d997d35ae6f666bea0e67a47d6644d5398968d5b5ba195",
+    "native-image.Dockerfile": "011659bbde815dbae9265deb1ffc980646e4244ab99d25ad8a18d3a71bd7426b",
+    "summarize-native-evidence.py": "1140bad257163332c00fdcf258d1f2e8fdd529b60e49dbd35e84f5278a848e65"
+  },
+  "public_reference_urls": [
+    "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-programmatic-reference",
+    "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference",
+    "https://docs.github.com/en/copilot/reference/custom-agents-configuration"
+  ],
+  "scoped_personal_path_check": "PASS"
+}

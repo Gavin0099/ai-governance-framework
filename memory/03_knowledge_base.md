@@ -711,3 +711,11 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: b1ac2b7b9660106080965b81ae107c646f2211fb
 - Test evidence: artifacts/evidence/test-results/pr415-shared-session-end-runtime-identity.json (4 passed, including the two cases that failed before the fix).
 - Daily record: memory/2026-12-02.md (memory_record, commit b1ac2b7b9660106080965b81ae107c646f2211fb)
+
+## CANDIDATE / UNREVIEWED: Shell command names and provider flags did not enforce Model Select task permissions
+
+- Root cause: A classifier granted executable prefixes from their spelling. The provider write-tool flag did not restrict the filesystem actions of an allowed process, and the provider could inherit ambient permissions.
+- Fix: The guarded agent entry treats every command prefix as execution. Scoped requests stop before provider launch when the adapter cannot enforce the requested boundary. Only the separate operator entry retains its existing transport and exact T0 command path.
+- Fix commit: ed671bf11cc231416a3210c8f6f5702dcccba877
+- Test evidence: artifacts/evidence/test-results/pr423-s51-ed671bf1.json (905 passed). The pinned CLI fixture in memory/evidence/pr423-s51-acceptance/native-acceptance-summary.json contains nine local-responder checks. Live provider qualification remains open.
+- Daily record: memory/2026-12-02.md (memory_record, commit ed671bf11cc231416a3210c8f6f5702dcccba877)
