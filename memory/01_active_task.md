@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- CAP5 c792b84f: two adapter fixes, 352 affected + 97 PLAN tests passed. Complete native loops 0/6 (three evidenced CLI failures, three external blocks). Trust artifact verified; owner /hooks actual 1, conditional index migration needs +1. W1/W2 carried. Exact-HEAD review, one PR and CI pending; no merge. Evidence: artifacts/evidence/cap5-native-e2e-20261201/summary.json. <!-- memory_record_projection:active-task-summary:8a497f40c514717e44b744afe01dc50f77f9005c13e1e1a9ffb236ea2714a6b4 -->
+- PR #423 split at 61e2328c: four core capabilities retained, 766 tests passed, independent T3 approved the split only; isolated permissions follow separately. <!-- memory_record_projection:active-task-summary:315fbcba822d9cdbf07fcba56f098c77b42c2e4697e0d2e5e31134f3e03df4fc -->

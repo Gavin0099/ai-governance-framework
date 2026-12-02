@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -X utf8 -m pytest tests/test_model_select_dispatch.py tests/test_model_select_router.py tests/test_copilot_dispatch_gate.py -q --tb=short",
+  "exit_code": 0,
+  "started_at": "2026-12-02T13:38:45Z",
+  "finished_at": "2026-12-02T13:38:56Z",
+  "runner": "codex",
+  "linked_commit": "61e2328cb9cb539d7862532873be7e7377d5ee18",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/pr423-core-61e2328c.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

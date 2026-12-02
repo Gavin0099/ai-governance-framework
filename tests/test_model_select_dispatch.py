@@ -576,7 +576,8 @@ def test_live_model_executor_uses_selected_profile_safe_argv_and_stdin(policy, t
             result = dispatch.dispatch_task("summary; $(not shell text)", platform=platform, cwd=ROOT,
                                             task_kind=kind, policy_path=policy, codex_sessions_root=sessions)
     run.assert_called_once_with(command, input="summary; $(not shell text)", cwd=str(ROOT), text=True,
-                                encoding="utf-8", errors="replace", capture_output=True, shell=False)
+                                encoding="utf-8", errors="replace", capture_output=True, shell=False,
+                                timeout=dispatch.DEFAULT_TIMEOUT_SECONDS)
     assert result["status"] == "COMPLETED" and result["model_verified"] is True
     assert result["total_duration_ms"] == (1234 if platform == "claude" else 125)
 
@@ -1504,3 +1505,198 @@ def test_cli_invalid_account_mode_never_dispatches(capsys):
     captured = capsys.readouterr()
     assert captured.out == "" and "invalid choice" in captured.err
     execute.assert_not_called()
+
+
+# --- S50: per-agent model attribution --------------------------------------
+
+SUB_MODEL = "gpt-6-luna"
+
+
+def _metric(usage, nano):
+    return {"usage": dict(usage), "totalNanoAiu": nano}
+
+
+def multi_agent_events(repo, *, tier="intelligence", agents=True, main_models=(COPILOT_MODEL,)):
+    """Main agent on COPILOT_MODEL and one subagent on SUB_MODEL, shaped like
+    the shutdown of the S45 K3 session (main gpt-6.1-terra, subagent gpt-6-luna)."""
+    events = copilot_events(repo, tier=tier)
+    sub_usage = {key: value * 10 for key, value in COPILOT_USAGE.items()}
+    shutdown = {"modelMetrics": {COPILOT_MODEL: _metric(COPILOT_USAGE, 7795620000),
+                                 SUB_MODEL: _metric(sub_usage, 2313928350)}}
+    if agents:
+        main = {model: _metric(COPILOT_USAGE, 7795620000) for model in main_models}
+        shutdown["agentMetrics"] = {
+            "main": {"modelMetrics": main},
+            "8e3d7e45": {"agentName": "security-review",
+                         "modelMetrics": {SUB_MODEL: _metric(sub_usage, 2313928350.0)}},
+        }
+    events[-1]["data"] = shutdown
+    return events
+
+
+def run_copilot(policy, tmp_path, events, **kwargs):
+    state = tmp_path / "state"
+
+    def run(command, **run_kwargs):
+        copilot_state(state, tmp_path, events=events)
+        return subprocess.CompletedProcess(command, 0, "answer", "")
+    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), \
+            patch.object(dispatch.subprocess, "run", side_effect=run) as mocked:
+        result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
+                                        copilot_state_root=state, **kwargs)
+    return result, mocked
+
+
+def test_auto_subagent_on_another_model_is_attributed_and_accepted(policy, tmp_path, native_copilot):
+    result, _ = run_copilot(policy, tmp_path, multi_agent_events(tmp_path), task_kind="security",
+                            max_escalations=0)
+    assert result["status"] == "COMPLETED" and result["model_verified"] is True
+    assert result["final_effective_model"] == COPILOT_MODEL
+    agents = result["attempts"][0]["model_evidence"]["agents"]
+    assert agents["main"]["models"].keys() == {COPILOT_MODEL}
+    assert agents["8e3d7e45"]["agent_name"] == "security-review"
+    assert agents["8e3d7e45"]["models"][SUB_MODEL]["nano_aiu"] == 2313928350
+    # Session totals cover both agents; USD stays unknown, never zero.
+    assert result["attempts"][0]["usage"]["input_tokens"] == COPILOT_USAGE["inputTokens"] * 11
+    assert result["total_cost_usd"] is None
+
+
+def test_fixed_model_rejects_a_subagent_switch(policy, tmp_path, native_copilot):
+    events = multi_agent_events(tmp_path, tier=None)
+    events[0]["data"]["selectedModel"] = COPILOT_MODEL
+    result, _ = run_copilot(policy, tmp_path, events, task_kind="summary", requested_profile=COPILOT_MODEL,
+                            strict_profile=True, available_profiles=[COPILOT_MODEL])
+    assert result["status"] == "HOLD" and result["hold_reason"] == "strict_profile_escalation_blocked"
+    assert result["attempts"][0]["telemetry_error"].endswith("copilot_profile_mismatch")
+
+
+@pytest.mark.parametrize("case", ["no_agent_metrics", "model_not_in_agents", "usage_not_covered",
+                                  "aiu_not_covered", "main_two_models", "agent_without_name", "no_main"])
+def test_unattributable_model_holds_without_escalating(policy, tmp_path, native_copilot, case):
+    events = multi_agent_events(
+        tmp_path, tier="balance", agents=case != "no_agent_metrics",
+        main_models=(COPILOT_MODEL, SUB_MODEL) if case == "main_two_models" else (COPILOT_MODEL,))
+    shutdown = events[-1]["data"]
+    if case == "model_not_in_agents":
+        shutdown["modelMetrics"]["gpt-6.1-terra"] = _metric(COPILOT_USAGE, 1)
+    if case == "usage_not_covered":
+        shutdown["agentMetrics"]["8e3d7e45"]["modelMetrics"][SUB_MODEL]["usage"]["inputTokens"] -= 1
+    if case == "aiu_not_covered":
+        shutdown["agentMetrics"]["8e3d7e45"]["modelMetrics"][SUB_MODEL]["totalNanoAiu"] = 1
+    if case == "agent_without_name":
+        del shutdown["agentMetrics"]["8e3d7e45"]["agentName"]
+    if case == "no_main":
+        shutdown["agentMetrics"]["other"] = shutdown["agentMetrics"].pop("main")
+    result, mocked = run_copilot(policy, tmp_path, events, task_kind="summary", max_escalations=2)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "copilot_model_unattributed"
+    assert mocked.call_count == 1 and result["escalation_count"] == 0
+    assert not result["model_verified"]
+
+
+def test_single_model_session_with_agent_metrics_is_still_verified(policy, tmp_path, native_copilot):
+    events = copilot_events(tmp_path)
+    events[-1]["data"]["agentMetrics"] = {"main": {"modelMetrics": {COPILOT_MODEL: {"usage": COPILOT_USAGE}}}}
+    result, _ = run_copilot(policy, tmp_path, events, task_kind="summary", max_escalations=0)
+    assert result["status"] == "COMPLETED" and result["final_effective_model"] == COPILOT_MODEL
+
+
+# --- S52: executor timeout and CLI acceptance ------------------------------
+
+def test_executor_timeout_is_rejected_and_escalates_with_partial_output(policy, tmp_path):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(kwargs["timeout"])
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"], output="partial", stderr=b"stuck")
+        return subprocess.CompletedProcess(
+            command, 0, '{"type":"result","result":"done","model":"claude-sonnet-5-5"}', "")
+    with patch.object(dispatch.subprocess, "run", side_effect=run):
+        result = dispatch.dispatch_task("summary", platform="claude", task_kind="summary", cwd=tmp_path,
+                                        policy_path=policy, timeout_seconds=7, max_escalations=1)
+    first = result["attempts"][0]
+    assert calls == [7, 7] and first["timed_out"] is True and first["rc"] == 124
+    assert first["acceptance_reason"] == "executor_timeout" and not first["accepted"]
+    assert first["stdout"] == "partial" and "stuck" in first["stderr"]
+    assert "executor_timeout" in first["stderr"]
+    assert result["escalation_count"] == 1 and result["status"] == "COMPLETED"
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, float("nan"), float("inf"), "60"])
+def test_timeout_must_be_positive_finite(policy, bad):
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        dispatch.dispatch_task("summary", platform="claude", policy_path=policy, timeout_seconds=bad,
+                               executor=Mock())
+
+
+def test_answer_text_ignores_subagent_messages_and_reads_each_platform():
+    copilot = "\n".join(json.dumps(e) for e in [
+        {"type": "assistant.message", "data": {"content": "final top-level"}},
+        {"type": "assistant.message", "data": {"content": "subagent", "parentToolCallId": "call_1"}},
+        {"type": "result", "exitCode": 0}])
+    assert dispatch.answer_text({"stdout": copilot}) == "final top-level"
+    assert dispatch.answer_text({"stdout": '{"type":"result","result":"claude says"}'}) == "claude says"
+    codex = '{"type":"item.completed","item":{"type":"agent_message","text":"codex says"}}'
+    assert dispatch.answer_text({"stdout": codex}) == "codex says"
+    assert dispatch.answer_text({"stdout": "4 passed"}) == "4 passed"
+
+
+def test_quality_failure_from_acceptance_pattern_triggers_escalation(policy):
+    answers = iter(["ranked line 18 as MEDIUM", "most severe: line 18 strict"])
+
+    def executor(route, task, **kwargs):
+        return {"rc": 0, "stdout": next(answers), "stderr": ""}
+    check = dispatch.cli_acceptance_check([r"most severe\D{0,20}18"])
+    result = dispatch.dispatch_task("summary", platform="claude", task_kind="summary", policy_path=policy,
+                                    executor=executor, acceptance_check=check, max_escalations=1)
+    assert result["attempts"][0]["acceptance_reason"].startswith("acceptance_pattern_missing")
+    assert result["status"] == "COMPLETED" and result["escalation_count"] == 1
+
+
+def test_acceptance_command_receives_attempt_and_rejects_on_nonzero(tmp_path):
+    script = tmp_path / "check.py"
+    script.write_text("import json, sys\nattempt = json.load(sys.stdin)\n"
+                      "sys.exit(0 if 'ok' in attempt['stdout'] else 3)\n", encoding="utf-8")
+    check = dispatch.cli_acceptance_check([], [sys.executable, str(script)], cwd=str(tmp_path),
+                                          timeout_seconds=60)
+    assert check({"stdout": "ok"}) == (True, None)
+    assert check({"stdout": "bad"}) == (False, "acceptance_command_failed: 3")
+
+
+@pytest.mark.parametrize("patterns,command", [(["("], None), ([], []), ([], "python"), ([], ["", "x"])])
+def test_acceptance_configuration_errors(patterns, command):
+    with pytest.raises(ValueError):
+        dispatch.cli_acceptance_check(patterns, command)
+
+
+def test_cli_rejects_malformed_acceptance_command():
+    assert dispatch.main(["--task", "summary", "--platform", "claude", "--dry-run",
+                          "--accept-cmd-json", "{not json"]) == 1
+
+
+def test_copilot_t2_failure_cannot_escalate_to_an_identical_t3_profile(policy):
+    executor = Mock(return_value={"rc": 1, "stdout": "", "stderr": ""})
+    result = dispatch.dispatch_task("implement", platform="copilot", task_kind="implement",
+                                    policy_path=policy, executor=executor, max_escalations=2)
+    assert result["final_profile"] == "auto:intelligence" and executor.call_count == 1
+    assert result["status"] == "HOLD" and result["escalation_count"] == 0
+
+
+@pytest.mark.parametrize("option", [
+    ["--tool-grant", "read"],
+    ["--allow-command", "python"],
+    ["--allow-code-execution"],
+])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_withdrawn_permission_flags_are_rejected_before_dispatch(option, dry_run, capsys):
+    with (patch.object(dispatch, "dispatch_task") as execute,
+          patch.object(dispatch, "select_route") as select,
+          patch.object(dispatch.subprocess, "run") as spawn,
+          pytest.raises(SystemExit) as exc):
+        dispatch.main(["--task", "summary", "--platform", "copilot",
+                       *(["--dry-run"] if dry_run else []), *option])
+    assert exc.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+    execute.assert_not_called()
+    select.assert_not_called()
+    spawn.assert_not_called()

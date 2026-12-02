@@ -5844,3 +5844,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/cap5-affected-adapters-green.json -> exit_code=0; PASS: artifacts/evidence/test-results/cap5-plan-companion.json artifacts/evidence/test-results/cap5-plan-companion.txt.gz -> exit_code=0
 - Next action: Obtain final exact-HEAD independent review of the implementation and this companion, push both commits, open one integrated PR, and verify its actual-head CI/GitHub review. Report remote refs and review/CI state without creating another memory commit solely for push bookkeeping. Do not merge. Owner then decides whether to pursue actual Codex Stop diagnostics and missing native canonical stages; no additional paid Gemini run or live trust-index migration is authorized here.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:315fbcba822d9cdbf07fcba56f098c77b42c2e4697e0d2e5e31134f3e03df4fc -->
+### Canonical memory checkpoint — cli-20261202-214134
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `315fbcba822d9cdbf07fcba56f098c77b42c2e4697e0d2e5e31134f3e03df4fc`
+- Commit binding: `61e2328cb9cb539d7862532873be7e7377d5ee18` (bound)
+- Record: Owner-directed PR #423 split. The independent Codex T3 reviewer approved the four-feature core at 61e2328c against base ec369192, limited to withdrawal of the experimental tool permission API, restoration of baseline provider transport, and retention of dispatch gate, multi-model attribution, timeout and semantic acceptance. The gate now refers the user to an operator-authorized route. Six rejection cases cover the withdrawn CLI options before dispatch. T0 network-disabled replay on an S45-shaped fixture observed the old conflict followed by 132 input and 33 output tokens and unknown USD. No live Copilot review or new containment is claimed. The separate permission candidate requires its own acceptance and independent review.
+- Validation boundary: PASS: artifacts/evidence/test-results/pr423-core-61e2328c.json -> exit_code=0 (766 passed)
+- Next action: Keep #423 in draft. Verify each final PR head separately and retain the native and authentication limitations in the permission PR.
+- PLAN reconciliation: `not_applicable`

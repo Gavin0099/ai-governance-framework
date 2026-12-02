@@ -210,6 +210,48 @@ _COPILOT_TOKENS = {
 }
 
 
+def _copilot_agents(agent_metrics, model_metrics):
+    """Attribute every billed model and its usage to the agent that called it.
+
+    Shutdown ``agentMetrics`` split the session ``modelMetrics`` into ``main``
+    and one entry per subagent. Attribution holds only when the agents account
+    for exactly the billed models and for all of their measured usage; any
+    remainder is unattributed, never assigned to the main agent.
+    """
+    if (not isinstance(agent_metrics, dict) or not isinstance(model_metrics, dict)
+            or not isinstance(agent_metrics.get("main"), dict)):
+        raise ValueError("copilot_model_unattributed")
+    agents, totals = {}, {}
+    for agent_id, entry in agent_metrics.items():
+        metrics = entry.get("modelMetrics") if isinstance(entry, dict) else None
+        name = entry.get("agentName", "main" if agent_id == "main" else None) if isinstance(entry, dict) else None
+        if (not isinstance(agent_id, str) or not agent_id.strip() or not isinstance(metrics, dict) or not metrics
+                or not isinstance(name, str) or not name.strip()):
+            raise ValueError("copilot_model_unattributed")
+        rows = {}
+        for model, metric in metrics.items():
+            usage = metric.get("usage") if isinstance(metric, dict) else None
+            if not isinstance(model, str) or not model.strip() or not isinstance(usage, dict):
+                raise ValueError("copilot_model_unattributed")
+            rows[model] = {**{key: _number(usage.get(alias)) for key, alias in _COPILOT_TOKENS.items()},
+                           "nano_aiu": _number(metric.get("totalNanoAiu"))}
+            totals.setdefault(model, []).append(rows[model])
+        agents[agent_id] = {"agent_name": name, "models": rows}
+    if set(totals) != set(model_metrics):
+        raise ValueError("copilot_model_unattributed")
+    for model, parts in totals.items():
+        metric = model_metrics[model]
+        usage = metric.get("usage", {}) if isinstance(metric, dict) else {}
+        billed = {**{key: _number(usage.get(alias)) for key, alias in _COPILOT_TOKENS.items()},
+                  "nano_aiu": _number(metric.get("totalNanoAiu")) if isinstance(metric, dict) else None}
+        for key, value in billed.items():
+            values = [part[key] for part in parts]
+            # Usage measured at session level must be fully covered by agents.
+            if value is not None and (any(v is None for v in values) or abs(sum(values) - value) > 0.5):
+                raise ValueError("copilot_model_unattributed")
+    return agents
+
+
 def _copilot_root(state_root):
     from .copilot_session_state import copilot_home
     return (Path(state_root).expanduser() if state_root is not None
@@ -255,7 +297,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     selected, responses, auto_tiers, event_ids = set(), set(), set(), set()
     if sum(event.get("type") == "session.shutdown" for event in events) > 1:
         raise ValueError("copilot_shutdown_ambiguous")
-    turns, shutdowns = [], []
+    turns, shutdowns, agent_metrics, model_metrics = [], [], None, None
     for event in events:
         data = event.get("data")
         if not isinstance(data, dict):
@@ -291,7 +333,8 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 responses.add(data["model"])
             turns.append({key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()})
         if event["type"] == "session.shutdown":
-            metrics = data.get("modelMetrics")
+            metrics, model_metrics = data.get("modelMetrics"), data.get("modelMetrics")
+            agent_metrics = data.get("agentMetrics")
             if metrics is not None:
                 if not isinstance(metrics, dict) or not metrics:
                     raise ValueError("copilot_model_metrics_malformed")
@@ -308,11 +351,10 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 shutdowns.append([{key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()}])
     markers = {"auto", "auto:balance", "auto:intelligence"}
     models = responses | (selected - markers)
-    if (len(models) != 1 or not responses or responses & markers or "deterministic" in models
+    if (not models or not responses or responses & markers or "deterministic" in models
             or any(model.startswith("auto:") for model in models)):
         raise ValueError("copilot_model_missing_or_conflicting")
-    model = next(iter(models))
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):
+    if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) for name in models):
         raise ValueError("copilot_concrete_model_invalid")
     if expected_profile is not None:
         if not isinstance(expected_profile, str) or not expected_profile.strip():
@@ -323,8 +365,21 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 raise ValueError("copilot_auto_tier_mismatch")
             if auto_tiers != {tier} and expected_profile not in selected:
                 raise ValueError("copilot_auto_tier_missing")
-        elif model != expected_profile or selected & markers:
+        elif models != {expected_profile} or selected & markers:
+            # A fixed model is a restriction on every agent, subagents included.
             raise ValueError("copilot_profile_mismatch")
+    agents = None
+    if len(models) > 1 or agent_metrics is not None:
+        # Auto may legitimately run subagents on other models; each one must be
+        # attributable. The main agent's single model is the effective model.
+        agents = _copilot_agents(agent_metrics, model_metrics)
+        attributed = {name for agent in agents.values() for name in agent["models"]}
+        main = set(agents["main"]["models"])
+        if models - attributed or len(main) != 1:
+            raise ValueError("copilot_model_unattributed")
+        model = next(iter(main))
+    else:
+        model = next(iter(models))
     if len(auto_tiers) > 1 or len(selected & (markers - {"auto"})) > 1:
         raise ValueError("copilot_auto_tier_conflict")
     if any(name.startswith("auto:") and auto_tiers - {name.split(":")[1]} for name in selected):
@@ -338,7 +393,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
             "model_evidence": {"provider": provider, "session_id": sid, "events_path": str(path),
                                "workspace_path": str(workspace),
                                "selected_models": sorted(selected), "response_models": sorted(responses),
-                               "auto_tiers": sorted(auto_tiers)}}
+                               "auto_tiers": sorted(auto_tiers), "agents": agents}}
 
 
 def verify_vscode_session_telemetry(repo_root, session_id, *, expected_profile=None, copilot_state_root=None) -> dict:
@@ -454,8 +509,74 @@ def _npm_native_copilot(shim):
     return None
 
 
+DEFAULT_TIMEOUT_SECONDS = 1800
+
+
+def _text(value):
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value if isinstance(value, str) else ""
+
+
+def answer_text(attempt) -> str:
+    """Return the top-level agent's final answer from executor output.
+
+    Copilot JSONL ``assistant.message`` (not a subagent's), Claude ``result``
+    and Codex ``agent_message`` are recognized; otherwise raw stdout is used.
+    """
+    stdout = attempt.get("stdout", "") if isinstance(attempt, Mapping) else ""
+    answer = None
+    for event in _json_events(stdout):
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        item = event.get("item") if isinstance(event.get("item"), dict) else {}
+        if (event.get("type") == "assistant.message" and isinstance(data.get("content"), str)
+                and data["content"].strip() and not data.get("parentToolCallId")):
+            answer = data["content"]
+        elif event.get("type") == "result" and isinstance(event.get("result"), str):
+            answer = event["result"]
+        elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+            answer = item["text"]
+    return stdout if answer is None else answer
+
+
+def cli_acceptance_check(patterns=(), command=None, *, cwd=None, timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
+    """Build a product-semantic acceptance check for the CLI.
+
+    Every regex must match the final answer; ``command`` (an argv list) then
+    receives the attempt record as JSON on stdin and accepts only with exit 0.
+    A rejection makes the dispatcher escalate within its bounded cap.
+    """
+    try:
+        compiled = [re.compile(pattern) for pattern in patterns]
+    except re.error as exc:
+        raise ValueError(f"invalid acceptance pattern: {exc}") from exc
+    if command is not None and (not isinstance(command, list) or not command
+                                or any(not isinstance(arg, str) or not arg for arg in command)):
+        raise ValueError("acceptance command must be a non-empty JSON array of strings")
+    if not compiled and command is None:
+        return None
+
+    def check(attempt):
+        text = answer_text(attempt)
+        for pattern in compiled:
+            if not pattern.search(text):
+                return False, f"acceptance_pattern_missing: {pattern.pattern}"
+        if command is not None:
+            try:
+                done = subprocess.run(command, input=json.dumps(attempt, default=str), cwd=cwd, text=True,
+                                      encoding="utf-8", errors="replace", capture_output=True,
+                                      shell=False, timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                return False, "acceptance_command_timeout"
+            if done.returncode != 0:
+                return False, f"acceptance_command_failed: {done.returncode}"
+        return True, None
+    return check
+
+
 def _live_executor(route, task_description, *, cwd, deterministic_cmd,
-                   codex_sessions_root=None, copilot_state_root=None):
+                   codex_sessions_root=None, copilot_state_root=None,
+                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
     """Invoke only the selected adapter, without shell interpolation."""
     profile = route["effective_profile"]
     if route["tier"] == "T0":
@@ -482,7 +603,8 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
             raise ValueError("copilot_native_executable_required")
         # shell=False still lets Windows interpret .cmd/.bat arguments. Only a
         # native executable may receive untrusted prompt text in argv.
-        command = [str(executable), "--session-id", sid, "--output-format", "json", "-p", task_description]
+        command = [str(executable), "--session-id", sid, "--output-format", "json",
+                   "-p", task_description]
         if profile in ("auto:balance", "auto:intelligence"):
             command += ["--model", "auto", "--auto-tier", profile.split(":")[1]]
         elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", profile) and profile not in ("auto", "deterministic"):
@@ -493,9 +615,16 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     else:
         raise ValueError(f"No built-in executor for {route['platform']}")
     start = time.perf_counter()
-    completed = subprocess.run(command, input=prompt, cwd=cwd, text=True,
-                               encoding="utf-8", errors="replace", capture_output=True, shell=False)
-    result = {"rc": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
+    try:
+        completed = subprocess.run(command, input=prompt, cwd=cwd, text=True, encoding="utf-8",
+                                   errors="replace", capture_output=True, shell=False, timeout=timeout_seconds)
+        result = {"rc": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
+    except subprocess.TimeoutExpired as exc:
+        # The stalled process is killed; its partial output and any usage it
+        # already recorded are kept, and the attempt is rejected as a timeout.
+        completed = subprocess.CompletedProcess(command, 124, _text(exc.stdout), _text(exc.stderr))
+        result = {"rc": 124, "stdout": completed.stdout, "timed_out": True,
+                  "stderr": completed.stderr + f"\nexecutor_timeout after {timeout_seconds}s"}
     _, usage = _observations(result, parse_stdout=route["tier"] != "T0" and route["platform"] != "copilot")
     if route["tier"] == "T0":
         result["effective_model"] = "deterministic"
@@ -541,7 +670,7 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
         if not isinstance(stdout, str) or not isinstance(stderr, str):
             raise ValueError("executor stdout and stderr must be strings")
         model, usage = _observations(result, parse_stdout=route["tier"] != "T0" and route["platform"] != "copilot")
-        for key in ("model_evidence", "telemetry_error"):
+        for key in ("model_evidence", "telemetry_error", "timed_out"):
             if key in result:
                 attempt[key] = copy.deepcopy(result[key])
     except Exception as exc:
@@ -550,6 +679,8 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
     attempt.update(rc=rc, stdout=stdout, stderr=stderr, effective_model=model, usage=usage,
                    model_verified=not attempt.get("telemetry_error") and _model_matches(route["platform"], route["effective_profile"], model))
     accepted, reason = rc == 0, None if rc == 0 else f"executor_exit: {rc}"
+    if attempt.get("timed_out") is True:
+        accepted, reason = False, "executor_timeout"
     if accepted and attempt.get("telemetry_error"):
         accepted, reason = False, f"telemetry_verification_failed: {attempt['telemetry_error']}"
     if accepted and require_model and not attempt["model_verified"]:
@@ -598,7 +729,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   requested_profile=None, strict_profile=False, available_profiles=None,
                   policy_path=DEFAULT_POLICY_PATH, executor=None, acceptance_check=None,
                   max_escalations=2, deterministic_cmd=None,
-                  codex_sessions_root=None, copilot_state_root=None, account_mode="full") -> dict:
+                  codex_sessions_root=None, copilot_state_root=None, account_mode="full",
+                  timeout_seconds=DEFAULT_TIMEOUT_SECONDS) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -611,8 +743,13 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     available_profiles inventory; no relative strength is inferred for them.
     Auto-only Copilot accounts hold unsupported strict requests before invoking
     any executor, and retain their capability restriction during escalation.
+    Each built-in executor call is bounded by ``timeout_seconds``; a timeout is
+    a rejected attempt.
     """
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
+    if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
+        raise ValueError("timeout_seconds must be a positive number")
     if not isinstance(max_escalations, int) or isinstance(max_escalations, bool) or max_escalations < 0:
         raise ValueError("max_escalations must be a non-negative integer")
     for name, callback in (("executor", executor), ("acceptance_check", acceptance_check)):
@@ -640,10 +777,14 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                           hold_reason or "t0_requires_deterministic")
         attempt = _attempt(route, task_description, str(Path.cwd() if cwd is None else cwd),
                            deterministic_cmd, partial(_live_executor, codex_sessions_root=codex_sessions_root,
-                                                      copilot_state_root=copilot_state_root)
+                                                      copilot_state_root=copilot_state_root,
+                                                      timeout_seconds=timeout_seconds)
                            if executor is None else executor, acceptance_check,
                            require_model=strict_profile and requested_profile is not None)
         attempts.append(attempt)
+        if str(attempt.get("telemetry_error", "")).endswith("copilot_model_unattributed"):
+            # Usage already spent on an unattributed model is not retried away.
+            return _audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
         if attempt["accepted"]:
             return _audit("COMPLETED", tier, reason, route, attempts, escalations)
         if strict_profile and requested_profile is not None:
@@ -673,12 +814,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--max-escalations", type=int, default=2)
+    parser.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS,
+                        help="bound on each executor and acceptance command")
+    parser.add_argument("--accept-pattern", action="append", default=[],
+                        help="regex the final answer must match; a miss triggers escalation")
+    parser.add_argument("--accept-cmd-json",
+                        help="JSON argv run with the attempt on stdin; non-zero exit triggers escalation")
     parser.add_argument("--deterministic-cmd", nargs=argparse.REMAINDER,
                         help="T0 command argv; must be the last option")
     args = vars(parser.parse_args(argv))
     dry_run, out = args.pop("dry_run"), args.pop("out")
     task = args.pop("task")
+    patterns, accept_cmd = args.pop("accept_pattern"), args.pop("accept_cmd_json")
     try:
+        command = json.loads(accept_cmd) if accept_cmd is not None else None
+        args["acceptance_check"] = cli_acceptance_check(
+            patterns, command, cwd=None if args["cwd"] is None else str(args["cwd"]),
+            timeout_seconds=args["timeout_seconds"])
         if dry_run:
             tier, reason = classify_task_tier(task, task_kind=args["task_kind"], risk_level=args["risk_level"])
             if args["max_escalations"] < 0:
