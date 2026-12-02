@@ -165,6 +165,19 @@ a command, artifact, or source; bare `PASS` is invalid. Do not replace claim
 ceiling, risk, authority, or evidence maturity with confidence scores or broad
 impact prose.
 
+## Delegation and Model Routing (MANDATORY)
+
+Route each stage before you delegate it or run it on a model. A delegated stage
+never inherits the session model by default.
+
+- Classify it with `python -m governance_tools.model_select_dispatch --dry-run --platform <codex|claude|copilot|antigravity> --task "<stage>"`, with the framework checkout on `PYTHONPATH` (in a consumer, the `ai-governance-framework` submodule).
+- `T0` (SHA, status or diff retrieval, CI query, test run, arithmetic): run the command yourself, with no model and no subagent.
+- `T1`-`T3`: execute the returned `final_profile`. The same command without `--dry-run` runs it and records the effective model; Copilot `auto:*` profiles require that path. Use a native subagent only when its tool takes the profile as an explicit model.
+- Change the profile only through the command's bounded escalation after a failed acceptance check, and honor `HOLD`.
+- Report each delegated stage's tier and reason, requested and effective model, and usage. Write `UNKNOWN` for anything not observed.
+
+Details: `AGENTS.base.md` (Delegation and Model Routing) and the framework's `.agent/roles/orchestrator.md`.
+
 ## Formal Closeout on Request (MANDATORY)
 
 Prepare a formal closeout only at a defined session end: the owner explicitly asks to close out, or the platform confirms session end. Task DONE and a Stop event never trigger it. Use the existing entry point of the framework submodule registered in `.gitmodules`, run from that checkout with no `GIT_*` environment variables:

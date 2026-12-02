@@ -52,6 +52,30 @@ If it is unavailable or omitted, report
 `update_report_complete=false`, and `completion_claim_allowed=false`; do not
 claim a complete AI Governance update report.
 
+## Delegation and Model Routing
+
+Route every stage before you delegate it to a subagent or run it on a model.
+Do not let a delegated stage inherit the session model by default.
+
+1. Classify the stage. Run
+   `python -m governance_tools.model_select_dispatch --dry-run --platform <codex|claude|copilot|antigravity> --task "<stage>"`
+   with the framework root as the working directory or on `PYTHONPATH`.
+   Add `--task-kind <kind>` when the stage kind is known.
+2. `T0` covers SHA, status, and diff retrieval, CI queries, test runs, and
+   arithmetic. Run the deterministic command directly. Do not spend a model
+   or a subagent on it.
+3. For `T1`-`T3`, run the route's `final_profile`. Without `--dry-run`, the
+   same command executes the profile through a built-in executor and records
+   the effective model. Copilot `auto:*` profiles require this executor. Use a
+   native subagent only when its tool accepts the profile as an explicit model.
+4. Replace a profile only through the command's bounded escalation after the
+   attempt fails its acceptance check. Honor `HOLD`.
+5. For each delegated stage, report the tier and reason, the requested and
+   effective model, and the usage. Write `UNKNOWN` for anything not observed.
+
+Details: `.agent/roles/orchestrator.md` and `.agent/model-routing.md` in the
+framework.
+
 ## Memory Update Triggers
 
 The following events require updating PLAN.md and/or the relevant memory/ file:
