@@ -8,7 +8,8 @@ import re
 import sys
 import time
 
-SHELLS = {"bash", "powershell", "run_command", "run_in_terminal"}
+SHELLS = {"bash", "powershell", "run_command", "run_in_terminal", "exec_command",
+          "shell", "shell_command", "local_shell", "terminal"}
 SESSION = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 PATTERNS = (
     r"\bgit\s+push\b[^\n;&|]*?(?:--force(?:\s|$|=)|-f(?:\s|$))",
@@ -50,13 +51,14 @@ def record(data, platform, name, started):
         if not root.is_dir():
             return
         obs_root = (root / "artifacts" / "runtime" / "hook-observations").resolve()
-        if not obs_root.is_relative_to(root):
+        sessions = (root / "artifacts" / "runtime" / "sessions").resolve()
+        if not obs_root.is_relative_to(root) or obs_root.is_relative_to(sessions):
             return
         target = obs_root / sid / "tool-events.jsonl"
-        if not target.resolve().is_relative_to(obs_root):
+        if not target.resolve().is_relative_to(obs_root) or target.resolve().is_relative_to(sessions):
             return
         target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.resolve().is_relative_to(obs_root):
+        if not target.resolve().is_relative_to(obs_root) or target.resolve().is_relative_to(sessions):
             return
         error = data.get("error") or data.get("tool_error") or data.get("is_error")
         event = {"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -65,6 +67,22 @@ def record(data, platform, name, started):
                  "handler_elapsed_ms": round((time.monotonic() - started) * 1000, 3)}
         with target.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
+        if platform == "antigravity" and name.casefold() in {"invoke_subagent", "send_message"}:
+            target = obs_root / sid / "subagent-events.jsonl"
+            if not target.resolve().is_relative_to(obs_root) or target.resolve().is_relative_to(sessions):
+                return
+            call = data.get("toolCall")
+            args = call.get("args") if isinstance(call, dict) else None
+            args = args if isinstance(args, dict) else {}
+            observation = {"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                           "platform": platform, "event": "subagent_tool_observed",
+                           "source": "post_tool_use_alternative", "session_id": sid,
+                           "tool_name": name, "role": args.get("Role"),
+                           "type_name": args.get("TypeName"), "model": args.get("Model"),
+                           "recipient": args.get("Recipient"), "has_error": bool(error),
+                           "handler_elapsed_ms": round((time.monotonic() - started) * 1000, 3)}
+            with target.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(observation, ensure_ascii=False, separators=(",", ":")) + "\n")
     except Exception:
         pass
 
@@ -72,7 +90,7 @@ def record(data, platform, name, started):
 def main():
     started = time.monotonic()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--platform", required=True, choices=("claude", "copilot", "vscode", "antigravity"))
+    parser.add_argument("--platform", required=True, choices=("claude", "copilot", "vscode", "antigravity", "codex"))
     parser.add_argument("--event", required=True, choices=("pre_tool_use", "post_tool_use"))
     parser.add_argument("--enable-destructive-guard", action="store_true")
     options = parser.parse_args()
@@ -89,7 +107,7 @@ def main():
         enabled = options.enable_destructive_guard or os.environ.get("AI_GOVERNANCE_ENABLE_DESTRUCTIVE_GUARD") == "1"
         if enabled and name.casefold() in SHELLS and any(re.search(p, command, re.I) for p in PATTERNS):
             reason = "Destructive shell command blocked by the opt-in guard."
-            if options.platform in ("claude", "vscode"):
+            if options.platform in ("claude", "vscode", "codex"):
                 emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
             elif options.platform == "antigravity":
                 emit({"decision": "deny", "reason": reason})

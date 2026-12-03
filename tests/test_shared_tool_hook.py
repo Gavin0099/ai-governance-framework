@@ -38,6 +38,13 @@ def test_guard_off(platform):
     assert run(platform, "pre_tool_use", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}}) == ({"decision": "allow"} if platform == "antigravity" else {})
 
 
+@pytest.mark.parametrize("name", ["exec_command", "shell_command", "shell", "local_shell", "bash", "powershell", "terminal"])
+def test_codex_guard(name):
+    payload = {"tool_name": name, "tool_input": {"command": "git reset --hard"}}
+    assert run("codex", "pre_tool_use", payload) == {}
+    assert run("codex", "pre_tool_use", payload, guard=True) == {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": REASON}}
+
+
 def test_vscode_run_in_terminal_guard_on_and_off():
     payload = {"tool_name": "run_in_terminal", "tool_input": {"command": "git reset --hard"}}
     assert run("vscode", "pre_tool_use", payload, guard=True) == {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": REASON}}
@@ -69,15 +76,44 @@ def test_post_writes_bounded_event(tmp_path):
     assert event["timestamp"] and event["handler_elapsed_ms"] >= 0
 
 
-def test_post_preserves_session_ownership(tmp_path):
+@pytest.mark.parametrize("platform", ["vscode", "codex"])
+def test_post_preserves_session_ownership(tmp_path, platform):
     session = tmp_path / "artifacts/runtime/sessions/safe"
     session.mkdir(parents=True)
     envelope = session / "session-envelope.json"
     envelope.write_text('{"existing": true}', encoding="utf-8")
-    assert run("vscode", "post_tool_use", {"cwd": str(tmp_path), "session_id": "safe"}) == {}
+    assert run(platform, "post_tool_use", {"cwd": str(tmp_path), "session_id": "safe"}) == {}
     assert {p.name for p in session.iterdir()} == {"session-envelope.json"}
     assert envelope.read_text(encoding="utf-8") == '{"existing": true}'
     assert (tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").is_file()
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["platform"] == platform
+
+
+@pytest.mark.parametrize("name,args,expected", [
+    ("invoke_subagent", {"Role": "reviewer", "TypeName": "audit", "Model": "example"}, ("reviewer", "audit", "example", None)),
+    ("SEND_MESSAGE", {"Recipient": "agent-1"}, (None, None, None, "agent-1")),
+])
+def test_antigravity_subagent_observation(tmp_path, name, args, expected):
+    payload = {"cwd": str(tmp_path), "session_id": "safe", "toolCall": {"name": name, "args": args}, "error": "failure"}
+    assert run("antigravity", "post_tool_use", payload) == {}
+    directory = tmp_path / "artifacts/runtime/hook-observations/safe"
+    assert json.loads((directory / "tool-events.jsonl").read_text(encoding="utf-8"))["tool_name"] == name
+    event = json.loads((directory / "subagent-events.jsonl").read_text(encoding="utf-8"))
+    assert (event["role"], event["type_name"], event["model"], event["recipient"]) == expected
+    assert event["platform"] == "antigravity" and event["event"] == "subagent_tool_observed"
+    assert event["source"] == "post_tool_use_alternative" and event["session_id"] == "safe"
+    assert event["tool_name"] == name and event["has_error"] is True
+    assert event["timestamp"] and isinstance(event["handler_elapsed_ms"], float)
+    assert not (tmp_path / "artifacts/runtime/sessions").exists()
+
+
+def test_antigravity_regular_tool_has_no_subagent_observation(tmp_path):
+    payload = {"cwd": str(tmp_path), "session_id": "safe", "toolCall": {"name": "run_command", "args": {}}}
+    assert run("antigravity", "post_tool_use", payload) == {}
+    directory = tmp_path / "artifacts/runtime/hook-observations/safe"
+    assert (directory / "tool-events.jsonl").is_file()
+    assert not (directory / "subagent-events.jsonl").exists()
 
 
 def test_traversal_rejected(tmp_path):
@@ -98,6 +134,33 @@ def test_junction_escape_rejected(tmp_path, link_at):
     assert result.returncode == 0, result.stderr
     assert run("claude", "post_tool_use", {"cwd": str(root), "session_id": "safe"}) == {}
     assert list(outside.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
+def test_observations_junction_to_sessions_rejected(tmp_path):
+    runtime = tmp_path / "artifacts/runtime"
+    sessions = runtime / "sessions"
+    sessions.mkdir(parents=True)
+    result = subprocess.run(["cmd", "/c", "mklink", "/J", str(runtime / "hook-observations"), str(sessions)], capture_output=True)
+    assert result.returncode == 0, result.stderr
+    payload = {"cwd": str(tmp_path), "session_id": "safe", "toolCall": {"name": "invoke_subagent"}}
+    assert run("antigravity", "post_tool_use", payload) == {}
+    assert list(sessions.iterdir()) == []
+
+
+def test_subagent_target_symlink_escape_rejected(tmp_path):
+    directory = tmp_path / "artifacts/runtime/hook-observations/safe"
+    directory.mkdir(parents=True)
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text("unchanged", encoding="utf-8")
+    try:
+        (directory / "subagent-events.jsonl").symlink_to(outside)
+    except OSError:
+        pytest.skip("file symlinks unavailable")
+    payload = {"cwd": str(tmp_path), "session_id": "safe", "toolCall": {"name": "invoke_subagent"}}
+    assert run("antigravity", "post_tool_use", payload) == {}
+    assert (directory / "tool-events.jsonl").is_file()
+    assert outside.read_text(encoding="utf-8") == "unchanged"
 
 
 @pytest.mark.parametrize("payload", [b"{", b"\xff", b"[]", b"null"])
