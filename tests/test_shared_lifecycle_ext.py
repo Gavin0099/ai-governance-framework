@@ -35,7 +35,7 @@ def test_events_write_under_parent(tmp_path, event, camel):
                   "agentType": "助手", "model": "model", "cwd": str(tmp_path)}
     result = invoke(tmp_path, event, values)
     assert result.returncode == 0 and json.loads(result.stdout) == {}
-    path = tmp_path / "artifacts/runtime/sessions/parent/subagent-events.jsonl"
+    path = tmp_path / "artifacts/runtime/hook-observations/parent/subagent-events.jsonl"
     record = json.loads(path.read_text(encoding="utf-8"))
     assert (record["event"], record["session_id"], record["agent_id"],
             record["parent_agent_id"], record["agent_type"], record["model"]) == (
@@ -50,23 +50,46 @@ def test_traversal_is_rejected(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
-@pytest.mark.parametrize("escape_at", ["sessions", "target"])
+@pytest.mark.parametrize("escape_at", ["observations", "target"])
 def test_junction_escape_is_rejected(tmp_path, escape_at):
     outside = tmp_path / "outside"
     outside.mkdir()
     root = tmp_path / "workspace"
-    sessions = root / "artifacts/runtime/sessions"
-    if escape_at == "sessions":
-        sessions.parent.mkdir(parents=True)
-        link = sessions
+    observations = root / "artifacts/runtime/hook-observations"
+    if escape_at == "observations":
+        observations.parent.mkdir(parents=True)
+        link = observations
     else:
-        sessions.mkdir(parents=True)
-        link = sessions / "parent"
+        observations.mkdir(parents=True)
+        link = observations / "parent"
     subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
                    check=True, capture_output=True)
     result = invoke(root, "subagent_start", {"cwd": str(root), "parentAgentId": "parent"})
     assert result.returncode == 0 and json.loads(result.stdout) == {}
     assert list(outside.iterdir()) == []
+
+
+def test_observation_does_not_touch_session_directory(tmp_path):
+    session_dir = tmp_path / "artifacts/runtime/sessions/session"
+    session_dir.mkdir(parents=True)
+    envelope = session_dir / "session-envelope.json"
+    envelope.write_text('{"session_id":"session"}', encoding="utf-8")
+    before = envelope.read_bytes()
+    result = invoke(tmp_path, "subagent_start", {"sessionId": "session", "cwd": str(tmp_path)})
+    assert result.returncode == 0 and json.loads(result.stdout) == {}
+    assert list(session_dir.iterdir()) == [envelope]
+    assert envelope.read_bytes() == before
+    assert (tmp_path / "artifacts/runtime/hook-observations/session/subagent-events.jsonl").is_file()
+
+
+@pytest.mark.parametrize("name_field", ["agentName", "agentDisplayName"])
+def test_copilot_native_agent_name_is_recorded(tmp_path, name_field):
+    payload = {"sessionId": "session", name_field: "security-review", "cwd": str(tmp_path)}
+    result = invoke(tmp_path, "subagent_start", payload, platform="copilot")
+    assert result.returncode == 0 and json.loads(result.stdout) == {}
+    path = tmp_path / "artifacts/runtime/hook-observations/session/subagent-events.jsonl"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["agent_type"] == record["agent_name"] == "security-review"
 
 
 def test_disabled_delivery_does_not_call_engine(monkeypatch, tmp_path):
@@ -98,7 +121,9 @@ def test_enabled_delivery_format_and_utf8(monkeypatch, tmp_path, platform, enabl
     expected = {"additionalContext": "狀態"}
     if platform == "claude":
         expected = {"hookSpecificOutput": {"hookEventName": "PreCompact", **expected}}
-    assert result == expected and calls == [tmp_path.resolve()]
+    if platform == "vscode":
+        expected = {}
+    assert result == expected and calls == ([] if platform == "vscode" else [tmp_path.resolve()])
 
 
 @pytest.mark.parametrize("failure", [False, True])

@@ -28,18 +28,20 @@ def _record(payload, platform, event, started):
     if not isinstance(bound, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", bound):
         return
     root = Path(payload.get("cwd") or os.getcwd()).resolve()
-    sessions = (root / "artifacts" / "runtime" / "sessions").resolve()
-    if not sessions.is_relative_to(root):
+    obs_root = (root / "artifacts" / "runtime" / "hook-observations").resolve()
+    if not obs_root.is_relative_to(root):
         return
-    target = sessions / bound / "subagent-events.jsonl"
-    if not target.resolve().is_relative_to(sessions):
+    target = obs_root / bound / "subagent-events.jsonl"
+    if not target.resolve().is_relative_to(obs_root):
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not target.resolve().is_relative_to(sessions):
+    if not target.resolve().is_relative_to(obs_root):
         return
+    agent_name = field("agent_name", "agentName") or field("agent_display_name", "agentDisplayName")
     record = {"timestamp": datetime.now(timezone.utc).isoformat(), "platform": platform,
               "event": event, "session_id": session, "agent_id": agent,
-              "parent_agent_id": parent, "agent_type": field("agent_type", "agentType"),
+              "parent_agent_id": parent, "agent_type": field("agent_type", "agentType") or agent_name,
+              "agent_name": agent_name,
               "model": payload.get("model"),
               "handler_elapsed_ms": round((perf_counter() - started) * 1000, 3)}
     with target.open("a", encoding="utf-8") as stream:
@@ -47,6 +49,8 @@ def _record(payload, platform, event, started):
 
 
 def _delivery(payload, platform):
+    if platform == "vscode":
+        return {}
     # Direct script invocation starts with adapters/ on sys.path.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from runtime_hooks.core.memory_delivery import build_memory_delivery
