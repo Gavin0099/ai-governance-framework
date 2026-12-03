@@ -51,6 +51,14 @@ def exit_code(data):
                   result.get("exitCode"), data.get("error_code")):
         if isinstance(value, int) and not isinstance(value, bool):
             return value
+    tool_result = data.get("toolResult")
+    tool_result = tool_result if isinstance(tool_result, dict) else {}
+    for value in (tool_result.get("textResultForLlm"), data.get("error"), data.get("tool_error")):
+        if isinstance(value, str):
+            for pattern in (r"completed with exit code\s+(-?\d+)", r"\bexit (?:code|status)\s*:?\s*(-?\d+)"):
+                match = re.search(pattern, value, re.I)
+                if match:
+                    return int(match.group(1))
     return None
 
 
@@ -83,6 +91,8 @@ def record(data, platform, name, started, event_type):
         error = data.get("error") or data.get("tool_error") or data.get("is_error")
         response = data.get("tool_response")
         response = response if isinstance(response, dict) else {}
+        tool_result = data.get("toolResult")
+        tool_result = tool_result if isinstance(tool_result, dict) else {}
         elapsed = round((time.monotonic() - started) * 1000, 3)
         event = {"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                  "platform": platform, "event": event_type, "tool_name": name,
@@ -94,10 +104,16 @@ def record(data, platform, name, started, event_type):
                          auto_approved=False)
         else:
             code = exit_code(data)
-            event.update(has_error=event_type == "post_tool_use_failure" or bool(error) or (code is not None and code != 0),
-                         error_preview=preview((data.get("error"), data.get("tool_error"),
-                                                      data.get("message"), data.get("reason"),
-                                                      response.get("stderr"), data.get("is_error"))),
+            has_error = (event_type == "post_tool_use_failure" or bool(error) or
+                         (code is not None and code != 0) or
+                         str(tool_result.get("resultType", "")).casefold() in {"failure", "error", "denied"})
+            error_preview = preview((data.get("error"), data.get("tool_error"),
+                                     data.get("message"), data.get("reason"),
+                                     response.get("stderr"), data.get("is_error")))
+            text_result = tool_result.get("textResultForLlm")
+            if has_error and not error_preview and isinstance(text_result, str):
+                error_preview = text_result.strip()[:240]
+            event.update(has_error=has_error, error_preview=error_preview,
                          exit_code=code, exit_code_available=code is not None)
         with target.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")

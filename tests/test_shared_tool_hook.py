@@ -210,6 +210,35 @@ def test_post_nonzero_exit_code_is_error(tmp_path):
     assert event["exit_code"] == 3 and event["exit_code_available"] is True
 
 
+@pytest.mark.parametrize("code", [0, 7])
+def test_copilot_shell_result_exit_code(tmp_path, code):
+    payload = {"sessionId": "safe", "cwd": str(tmp_path), "toolName": "powershell",
+               "toolResult": {"resultType": "success", "textResultForLlm":
+                              f"\n<shellId: 0 completed with exit code {code}>"}}
+    assert run("copilot", "post_tool_use", payload) == {}
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["exit_code"] == code and event["exit_code_available"] is True
+    assert event["has_error"] is (code != 0)
+    if code:
+        assert "exit code 7" in event["error_preview"]
+
+
+def test_copilot_result_type_failure(tmp_path):
+    payload = {"sessionId": "safe", "cwd": str(tmp_path), "toolName": "powershell",
+               "toolResult": {"resultType": "failure", "textResultForLlm": " failed "}}
+    assert run("copilot", "post_tool_use", payload) == {}
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["has_error"] is True and event["error_preview"] == "failed"
+
+
+def test_claude_failure_error_exit_code(tmp_path):
+    payload = {"session_id": "safe", "cwd": str(tmp_path), "tool_name": "Bash", "error": "Exit code 7"}
+    assert run("claude", "post_tool_use_failure", payload) == {}
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["exit_code"] == 7 and event["exit_code_available"] is True
+    assert event["has_error"] is True
+
+
 @pytest.mark.parametrize("platform", ["codex", "claude", "copilot", "vscode"])
 @pytest.mark.parametrize("event_type", ["permission_request", "permission_denied"])
 def test_permission_is_observation_only(tmp_path, platform, event_type):
