@@ -9,12 +9,21 @@ install, update, delete, fetch, stage, rewrite, or enforce anything.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+import hashlib
 import json
+import math
+import os
+import re
+import shlex
 import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+from governance_tools.hook_host_probe import parse_version, probe_hosts
 
 
 REPORT_VERSION = "0.1"
@@ -835,11 +844,708 @@ def format_human(report: AdoptionDoctorReport) -> str:
     return "\n".join(lines)
 
 
+
+_ANTIGRAVITY_EVENTS = ("SessionStart", "PreInvocation", "PostInvocation", "Stop", "PreToolUse", "PostToolUse")
+_OBSERVATION_FILES = ("tool-events.jsonl", "subagent-events.jsonl", "invocation-events.jsonl", "antigravity-stop.json",
+                      "permission-events.jsonl", "compact-events.jsonl", "task-events.jsonl", "worktree-events.jsonl",
+                      "config-events.jsonl", "error-events.jsonl")
+
+_TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied")
+_LIFECYCLE_EVENTS = ("SubagentStart", "SubagentStop", "PreCompact", "PostCompact", "TaskCreated",
+                     "TaskCompleted", "TeammateIdle", "WorktreeCreate", "WorktreeRemove",
+                     "InstructionsLoaded", "ConfigChange")
+_ERROR_EVENTS = ("StopFailure", "ErrorOccurred", "Interrupt")
+_EXTENDED_SOURCES = (
+    ("codex", "codex", ".codex/hooks.json", (*_TOOL_EVENTS[:2], "PermissionRequest", *_LIFECYCLE_EVENTS[:4], "Interrupt")),
+    ("claude_code", "claude", ".claude/settings.json", (*_TOOL_EVENTS, *_LIFECYCLE_EVENTS, "StopFailure")),
+    ("copilot_cli", "copilot", ".github/hooks/ai-governance-hook-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
+    ("vscode_copilot", "copilot", ".github/hooks/ai-governance-hook-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
+    ("vscode_copilot", "vscode", ".github/hooks/ai-governance-vscode-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
+    ("antigravity", "antigravity", ".agents/hooks.json", _ANTIGRAVITY_EVENTS),
+)
+
+
+def _event_key(name):
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+def _extended_installation(repo, framework, platform, path, events):
+    """Inspect configured commands, preserving the native field and event names."""
+    hits = {}
+    try:
+        if not path.resolve().is_relative_to(repo):
+            raise ValueError("configuration escapes the repository")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("expected configuration object")
+        if platform == "copilot" and (type(data.get("version")) is not int or data["version"] != 1):
+            raise ValueError("expected Copilot configuration version 1")
+        if data.get("disableAllHooks") is True:
+            raise ValueError("hooks disabled in configuration")
+        groups = [item for item in data.values() if isinstance(item, dict) and item.get("enabled", True) is True
+                  ] if platform == "antigravity" else [data.get("hooks", {})]
+        for event in events:
+            native_event = event[0].lower() + event[1:] if platform == "copilot" else event
+            event_key = _event_key(event)
+            if event in _ANTIGRAVITY_EVENTS[:4] and platform == "antigravity":
+                script = "antigravity/" + event_key + ".py"
+            elif event in _TOOL_EVENTS:
+                script = "shared_tool_hook.py"
+            elif event in _ERROR_EVENTS:
+                script = "shared_error_hook.py"
+            else:
+                script = "shared_lifecycle_ext.py"
+            adapter = "runtime_hooks/adapters/" + script
+            target = framework / adapter
+            for group in groups:
+                if not isinstance(group, dict) or not isinstance(group.get(native_event, []), list):
+                    raise ValueError(f"invalid {native_event} event list")
+                for group_index, entry in enumerate(group.get(native_event, [])):
+                    if not isinstance(entry, dict):
+                        raise ValueError(f"invalid {native_event} event entry")
+                    grouped = platform in ("codex", "claude") or (platform == "antigravity" and event in _TOOL_EVENTS)
+                    handlers = entry.get("hooks") if grouped else [entry]
+                    if not isinstance(handlers, list) or any(not isinstance(item, dict) for item in handlers):
+                        raise ValueError(f"invalid {native_event} handlers")
+                    for hook_index, handler in enumerate(handlers):
+                        command_fields = ("bash", "powershell") if platform == "copilot" else ("command",)
+                        commands = [handler.get(field) for field in command_fields]
+                        if not any(isinstance(cmd, str) and adapter in cmd.replace(chr(92), "/") for cmd in commands):
+                            continue
+                        valid = handler.get("type") == "command" and target.is_file()
+                        for field, command in zip(command_fields, commands):
+                            args = _hook_command_tokens(field, command)
+                            if len(args) < 2 or args[0] != "python":
+                                valid = False
+                                continue
+                            script_arg = args[1].strip("'").replace("''", "'")
+                            if script_arg.startswith("$CLAUDE_PROJECT_DIR/"):
+                                script_arg = script_arg.removeprefix("$CLAUDE_PROJECT_DIR/")
+                            valid = valid and _resolve(repo / script_arg) == _resolve(target)
+                            if script.startswith("shared_"):
+                                valid = valid and args[2:6] == ["--platform", platform, "--event", event_key]
+                            elif event == "SessionStart":
+                                valid = valid and len(args) == 4 and args[2] == "--project-root" and _resolve(repo / args[3]) == repo
+                        hits.setdefault(event, []).append((valid, group_index, hook_index))
+    except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
+        return hits, str(exc)
+    return hits, None
+
+
+def _extended_surfaces(repo, framework, surface, trust_rows, versions):
+    result = {}
+    for name, platform, relative, events in _EXTENDED_SOURCES:
+        path = repo / relative
+        hits, error = _extended_installation(repo, framework, platform, path, events)
+        for event in events:
+            matches = hits.get(event, [])
+            native = versions["codex"].get("events") if platform == "codex" else None
+            if native is not None and event not in native:
+                reason = "Event is absent from the installed Codex schema."
+                installed = "FAIL"
+            elif error or len(matches) != 1 or not matches[0][0]:
+                reason = f"Hook command missing, invalid, or duplicated in {relative}" + (f": {error}" if error else ".")
+                installed = "FAIL"
+            else:
+                reason = f"Hook command matches the framework adapter in {relative}."
+                installed = "PASS"
+            deliveries = ("PreCompact", "PostCompact", "SessionStart", "PreInvocation", "PostInvocation")
+            delivery = "UNKNOWN" if event in deliveries else "N/A"
+            if event in ("PreCompact", "PostCompact"):
+                delivery = "N/A"
+            row = surface(installed, reason, delivery=delivery)
+            row.update(config_file=relative, native_event=event[0].lower() + event[1:] if platform == "copilot" else event)
+            if platform == "codex" and installed == "PASS":
+                _, group_index, hook_index = matches[0]
+                bound = [item for item in trust_rows if item["event"] == event and
+                         item.get("group_index") == group_index and item.get("hook_index") == hook_index]
+                if len(bound) == 1:
+                    trust = bound[0]
+                    if trust["state"] in {"installed_untrusted", "installed_modified", "installed_not_loaded"} or trust.get("enabled") is False:
+                        row["trusted_or_loaded"] = "FAIL"
+                    elif trust.get("adopted") is True:
+                        row["trusted_or_loaded"] = "PASS"
+                    row["reasons"].append(trust["reason"])
+            key = f"{platform}:{event}" if name == "vscode_copilot" else event
+            result.setdefault(name, {})[key] = row
+    return result
+
+
+def _hook_command_tokens(field, command):
+    if not isinstance(command, str):
+        return []
+    command = command.replace(chr(92), "/")
+    if field == "powershell":
+        match = re.fullmatch(r"python (?:'((?:''|[^'])*)'|(\S+))(.*)", command)
+        if not match:
+            return []
+        script = match[1].replace("''", "'") if match[1] is not None else match[2]
+        return ["python", script, *shlex.split(match[3])]
+    return shlex.split(command)
+
+
+def _antigravity_installation(repo: Path) -> tuple[str, str, list[str]]:
+    path = repo / ".agents/hooks.json"
+    try:
+        raw = path.read_bytes()
+        if raw.startswith(b"\xef\xbb\xbf"):
+            raise ValueError("UTF-8 BOM is not allowed")
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("expected named hook object")
+        events = set()
+        scripts = {"SessionStart": "antigravity/session_start.py", "PreInvocation": "antigravity/pre_invocation.py",
+                   "PostInvocation": "antigravity/post_invocation.py", "Stop": "antigravity/stop.py",
+                   "PreToolUse": "shared_tool_hook.py", "PostToolUse": "shared_tool_hook.py"}
+        for hook in data.values():
+            if not isinstance(hook, dict) or hook.get("enabled", True) is not True:
+                continue
+            for event in _ANTIGRAVITY_EVENTS:
+                if event not in hook:
+                    continue
+                entries = hook[event]
+                if not isinstance(entries, list):
+                    raise ValueError(f"{event} must be a list")
+                handlers = []
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        raise ValueError(f"{event} contains a non-object")
+                    if event in ("PreToolUse", "PostToolUse"):
+                        if not isinstance(entry.get("matcher"), str) or not isinstance(entry.get("hooks"), list):
+                            raise ValueError(f"{event} requires matcher and hooks groups")
+                        handlers.extend(entry["hooks"])
+                    else:
+                        if "hooks" in entry or "matcher" in entry:
+                            raise ValueError(f"{event} requires flat handlers")
+                        handlers.append(entry)
+                for handler in handlers:
+                    if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
+                        raise ValueError(f"{event} handler requires a command string")
+                    tokens = [token.strip('"') for token in shlex.split(handler["command"], posix=False)]
+                    paths = [token.replace("\\", "/") for token in tokens]
+                    adapter = "runtime_hooks/adapters/" + scripts[event]
+                    governance = any("runtime_hooks/adapters/antigravity/" in token or token.endswith("shared_tool_hook.py") for token in paths)
+                    if not governance:
+                        continue
+                    if not any(token == adapter or token.endswith("/" + adapter) for token in paths):
+                        raise ValueError(f"{event} has wrong governance adapter; expected {adapter}")
+                    def flag_value(flag):
+                        indices = [i for i, token in enumerate(tokens) if token == flag]
+                        if len(indices) != 1 or indices[0] + 1 >= len(tokens):
+                            raise ValueError(f"{event} requires exactly one {flag} value")
+                        return tokens[indices[0] + 1]
+                    if event == "SessionStart":
+                        root = Path(flag_value("--project-root"))
+                        if _resolve(root if root.is_absolute() else repo / root) != _resolve(repo):
+                            raise ValueError(f"{event} --project-root does not match repository")
+                    if event in ("PreToolUse", "PostToolUse"):
+                        if flag_value("--platform") != "antigravity":
+                            raise ValueError(f"{event} requires --platform antigravity")
+                        expected = "pre_tool_use" if event == "PreToolUse" else "post_tool_use"
+                        if flag_value("--event") != expected:
+                            raise ValueError(f"{event} requires --event {expected}")
+                    events.add(event)
+        detected = [event for event in _ANTIGRAVITY_EVENTS if event in events]
+        return ("PASS" if detected else "FAIL", f"Antigravity configuration: {path}", detected)
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        return "FAIL", f"Antigravity configuration unavailable or invalid: {exc}", []
+
+
+def _latency_percentile(values: list, percentile: float) -> float:
+    """Return the linearly interpolated percentile, or zero for no samples."""
+    if not values:
+        return 0
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * percentile
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+
+def _elapsed_value(row):
+    value = row.get("handler_elapsed_ms")
+    try:
+        return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+    except OverflowError:
+        return None
+
+
+def _hook_observations(repo: Path, session_id: str | None) -> dict:
+    root = repo / "artifacts/runtime/hook-observations"
+    summary = {"session_id": None, "files": {}, "total_events": 0, "total_overhead_ms": 0,
+               "overall_p50_ms": 0, "overall_p95_ms": 0, "issues": [], "observed_runtime_platforms": [],
+               "timed_invocations": 0, "event_samples": {},
+               "note": "Telemetry is observational and does not establish formal closeout."}
+    overall_values = []
+    try:
+        resolved_root = root.resolve()
+        if not _is_relative_to(resolved_root, repo):
+            raise ValueError("observation root escapes repository")
+        if session_id is not None:
+            if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session_id):
+                raise ValueError("invalid session_id")
+            candidates = [root / session_id]
+        else:
+            candidates = []
+            if root.is_dir():
+                for candidate in root.iterdir():
+                    if not _is_relative_to(candidate.resolve(), resolved_root):
+                        summary["issues"].append(f"Session path escapes observation root: {candidate.name}")
+                    elif candidate.is_dir():
+                        candidates.append(candidate)
+                candidates.sort(key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
+        if not candidates:
+            return summary
+        session = candidates[0]
+        resolved_session = session.resolve()
+        if resolved_session.parent != resolved_root or resolved_session.name != session.name:
+            raise ValueError("session path escapes observation root")
+        if not session.is_dir():
+            return summary
+        summary["session_id"] = session.name
+        alternative_bases = Counter()
+        for name in _OBSERVATION_FILES:
+            path = session / name
+            if path.resolve().parent != resolved_session or path.resolve().name != name:
+                summary["issues"].append(f"Observation file escapes observation root: {name}")
+                continue
+            if not path.is_file():
+                continue
+            try:
+                content = path.read_text(encoding="utf-8")
+                rows = [json.loads(line) for line in content.splitlines() if line.strip()] if name.endswith(".jsonl") else [json.loads(content)]
+                if any(not isinstance(row, dict) for row in rows):
+                    raise ValueError("expected event objects")
+                platforms = {row["platform"] for row in rows if isinstance(row.get("platform"), str) and row["platform"]}
+                summary["observed_runtime_platforms"] = sorted(set(summary["observed_runtime_platforms"]) | platforms)
+                values = [value for row in rows if (value := _elapsed_value(row)) is not None]
+                total = sum(values)
+                summary["files"][name] = {"count": len(rows), "total_ms": total,
+                                          "avg_ms": total / len(values) if values else 0,
+                                          "max_ms": max(values, default=0),
+                                          "p50_ms": _latency_percentile(values, 0.50),
+                                          "p95_ms": _latency_percentile(values, 0.95)}
+                excluded = 0
+                deduped = 0
+                for row in rows:
+                    platform = row.get("platform")
+                    event = row.get("event")
+                    if name == "antigravity-stop.json":
+                        platform, event = "antigravity", "stop"
+                    if isinstance(platform, str) and isinstance(event, str):
+                        counts = summary["event_samples"].setdefault(platform, {})
+                        counts[event] = counts.get(event, 0) + 1
+                    value = _elapsed_value(row)
+                    if value is None:
+                        continue
+                    tool = row.get("tool_name")
+                    paired_tool = platform == "antigravity" and isinstance(tool, str) and tool.casefold() in {"invoke_subagent", "send_message"}
+                    if paired_tool and name == "tool-events.jsonl" and event == "post_tool_use":
+                        alternative_bases[tool.casefold()] += 1
+                    if (paired_tool and name == "subagent-events.jsonl" and event == "subagent_tool_observed"
+                            and row.get("source") == "post_tool_use_alternative" and alternative_bases[tool.casefold()]):
+                        alternative_bases[tool.casefold()] -= 1
+                        excluded += value
+                        deduped += 1
+                        continue
+                    overall_values.append(value)
+                if name == "subagent-events.jsonl":
+                    summary["files"][name].update(deduped_alternative_count=deduped, excluded_duplicate_ms=excluded)
+                summary["total_events"] += len(rows)
+            except (OSError, UnicodeError, ValueError, TypeError) as exc:
+                summary["issues"].append(f"Invalid observation file {name}: {exc}")
+    except (OSError, ValueError, RuntimeError) as exc:
+        summary["issues"].append(f"Observation lookup unavailable: {exc}")
+    summary["total_overhead_ms"] = sum(overall_values)
+    summary["timed_invocations"] = len(overall_values)
+    summary["overall_p50_ms"] = _latency_percentile(overall_values, 0.50)
+    summary["overall_p95_ms"] = _latency_percentile(overall_values, 0.95)
+    return summary
+
+
+def evaluate_platform_version_compatibility(platform: str, detected_version: str | None) -> dict:
+    version = parse_version(detected_version)
+    status = "UNKNOWN" if version is None else "PRERELEASE_UNVERIFIED" if version[1] else "DETECTED"
+    return {"detected_version": detected_version, "minimum_version": None, "status": status,
+            "compatible": None, "claim_boundary": f"{platform} version alone does not establish event support."}
+
+
+def _vscode_harness(repo: Path, observations: dict | None = None) -> dict:
+    copilot = (repo / ".github/hooks/ai-governance-hook-infra.json").is_file()
+    local = (repo / ".github/hooks/ai-governance-vscode-infra.json").is_file()
+    mode = ("dual_overlap_warning" if copilot and local else "copilot_harness" if copilot
+            else "local_harness" if local else "none")
+    warning = ("Both harness configurations exist; overlapping hooks may fire twice."
+               if copilot and local else None)
+    observations = observations if observations is not None else _hook_observations(repo, None)
+    platforms = observations.get("observed_runtime_platforms", [])
+    return {"mode": mode, "warning": warning,
+            "evidence_level": "config_and_observation" if "vscode" in platforms else "config_only",
+            "claim_boundary": "File presence reflects configuration only; actual runtime harness requires live session evidence.",
+            "observed_runtime_platforms": platforms}
+
+
+def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_id: str | None = None, *, detected_versions: dict[str, str | None] | None = None) -> dict:
+    """Inspect hook configuration, local host capabilities, and historical evidence."""
+    from governance_tools import codex_hook_trust_status, manage_agent_closeout, model_select_hooks
+
+    started = time.perf_counter()
+    hosts = ("codex", "claude", "copilot", "antigravity", "vscode")
+    versions = (probe_hosts(native_events=True) if detected_versions is None else
+                {name: {"version": detected_versions.get(name), "events": None, "source": None} for name in hosts})
+    repo = _resolve(repo_root)
+    explicit = _resolve(framework_root) if framework_root is not None else None
+    _, selected, _, _ = _select_framework_candidate(repo, explicit)
+    framework = explicit or selected or model_select_hooks.DEFAULT_FRAMEWORK_ROOT
+
+    def surface(installed: str, reason: str, *, delivery: str = "UNKNOWN") -> dict:
+        return {"installed": installed, "trusted_or_loaded": "UNKNOWN",
+                "triggered": "UNKNOWN", "executed": "UNKNOWN",
+                "delivered": delivery, "effective": "UNKNOWN", "reasons": [reason]}
+
+    def route(result: dict) -> dict:
+        reason = f"Model routing configuration: {result.get('state', 'UNKNOWN')}"
+        if result.get("error"):
+            reason += f"; unreadable: {result['error']}"
+        if result.get("installed") and result.get("script_present") is False:
+            reason += "; hook script is missing"
+        installed = result.get("installed") and result.get("script_present", True)
+        return surface("PASS" if installed else "FAIL", reason)
+
+    claude = route(model_select_hooks.verify(repo, framework))
+    copilot = route(model_select_hooks.verify_copilot(repo, framework))
+    platforms = {"claude_code": claude, "copilot_cli": copilot,
+                 "vscode_copilot": route(model_select_hooks.verify_copilot(repo, framework))}
+    lifecycle = {}
+    for agent in ("claude", "codex", "copilot", "gemini"):
+        try:
+            lifecycle[agent] = manage_agent_closeout.get_adapter(agent).verify(repo, framework)
+        except (OSError, ValueError, UnicodeError, TypeError, KeyError, AttributeError) as exc:
+            lifecycle[agent] = {"installed": None, "note": f"Verification unavailable: {exc}"}
+
+    def lifecycle_surface(result: dict, installed=None) -> dict:
+        value = result.get("installed") if installed is None else installed
+        status = "UNKNOWN" if value is None else "PASS" if value else "FAIL"
+        return surface(status, result.get("note") or "Lifecycle binding verification", delivery="N/A")
+
+    def child_copy(entry: dict) -> dict:
+        return {**entry, "reasons": list(entry["reasons"])}
+
+    def aggregate_hooks(entry: dict) -> None:
+        children = list(entry["hooks"].values())
+        states = [child["installed"] for child in children]
+        entry["installed"] = "FAIL" if "FAIL" in states else "PASS" if all(s == "PASS" for s in states) else "UNKNOWN"
+        entry["reasons"] = [reason for child in children for reason in child["reasons"]]
+
+    def event_surface(agent: str, event: str) -> dict:
+        adapter = manage_agent_closeout.get_adapter(agent)
+        result = lifecycle[agent]
+        if result.get("installed") is None:
+            item = lifecycle_surface(result)
+            if event == "SessionStart":
+                item["delivered"] = "UNKNOWN"
+            return item
+        expected = adapter._expected_hooks(repo, framework)[event]
+        if agent == "claude":
+            paths = [repo / ".claude/settings.json", repo / ".claude/settings.local.json", Path.home() / ".claude/settings.json"]
+        else:
+            paths = [repo / adapter.CONFIG_PATH, adapter._user_settings_path()]
+        found = []
+        try:
+            for path in paths:
+                data = adapter._read_user_settings(path) if agent == "gemini" and path == paths[1] else manage_agent_closeout._read_json(path)
+                groups = data.get("hooks", {}).get(event, [])
+                if not isinstance(groups, list):
+                    raise ValueError("hook groups must be a list")
+                for group in groups:
+                    if not isinstance(group, dict) or not isinstance(group.get("hooks", []), list):
+                        raise ValueError("invalid hook group")
+                    for hook in group.get("hooks", []):
+                        if adapter._is_governance_hook(hook):
+                            found.append(hook.get("type", "command") == "command" and hook.get("command") == expected["command"] and hook.get("timeout") == expected.get("timeout") and not hook.get("async", False) and not hook.get("if") and not group.get("matcher"))
+            valid = len(found) == 1 and found[0]
+            if result.get("binding_state") == "DISABLED_BY_SETTINGS":
+                valid = False
+            item = lifecycle_surface(result, valid)
+            if event == "SessionStart":
+                item["delivered"] = "UNKNOWN"
+            return item
+        except (OSError, ValueError, UnicodeError, TypeError, KeyError, AttributeError) as exc:
+            return surface("UNKNOWN", f"Invalid {event} configuration: {exc}")
+
+    claude["hooks"] = {"UserPromptSubmit": child_copy(claude),
+                       "SessionStart": event_surface("claude", "SessionStart"),
+                       "SessionEnd": event_surface("claude", "SessionEnd")}
+    aggregate_hooks(claude)
+    if lifecycle["claude"].get("installed") is False:
+        claude["installed"] = "FAIL"
+    def copilot_start_surface(vscode: bool) -> dict:
+        from governance_tools.hook_install_validator import (
+            COPILOT_SHARED_EVENTS, _managed_copilot_hook_entries,
+            _managed_copilot_hook_payload_matches, _read_managed_copilot_config,
+        )
+        paths = [repo / ".github/hooks/ai-governance-copilot.json"]
+        if vscode:
+            paths.append(repo / ".github/hooks/ai-governance-vscode.json")
+        saw_vscode_stop_only = False
+        for path in paths:
+            try:
+                if not path.is_file():
+                    continue
+                data = _read_managed_copilot_config(path)
+                hooks = data.get("hooks", {})
+                entries = _managed_copilot_hook_entries(hooks)
+                if path.name == "ai-governance-vscode.json" and "sessionStart" not in entries:
+                    saw_vscode_stop_only = True
+                    continue
+                selected = {"sessionStart": [entries["sessionStart"]]} if "sessionStart" in entries else {}
+                valid = _managed_copilot_hook_payload_matches(
+                    selected, {"sessionStart": COPILOT_SHARED_EVENTS["sessionStart"]})
+                if valid:
+                    return surface("PASS", f"SessionStart configuration: {path}")
+                if not vscode:
+                    return surface("FAIL", f"SessionStart configuration: {path}")
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                return surface("UNKNOWN", f"SessionStart configuration invalid: {exc}")
+        if saw_vscode_stop_only:
+            return surface("UNKNOWN", "VS Code configuration contains no SessionStart hook.")
+        return surface("FAIL", "SessionStart configuration missing or invalid.")
+
+    for name, key, event in (("copilot_cli", "cli_session_end", "sessionEnd"),
+                             ("vscode_copilot", "vscode_stop", "Stop")):
+        entry = platforms[name]
+        result = lifecycle["copilot"]
+        entry["hooks"] = {"userPromptTransformed": child_copy(entry),
+                          "sessionStart": copilot_start_surface(name == "vscode_copilot"),
+                          event: lifecycle_surface(result, result.get(key))}
+        aggregate_hooks(entry)
+
+    codex = lifecycle_surface(lifecycle["codex"])
+    codex["delivered"] = "UNKNOWN"  # SessionStart can deliver context.
+    codex_result = lifecycle["codex"]
+    def codex_installation(key: str, passing: set[str], failing: set[str]) -> str:
+        if key not in codex_result:
+            return codex["installed"]
+        value = codex_result[key]
+        if value in passing:
+            return "PASS"
+        if value in failing:
+            return "FAIL"
+        return "UNKNOWN"
+
+    codex["hooks"] = {
+        "SessionStart": surface(codex_installation("session_start_state", {"installed_correctly"},
+                                                    {"not_installed", "installed_incorrectly"}),
+                                str(codex_result.get("note") or "Lifecycle binding verification")),
+        "Stop": surface(codex_installation("configuration_state", {"standard", "project_adapter_verified"},
+                                           {"missing", "standard_stale", "standard_duplicate", "project_adapter_unverified", "conflict", "invalid"}),
+                        str(codex_result.get("note") or "Lifecycle binding verification"), delivery="N/A"),
+    }
+    trust_rows = []
+    try:
+        trust = codex_hook_trust_status.inspect_codex_hook_trust(repo, timeout_seconds=2.0)
+        if not isinstance(trust, dict) or not isinstance(trust.get("hooks"), list):
+            raise ValueError("malformed trust result")
+        rows = trust["hooks"]
+        if any(not isinstance(row, dict) or not isinstance(row.get("event"), str)
+               or not isinstance(row.get("state"), str) or not isinstance(row.get("reason"), str)
+               for row in rows):
+            raise ValueError("malformed trust hook row")
+        trust_rows = rows
+        rows = [row for row in rows if row["event"] in ("SessionStart", "Stop")]
+        for event in ("SessionStart", "Stop"):
+            event_rows = [row for row in rows if row["event"] == event]
+            states = {row["state"] for row in event_rows}
+            item = codex["hooks"][event]
+            if states & {"installed_untrusted", "installed_modified", "installed_not_loaded"}:
+                item["trusted_or_loaded"] = "FAIL"
+            elif event_rows and all(row.get("adopted") is True for row in event_rows):
+                item["trusted_or_loaded"] = "PASS"
+            item["reasons"].extend(row["reason"] for row in event_rows)
+        levels = [item["trusted_or_loaded"] for item in codex["hooks"].values()]
+        codex["trusted_or_loaded"] = "FAIL" if "FAIL" in levels else "PASS" if all(x == "PASS" for x in levels) else "UNKNOWN"
+        codex["reasons"].extend(row["reason"] for row in rows)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+        codex["reasons"].append(f"Codex trust unavailable: {exc}")
+    platforms["codex"] = codex
+    gemini = lifecycle_surface(lifecycle["gemini"])
+    gemini["hooks"] = {"SessionStart": event_surface("gemini", "SessionStart"),
+                       "SessionEnd": event_surface("gemini", "SessionEnd")}
+    aggregate_hooks(gemini)
+    platforms["gemini"] = gemini
+    antigravity_status, antigravity_reason, antigravity_events = _antigravity_installation(repo)
+    platforms["antigravity"] = surface(antigravity_status, antigravity_reason)
+    platforms["antigravity"]["events"] = antigravity_events
+
+    delivery_sources = []
+    if os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1":
+        delivery_sources.append("environment:AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY")
+    config_paths = [repo / ".claude/settings.json", repo / ".claude/settings.local.json",
+                    repo / ".gemini/settings.json", repo / ".codex/hooks.json", repo / ".agents/hooks.json"]
+    config_paths.extend(sorted((repo / ".github/hooks").glob("*.json")))
+    pattern = re.compile(r'AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY(?:\s*=\s*1\b|"\s*:\s*"1")')
+    for path in config_paths:
+        try:
+            if pattern.search(path.read_text(encoding="utf-8")):
+                delivery_sources.append(str(path))
+        except (OSError, UnicodeError):
+            pass
+
+    bound_reasons = []
+    if session_id is not None:
+        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session_id):
+            bound_reasons.append("Invalid session_id: expected a safe identifier without path separators.")
+        else:
+            envelope_path = repo / "artifacts/runtime/sessions" / session_id / "session-envelope.json"
+            completion_path = repo / "artifacts/runtime/closeout-completions" / f"{session_id}.json"
+            def read_bound(path):
+                try:
+                    if not _is_relative_to(path, path.parent) or not _is_relative_to(path.parent, repo / "artifacts/runtime"):
+                        raise ValueError("evidence path escapes runtime directory")
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if not isinstance(data, dict) or data.get("session_id") != session_id:
+                        raise ValueError("session_id mismatch or invalid object")
+                    return data
+                except (OSError, ValueError, UnicodeError) as exc:
+                    bound_reasons.append(f"Bound evidence unavailable at {path}: {exc}")
+                    return None
+            from runtime_hooks.core._canonical_closeout import read_session_envelope, _completion_artifact_paths
+            from governance_tools.shared_closeout_ownership import _receipt_schema
+
+            try:
+                envelope = read_session_envelope(session_id, repo)
+            except (OSError, UnicodeError, ValueError):
+                envelope = None
+            if envelope is None:
+                bound_reasons.append(f"Invalid or unavailable session envelope: {envelope_path}")
+            names = {"claude": "claude_code", "codex": "codex", "github-copilot": "copilot_cli", "copilot": "copilot_cli", "vscode": "vscode_copilot", "vscode_copilot": "vscode_copilot", "antigravity": "antigravity", "gemini": "gemini"}
+            provider = envelope.get("provider") if envelope else None
+            platform_name = names.get(provider) if isinstance(provider, str) else None
+            if envelope and not platform_name:
+                bound_reasons.append(f"Unrecognized session provider: {provider}")
+            if platform_name:
+                platform = platforms[platform_name]
+                hooks = platform.get("hooks", {})
+                start = hooks.get("SessionStart") or hooks.get("sessionStart")
+                if start:
+                    # The envelope records session identity. The writer also runs
+                    # outside the native launcher, so its output cannot attest
+                    # how SessionStart was dispatched.
+                    start["reasons"].append(
+                        f"Session envelope validated for the selected session and provider: {envelope_path}. "
+                        "Native SessionStart dispatch, execution, and context delivery remain unverified."
+                    )
+                completion = read_bound(completion_path)
+                end = hooks.get("SessionEnd") or hooks.get("sessionEnd") or hooks.get("Stop")
+                if end and platform_name in {"claude_code", "gemini"}:
+                    end["reasons"].append(f"{platform_name} SessionEnd is checkpoint-only; formal closeout is verified separately.")
+                elif completion and end:
+                    digest = completion.get("canonical_closeout_sha256")
+                    artifacts = _completion_artifact_paths(repo, completion.get("required_artifacts"))
+                    statuses = [completion[key] for key in ("status", "state", "closeout_status") if key in completion]
+                    status_ok = all(isinstance(status, str) and status.lower() in
+                                    {"released", "admitted", "ok", "valid", "completed", "success", "pass"}
+                                    for status in statuses)
+                    closeout_path = repo / "artifacts/runtime/closeouts" / f"{session_id}.json"
+                    closeout_ok = False
+                    try:
+                        closeout = read_bound(closeout_path)
+                        closeout_ok = (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+                                       and hashlib.sha256(closeout_path.read_bytes()).hexdigest() == digest
+                                       and bool(closeout) and closeout.get("closeout_status") == "valid"
+                                       and closeout.get("gate_blocked") is not True)
+                    except (OSError, ValueError):
+                        pass
+                    receipt_ok = False
+                    blocked = False
+                    receipt_dir = repo / "artifacts/runtime/closeout-receipts"
+                    agent_ids = {"codex": {"codex"}, "copilot_cli": {"copilot", "copilot_cli", "github-copilot"},
+                                 "vscode_copilot": {"vscode", "vscode_copilot", "copilot"},
+                                 "antigravity": {"antigravity"}}
+                    try:
+                        for receipt_path in receipt_dir.glob("*.json"):
+                            try:
+                                if not receipt_path.resolve().is_relative_to(receipt_dir.resolve()):
+                                    continue
+                                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                                if not isinstance(receipt, dict) or receipt.get("session_id") != session_id:
+                                    continue
+                                outcome = receipt.get("hook_outcome")
+                                if receipt.get("gate_blocked") is True or (isinstance(outcome, dict) and outcome.get("gate_blocked") is True):
+                                    blocked = True
+                                _receipt_schema(receipt)
+                                if (receipt.get("trigger_mode") == "native_hook"
+                                        and receipt.get("agent_id") in agent_ids.get(platform_name, set())
+                                        and type(receipt.get("exit_code")) is int and receipt["exit_code"] == 0
+                                        and isinstance(outcome, dict) and outcome.get("ok") is True
+                                        and outcome.get("gate_blocked") is False and outcome.get("errors") == []):
+                                    receipt_ok = True
+                            except (OSError, ValueError, UnicodeError, KeyError, TypeError):
+                                continue
+                    except OSError as exc:
+                        receipt_ok = False
+                        end["reasons"].append(f"Receipt lookup unavailable at {receipt_dir}: {exc}")
+                    if (artifacts is not None and all(path.is_file() for path in artifacts)
+                            and status_ok and completion.get("gate_blocked") is not True
+                            and closeout_ok and receipt_ok and not blocked):
+                        # 'native_hook' is an entrypoint argument recorded on the
+                        # receipt. The artifact chain can verify the closeout
+                        # result, but it does not independently identify dispatch.
+                        end["reasons"].append(
+                            f"Bound closeout completion admitted with a receipt labeled native_hook: {completion_path}. "
+                            "Native dispatch, execution, and the effect of this hook remain unverified."
+                        )
+                    else:
+                        end["reasons"].append(f"Bound closeout completion is not admitted: {completion_path}")
+
+    # Existence is useful for investigation, but is not event- or session-bound
+    # proof. Never promote runtime levels on a filename alone.
+    evidence = []
+    sessions = repo / "artifacts" / "runtime" / "sessions"
+    try:
+        for path in sessions.glob("*/session-envelope.json"):
+            if path.is_file():
+                evidence.append({"path": str(path), "reason": "Session envelope found; hook invocation and delivery are not established by its presence."})
+            if len(evidence) >= 100:
+                break
+    except OSError as exc:
+        evidence.append({"path": str(sessions), "reason": f"Evidence lookup unavailable: {exc}"})
+    observations = _hook_observations(repo, session_id)
+    extended = _extended_surfaces(repo, framework, surface, trust_rows, versions)
+    for name, hooks in extended.items():
+        for row in hooks.values():
+            source = {"claude_code": "claude", "copilot_cli": "copilot",
+                      "vscode_copilot": "vscode"}.get(name, name)
+            if name == "vscode_copilot" and row["config_file"].endswith("/ai-governance-hook-infra.json"):
+                # The shared adapter labels Copilot-format calls "copilot" in both products.
+                # Such rows cannot be attributed to VS Code from this telemetry.
+                continue
+            key = _event_key(row["native_event"][0].upper() + row["native_event"][1:])
+            row["adapter_observation_count"] = observations["event_samples"].get(source, {}).get(key, 0)
+        platforms[name]["extended_hooks"] = hooks
+    version_report = {}
+    for name, info in versions.items():
+        version_report[name] = evaluate_platform_version_compatibility(name, info["version"])
+        version_report[name]["source"] = info["source"]
+        version_report[name]["native_config_events"] = sorted(info["events"]) if info["events"] is not None else None
+    return {"repo_root": str(repo), "framework_root": str(framework), "report_only": True,
+            "memory_delivery_enabled": bool(delivery_sources), "memory_delivery_sources": delivery_sources,
+            "platforms": platforms, "runtime_evidence": evidence,
+            "version_compatibility": version_report,
+            "hook_observations": observations,
+            "vscode_harness": _vscode_harness(repo, observations),
+            "reasons": ["Static configuration does not establish triggering, execution, delivery, or effectiveness."] + bound_reasons,
+            "measured_elapsed_ms": (time.perf_counter() - started) * 1000.0}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Report-only AI Governance adoption posture diagnostic.")
     parser.add_argument("--repo", default=".", help="Target repo root to inspect.")
     parser.add_argument("--framework-root", help="Optional explicit framework root.")
     parser.add_argument("--format", choices=("human", "json"), default="human")
+    parser.add_argument("--json", action="store_true", help="Output JSON.")
+    parser.add_argument("--hooks", action="store_true", help="Include read-only hook diagnostics.")
+    parser.add_argument("--session-id", help="Bind runtime evidence to a safe session identifier.")
     return parser
 
 
@@ -851,7 +1557,17 @@ def main() -> int:
         return 2
     framework_root = Path(args.framework_root) if args.framework_root else None
     report = inspect_adoption(repo_root, framework_root=framework_root)
-    if args.format == "json":
+    if args.hooks:
+        hooks = diagnose_hooks(repo_root, framework_root, args.session_id)
+        if args.format == "json" or args.json:
+            output = report_to_dict(report)
+            output["hook_diagnostics"] = hooks
+            print(json.dumps(output, ensure_ascii=False, indent=2))
+        else:
+            print(format_human(report))
+            print("\n[hook_diagnostics]")
+            print(json.dumps(hooks, ensure_ascii=False, indent=2))
+    elif args.format == "json" or args.json:
         print(format_json(report))
     else:
         print(format_human(report))
