@@ -41,24 +41,34 @@ def extract(data):
     return name if isinstance(name, str) else "", command if isinstance(command, str) else ""
 
 
-def exit_code(data):
+def exit_code(data, platform, name, event_type):
+    # Exit status has meaning only for a shell tool, not file contents or
+    # arbitrary API error codes from another tool.
+    if not isinstance(name, str) or name.casefold() not in SHELLS:
+        return None
     response = data.get("tool_response")
     result = data.get("result")
     response = response if isinstance(response, dict) else {}
     result = result if isinstance(result, dict) else {}
     for value in (data.get("exit_code"), data.get("exitCode"),
                   response.get("exit_code"), response.get("exitCode"),
-                  result.get("exitCode"), data.get("error_code")):
+                  result.get("exitCode")):
         if isinstance(value, int) and not isinstance(value, bool):
             return value
     tool_result = data.get("toolResult")
     tool_result = tool_result if isinstance(tool_result, dict) else {}
-    for value in (tool_result.get("textResultForLlm"), data.get("error"), data.get("tool_error")):
-        if isinstance(value, str):
-            for pattern in (r"completed with exit code\s+(-?\d+)", r"\bexit (?:code|status)\s*:?\s*(-?\d+)"):
-                match = re.search(pattern, value, re.I)
-                if match:
-                    return int(match.group(1))
+    if platform == "copilot":
+        text = tool_result.get("textResultForLlm")
+        if isinstance(text, str):
+            match = re.search(r"(?:\A|\n)<shellId: [^<>\r\n]+ completed with exit code (-?\d+)>\s*\Z", text)
+            if match:
+                return int(match.group(1))
+    if platform == "claude" and event_type == "post_tool_use_failure":
+        error = data.get("error")
+        if isinstance(error, str):
+            match = re.fullmatch(r"\s*Exit code\s+(-?\d+)\s*", error, re.I)
+            if match:
+                return int(match.group(1))
     return None
 
 
@@ -103,7 +113,7 @@ def record(data, platform, name, started, event_type):
                                                        data.get("error"))),
                          auto_approved=False)
         else:
-            code = exit_code(data)
+            code = exit_code(data, platform, name, event_type)
             has_error = (event_type == "post_tool_use_failure" or bool(error) or
                          (code is not None and code != 0) or
                          str(tool_result.get("resultType", "")).casefold() in {"failure", "error", "denied"})

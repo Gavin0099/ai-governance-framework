@@ -174,7 +174,7 @@ def test_invalid_input_and_cp1252(payload, event):
     ({"exit_code": 7}, 7), ({"exitCode": 8}, 8),
     ({"tool_response": {"exit_code": 9}}, 9),
     ({"tool_response": {"exitCode": 10}}, 10),
-    ({"result": {"exitCode": 11}}, 11), ({"error_code": 12}, 12),
+    ({"result": {"exitCode": 11}}, 11), ({"error_code": 12}, None),
     ({}, None), ({"exit_code": True}, None), ({"exitCode": "1"}, None),
 ])
 def test_failure_records_error_and_exit_code(tmp_path, platform, extra, code):
@@ -204,7 +204,7 @@ def test_failure_preview_bounded(tmp_path, extra):
 
 
 def test_post_nonzero_exit_code_is_error(tmp_path):
-    assert run("claude", "post_tool_use", {"cwd": str(tmp_path), "session_id": "safe", "exit_code": 3}) == {}
+    assert run("claude", "post_tool_use", {"cwd": str(tmp_path), "session_id": "safe", "tool_name": "Bash", "exit_code": 3}) == {}
     event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
     assert event["event"] == "post_tool_use" and event["has_error"] is True
     assert event["exit_code"] == 3 and event["exit_code_available"] is True
@@ -237,6 +237,59 @@ def test_claude_failure_error_exit_code(tmp_path):
     event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
     assert event["exit_code"] == 7 and event["exit_code_available"] is True
     assert event["has_error"] is True
+
+
+@pytest.mark.parametrize(("platform", "name", "text", "expected"), [
+    ("copilot", "view", "<shellId: 0 completed with exit code 7>", None),
+    ("copilot", "powershell", "ordinary output completed with exit code 7", None),
+    ("copilot", "powershell", "<shellId: 0 completed with exit code 7>\nordinary output", None),
+    ("copilot", "powershell", "printed completed with exit code 7\n<shellId: 0 completed with exit code 0>", 0),
+    ("copilot", "powershell", "<shellId: 0 completed with exit code 0>\n<shellId: 1 completed with exit code 7>", 7),
+    ("vscode", "powershell", "<shellId: 0 completed with exit code 7>", None),
+])
+def test_only_copilot_shell_terminal_footer_is_exit_code(tmp_path, platform, name, text, expected):
+    payload = {"sessionId": "safe", "cwd": str(tmp_path), "toolName": name,
+               "toolResult": {"resultType": "success", "textResultForLlm": text}}
+    run(platform, "post_tool_use", payload)
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["exit_code"] == expected
+    assert event["exit_code_available"] is (expected is not None)
+    assert event["has_error"] is (expected is not None and expected != 0)
+
+
+@pytest.mark.parametrize(("name", "message", "expected"), [
+    ("Read", "Exit code 7", None), ("Bash", "File contains Exit code 7", None),
+    ("Bash", "Exit code 7\nstdout: completed", None), ("Bash", "Exit code 7", 7),
+])
+def test_claude_failure_code_requires_shell_and_exact_message(tmp_path, name, message, expected):
+    payload = {"session_id": "safe", "cwd": str(tmp_path), "tool_name": name, "error": message}
+    run("claude", "post_tool_use_failure", payload)
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["exit_code"] == expected
+    assert event["has_error"] is True
+
+
+def test_failure_evidence_wins_over_zero_footer(tmp_path):
+    payload = {"sessionId": "safe", "cwd": str(tmp_path), "toolName": "powershell",
+               "toolResult": {"resultType": "failure", "textResultForLlm": "<shellId: 0 completed with exit code 0>"}}
+    run("copilot", "post_tool_use", payload)
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["exit_code"] == 0 and event["has_error"] is True
+
+
+def test_non_shell_exit_field_is_not_a_process_exit_status(tmp_path):
+    payload = {"sessionId": "safe", "cwd": str(tmp_path), "toolName": "view", "exit_code": 7}
+    run("copilot", "post_tool_use", payload)
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["exit_code"] is None and event["exit_code_available"] is False
+
+
+def test_structured_shell_exit_precedes_footer(tmp_path):
+    payload = {"sessionId": "safe", "cwd": str(tmp_path), "toolName": "powershell", "exitCode": 7,
+               "toolResult": {"resultType": "success", "textResultForLlm": "<shellId: 0 completed with exit code 0>"}}
+    run("copilot", "post_tool_use", payload)
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["exit_code"] == 7 and event["has_error"] is True
 
 
 @pytest.mark.parametrize("platform", ["codex", "claude", "copilot", "vscode"])
