@@ -93,6 +93,37 @@ def test_native_start_to_manual_handoff(repo):
     assert run_handoff(1)["status"] == "blocked"
 
 
+def test_bound_conversation_only_runs_in_its_own_worktree(repo, tmp_path):
+    sid = "session-b"
+    session_start.run({"conversationId": sid, "cwd": str(repo)}, repo)
+    source = repo / "artifacts/runtime/sessions" / sid / "session-envelope.json"
+    prior_identity = source.read_bytes()
+    other = tmp_path / "other worktree"
+    nested = repo / "nested"
+    for git_root in (other, nested):
+        subprocess.run(["git", "init", str(git_root)], check=True, capture_output=True)
+    adapter = Path(session_start.__file__).with_name("pre_invocation.py")
+    payload = {"conversationId": sid, "cwd": str(repo), "invocationNum": 0,
+               "lastUserInput": "Summarize this document"}
+
+    def invoke_pre(workspaces, session=sid):
+        completed = subprocess.run(
+            [sys.executable, str(adapter)], check=True, capture_output=True,
+            input=json.dumps({**payload, "conversationId": session, "workspacePaths": workspaces}).encode(),
+        )
+        return json.loads(completed.stdout)
+
+    assert "systemMessage" in invoke_pre([str(repo)])["injectSteps"][0]
+    for target in (other, nested):
+        output = invoke_pre([str(repo), str(target)])
+        assert output["terminationBehavior"] == "terminate"
+        assert "errorMessage" in output["injectSteps"][0]
+    assert "terminationBehavior" not in invoke_pre([str(repo), str(other)], "untracked-session")
+    assert source.read_bytes() == prior_identity
+    assert not (other / "artifacts").exists()
+    assert not (repo / "artifacts/runtime/closeouts").exists()
+
+
 @pytest.mark.parametrize("key", ["session_id", "conversation_id", "conversationId"])
 def test_identity_aliases_and_default_off(repo, monkeypatch, capsys, key):
     build = Mock(side_effect=AssertionError("Delivery must stay off"))
