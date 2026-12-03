@@ -17,15 +17,13 @@ def crosses_bound_workspace(payload: dict) -> bool:
     cwd_path = Path(cwd)
     if not cwd_path.is_absolute():
         return False
-    current = cwd_path.resolve()
-    if all(isinstance(path, str) and Path(path).is_absolute() and Path(path).resolve() == current
-           for path in workspaces):
+    if all(isinstance(path, str) and Path(path) == cwd_path for path in workspaces):
         return False
 
     from runtime_hooks.core._bound_session_start import git_toplevel
     from runtime_hooks.core._canonical_closeout import read_session_envelope
 
-    root = git_toplevel(str(current))
+    root = git_toplevel(cwd)
     envelope = read_session_envelope(session_id, root)
     if not envelope or envelope.get("provider") != "antigravity" or envelope.get("schema_version") != "1.1":
         return False
