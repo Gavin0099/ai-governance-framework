@@ -58,7 +58,7 @@ def test_missing_script_and_offline_generation(roots):
 @pytest.mark.parametrize('platform,flags', [
     ('claude', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
     ('codex', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
-    ('copilot', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
+    ('copilot', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True)),
     ('vscode', dict(enable_tool_hooks=True, enable_lifecycle_ext=True)),
     ('antigravity', dict(enable_tool_hooks=True, enable_antigravity_core=True)),
 ])
@@ -353,7 +353,7 @@ def test_codex_cli(roots):
 
 
 @pytest.mark.parametrize('platform,expected', [
-    ('claude', {'PostToolUseFailure', 'StopFailure', 'PermissionRequest', 'PermissionDenied'}),
+    ('claude', {'PostToolUseFailure', 'PermissionRequest', 'PermissionDenied'}),
     ('codex', {'Interrupt', 'PermissionRequest'}),
     ('copilot', {'postToolUseFailure', 'errorOccurred', 'permissionRequest'}),
     ('vscode', {'postToolUseFailure', 'errorOccurred', 'permissionRequest'}),
@@ -368,12 +368,12 @@ def test_new_failure_permission_hooks(roots, platform, expected):
     checked = h.verify(repo, platform, framework)
     assert checked['installed']
     assert checked['capabilities']['failure_hooks'] and checked['capabilities']['permission_hooks']
-    assert h.ERROR in checked['scripts_present']
+    assert (h.ERROR in checked['scripts_present']) == (platform != 'claude')
 
 
-@pytest.mark.parametrize('platform', ['claude', 'codex'])
-def test_post_compact_memory_delivery(roots, platform):
+def test_post_compact_memory_delivery(roots):
     repo, framework = roots
+    platform = 'codex'
     assert h.install(repo, platform, framework, enable_lifecycle_ext=True, enable_post_compact=True, enable_memory_delivery=True)['status'] == 'installed'
     config = json.loads((repo / h.LOCATIONS[platform]).read_text(encoding='utf-8'))
     cmd = config['hooks']['PostCompact'][0]['hooks'][0]['command']
@@ -385,7 +385,7 @@ def test_extended_claude_events(roots):
     repo, framework = roots
     assert h.install(repo, 'claude', framework, enable_extended_claude_events=True)['status'] == 'installed'
     config = json.loads((repo / h.LOCATIONS['claude']).read_text(encoding='utf-8'))
-    assert set(config['hooks']) == {'TaskCreated', 'TaskCompleted', 'TeammateIdle', 'WorktreeCreate', 'WorktreeRemove', 'InstructionsLoaded', 'ConfigChange'}
+    assert set(config['hooks']) == {'TaskCompleted', 'TeammateIdle', 'WorktreeCreate', 'WorktreeRemove', 'ConfigChange'}
     assert '--event worktree_remove' in config['hooks']['WorktreeRemove'][0]['hooks'][0]['command']
     assert h.verify(repo, 'claude', framework)['installed']
 
@@ -436,3 +436,35 @@ def test_vscode_harness_modes_and_overlap(roots):
     assert 'PreToolUse' in local['hooks'] and 'command' in local['hooks']['PreToolUse'][0]
     result = h.verify(repo, 'vscode', framework)
     assert result['harness_mode'] == 'dual_overlap_warning' and 'pretooluse' in result['duplicate_harness_warning']
+
+
+def test_claude_compatible_events_only(roots):
+    repo, framework = roots
+    flags = dict(enable_tool_hooks=True, enable_lifecycle_ext=True,
+                 enable_pre_compact=True, enable_memory_delivery=True,
+                 enable_failure_hooks=True, enable_permission_hooks=True,
+                 enable_extended_claude_events=True)
+    assert h.install(repo, 'claude', framework, **flags)['status'] == 'installed'
+    path = repo / h.LOCATIONS['claude']
+    original = path.read_bytes()
+    hooks = json.loads(original)['hooks']
+    assert not {'StopFailure', 'TaskCreated', 'InstructionsLoaded', 'PostCompact'} & hooks.keys()
+    result = h.install(repo, 'claude', framework, enable_post_compact=True)
+    assert result['status'] == 'blocked'
+    assert result['message'] == 'PostCompact is not yet supported in Claude Code 2.1.x; use SessionStart (compact) for post-compact recovery'
+    assert path.read_bytes() == original
+
+
+def test_copilot_precompact_memory_delivery_is_blocked(roots):
+    repo, framework = roots
+    result = h.install(repo, 'copilot', framework, enable_lifecycle_ext=True,
+                       enable_pre_compact=True, enable_memory_delivery=True)
+    assert result['status'] == 'blocked'
+    assert result['message'] == 'Copilot preCompact is notification-only and does not consume additionalContext; use sessionStart for context delivery'
+    assert list(repo.iterdir()) == []
+    assert h.install(repo, 'copilot', framework, enable_lifecycle_ext=True,
+                     enable_pre_compact=True)['status'] == 'installed'
+    config = json.loads((repo / h.LOCATIONS['copilot']).read_text(encoding='utf-8'))
+    assert 'preCompact' in config['hooks']
+    assert '--enable-memory-delivery' not in json.dumps(config['hooks']['preCompact'])
+    assert h.verify(repo, 'copilot', framework)['installed']

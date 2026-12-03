@@ -156,8 +156,9 @@ def _expected(repo, platform, framework, caps):
     if caps['failure_hooks']:
         if platform != 'codex':
             events.append(('PostToolUseFailure', TOOL, ['--platform', platform, '--event', 'post_tool_use_failure']))
-        name, event = {'claude': ('StopFailure', 'stop_failure'), 'codex': ('Interrupt', 'interrupt'), 'copilot': ('ErrorOccurred', 'error_occurred'), 'vscode': ('ErrorOccurred', 'error_occurred')}.get(platform, ('StopFailure', 'stop_failure'))
-        events.append((name, ERROR, ['--platform', platform, '--event', event]))
+        if platform != 'claude':
+            name, event = {'codex': ('Interrupt', 'interrupt'), 'copilot': ('ErrorOccurred', 'error_occurred'), 'vscode': ('ErrorOccurred', 'error_occurred')}.get(platform, ('StopFailure', 'stop_failure'))
+            events.append((name, ERROR, ['--platform', platform, '--event', event]))
     if caps['permission_hooks']:
         events.append(('PermissionRequest', TOOL, ['--platform', platform, '--event', 'permission_request']))
         if platform == 'claude':
@@ -168,7 +169,7 @@ def _expected(repo, platform, framework, caps):
             args.append('--enable-memory-delivery')
         events.append(('PostCompact', LIFE, args))
     if caps['extended_claude_events']:
-        for name, event in [('TaskCreated', 'task_created'), ('TaskCompleted', 'task_completed'), ('TeammateIdle', 'teammate_idle'), ('WorktreeCreate', 'worktree_create'), ('WorktreeRemove', 'worktree_remove'), ('InstructionsLoaded', 'instructions_loaded'), ('ConfigChange', 'config_change')]:
+        for name, event in [('TaskCompleted', 'task_completed'), ('TeammateIdle', 'teammate_idle'), ('WorktreeCreate', 'worktree_create'), ('WorktreeRemove', 'worktree_remove'), ('ConfigChange', 'config_change')]:
             events.append((name, LIFE, ['--platform', platform, '--event', event]))
     result = {}
     for name, script, args in events:
@@ -216,12 +217,16 @@ def _validate_caps(platform, caps):
         return 'lifecycle extension is unavailable for antigravity'
     if caps['pre_compact'] and platform == 'vscode':
         return 'VS Code PreCompact does not consume additionalContext'
+    if platform == 'copilot' and caps['pre_compact'] and caps['memory_delivery']:
+        return 'Copilot preCompact is notification-only and does not consume additionalContext; use sessionStart for context delivery'
     if caps['pre_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'copilot', 'codex')):
         return 'pre compact requires lifecycle extension on claude, copilot, or codex'
     if caps['failure_hooks'] and platform == 'antigravity':
         return 'antigravity encodes failures in PostToolUse and Stop'
     if caps['permission_hooks'] and platform == 'antigravity':
         return 'permission hooks are unavailable for antigravity'
+    if caps['post_compact'] and platform == 'claude':
+        return 'PostCompact is not yet supported in Claude Code 2.1.x; use SessionStart (compact) for post-compact recovery'
     if caps['post_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'codex')):
         return 'post compact requires lifecycle extension on claude or codex; unavailable on other platforms'
     if caps['extended_claude_events'] and platform != 'claude':
