@@ -611,6 +611,78 @@ def test_vscode_native_schema_checks_requested_event_separately_from_version(roo
     assert not list(repo.iterdir())
 
 
+@pytest.mark.parametrize('host,harness,capability', [
+    (host, harness, capability)
+    for host, harness, capabilities in (
+        ('codex', None, ('tool_hooks', 'lifecycle_ext', 'pre_compact', 'post_compact', 'failure_hooks', 'permission_hooks')),
+        ('claude', None, ('tool_hooks', 'lifecycle_ext', 'pre_compact', 'post_compact', 'failure_hooks', 'permission_hooks', 'extended_claude_events')),
+        ('copilot', None, ('tool_hooks', 'lifecycle_ext', 'pre_compact', 'failure_hooks', 'permission_hooks')),
+        ('vscode', 'copilot', ('tool_hooks', 'lifecycle_ext', 'pre_compact', 'failure_hooks', 'permission_hooks')),
+        ('vscode', 'local', ('tool_hooks', 'lifecycle_ext', 'pre_compact')),
+        ('antigravity', None, ('tool_hooks', 'antigravity_core')),
+    )
+    for capability in capabilities
+])
+def test_each_capability_needs_a_version_or_schema_in_every_harness(roots, monkeypatch, host, harness, capability):
+    repo, framework = roots
+    monkeypatch.setattr(h, 'probe_host', lambda *_, **__: {'version': None, 'events': None})
+    flags = {'enable_' + capability: True}
+    if capability in ('pre_compact', 'post_compact'):
+        flags['enable_lifecycle_ext'] = True
+    result = h.install(repo, host, framework, vscode_harness=harness, **flags)
+    assert result['status'] == 'blocked'
+    assert result['unverified_events']
+    assert not list(repo.iterdir())
+
+
+@pytest.mark.parametrize('version', ['1.109.3', '1.146.0', '2.0.0'])
+def test_vscode_local_stable_builds_include_documented_preview_events(roots, installed_hosts, version):
+    repo, framework = roots
+    installed_hosts['vscode'] = version
+    result = h.install(repo, 'vscode', framework, vscode_harness='local',
+                       enable_tool_hooks=True, enable_lifecycle_ext=True, enable_pre_compact=True)
+    assert result['status'] == 'installed'
+    assert result['installed_events'] == ['PostToolUse', 'PreCompact', 'PreToolUse', 'SubagentStart', 'SubagentStop']
+    assert h.verify(repo, 'vscode', framework)['installed']
+
+
+@pytest.mark.parametrize('version', [None, '1.109.2', '1.109.3-insider.1'])
+def test_vscode_local_unverified_version_preserves_existing_settings(roots, installed_hosts, version):
+    repo, framework = roots
+    opts = dict(enable_tool_hooks=True, enable_lifecycle_ext=True, enable_pre_compact=True)
+    assert h.install(repo, 'vscode', framework, vscode_harness='local', **opts)['status'] == 'installed'
+    location = repo / h.LOCATIONS['vscode']
+    original = location.read_bytes()
+    installed_hosts['vscode'] = version
+    result = h.verify(repo, 'vscode', framework)
+    assert result['state'] == 'HOST_COMPATIBILITY_UNVERIFIED'
+    assert set(result['unverified_events']) == {'PreToolUse', 'PostToolUse', 'SubagentStart', 'SubagentStop', 'PreCompact'}
+    assert not result['unsupported_events']
+    assert h.upgrade(repo, 'vscode', framework)['status'] == 'blocked'
+    assert location.read_bytes() == original
+
+
+def test_vscode_local_native_schema_can_qualify_a_prerelease(roots, monkeypatch):
+    repo, framework = roots
+    monkeypatch.setattr(h, 'probe_host', lambda *_, **__: {
+        'version': '1.109.2-insider.1', 'events': {'PreToolUse', 'PostToolUse'},
+    })
+    result = h.install(repo, 'vscode', framework, vscode_harness='local', enable_tool_hooks=True)
+    assert result['installed_events'] == ['PostToolUse', 'PreToolUse']
+    assert h.verify(repo, 'vscode', framework)['installed']
+
+
+def test_claude_initial_hook_release_is_not_the_timeout_configuration_baseline(roots, installed_hosts):
+    repo, framework = roots
+    installed_hosts['claude'] = '1.0.38'
+    result = h.install(repo, 'claude', framework, enable_tool_hooks=True)
+    assert result['status'] == 'blocked'
+    assert set(result['unverified_events']) == {'PreToolUse', 'PostToolUse'}
+    installed_hosts['claude'] = '1.0.41'
+    assert h.install(repo, 'claude', framework, enable_tool_hooks=True)['status'] == 'installed'
+    assert h.verify(repo, 'claude', framework)['installed']
+
+
 def test_no_codex_native_schema_leaves_existing_config_untouched(roots, monkeypatch):
     repo, framework = roots
     assert h.install(repo, 'codex', framework, enable_tool_hooks=True)['status'] == 'installed'

@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from governance_tools.hook_host_probe import probe_host, release_support
+from governance_tools.hook_host_probe import parse_version, probe_host, release_support
 
 DEFAULT_FRAMEWORK_ROOT = Path(__file__).resolve().parents[1]
 TOOL = 'runtime_hooks/adapters/shared_tool_hook.py'
@@ -27,12 +27,15 @@ ANTIGRAVITY_HOOK_NAME = 'ai-governance-hook-infra'
 # https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md
 # https://github.com/github/copilot-cli/blob/main/changelog.md
 CLAUDE_RELEASES = {
+    'SubagentStop': (1, 0, 41), 'PreCompact': (1, 0, 48),
     'SubagentStart': (2, 0, 43), 'PermissionRequest': (2, 0, 45),
     'TaskCompleted': (2, 1, 33), 'TeammateIdle': (2, 1, 33),
     'ConfigChange': (2, 1, 49), 'InstructionsLoaded': (2, 1, 69),
     'PostCompact': (2, 1, 76), 'StopFailure': (2, 1, 78),
     'TaskCreated': (2, 1, 84), 'PermissionDenied': (2, 1, 89),
 }
+# Command hooks use a timeout field, introduced in 1.0.41 after the first hook release.
+CLAUDE_TOOL_BASELINE = (1, 0, 41)
 COPILOT_RELEASES = {
     'subagentStop': (0, 0, 401), 'preCompact': (1, 0, 5),
     'subagentStart': (1, 0, 7), 'postToolUseFailure': (1, 0, 15),
@@ -43,6 +46,13 @@ COPILOT_RELEASES = {
 # https://code.visualstudio.com/updates/v1_143
 # https://code.visualstudio.com/docs/agent-customization/hooks#_events-and-payloads
 VSCODE_COPILOT_BASELINE = (1, 143, 0)
+# Stable 1.109.3 shipped the eight Local events as an opt-in preview.
+# https://code.visualstudio.com/updates/v1_109#_agent-hooks-preview
+VSCODE_LOCAL_BASELINE = (1, 109, 3)
+# The event is documented, and the #376 Windows native fixture observed it at 2.1.55.
+# Its introduction release is not documented.
+# https://code.claude.com/docs/en/hooks#posttoolusefailure
+CLAUDE_TOOL_FAILURE_BASELINE = (2, 1, 55)
 # 1.5.4 added cwd to the CLI hook payload. Observation adapters use it to
 # bind their records to the active worktree.
 # https://antigravity.google/docs/changelog?tab=cli#v1-5-4
@@ -55,27 +65,33 @@ UNVERIFIED = 'UNVERIFIED: '
 def _event_block(platform, event, host, *, vscode_copilot=False):
     version = host.get('version')
     events = host.get('events')
+    if platform == 'claude' and event in ('WorktreeCreate', 'WorktreeRemove'):
+        return 'Claude uses this hook to manage a custom worktree. The shared adapter only observes.'
+    if platform == 'vscode' and event in ('PostToolUseFailure', 'ErrorOccurred', 'PermissionRequest'):
+        return 'This event is unavailable in the VS Code Local harness.'
+    if events is not None and event.casefold() not in {name.casefold() for name in events}:
+        return 'The installed hook schema does not expose this event.'
     if platform == 'codex':
         if events is None:
             return UNVERIFIED + 'The installed Codex hook schema could not be read.'
-        if event not in events:
-            return 'The installed Codex schema does not expose this event.'
-    if vscode_copilot or platform == 'antigravity':
-        if events is not None and event.casefold() not in {name.casefold() for name in events}:
-            return 'The installed hook schema does not expose this event.'
-        if vscode_copilot and events is None and release_support(version, VSCODE_COPILOT_BASELINE) != 'SUPPORTED':
-            return UNVERIFIED + 'The documented VS Code Copilot harness baseline is stable VS Code 1.143.0.'
-        if platform == 'antigravity' and release_support(version, ANTIGRAVITY_CLI_BASELINE) != 'SUPPORTED':
-            return UNVERIFIED + 'The documented Antigravity CLI hook payload with cwd starts at stable agy 1.5.4.'
+        return None
+    if platform == 'antigravity' and release_support(version, ANTIGRAVITY_CLI_BASELINE) != 'SUPPORTED':
+        return UNVERIFIED + 'The documented Antigravity CLI hook payload with cwd starts at stable agy 1.5.4.'
+    if events is not None:
+        return None
+    if vscode_copilot and release_support(version, VSCODE_COPILOT_BASELINE) != 'SUPPORTED':
+        return UNVERIFIED + 'The documented VS Code Copilot harness baseline is stable VS Code 1.143.0.'
+    if platform == 'vscode' and release_support(version, VSCODE_LOCAL_BASELINE) != 'SUPPORTED':
+        return UNVERIFIED + 'The documented Local hook preview shipped in stable VS Code 1.109.3.'
     if platform == 'copilot' and not vscode_copilot:
         if event in ('preToolUse', 'postToolUse') and release_support(version, COPILOT_TOOL_BASELINE) != 'SUPPORTED':
             return UNVERIFIED + 'The documented Copilot CLI tool-hook pair uses the stable 1.0.15 success/failure boundary.'
         if event == 'errorOccurred' and release_support(version, COPILOT_TOOL_BASELINE) != 'SUPPORTED':
             return UNVERIFIED + 'The Copilot CLI error hook has no qualified configuration for this host version.'
-    if platform == 'claude' and event in ('WorktreeCreate', 'WorktreeRemove'):
-        return 'Claude uses this hook to manage a custom worktree. The shared adapter only observes.'
-    if platform == 'vscode' and event in ('PostToolUseFailure', 'ErrorOccurred', 'PermissionRequest'):
-        return 'This event is unavailable in the VS Code Local harness.'
+    if platform == 'claude' and event in ('PreToolUse', 'PostToolUse') and release_support(version, CLAUDE_TOOL_BASELINE) != 'SUPPORTED':
+        return UNVERIFIED + 'Claude 1.0.41 introduced the per-command timeout used by the tool-hook configuration.'
+    if platform == 'claude' and event == 'PostToolUseFailure' and release_support(version, CLAUDE_TOOL_FAILURE_BASELINE) != 'SUPPORTED':
+        return UNVERIFIED + 'The framework qualified Claude PostToolUseFailure on stable 2.1.55.'
     minimum = (CLAUDE_RELEASES.get(event) if platform == 'claude' else
                COPILOT_RELEASES.get(event) if platform == 'copilot' and not vscode_copilot else None)
     if minimum:
@@ -85,6 +101,8 @@ def _event_block(platform, event, host, *, vscode_copilot=False):
             return status + ': ' + floor
         if status != 'SUPPORTED':
             return UNVERIFIED + floor
+    if parse_version(version) is None:
+        return UNVERIFIED + 'No host release or event schema was detected.'
     return None
 
 
