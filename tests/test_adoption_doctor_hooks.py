@@ -410,10 +410,10 @@ def test_hook_observation_stats_do_not_promote_closeout(tmp_path):
     result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, "session-123")
     obs = result["hook_observations"]
     assert obs["session_id"] == "session-123"
-    assert obs["files"]["tool-events.jsonl"] == {"count": 2, "total_ms": 4, "avg_ms": 2, "max_ms": 3}
-    assert obs["files"]["subagent-events.jsonl"] == {"count": 2, "total_ms": 6, "avg_ms": 3, "max_ms": 4, "deduped_alternative_count": 0, "excluded_duplicate_ms": 0}
-    assert obs["files"]["invocation-events.jsonl"] == {"count": 2, "total_ms": 12, "avg_ms": 6, "max_ms": 7}
-    assert obs["files"]["antigravity-stop.json"] == {"count": 1, "total_ms": 8, "avg_ms": 8, "max_ms": 8}
+    assert obs["files"]["tool-events.jsonl"] == {"count": 2, "total_ms": 4, "avg_ms": 2, "max_ms": 3, "p50_ms": 2, "p95_ms": 2.9}
+    assert obs["files"]["subagent-events.jsonl"] == {"count": 2, "total_ms": 6, "avg_ms": 3, "max_ms": 4, "p50_ms": 3, "p95_ms": 3.9, "deduped_alternative_count": 0, "excluded_duplicate_ms": 0}
+    assert obs["files"]["invocation-events.jsonl"] == {"count": 2, "total_ms": 12, "avg_ms": 6, "max_ms": 7, "p50_ms": 6, "p95_ms": 6.9}
+    assert obs["files"]["antigravity-stop.json"] == {"count": 1, "total_ms": 8, "avg_ms": 8, "max_ms": 8, "p50_ms": 8, "p95_ms": 8}
     assert obs["total_overhead_ms"] == 30
     assert all(platform["effective"] == "UNKNOWN" for platform in result["platforms"].values())
     assert adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)["hook_observations"]["session_id"] == "session-123"
@@ -435,3 +435,52 @@ def test_observation_resolved_escape_is_refused(tmp_path, monkeypatch):
     assert "tool-events.jsonl" not in obs["files"]
     assert obs["total_overhead_ms"] == 0
     assert "escapes" in " ".join(obs["issues"])
+
+
+def test_new_observation_files_percentiles_and_deduplication(tmp_path):
+    session = tmp_path / "artifacts/runtime/hook-observations/session-123"
+    session.mkdir(parents=True)
+    names = ("permission-events.jsonl", "compact-events.jsonl", "task-events.jsonl",
+             "worktree-events.jsonl", "config-events.jsonl", "error-events.jsonl")
+    for name in names:
+        rows = [{"handler_elapsed_ms": 1}, {"handler_elapsed_ms": 3},
+                {"handler_elapsed_ms": 100, "source": "post_tool_use_alternative"}]
+        (session / name).write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, "session-123")
+    obs = result["hook_observations"]
+    for name in names:
+        assert obs["files"][name] == {"count": 3, "total_ms": 104, "avg_ms": 104 / 3,
+                                      "max_ms": 100, "p50_ms": 3, "p95_ms": pytest.approx(90.3)}
+    assert obs["total_events"] == 18
+    assert obs["total_overhead_ms"] == 24
+    assert obs["overall_p50_ms"] == 2
+    assert obs["overall_p95_ms"] == 3
+    assert obs["note"] == "Telemetry is observational and does not establish formal closeout."
+    assert all(platform["effective"] == "UNKNOWN" for platform in result["platforms"].values())
+
+
+@pytest.mark.parametrize("copilot,local,mode", [
+    (True, False, "copilot_harness"), (False, True, "local_harness"),
+    (True, True, "dual_overlap_warning"), (False, False, "none"),
+])
+def test_vscode_harness_modes(tmp_path, copilot, local, mode):
+    hooks = tmp_path / ".github/hooks"
+    hooks.mkdir(parents=True)
+    if copilot:
+        (hooks / "ai-governance-hook-infra.json").write_text("{}", encoding="utf-8")
+    if local:
+        (hooks / "ai-governance-vscode-infra.json").write_text("{}", encoding="utf-8")
+    result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)["vscode_harness"]
+    assert result["mode"] == mode
+    assert ("twice" in result["warning"]) if copilot and local else result["warning"] is None
+
+
+@pytest.mark.parametrize("version,status,compatible", [
+    ("codex-cli 0.173.0-alpha.4.1", "SUPPORTED", True),
+    ("0.169.9-alpha.1", "UNSUPPORTED", False),
+    ("v0.170.0+build.1", "SUPPORTED", True),
+    ("not a version", "UNKNOWN", None),
+])
+def test_version_with_prefix_and_suffix(version, status, compatible):
+    result = adoption_doctor.evaluate_platform_version_compatibility("codex", version)
+    assert (result["status"], result["compatible"]) == (status, compatible)

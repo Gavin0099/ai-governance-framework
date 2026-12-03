@@ -843,7 +843,9 @@ def format_human(report: AdoptionDoctorReport) -> str:
 
 
 _ANTIGRAVITY_EVENTS = ("SessionStart", "PreInvocation", "PostInvocation", "Stop", "PreToolUse", "PostToolUse")
-_OBSERVATION_FILES = ("tool-events.jsonl", "subagent-events.jsonl", "invocation-events.jsonl", "antigravity-stop.json")
+_OBSERVATION_FILES = ("tool-events.jsonl", "subagent-events.jsonl", "invocation-events.jsonl", "antigravity-stop.json",
+                      "permission-events.jsonl", "compact-events.jsonl", "task-events.jsonl", "worktree-events.jsonl",
+                      "config-events.jsonl", "error-events.jsonl")
 
 
 def _antigravity_installation(repo: Path) -> tuple[str, str, list[str]]:
@@ -913,10 +915,23 @@ def _antigravity_installation(repo: Path) -> tuple[str, str, list[str]]:
         return "FAIL", f"Antigravity configuration unavailable or invalid: {exc}", []
 
 
+def _latency_percentile(values: list, percentile: float) -> float:
+    """Return the linearly interpolated percentile, or zero for no samples."""
+    if not values:
+        return 0
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * percentile
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+
 def _hook_observations(repo: Path, session_id: str | None) -> dict:
     root = repo / "artifacts/runtime/hook-observations"
-    summary = {"session_id": None, "files": {}, "total_overhead_ms": 0, "issues": [],
+    summary = {"session_id": None, "files": {}, "total_events": 0, "total_overhead_ms": 0,
+               "overall_p50_ms": 0, "overall_p95_ms": 0, "issues": [],
                "note": "Telemetry is observational and does not establish formal closeout."}
+    overall_values = []
     try:
         resolved_root = root.resolve()
         if not _is_relative_to(resolved_root, repo):
@@ -959,18 +974,25 @@ def _hook_observations(repo: Path, session_id: str | None) -> dict:
                 total = sum(values)
                 summary["files"][name] = {"count": len(rows), "total_ms": total,
                                           "avg_ms": total / len(values) if values else 0,
-                                          "max_ms": max(values, default=0)}
-                excluded = 0
+                                          "max_ms": max(values, default=0),
+                                          "p50_ms": _latency_percentile(values, 0.50),
+                                          "p95_ms": _latency_percentile(values, 0.95)}
+                alternatives = [row for row in rows if row.get("source") == "post_tool_use_alternative"]
+                excluded = sum(value for row in alternatives for value in [row.get("handler_elapsed_ms")]
+                               if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0)
                 if name == "subagent-events.jsonl":
-                    alternatives = [row for row in rows if row.get("source") == "post_tool_use_alternative"]
-                    excluded = sum(value for row in alternatives for value in [row.get("handler_elapsed_ms")]
-                                   if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0)
                     summary["files"][name].update(deduped_alternative_count=len(alternatives), excluded_duplicate_ms=excluded)
+                summary["total_events"] += len(rows)
                 summary["total_overhead_ms"] += total - excluded
+                overall_values.extend(value for row in rows if row.get("source") != "post_tool_use_alternative"
+                                      for value in [row.get("handler_elapsed_ms")]
+                                      if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0)
             except (OSError, UnicodeError, ValueError, TypeError) as exc:
                 summary["issues"].append(f"Invalid observation file {name}: {exc}")
     except (OSError, ValueError, RuntimeError) as exc:
         summary["issues"].append(f"Observation lookup unavailable: {exc}")
+    summary["overall_p50_ms"] = _latency_percentile(overall_values, 0.50)
+    summary["overall_p95_ms"] = _latency_percentile(overall_values, 0.95)
     return summary
 
 
@@ -982,11 +1004,21 @@ def evaluate_platform_version_compatibility(platform: str, detected_version: str
               "status": "UNKNOWN", "compatible": None}
     if minimum is None or not isinstance(detected_version, str):
         return result
-    match = re.fullmatch(r"\s*v?(\d+)\.(\d+)\.(\d+)\s*", detected_version)
+    match = re.search(r"(?<![\d.])(\d+)\.(\d+)\.(\d+)(?![\d.])", detected_version)
     if match:
         compatible = tuple(map(int, match.groups())) >= tuple(map(int, minimum.split(".")))
         result.update(status="SUPPORTED" if compatible else "UNSUPPORTED", compatible=compatible)
     return result
+
+
+def _vscode_harness(repo: Path) -> dict:
+    copilot = (repo / ".github/hooks/ai-governance-hook-infra.json").is_file()
+    local = (repo / ".github/hooks/ai-governance-vscode-infra.json").is_file()
+    mode = ("dual_overlap_warning" if copilot and local else "copilot_harness" if copilot
+            else "local_harness" if local else "none")
+    warning = ("Both harness configurations exist; VS Code 1.143+ Copilot Harness may fire hooks twice."
+               if copilot and local else None)
+    return {"mode": mode, "warning": warning}
 
 
 def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_id: str | None = None, *, detected_versions: dict[str, str | None] | None = None) -> dict:
@@ -1305,6 +1337,7 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
             "version_compatibility": {name: evaluate_platform_version_compatibility(name, (detected_versions or {}).get(name))
                                       for name in ("codex", "claude", "copilot", "antigravity", "vscode")},
             "hook_observations": _hook_observations(repo, session_id),
+            "vscode_harness": _vscode_harness(repo),
             "reasons": ["Static configuration does not establish triggering, execution, delivery, or effectiveness."] + bound_reasons,
             "measured_elapsed_ms": (time.perf_counter() - started) * 1000.0}
 
