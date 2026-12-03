@@ -13,11 +13,14 @@ ROOT = Path(__file__).resolve().parents[1]
 HOOKS = ROOT / "runtime_hooks" / "adapters" / "antigravity"
 
 
-def invoke(hook, data, *, cp1252=False):
+def invoke(hook, data, *, cp1252=False, args=(), extra_env=None):
     env = os.environ.copy()
+    env.pop("AI_GOVERNANCE_MAX_INVOCATIONS", None)
+    if extra_env:
+        env.update(extra_env)
     if cp1252:
         env["PYTHONIOENCODING"] = "cp1252"
-    return subprocess.run([sys.executable, str(HOOKS / hook)], input=data,
+    return subprocess.run([sys.executable, str(HOOKS / hook), *args], input=data,
                           capture_output=True, env=env, check=False)
 
 
@@ -125,3 +128,86 @@ def test_stop_rejects_session_symlink_outside_observations(tmp_path):
 def test_stop_bad_json_fails_open():
     result = invoke("stop.py", b"{")
     assert result.returncode == 0 and json.loads(result.stdout) == {"decision": "stop"}
+
+
+def post_payload(root, number=2):
+    return {"conversationId": "conv-123", "workspacePaths": [str(root)], "cwd": str(root),
+            "transcriptPath": "", "modelName": "模型", "invocationNum": number,
+            "initialNumSteps": 4}
+
+
+def test_post_invocation_records_and_preserves_sessions(tmp_path):
+    session = tmp_path / "artifacts/runtime/sessions/conv-123/session-envelope.json"
+    session.parent.mkdir(parents=True)
+    session.write_text("existing", encoding="utf-8")
+    result = invoke("post_invocation.py", encoded(post_payload(tmp_path)), cp1252=True)
+    path = tmp_path / "artifacts/runtime/hook-observations/conv-123/invocation-events.jsonl"
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == {"injectSteps": [], "terminationBehavior": ""}
+    observation = json.loads(path.read_text(encoding="utf-8"))
+    assert observation["timestamp"]
+    assert {k: observation[k] for k in ("platform", "event", "conversation_id", "invocation_num",
+            "initial_num_steps", "model_name", "max_invocations_triggered")} == {
+                "platform": "antigravity", "event": "post_invocation", "conversation_id": "conv-123",
+                "invocation_num": 2, "initial_num_steps": 4, "model_name": "模型",
+                "max_invocations_triggered": False}
+    assert isinstance(observation["handler_elapsed_ms"], float)
+    assert session.read_text(encoding="utf-8") == "existing"
+    assert list(session.parent.iterdir()) == [session]
+
+
+def test_post_invocation_guard_boundary_and_append(tmp_path):
+    for number in (2, 3):
+        result = invoke("post_invocation.py", encoded(post_payload(tmp_path, number)),
+                        args=("--max-invocations", "3"))
+        assert result.returncode == 0
+        output = json.loads(result.stdout)
+        if number == 2:
+            assert output == {"injectSteps": [], "terminationBehavior": ""}
+        else:
+            assert output == {"injectSteps": [{"errorMessage": {"userMessage":
+                "Governance PostInvocation guard: invocationNum 3 reached max-invocations limit (3)."}}],
+                "terminationBehavior": "terminate"}
+    path = tmp_path / "artifacts/runtime/hook-observations/conv-123/invocation-events.jsonl"
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [record["max_invocations_triggered"] for record in records] == [False, True]
+
+
+@pytest.mark.parametrize(("value", "termination"), [("3", "terminate"), ("0", ""), ("-1", "")])
+def test_post_invocation_environment_guard(tmp_path, value, termination):
+    result = invoke("post_invocation.py", encoded(post_payload(tmp_path, 3)),
+                    extra_env={"AI_GOVERNANCE_MAX_INVOCATIONS": value})
+    assert result.returncode == 0 and json.loads(result.stdout)["terminationBehavior"] == termination
+
+
+def test_post_invocation_rejects_observation_root_escape(tmp_path):
+    outside = tmp_path.parent / (tmp_path.name + "-outside")
+    outside.mkdir()
+    runtime = tmp_path / "artifacts/runtime"
+    runtime.mkdir(parents=True)
+    link = runtime / "hook-observations"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if os.name != "nt":
+            pytest.skip(f"Directory symlink unavailable: {exc}")
+        junction = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                                  capture_output=True, check=False)
+        if junction.returncode:
+            pytest.skip(f"Directory symlink and junction unavailable: {exc}")
+    result = invoke("post_invocation.py", encoded(post_payload(tmp_path)))
+    assert result.returncode == 0 and json.loads(result.stdout) == {}
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("data", [b"{", b"[]", b'\xff'])
+def test_post_invocation_bad_input_fails_open(data):
+    result = invoke("post_invocation.py", data)
+    assert result.returncode == 0 and json.loads(result.stdout) == {}
+
+
+def test_post_invocation_write_failure_fails_open(tmp_path):
+    (tmp_path / "artifacts").write_text("not a directory", encoding="utf-8")
+    result = invoke("post_invocation.py", encoded(post_payload(tmp_path, 3)),
+                    args=("--max-invocations", "3"))
+    assert result.returncode == 0 and json.loads(result.stdout) == {}
