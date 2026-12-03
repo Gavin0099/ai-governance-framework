@@ -167,3 +167,96 @@ def test_subagent_target_symlink_escape_rejected(tmp_path):
 @pytest.mark.parametrize("event", ["pre_tool_use", "post_tool_use"])
 def test_invalid_input_and_cp1252(payload, event):
     assert run("antigravity", event, payload, True, {"PYTHONIOENCODING": "cp1252"}) == ({"decision": "allow"} if event == "pre_tool_use" else {})
+
+
+@pytest.mark.parametrize("platform", ["claude", "copilot", "vscode"])
+@pytest.mark.parametrize("extra,code", [
+    ({"exit_code": 7}, 7), ({"exitCode": 8}, 8),
+    ({"tool_response": {"exit_code": 9}}, 9),
+    ({"tool_response": {"exitCode": 10}}, 10),
+    ({"result": {"exitCode": 11}}, 11), ({"error_code": 12}, 12),
+    ({}, None), ({"exit_code": True}, None), ({"exitCode": "1"}, None),
+])
+def test_failure_records_error_and_exit_code(tmp_path, platform, extra, code):
+    session = tmp_path / "artifacts/runtime/sessions/safe"
+    session.mkdir(parents=True)
+    marker = session / "marker"
+    marker.write_text("unchanged", encoding="utf-8")
+    payload = {"cwd": str(tmp_path), "session_id": "safe", "tool_name": "Bash", **extra}
+    assert run(platform, "post_tool_use_failure", payload) == {}
+    path = tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl"
+    event = json.loads(path.read_text(encoding="utf-8"))
+    assert event["event"] == "post_tool_use_failure" and event["has_error"] is True
+    assert event["exit_code"] == code and event["exit_code_available"] is (code is not None)
+    assert marker.read_text(encoding="utf-8") == "unchanged"
+    assert list(session.iterdir()) == [marker]
+
+
+@pytest.mark.parametrize("extra", [
+    {"error": "x" * 300}, {"tool_error": "x" * 300},
+    {"message": "x" * 300}, {"reason": "x" * 300},
+    {"tool_response": {"stderr": "x" * 300}},
+])
+def test_failure_preview_bounded(tmp_path, extra):
+    assert run("claude", "post_tool_use_failure", {"cwd": str(tmp_path), "session_id": "safe", **extra}) == {}
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["error_preview"] == "x" * 240
+
+
+def test_post_nonzero_exit_code_is_error(tmp_path):
+    assert run("claude", "post_tool_use", {"cwd": str(tmp_path), "session_id": "safe", "exit_code": 3}) == {}
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["event"] == "post_tool_use" and event["has_error"] is True
+    assert event["exit_code"] == 3 and event["exit_code_available"] is True
+
+
+@pytest.mark.parametrize("platform", ["codex", "claude", "copilot", "vscode"])
+@pytest.mark.parametrize("event_type", ["permission_request", "permission_denied"])
+def test_permission_is_observation_only(tmp_path, platform, event_type):
+    session = tmp_path / "artifacts/runtime/sessions/safe"
+    session.mkdir(parents=True)
+    marker = session / "marker"
+    marker.write_text("unchanged", encoding="utf-8")
+    payload = {"cwd": str(tmp_path), "session_id": "safe", "tool_name": "Bash",
+               "decision": "allow", "reason": "r" * 300}
+    assert run(platform, event_type, payload, guard=True) == {}
+    path = tmp_path / "artifacts/runtime/hook-observations/safe/permission-events.jsonl"
+    event = json.loads(path.read_text(encoding="utf-8"))
+    assert event["event"] == event_type and event["platform"] == platform
+    assert event["session_id"] == "safe" and event["tool_name"] == "Bash"
+    assert event["decision"] == "allow" and event["auto_approved"] is False
+    assert event["reason_preview"] == "r" * 240 and event["timestamp"]
+    assert event["handler_elapsed_ms"] >= 0
+    assert marker.read_text(encoding="utf-8") == "unchanged" and list(session.iterdir()) == [marker]
+
+
+def test_permission_missing_decision(tmp_path):
+    assert run("codex", "permission_request", {"cwd": str(tmp_path), "session_id": "safe"}) == {}
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/permission-events.jsonl").read_text(encoding="utf-8"))
+    assert event["decision"] is None and event["reason_preview"] == ""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
+@pytest.mark.parametrize("event_type", ["post_tool_use_failure", "permission_request", "permission_denied"])
+@pytest.mark.parametrize("link_at", ["observations", "session"])
+@pytest.mark.parametrize("destination", ["sessions", "outside"])
+def test_new_events_reject_junctions(tmp_path, event_type, link_at, destination):
+    root = tmp_path / "root"
+    runtime = root / "artifacts/runtime"
+    sessions = runtime / "sessions"
+    sessions.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = sessions if destination == "sessions" else outside
+    observations = runtime / "hook-observations"
+    link = observations if link_at == "observations" else observations / "safe"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert run("claude", event_type, {"cwd": str(root), "session_id": "safe"}) == {}
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize("event_type", ["post_tool_use_failure", "permission_request", "permission_denied"])
+def test_new_events_fail_open_on_invalid_input(event_type):
+    assert run("antigravity", event_type, b"{") == {}

@@ -41,7 +41,27 @@ def extract(data):
     return name if isinstance(name, str) else "", command if isinstance(command, str) else ""
 
 
-def record(data, platform, name, started):
+def exit_code(data):
+    response = data.get("tool_response")
+    result = data.get("result")
+    response = response if isinstance(response, dict) else {}
+    result = result if isinstance(result, dict) else {}
+    for value in (data.get("exit_code"), data.get("exitCode"),
+                  response.get("exit_code"), response.get("exitCode"),
+                  result.get("exitCode"), data.get("error_code")):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def preview(keys):
+    for value in keys:
+        if value:
+            return str(value)[:240]
+    return ""
+
+
+def record(data, platform, name, started, event_type):
     sid = data.get("session_id", data.get("sessionId", data.get("conversationId")))
     cwd = data.get("cwd")
     if not isinstance(sid, str) or not SESSION.fullmatch(sid) or not isinstance(cwd, str):
@@ -54,20 +74,34 @@ def record(data, platform, name, started):
         sessions = (root / "artifacts" / "runtime" / "sessions").resolve()
         if not obs_root.is_relative_to(root) or obs_root.is_relative_to(sessions):
             return
-        target = obs_root / sid / "tool-events.jsonl"
+        target = obs_root / sid / ("permission-events.jsonl" if event_type.startswith("permission_") else "tool-events.jsonl")
         if not target.resolve().is_relative_to(obs_root) or target.resolve().is_relative_to(sessions):
             return
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.resolve().is_relative_to(obs_root) or target.resolve().is_relative_to(sessions):
             return
         error = data.get("error") or data.get("tool_error") or data.get("is_error")
+        response = data.get("tool_response")
+        response = response if isinstance(response, dict) else {}
+        elapsed = round((time.monotonic() - started) * 1000, 3)
         event = {"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                 "platform": platform, "tool_name": name, "has_error": bool(error),
-                 "error_preview": str(error)[:240] if error else "",
-                 "handler_elapsed_ms": round((time.monotonic() - started) * 1000, 3)}
+                 "platform": platform, "event": event_type, "tool_name": name,
+                 "handler_elapsed_ms": elapsed}
+        if event_type.startswith("permission_"):
+            event.update(session_id=sid, decision=data.get("decision"),
+                         reason_preview=preview((data.get("reason"), data.get("message"),
+                                                       data.get("error"))),
+                         auto_approved=False)
+        else:
+            code = exit_code(data)
+            event.update(has_error=event_type == "post_tool_use_failure" or bool(error) or (code is not None and code != 0),
+                         error_preview=preview((data.get("error"), data.get("tool_error"),
+                                                      data.get("message"), data.get("reason"),
+                                                      response.get("stderr"), data.get("is_error"))),
+                         exit_code=code, exit_code_available=code is not None)
         with target.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
-        if platform == "antigravity" and name.casefold() in {"invoke_subagent", "send_message"}:
+        if event_type == "post_tool_use" and platform == "antigravity" and name.casefold() in {"invoke_subagent", "send_message"}:
             target = obs_root / sid / "subagent-events.jsonl"
             if not target.resolve().is_relative_to(obs_root) or target.resolve().is_relative_to(sessions):
                 return
@@ -79,7 +113,7 @@ def record(data, platform, name, started):
                            "source": "post_tool_use_alternative", "session_id": sid,
                            "tool_name": name, "role": args.get("Role"),
                            "type_name": args.get("TypeName"), "model": args.get("Model"),
-                           "recipient": args.get("Recipient"), "has_error": bool(error),
+                           "recipient": args.get("Recipient"), "has_error": event["has_error"],
                            "handler_elapsed_ms": round((time.monotonic() - started) * 1000, 3)}
             with target.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(observation, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -91,7 +125,7 @@ def main():
     started = time.monotonic()
     parser = argparse.ArgumentParser()
     parser.add_argument("--platform", required=True, choices=("claude", "copilot", "vscode", "antigravity", "codex"))
-    parser.add_argument("--event", required=True, choices=("pre_tool_use", "post_tool_use"))
+    parser.add_argument("--event", required=True, choices=("pre_tool_use", "post_tool_use", "post_tool_use_failure", "permission_request", "permission_denied"))
     parser.add_argument("--enable-destructive-guard", action="store_true")
     options = parser.parse_args()
     allow = {"decision": "allow"} if options.platform == "antigravity" else {}
@@ -100,8 +134,8 @@ def main():
         if not isinstance(data, dict):
             raise ValueError("expected object")
         name, command = extract(data)
-        if options.event == "post_tool_use":
-            record(data, options.platform, name, started)
+        if options.event != "pre_tool_use":
+            record(data, options.platform, name, started, options.event)
             emit({})
             return
         enabled = options.enable_destructive_guard or os.environ.get("AI_GOVERNANCE_ENABLE_DESTRUCTIVE_GUARD") == "1"
@@ -116,7 +150,7 @@ def main():
             return
     except Exception:
         pass
-    emit({} if options.event == "post_tool_use" else allow)
+    emit({} if options.event != "pre_tool_use" else allow)
 
 
 if __name__ == "__main__":
