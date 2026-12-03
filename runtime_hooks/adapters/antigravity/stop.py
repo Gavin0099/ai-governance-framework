@@ -2,34 +2,50 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
+import time
 from pathlib import Path
 
 
+def _handover_state(error: object, reason: object, fully_idle: bool | None) -> str:
+    if not error and reason in (None, "", "NO_TOOL_CALL") and fully_idle is not False:
+        return "ready"
+    if reason in ("USER_CANCELED", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS",
+                  "MAX_TOKEN_BUDGET_EXCEEDED", "TERMINAL_CUSTOM_HOOK"):
+        return "interrupted"
+    if error or reason == "ERROR":
+        return "error"
+    return "incomplete"
+
+
 def main() -> int:
+    started = time.perf_counter()
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-        sid = payload.get("conversationId")
-        cwd = payload.get("cwd")
-        if (isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid)
-                and isinstance(cwd, str) and cwd and Path(cwd).is_dir()):
-            root = Path(cwd).resolve()
-            target = root / "artifacts" / "runtime" / "hook-observations" / sid / "antigravity-stop.json"
-            obs_root = (root / "artifacts" / "runtime" / "hook-observations").resolve()
-            sessions = (root / "artifacts" / "runtime" / "sessions").resolve()
-            if (obs_root.is_relative_to(root) and not obs_root.is_relative_to(sessions)
-                    and target.resolve().is_relative_to(obs_root)
-                    and not target.resolve().is_relative_to(sessions)):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                obs_root = (root / "artifacts" / "runtime" / "hook-observations").resolve()
-                if (not obs_root.is_relative_to(root) or obs_root.is_relative_to(sessions)
-                        or not target.resolve().is_relative_to(obs_root)
-                        or target.resolve().is_relative_to(sessions)):
-                    raise ValueError("Observation path escapes isolation boundary")
-                observation = {key: payload.get(key) for key in
-                               ("conversationId", "cwd", "continuationActive", "error")}
-                target.write_text(json.dumps(observation, ensure_ascii=False) + "\n", encoding="utf-8")
+        if not isinstance(payload, dict):
+            raise ValueError("Expected a Stop payload object")
+
+        if __package__ in (None, ""):
+            sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+        from runtime_hooks.adapters.shared_error_hook import observation_target
+
+        target = observation_target(payload.get("cwd"), payload.get("conversationId"),
+                                    "antigravity-stop.json")
+        reason = payload.get("terminationReason")
+        fully_idle = payload.get("fullyIdle")
+        fully_idle = fully_idle if isinstance(fully_idle, bool) else None
+        execution_num = payload.get("executionNum")
+        observation = {key: payload.get(key) for key in
+                       ("conversationId", "cwd", "continuationActive", "error")}
+        observation.update({
+            "terminationReason": reason,
+            "fullyIdle": fully_idle,
+            "executionNum": execution_num if type(execution_num) is int else None,
+            "handover_state": _handover_state(observation["error"], reason, fully_idle),
+            "formal_closeout": False,
+            "handler_elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
+        })
+        target.write_text(json.dumps(observation, ensure_ascii=False) + "\n", encoding="utf-8")
     except Exception:  # noqa: BLE001 - observation failures cannot prevent stopping
         pass
     try:
