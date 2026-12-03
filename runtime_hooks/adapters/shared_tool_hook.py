@@ -114,8 +114,12 @@ def record(data, platform, name, started, event_type):
                          auto_approved=False)
         else:
             code = exit_code(data, platform, name, event_type)
+            # A nonzero error code remains failure evidence even when it is
+            # not trustworthy as a shell process exit status.
+            reported_error_code = data.get("error_code")
             has_error = (event_type == "post_tool_use_failure" or bool(error) or
                          (code is not None and code != 0) or
+                         (type(reported_error_code) is int and reported_error_code != 0) or
                          str(tool_result.get("resultType", "")).casefold() in {"failure", "error", "denied"})
             error_preview = preview((data.get("error"), data.get("tool_error"),
                                      data.get("message"), data.get("reason"),

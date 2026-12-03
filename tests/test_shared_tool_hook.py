@@ -292,6 +292,14 @@ def test_structured_shell_exit_precedes_footer(tmp_path):
     assert event["exit_code"] == 7 and event["has_error"] is True
 
 
+def test_error_code_is_failure_evidence_not_a_shell_status(tmp_path):
+    payload = {"sessionId": "safe", "cwd": str(tmp_path), "toolName": "view", "error_code": 7}
+    run("copilot", "post_tool_use", payload)
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["exit_code"] is None and event["exit_code_available"] is False
+    assert event["has_error"] is True
+
+
 @pytest.mark.parametrize("platform", ["codex", "claude", "copilot", "vscode"])
 @pytest.mark.parametrize("event_type", ["permission_request", "permission_denied"])
 def test_permission_is_observation_only(tmp_path, platform, event_type):
