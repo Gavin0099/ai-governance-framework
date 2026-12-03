@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from governance_tools.shared_closeout_ownership import _initial
+
 ROOT = Path(__file__).resolve().parents[1]
 HOOKS = ROOT / "runtime_hooks" / "adapters" / "antigravity"
 
@@ -74,9 +76,25 @@ def test_stop_records_observation(tmp_path):
     payload = {"conversationId": "conv-123", "cwd": str(tmp_path),
                "continuationActive": True, "error": None}
     result = invoke("stop.py", encoded(payload))
-    path = tmp_path / "artifacts/runtime/sessions/conv-123/antigravity-stop.json"
+    path = tmp_path / "artifacts/runtime/hook-observations/conv-123/antigravity-stop.json"
     assert result.returncode == 0 and json.loads(result.stdout) == {"decision": "stop"}
     assert json.loads(path.read_text(encoding="utf-8")) == payload
+
+
+def test_stop_preserves_exclusive_session_identity_directory(tmp_path):
+    sid = "conv-123"
+    session_dir = tmp_path / "artifacts/runtime/sessions" / sid
+    session_dir.mkdir(parents=True)
+    envelope = session_dir / "session-envelope.json"
+    envelope.write_text("{}\n", encoding="utf-8")
+    (tmp_path / "artifacts/runtime/shared-closeout").mkdir(parents=True)
+
+    result = invoke("stop.py", encoded({"conversationId": sid, "cwd": str(tmp_path)}))
+
+    assert result.returncode == 0 and json.loads(result.stdout) == {"decision": "stop"}
+    assert (tmp_path / "artifacts/runtime/hook-observations" / sid / "antigravity-stop.json").is_file()
+    assert list(session_dir.iterdir()) == [envelope]
+    _initial(tmp_path.resolve(), sid)
 
 
 def test_stop_rejects_traversal(tmp_path):
@@ -85,17 +103,17 @@ def test_stop_rejects_traversal(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_stop_rejects_session_symlink_outside_sessions(tmp_path):
-    sessions = tmp_path / "artifacts/runtime/sessions"
-    sessions.mkdir(parents=True)
+def test_stop_rejects_session_symlink_outside_observations(tmp_path):
+    observations = tmp_path / "artifacts/runtime/hook-observations"
+    observations.mkdir(parents=True)
     outside = tmp_path / "other"
     outside.mkdir()
     try:
-        (sessions / "conv-123").symlink_to(outside, target_is_directory=True)
+        (observations / "conv-123").symlink_to(outside, target_is_directory=True)
     except OSError as exc:
         if os.name != "nt":
             pytest.skip(f"Directory symlink unavailable: {exc}")
-        junction = subprocess.run(["cmd", "/c", "mklink", "/J", str(sessions / "conv-123"), str(outside)],
+        junction = subprocess.run(["cmd", "/c", "mklink", "/J", str(observations / "conv-123"), str(outside)],
                                   capture_output=True, check=False)
         if junction.returncode:
             pytest.skip(f"Directory symlink and junction unavailable: {exc}")

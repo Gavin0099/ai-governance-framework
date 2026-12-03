@@ -15,9 +15,9 @@ def main() -> int:
         if (isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid)
                 and isinstance(cwd, str) and cwd and Path(cwd).is_dir()):
             root = Path(cwd).resolve()
-            target = root / "artifacts" / "runtime" / "sessions" / sid / "antigravity-stop.json"
-            sessions_root = (root / "artifacts" / "runtime" / "sessions").resolve()
-            if sessions_root.is_relative_to(root) and target.resolve().is_relative_to(sessions_root):
+            target = root / "artifacts" / "runtime" / "hook-observations" / sid / "antigravity-stop.json"
+            obs_root = (root / "artifacts" / "runtime" / "hook-observations").resolve()
+            if obs_root.is_relative_to(root) and target.resolve().is_relative_to(obs_root):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 observation = {key: payload.get(key) for key in
                                ("conversationId", "cwd", "continuationActive", "error")}
