@@ -286,8 +286,8 @@ def _validate_caps(platform, caps):
         return 'antigravity encodes failures in PostToolUse and Stop'
     if caps['permission_hooks'] and platform == 'antigravity':
         return 'permission hooks are unavailable for antigravity'
-    if platform == 'claude' and caps['memory_delivery'] and (caps['pre_compact'] or caps['post_compact']):
-        return 'Claude compact hooks do not consume the adapter additionalContext; use SessionStart (compact) for context delivery'
+    if platform in ('claude', 'codex') and caps['memory_delivery'] and (caps['pre_compact'] or caps['post_compact']):
+        return 'Compact hooks do not consume the adapter additionalContext; use SessionStart (compact) for context delivery'
     if caps['post_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'codex')):
         return 'post compact requires lifecycle extension on claude or codex; unavailable on other platforms'
     if caps['extended_claude_events'] and platform != 'claude':
@@ -520,6 +520,7 @@ def main(argv=None):
     parser.add_argument('--vscode-harness', choices=('copilot', 'local'), default=None)
     for name in CAPS:
         parser.add_argument('--enable-' + name.replace('_', '-'), action='store_true', default=None)
+        parser.add_argument('--disable-' + name.replace('_', '-'), action='store_false', dest='enable_' + name, default=None)
     parser.add_argument('--allow-missing-scripts', action='store_true')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)

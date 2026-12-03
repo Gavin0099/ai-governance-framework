@@ -67,7 +67,7 @@ def test_missing_script_and_offline_generation(roots):
 
 @pytest.mark.parametrize('platform,flags', [
     ('claude', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True)),
-    ('codex', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
+    ('codex', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True)),
     ('copilot', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True)),
     ('vscode', dict(enable_tool_hooks=True, enable_lifecycle_ext=True)),
     ('antigravity', dict(enable_tool_hooks=True, enable_antigravity_core=True)),
@@ -325,7 +325,7 @@ def test_codex_preserves_existing_hooks_and_commands(roots):
     original['hooks']['Stop'][0]['hooks'].append(custom('python ' + h.CORE['Stop']))
     path.write_text(json.dumps(original), encoding='utf-8')
     flags = dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True,
-                 enable_pre_compact=True, enable_memory_delivery=True)
+                 enable_pre_compact=True)
     result = h.install(repo, 'codex', framework, **flags)
     assert result['status'] == 'installed'
     assert '/hooks' in result['trust_note']
@@ -337,7 +337,7 @@ def test_codex_preserves_existing_hooks_and_commands(roots):
         'PostToolUse': (h.TOOL, 'post_tool_use', ''),
         'SubagentStart': (h.LIFE, 'subagent_start', ''),
         'SubagentStop': (h.LIFE, 'subagent_stop', ''),
-        'PreCompact': (h.LIFE, 'pre_compact', ' --enable-memory-delivery'),
+        'PreCompact': (h.LIFE, 'pre_compact', ''),
     }
     for event, (script, name, extra) in expected.items():
         group = config['hooks'][event][-1]
@@ -410,10 +410,17 @@ def test_new_failure_permission_hooks(roots, platform, expected):
 def test_post_compact_memory_delivery(roots):
     repo, framework = roots
     platform = 'codex'
-    assert h.install(repo, platform, framework, enable_lifecycle_ext=True, enable_post_compact=True, enable_memory_delivery=True)['status'] == 'installed'
+    assert h.install(repo, platform, framework, enable_lifecycle_ext=True, enable_post_compact=True, enable_memory_delivery=True)['status'] == 'blocked'
+    assert h.install(repo, platform, framework, enable_lifecycle_ext=True, enable_post_compact=True)['status'] == 'installed'
     config = json.loads((repo / h.LOCATIONS[platform]).read_text(encoding='utf-8'))
     cmd = config['hooks']['PostCompact'][0]['hooks'][0]['command']
-    assert '--event post_compact --enable-memory-delivery' in cmd
+    assert cmd.endswith('--event post_compact')
+    assert h.verify(repo, platform, framework)['installed']
+    config['hooks']['PostCompact'][0]['hooks'][0]['command'] += ' --enable-memory-delivery'
+    (repo / h.LOCATIONS[platform]).write_text(json.dumps(config), encoding='utf-8')
+    assert not h.verify(repo, platform, framework)['installed']
+    assert h.upgrade(repo, platform, framework)['status'] == 'blocked'
+    assert h.upgrade(repo, platform, framework, enable_memory_delivery=False)['status'] == 'upgraded'
     assert h.verify(repo, platform, framework)['installed']
 
 
