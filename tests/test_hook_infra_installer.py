@@ -1,0 +1,263 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from governance_tools import hook_infra_installer as h
+
+
+@pytest.fixture
+def roots(tmp_path):
+    repo = tmp_path / 'consumer'
+    framework = tmp_path / "framework with ' quote"
+    repo.mkdir()
+    for script in h.SCRIPTS:
+        path = framework / script
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('', encoding='utf-8')
+    return repo, framework
+
+
+@pytest.mark.parametrize('platform', h.LOCATIONS)
+def test_noop(roots, platform):
+    repo, framework = roots
+    assert h.install(repo, platform, framework)['status'] == 'noop'
+    assert list(repo.iterdir()) == []
+
+
+@pytest.mark.parametrize('platform,flags,reason', [
+    ('claude', {'enable_destructive_guard': True}, 'requires tool hooks'),
+    ('vscode', {'enable_lifecycle_ext': True, 'enable_pre_compact': True}, 'does not consume additionalContext'),
+    ('claude', {'enable_antigravity_core': True}, 'only valid'),
+    ('claude', {'enable_memory_delivery': True}, 'requires pre compact'),
+    ('copilot', {'enable_pre_compact': True}, 'requires lifecycle'),
+    ('antigravity', {'enable_lifecycle_ext': True}, 'unavailable'),
+])
+def test_invalid_options(roots, platform, flags, reason):
+    repo, framework = roots
+    result = h.install(repo, platform, framework, **flags)
+    assert result['status'] == 'blocked'
+    assert reason in result['message']
+    assert list(repo.iterdir()) == []
+
+
+def test_missing_script_and_offline_generation(roots):
+    repo, framework = roots
+    (framework / h.TOOL).unlink()
+    assert h.install(repo, 'claude', framework, enable_tool_hooks=True)['status'] == 'blocked'
+    assert h.install(repo, 'claude', framework, enable_tool_hooks=True, allow_missing_scripts=True)['status'] == 'installed'
+    result = h.verify(repo, 'claude', framework)
+    assert result['state'] == 'STALE_OR_DUPLICATE'
+    assert result['scripts_present'][h.TOOL] is False
+    assert not result['installed']
+
+
+@pytest.mark.parametrize('platform,flags', [
+    ('claude', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
+    ('copilot', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
+    ('vscode', dict(enable_tool_hooks=True, enable_lifecycle_ext=True)),
+    ('antigravity', dict(enable_tool_hooks=True, enable_antigravity_core=True)),
+])
+def test_lifecycle(roots, platform, flags):
+    repo, framework = roots
+    assert h.install(repo, platform, framework, **flags)['status'] == 'installed'
+    path = repo / h.LOCATIONS[platform]
+    raw = path.read_bytes()
+    assert not raw.startswith(b'\xef\xbb\xbf')
+    config = json.loads(raw)
+    assert len(config[h.ANTIGRAVITY_HOOK_NAME] if platform == 'antigravity' else config['hooks']) == {'claude': 5, 'copilot': 5, 'vscode': 4, 'antigravity': 5}[platform]
+    result = h.verify(repo, platform, framework)
+    assert result['installed'] and result['state'] == 'CORRECTLY_INSTALLED'
+    assert all(result['scripts_present'].values())
+    for key, enabled in flags.items():
+        assert result['capabilities'][key.removeprefix('enable_')] == enabled
+    assert h.install(repo, platform, framework, **flags)['status'] == 'already_installed'
+    assert path.read_bytes() == raw
+    assert h.uninstall(repo, platform)['status'] == 'uninstalled'
+    assert h.verify(repo, platform, framework)['state'] == 'NOT_INSTALLED'
+    assert h.uninstall(repo, platform)['status'] == 'not_installed'
+    if platform in ('copilot', 'vscode', 'antigravity'):
+        assert not path.exists()
+
+
+@pytest.mark.parametrize('platform', ['claude', 'antigravity'])
+def test_preserve_unrelated(roots, platform):
+    repo, framework = roots
+    path = repo / h.LOCATIONS[platform]
+    path.parent.mkdir(parents=True)
+    other = {'matcher': '*', 'hooks': [{'type': 'command', 'command': 'echo hello', 'timeout': 7}]}
+    original = ({'my-other-hook': {'enabled': False, 'PreToolUse': [other]}} if platform == 'antigravity'
+                else {'custom': {'a': 1}, 'hooks': {'PreToolUse': [other]}})
+    path.write_text(json.dumps(original), encoding='utf-8')
+    assert h.install(repo, platform, framework, enable_tool_hooks=True)['status'] == 'installed'
+    saved = json.loads(path.read_text(encoding='utf-8'))
+    assert (saved['my-other-hook'] if platform == 'antigravity' else saved['hooks'])['PreToolUse'][0] == other
+    assert h.uninstall(repo, platform)['status'] == 'uninstalled'
+    assert json.loads(path.read_text(encoding='utf-8')) == original
+
+
+@pytest.mark.parametrize('platform', h.LOCATIONS)
+@pytest.mark.parametrize('raw', [b'\xef\xbb\xbf{}', b'{broken', b'{"hooks": []}', b'{"hooks": {"PreToolUse": [42]}}'])
+def test_unreadable_unchanged(roots, platform, raw):
+    repo, framework = roots
+    path = repo / h.LOCATIONS[platform]
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    result = h.verify(repo, platform, framework)
+    assert result['state'] == 'UNREADABLE'
+    if raw.startswith(b'\xef\xbb\xbf'):
+        assert 'BOM' in result['error']
+    assert h.install(repo, platform, framework, enable_tool_hooks=True)['status'] == 'blocked'
+    assert h.uninstall(repo, platform)['status'] == 'blocked'
+    assert path.read_bytes() == raw
+
+
+def test_copilot_powershell_quote(roots):
+    repo, framework = roots
+    assert h.install(repo, 'copilot', framework, enable_tool_hooks=True)['status'] == 'installed'
+    config = json.loads((repo / h.LOCATIONS['copilot']).read_text(encoding='utf-8'))
+    handler = config['hooks']['preToolUse'][0]
+    assert "framework with '' quote" in handler['powershell']
+    assert handler['powershell'].startswith("python '")
+    assert handler['timeoutSec'] == 10
+
+
+def test_duplicate_and_wrong_command_are_stale(roots):
+    repo, framework = roots
+    h.install(repo, 'vscode', framework, enable_tool_hooks=True)
+    path = repo / h.LOCATIONS['vscode']
+    config = json.loads(path.read_text(encoding='utf-8'))
+    config['hooks']['PreToolUse'].append(config['hooks']['PreToolUse'][0])
+    path.write_text(json.dumps(config), encoding='utf-8')
+    assert h.verify(repo, 'vscode', framework)['state'] == 'STALE_OR_DUPLICATE'
+    assert h.install(repo, 'vscode', framework, enable_tool_hooks=True)['status'] == 'installed'
+    assert h.verify(repo, 'vscode', framework)['installed']
+
+
+def test_cli_round_trip(roots):
+    repo, framework = roots
+    base = [sys.executable, '-m', 'governance_tools.hook_infra_installer']
+    common = ['--repo', str(repo), '--platform', 'claude', '--framework-root', str(framework), '--json']
+    def call(action, extra=()):
+        proc = subprocess.run(base + [action] + common + list(extra), text=True, capture_output=True, check=True)
+        return json.loads(proc.stdout)
+    assert call('install', ['--enable-tool-hooks'])['status'] == 'installed'
+    assert call('verify')['installed']
+    assert call('uninstall')['status'] == 'uninstalled'
+
+
+@pytest.mark.parametrize('raw', [
+    {'other': []}, {'other': {'enabled': 1}}, {'other': {'Stop': {}}},
+    {'other': {'PreToolUse': [{'hooks': [3]}]}},
+])
+def test_antigravity_invalid_named_hook(roots, raw):
+    repo, framework = roots
+    path = repo / h.LOCATIONS['antigravity']
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    assert h.verify(repo, 'antigravity', framework)['state'] == 'UNREADABLE'
+    assert h.install(repo, 'antigravity', framework, enable_tool_hooks=True)['status'] == 'blocked'
+
+
+def test_antigravity_disabled_wrong_location_and_cleanup(roots):
+    repo, framework = roots
+    path = repo / h.LOCATIONS['antigravity']
+    h.install(repo, 'antigravity', framework, enable_tool_hooks=True)
+    config = json.loads(path.read_text(encoding='utf-8'))
+    config[h.ANTIGRAVITY_HOOK_NAME]['enabled'] = False
+    path.write_text(json.dumps(config), encoding='utf-8')
+    assert h.verify(repo, 'antigravity', framework)['state'] == 'STALE_OR_DUPLICATE'
+    assert h.install(repo, 'antigravity', framework, enable_tool_hooks=True)['status'] == 'installed'
+    config = json.loads(path.read_text(encoding='utf-8'))
+    assert config[h.ANTIGRAVITY_HOOK_NAME].get('enabled') is not False
+    config['other'] = {'enabled': False, 'PreToolUse': config[h.ANTIGRAVITY_HOOK_NAME].pop('PreToolUse')}
+    path.write_text(json.dumps(config), encoding='utf-8')
+    assert h.verify(repo, 'antigravity', framework)['state'] == 'STALE_OR_DUPLICATE'
+    assert h.uninstall(repo, 'antigravity')['status'] == 'uninstalled'
+    assert json.loads(path.read_text(encoding='utf-8')) == {'other': {'enabled': False}}
+
+
+@pytest.mark.parametrize('platform,caps', [
+    ('vscode', {'lifecycle_ext': True, 'pre_compact': True}),
+    ('antigravity', {'lifecycle_ext': True}),
+    ('claude', {'antigravity_core': True}),
+])
+def test_verify_rejects_invalid_caps(roots, platform, caps):
+    repo, framework = roots
+    values = dict.fromkeys(h.CAPS, False)
+    values.update(caps)
+    hooks = {event: [entry] for event, entry in h._expected(repo, platform, framework, values).items()}
+    config = {h.ANTIGRAVITY_HOOK_NAME: hooks} if platform == 'antigravity' else {'hooks': hooks}
+    path = repo / h.LOCATIONS[platform]
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(config), encoding='utf-8')
+    result = h.verify(repo, platform, framework)
+    assert result['state'] == 'STALE_OR_DUPLICATE' and not result['installed']
+
+
+@pytest.mark.parametrize('version', [None, 2, True])
+def test_copilot_version_invalid(roots, version):
+    repo, framework = roots
+    h.install(repo, 'copilot', framework, enable_tool_hooks=True)
+    path = repo / h.LOCATIONS['copilot']
+    config = json.loads(path.read_text(encoding='utf-8'))
+    if version is None:
+        del config['version']
+    else:
+        config['version'] = version
+    path.write_text(json.dumps(config), encoding='utf-8')
+    result = h.verify(repo, 'copilot', framework)
+    assert result['state'] == 'STALE_OR_DUPLICATE' and not result['installed']
+
+
+@pytest.mark.parametrize('mutation', ['wrong_command', 'partial'])
+def test_wrong_command_or_partial_is_stale(roots, mutation):
+    repo, framework = roots
+    h.install(repo, 'vscode', framework, enable_tool_hooks=True)
+    path = repo / h.LOCATIONS['vscode']
+    config = json.loads(path.read_text(encoding='utf-8'))
+    if mutation == 'partial':
+        del config['hooks']['PostToolUse']
+    else:
+        config['hooks']['PreToolUse'][0]['command'] += ' --wrong'
+    path.write_text(json.dumps(config), encoding='utf-8')
+    result = h.verify(repo, 'vscode', framework)
+    assert result['state'] == 'STALE_OR_DUPLICATE' and not result['installed']
+
+
+def test_in_repo_framework_paths(roots):
+    repo, _ = roots
+    framework = repo / 'framework'
+    for script in h.SCRIPTS:
+        path = framework / script
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('', encoding='utf-8')
+    for platform in ('claude', 'copilot'):
+        assert h.install(repo, platform, framework, enable_tool_hooks=True)['status'] == 'installed'
+        config = json.loads((repo / h.LOCATIONS[platform]).read_text(encoding='utf-8'))
+        handler = config['hooks']['PreToolUse'][0]['hooks'][0] if platform == 'claude' else config['hooks']['preToolUse'][0]
+        if platform == 'claude':
+            assert handler['command'].startswith('python "$CLAUDE_PROJECT_DIR"/framework/')
+        else:
+            assert handler['bash'].startswith('python framework/')
+            assert handler['powershell'].startswith('python framework/')
+        assert h.verify(repo, platform, framework)['installed']
+
+
+def test_cross_platform_quoting(roots):
+    repo, framework = roots
+    assert h._ps_quote('c#') == "'c#'"
+    assert h._ps_quote("space and ' quote") == "'space and '' quote'"
+    for platform in ('claude', 'vscode', 'antigravity'):
+        handler = h._command(repo, framework, platform, h.TOOL, [])
+        assert handler['command'] == 'python "' + (framework / h.TOOL).resolve().as_posix() + '"'
+
+
+def test_antigravity_disabled_empty_named_hook_is_stale(roots):
+    repo, framework = roots
+    path = repo / h.LOCATIONS['antigravity']
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({h.ANTIGRAVITY_HOOK_NAME: {'enabled': False}}), encoding='utf-8')
+    assert h.verify(repo, 'antigravity', framework)['state'] == 'STALE_OR_DUPLICATE'
