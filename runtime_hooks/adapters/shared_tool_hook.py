@@ -8,7 +8,7 @@ import re
 import sys
 import time
 
-SHELLS = {"bash", "powershell", "run_command"}
+SHELLS = {"bash", "powershell", "run_command", "run_in_terminal"}
 SESSION = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 PATTERNS = (
     r"\bgit\s+push\b[^\n;&|]*?(?:--force(?:\s|$|=)|-f(?:\s|$))",
@@ -49,14 +49,14 @@ def record(data, platform, name, started):
         root = Path(cwd).resolve(strict=True)
         if not root.is_dir():
             return
-        sessions = (root / "artifacts" / "runtime" / "sessions").resolve()
-        if not sessions.is_relative_to(root):
+        obs_root = (root / "artifacts" / "runtime" / "hook-observations").resolve()
+        if not obs_root.is_relative_to(root):
             return
-        target = sessions / sid / "tool-events.jsonl"
-        if not target.resolve().is_relative_to(sessions):
+        target = obs_root / sid / "tool-events.jsonl"
+        if not target.resolve().is_relative_to(obs_root):
             return
         target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.resolve().is_relative_to(sessions):
+        if not target.resolve().is_relative_to(obs_root):
             return
         error = data.get("error") or data.get("tool_error") or data.get("is_error")
         event = {"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),

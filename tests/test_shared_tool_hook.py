@@ -38,6 +38,12 @@ def test_guard_off(platform):
     assert run(platform, "pre_tool_use", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}}) == ({"decision": "allow"} if platform == "antigravity" else {})
 
 
+def test_vscode_run_in_terminal_guard_on_and_off():
+    payload = {"tool_name": "run_in_terminal", "tool_input": {"command": "git reset --hard"}}
+    assert run("vscode", "pre_tool_use", payload, guard=True) == {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": REASON}}
+    assert run("vscode", "pre_tool_use", payload) == {}
+
+
 @pytest.mark.parametrize("name,command", [("Task", "rm -rf /"), ("Agent", "rm -rf /"), ("Read", "rm -rf /"), ("view", "rm -rf /"), ("edit", "rm -rf /"), ("bash", "pytest -q"), ("bash", "git status")])
 def test_safe_tools(name, command):
     assert run("claude", "pre_tool_use", {"tool_name": name, "tool_input": {"command": command}}, True) == {}
@@ -57,10 +63,21 @@ def test_destructive_patterns(command):
 def test_post_writes_bounded_event(tmp_path):
     payload = {"conversationId": "abc_123", "cwd": str(tmp_path), "toolCall": {"name": "測試"}, "tool_error": "錯" * 300}
     assert run("antigravity", "post_tool_use", payload) == {}
-    event = json.loads((tmp_path / "artifacts/runtime/sessions/abc_123/tool-events.jsonl").read_text(encoding="utf-8"))
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/abc_123/tool-events.jsonl").read_text(encoding="utf-8"))
     assert event["platform"] == "antigravity" and event["tool_name"] == "測試"
     assert event["has_error"] is True and event["error_preview"] == "錯" * 240
     assert event["timestamp"] and event["handler_elapsed_ms"] >= 0
+
+
+def test_post_preserves_session_ownership(tmp_path):
+    session = tmp_path / "artifacts/runtime/sessions/safe"
+    session.mkdir(parents=True)
+    envelope = session / "session-envelope.json"
+    envelope.write_text('{"existing": true}', encoding="utf-8")
+    assert run("vscode", "post_tool_use", {"cwd": str(tmp_path), "session_id": "safe"}) == {}
+    assert {p.name for p in session.iterdir()} == {"session-envelope.json"}
+    assert envelope.read_text(encoding="utf-8") == '{"existing": true}'
+    assert (tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").is_file()
 
 
 def test_traversal_rejected(tmp_path):
@@ -69,13 +86,13 @@ def test_traversal_rejected(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
-@pytest.mark.parametrize("link_at", ["sessions", "session"])
+@pytest.mark.parametrize("link_at", ["observations", "session"])
 def test_junction_escape_rejected(tmp_path, link_at):
     root = tmp_path / "root"
     outside = tmp_path / "outside"
     outside.mkdir()
-    sessions = root / "artifacts/runtime/sessions"
-    link = sessions if link_at == "sessions" else sessions / "safe"
+    observations = root / "artifacts/runtime/hook-observations"
+    link = observations if link_at == "observations" else observations / "safe"
     link.parent.mkdir(parents=True)
     result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True)
     assert result.returncode == 0, result.stderr
