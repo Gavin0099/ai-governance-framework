@@ -12,6 +12,14 @@ from governance_tools import adoption_doctor, model_select_hooks
 FRAMEWORK = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def avoid_repeated_external_cli_queries(monkeypatch):
+    monkeypatch.setattr(adoption_doctor, "probe_hosts", lambda **_: {
+        name: {"version": None, "events": None, "source": None}
+        for name in ("codex", "claude", "copilot", "antigravity", "vscode")
+    })
+
+
 def test_missing_hooks(tmp_path):
     result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)
     for platform in ("claude_code", "copilot_cli", "vscode_copilot", "codex", "gemini"):
@@ -372,9 +380,9 @@ def test_antigravity_quoted_paths_and_valid_flags(tmp_path):
 
 
 @pytest.mark.parametrize("platform,version,status,compatible", [
-    ("codex", "0.170.0", "SUPPORTED", True), ("claude", "2.0.9", "UNSUPPORTED", False),
+    ("codex", "0.170.0", "DETECTED", None), ("claude", "2.0.9", "DETECTED", None),
     ("copilot", "not a version", "UNKNOWN", None), ("vscode", None, "UNKNOWN", None),
-    ("antigravity", "1.4.9", "UNSUPPORTED", False), ("vscode", "1.140.0", "SUPPORTED", True),
+    ("antigravity", "1.4.9", "DETECTED", None), ("vscode", "1.140.0", "DETECTED", None),
 ])
 def test_platform_version_compatibility(platform, version, status, compatible):
     result = adoption_doctor.evaluate_platform_version_compatibility(platform, version)
@@ -383,20 +391,24 @@ def test_platform_version_compatibility(platform, version, status, compatible):
 
 def test_diagnose_version_compatibility_injected_and_unprobed(tmp_path):
     result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, detected_versions={"codex": "0.169.9"})
-    assert result["version_compatibility"]["codex"]["status"] == "UNSUPPORTED"
-    assert result["version_compatibility"]["codex"]["compatible"] is False
+    assert result["version_compatibility"]["codex"]["status"] == "DETECTED"
+    assert result["version_compatibility"]["codex"]["compatible"] is None
     assert result["version_compatibility"]["claude"]["compatible"] is None
 
 
 def test_hook_observations_excludes_alternative_latency(tmp_path):
     session = tmp_path / "artifacts/runtime/hook-observations/session-123"
     session.mkdir(parents=True)
-    (session / "tool-events.jsonl").write_text(json.dumps({"handler_elapsed_ms": 10}) + "\n", encoding="utf-8")
-    rows = [{"handler_elapsed_ms": 10, "source": "post_tool_use_alternative"}, {"handler_elapsed_ms": 4}]
+    base = {"platform": "antigravity", "event": "post_tool_use", "tool_name": "invoke_subagent", "handler_elapsed_ms": 10}
+    (session / "tool-events.jsonl").write_text(json.dumps(base) + "\n", encoding="utf-8")
+    alternative = {**base, "source": "post_tool_use_alternative", "event": "subagent_tool_observed"}
+    rows = [alternative, {**alternative, "tool_name": "send_message", "handler_elapsed_ms": 2},
+            {**alternative, "handler_elapsed_ms": 3}, {"handler_elapsed_ms": 4}]
     (session / "subagent-events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     obs = adoption_doctor._hook_observations(tmp_path, "session-123")
-    assert obs["total_overhead_ms"] == 14
-    assert obs["files"]["subagent-events.jsonl"]["count"] == 2
+    assert obs["total_overhead_ms"] == 19
+    assert obs["timed_invocations"] == 4
+    assert obs["files"]["subagent-events.jsonl"]["count"] == 4
     assert obs["files"]["subagent-events.jsonl"]["deduped_alternative_count"] == 1
     assert obs["files"]["subagent-events.jsonl"]["excluded_duplicate_ms"] == 10
 
@@ -452,9 +464,9 @@ def test_new_observation_files_percentiles_and_deduplication(tmp_path):
         assert obs["files"][name] == {"count": 3, "total_ms": 104, "avg_ms": 104 / 3,
                                       "max_ms": 100, "p50_ms": 3, "p95_ms": pytest.approx(90.3)}
     assert obs["total_events"] == 18
-    assert obs["total_overhead_ms"] == 24
-    assert obs["overall_p50_ms"] == 2
-    assert obs["overall_p95_ms"] == 3
+    assert obs["total_overhead_ms"] == 624
+    assert obs["overall_p50_ms"] == 3
+    assert obs["overall_p95_ms"] == 100
     assert obs["note"] == "Telemetry is observational and does not establish formal closeout."
     assert all(platform["effective"] == "UNKNOWN" for platform in result["platforms"].values())
 
@@ -478,14 +490,14 @@ def test_vscode_harness_modes(tmp_path, copilot, local, mode):
     assert result["observed_runtime_platforms"] == []
 
 
-@pytest.mark.parametrize("platform", ["copilot", "vscode"])
-def test_vscode_harness_runtime_platforms(tmp_path, platform):
+@pytest.mark.parametrize("platform,level", [("copilot", "config_only"), ("vscode", "config_and_observation")])
+def test_vscode_harness_runtime_platforms(tmp_path, platform, level):
     session = tmp_path / "artifacts/runtime/hook-observations/session-123"
     session.mkdir(parents=True)
     (session / "tool-events.jsonl").write_text(json.dumps({"platform": platform}) + "\n", encoding="utf-8")
     (session / "subagent-events.jsonl").write_text(json.dumps({"platform": "claude"}) + "\n", encoding="utf-8")
     result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, "session-123")["vscode_harness"]
-    assert result["evidence_level"] == "config_and_observation"
+    assert result["evidence_level"] == level
     assert result["observed_runtime_platforms"] == sorted(["claude", platform])
 
 
@@ -499,11 +511,67 @@ def test_vscode_harness_other_runtime_platform_does_not_upgrade(tmp_path):
 
 
 @pytest.mark.parametrize("version,status,compatible", [
-    ("codex-cli 0.173.0-alpha.4.1", "SUPPORTED", True),
-    ("0.169.9-alpha.1", "UNSUPPORTED", False),
-    ("v0.170.0+build.1", "SUPPORTED", True),
+    ("codex-cli 0.173.0-alpha.4.1", "PRERELEASE_UNVERIFIED", None),
+    ("0.169.9-alpha.1", "PRERELEASE_UNVERIFIED", None),
+    ("v0.170.0+build.1", "DETECTED", None),
     ("not a version", "UNKNOWN", None),
 ])
 def test_version_with_prefix_and_suffix(version, status, compatible):
     result = adoption_doctor.evaluate_platform_version_compatibility("codex", version)
     assert (result["status"], result["compatible"]) == (status, compatible)
+
+
+def test_probed_codex_extended_events_keep_config_trust_and_observation_separate(tmp_path, monkeypatch):
+    from governance_tools import codex_hook_trust_status
+
+    framework = tmp_path / "framework"
+    adapter = framework / "runtime_hooks/adapters/shared_error_hook.py"
+    adapter.parent.mkdir(parents=True)
+    adapter.touch()
+    path = tmp_path / ".codex/hooks.json"
+    path.parent.mkdir()
+    handler = {"type": "command", "command": f'python "{adapter.as_posix()}" --platform codex --event interrupt'}
+    path.write_text(json.dumps({"hooks": {"Interrupt": [{"hooks": [handler]}]}}), encoding="utf-8")
+    probe = adoption_doctor.probe_hosts()
+    probe["codex"] = {"version": "0.171.0-alpha.13", "events": {"Interrupt"}, "source": "codex"}
+    monkeypatch.setattr(adoption_doctor, "probe_hosts", lambda **_: probe)
+    monkeypatch.setattr(codex_hook_trust_status, "inspect_codex_hook_trust", lambda *_, **__: {"hooks": [
+        {"event": "Interrupt", "group_index": 0, "hook_index": 0, "adopted": False,
+         "state": "installed_untrusted", "reason": "Trust has not been granted"}
+    ]})
+    observations = tmp_path / "artifacts/runtime/hook-observations/sample"
+    observations.mkdir(parents=True)
+    (observations / "error-events.jsonl").write_text(json.dumps({
+        "platform": "codex", "event": "interrupt", "handler_elapsed_ms": 7,
+        "session_id": "sample", "memory_delivered": True,
+    }), encoding="utf-8")
+    report = adoption_doctor.diagnose_hooks(tmp_path, framework, "sample")
+    assert report["version_compatibility"]["codex"]["native_config_events"] == ["Interrupt"]
+    interrupt = report["platforms"]["codex"]["extended_hooks"]["Interrupt"]
+    assert interrupt["adapter_observation_count"] == 1
+    assert interrupt["installed"] == "PASS"
+    assert interrupt["trusted_or_loaded"] == "FAIL"
+    assert [interrupt[key] for key in ("triggered", "executed", "delivered", "effective")] == [
+        "UNKNOWN", "UNKNOWN", "N/A", "UNKNOWN",
+    ]
+    assert report["platforms"]["codex"]["extended_hooks"]["PostCompact"]["installed"] == "FAIL"
+
+
+def test_extended_installed_requires_actual_adapter_path_and_event_arguments(tmp_path):
+    framework = tmp_path / "framework"
+    tool = framework / "runtime_hooks/adapters/shared_tool_hook.py"
+    tool.parent.mkdir(parents=True)
+    tool.touch()
+    path = tmp_path / ".claude/settings.json"
+    path.parent.mkdir()
+    command = f'python "{tool.as_posix()}" --platform claude --event pre_tool_use'
+    handler = {"type": "command", "command": command}
+    path.write_text(json.dumps({"hooks": {
+        "PreToolUse": [{"hooks": [handler]}],
+        "PermissionRequest": [{"hooks": [handler]}],
+    }}), encoding="utf-8")
+    report = adoption_doctor.diagnose_hooks(tmp_path, framework, detected_versions={})
+    hooks = report["platforms"]["claude_code"]["extended_hooks"]
+    assert hooks["PreToolUse"]["installed"] == "PASS"
+    assert hooks["PermissionRequest"]["installed"] == "FAIL"
+    assert hooks["PreToolUse"]["triggered"] == "UNKNOWN"

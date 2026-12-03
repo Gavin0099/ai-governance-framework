@@ -9,6 +9,7 @@ install, update, delete, fetch, stage, rewrite, or enforce anything.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import math
@@ -21,6 +22,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+from governance_tools.hook_host_probe import parse_version, probe_hosts
 
 
 REPORT_VERSION = "0.1"
@@ -847,6 +850,139 @@ _OBSERVATION_FILES = ("tool-events.jsonl", "subagent-events.jsonl", "invocation-
                       "permission-events.jsonl", "compact-events.jsonl", "task-events.jsonl", "worktree-events.jsonl",
                       "config-events.jsonl", "error-events.jsonl")
 
+_TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied")
+_LIFECYCLE_EVENTS = ("SubagentStart", "SubagentStop", "PreCompact", "PostCompact", "TaskCreated",
+                     "TaskCompleted", "TeammateIdle", "WorktreeCreate", "WorktreeRemove",
+                     "InstructionsLoaded", "ConfigChange")
+_ERROR_EVENTS = ("StopFailure", "ErrorOccurred", "Interrupt")
+_EXTENDED_SOURCES = (
+    ("codex", "codex", ".codex/hooks.json", (*_TOOL_EVENTS[:2], "PermissionRequest", *_LIFECYCLE_EVENTS[:4], "Interrupt")),
+    ("claude_code", "claude", ".claude/settings.json", (*_TOOL_EVENTS, *_LIFECYCLE_EVENTS, "StopFailure")),
+    ("copilot_cli", "copilot", ".github/hooks/ai-governance-hook-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
+    ("vscode_copilot", "copilot", ".github/hooks/ai-governance-hook-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
+    ("vscode_copilot", "vscode", ".github/hooks/ai-governance-vscode-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
+    ("antigravity", "antigravity", ".agents/hooks.json", _ANTIGRAVITY_EVENTS),
+)
+
+
+def _event_key(name):
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+def _extended_installation(repo, framework, platform, path, events):
+    """Inspect configured commands, preserving the native field and event names."""
+    hits = {}
+    try:
+        if not path.resolve().is_relative_to(repo):
+            raise ValueError("configuration escapes the repository")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("expected configuration object")
+        if platform == "copilot" and (type(data.get("version")) is not int or data["version"] != 1):
+            raise ValueError("expected Copilot configuration version 1")
+        if data.get("disableAllHooks") is True:
+            raise ValueError("hooks disabled in configuration")
+        groups = [item for item in data.values() if isinstance(item, dict) and item.get("enabled", True) is True
+                  ] if platform == "antigravity" else [data.get("hooks", {})]
+        for event in events:
+            native_event = event[0].lower() + event[1:] if platform == "copilot" else event
+            event_key = _event_key(event)
+            if event in _ANTIGRAVITY_EVENTS[:4] and platform == "antigravity":
+                script = "antigravity/" + event_key + ".py"
+            elif event in _TOOL_EVENTS:
+                script = "shared_tool_hook.py"
+            elif event in _ERROR_EVENTS:
+                script = "shared_error_hook.py"
+            else:
+                script = "shared_lifecycle_ext.py"
+            adapter = "runtime_hooks/adapters/" + script
+            target = framework / adapter
+            for group in groups:
+                if not isinstance(group, dict) or not isinstance(group.get(native_event, []), list):
+                    raise ValueError(f"invalid {native_event} event list")
+                for group_index, entry in enumerate(group.get(native_event, [])):
+                    if not isinstance(entry, dict):
+                        raise ValueError(f"invalid {native_event} event entry")
+                    grouped = platform in ("codex", "claude") or (platform == "antigravity" and event in _TOOL_EVENTS)
+                    handlers = entry.get("hooks") if grouped else [entry]
+                    if not isinstance(handlers, list) or any(not isinstance(item, dict) for item in handlers):
+                        raise ValueError(f"invalid {native_event} handlers")
+                    for hook_index, handler in enumerate(handlers):
+                        command_fields = ("bash", "powershell") if platform == "copilot" else ("command",)
+                        commands = [handler.get(field) for field in command_fields]
+                        if not any(isinstance(cmd, str) and adapter in cmd.replace(chr(92), "/") for cmd in commands):
+                            continue
+                        valid = handler.get("type") == "command" and target.is_file()
+                        for field, command in zip(command_fields, commands):
+                            args = _hook_command_tokens(field, command)
+                            if len(args) < 2 or args[0] != "python":
+                                valid = False
+                                continue
+                            script_arg = args[1].strip("'").replace("''", "'")
+                            if script_arg.startswith("$CLAUDE_PROJECT_DIR/"):
+                                script_arg = script_arg.removeprefix("$CLAUDE_PROJECT_DIR/")
+                            valid = valid and _resolve(repo / script_arg) == _resolve(target)
+                            if script.startswith("shared_"):
+                                valid = valid and args[2:6] == ["--platform", platform, "--event", event_key]
+                            elif event == "SessionStart":
+                                valid = valid and len(args) == 4 and args[2] == "--project-root" and _resolve(repo / args[3]) == repo
+                        hits.setdefault(event, []).append((valid, group_index, hook_index))
+    except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
+        return hits, str(exc)
+    return hits, None
+
+
+def _extended_surfaces(repo, framework, surface, trust_rows, versions):
+    result = {}
+    for name, platform, relative, events in _EXTENDED_SOURCES:
+        path = repo / relative
+        hits, error = _extended_installation(repo, framework, platform, path, events)
+        for event in events:
+            matches = hits.get(event, [])
+            native = versions["codex"].get("events") if platform == "codex" else None
+            if native is not None and event not in native:
+                reason = "Event is absent from the installed Codex schema."
+                installed = "FAIL"
+            elif error or len(matches) != 1 or not matches[0][0]:
+                reason = f"Hook command missing, invalid, or duplicated in {relative}" + (f": {error}" if error else ".")
+                installed = "FAIL"
+            else:
+                reason = f"Hook command matches the framework adapter in {relative}."
+                installed = "PASS"
+            deliveries = ("PreCompact", "PostCompact", "SessionStart", "PreInvocation", "PostInvocation")
+            delivery = "UNKNOWN" if event in deliveries else "N/A"
+            if event in ("PreCompact", "PostCompact"):
+                delivery = "N/A"
+            row = surface(installed, reason, delivery=delivery)
+            row.update(config_file=relative, native_event=event[0].lower() + event[1:] if platform == "copilot" else event)
+            if platform == "codex" and installed == "PASS":
+                _, group_index, hook_index = matches[0]
+                bound = [item for item in trust_rows if item["event"] == event and
+                         item.get("group_index") == group_index and item.get("hook_index") == hook_index]
+                if len(bound) == 1:
+                    trust = bound[0]
+                    if trust["state"] in {"installed_untrusted", "installed_modified", "installed_not_loaded"} or trust.get("enabled") is False:
+                        row["trusted_or_loaded"] = "FAIL"
+                    elif trust.get("adopted") is True:
+                        row["trusted_or_loaded"] = "PASS"
+                    row["reasons"].append(trust["reason"])
+            key = f"{platform}:{event}" if name == "vscode_copilot" else event
+            result.setdefault(name, {})[key] = row
+    return result
+
+
+def _hook_command_tokens(field, command):
+    if not isinstance(command, str):
+        return []
+    command = command.replace(chr(92), "/")
+    if field == "powershell":
+        match = re.fullmatch(r"python (?:'((?:''|[^'])*)'|(\S+))(.*)", command)
+        if not match:
+            return []
+        script = match[1].replace("''", "'") if match[1] is not None else match[2]
+        return ["python", script, *shlex.split(match[3])]
+    return shlex.split(command)
+
 
 def _antigravity_installation(repo: Path) -> tuple[str, str, list[str]]:
     path = repo / ".agents/hooks.json"
@@ -926,10 +1062,19 @@ def _latency_percentile(values: list, percentile: float) -> float:
     return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
 
 
+def _elapsed_value(row):
+    value = row.get("handler_elapsed_ms")
+    try:
+        return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+    except OverflowError:
+        return None
+
+
 def _hook_observations(repo: Path, session_id: str | None) -> dict:
     root = repo / "artifacts/runtime/hook-observations"
     summary = {"session_id": None, "files": {}, "total_events": 0, "total_overhead_ms": 0,
                "overall_p50_ms": 0, "overall_p95_ms": 0, "issues": [], "observed_runtime_platforms": [],
+               "timed_invocations": 0, "event_samples": {},
                "note": "Telemetry is observational and does not establish formal closeout."}
     overall_values = []
     try:
@@ -952,14 +1097,16 @@ def _hook_observations(repo: Path, session_id: str | None) -> dict:
         if not candidates:
             return summary
         session = candidates[0]
-        if not _is_relative_to(session.resolve(), resolved_root):
+        resolved_session = session.resolve()
+        if resolved_session.parent != resolved_root or resolved_session.name != session.name:
             raise ValueError("session path escapes observation root")
         if not session.is_dir():
             return summary
         summary["session_id"] = session.name
+        alternative_bases = Counter()
         for name in _OBSERVATION_FILES:
             path = session / name
-            if not _is_relative_to(path.resolve(), resolved_root):
+            if path.resolve().parent != resolved_session or path.resolve().name != name:
                 summary["issues"].append(f"Observation file escapes observation root: {name}")
                 continue
             if not path.is_file():
@@ -969,49 +1116,58 @@ def _hook_observations(repo: Path, session_id: str | None) -> dict:
                 rows = [json.loads(line) for line in content.splitlines() if line.strip()] if name.endswith(".jsonl") else [json.loads(content)]
                 if any(not isinstance(row, dict) for row in rows):
                     raise ValueError("expected event objects")
-                if name in ("tool-events.jsonl", "subagent-events.jsonl"):
-                    platforms = {row["platform"] for row in rows if isinstance(row.get("platform"), str) and row["platform"]}
-                    summary["observed_runtime_platforms"] = sorted(set(summary["observed_runtime_platforms"]) | platforms)
-                values = [row.get("handler_elapsed_ms") for row in rows]
-                values = [value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0]
+                platforms = {row["platform"] for row in rows if isinstance(row.get("platform"), str) and row["platform"]}
+                summary["observed_runtime_platforms"] = sorted(set(summary["observed_runtime_platforms"]) | platforms)
+                values = [value for row in rows if (value := _elapsed_value(row)) is not None]
                 total = sum(values)
                 summary["files"][name] = {"count": len(rows), "total_ms": total,
                                           "avg_ms": total / len(values) if values else 0,
                                           "max_ms": max(values, default=0),
                                           "p50_ms": _latency_percentile(values, 0.50),
                                           "p95_ms": _latency_percentile(values, 0.95)}
-                alternatives = [row for row in rows if row.get("source") == "post_tool_use_alternative"]
-                excluded = sum(value for row in alternatives for value in [row.get("handler_elapsed_ms")]
-                               if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0)
+                excluded = 0
+                deduped = 0
+                for row in rows:
+                    platform = row.get("platform")
+                    event = row.get("event")
+                    if name == "antigravity-stop.json":
+                        platform, event = "antigravity", "stop"
+                    if isinstance(platform, str) and isinstance(event, str):
+                        counts = summary["event_samples"].setdefault(platform, {})
+                        counts[event] = counts.get(event, 0) + 1
+                    value = _elapsed_value(row)
+                    if value is None:
+                        continue
+                    tool = row.get("tool_name")
+                    paired_tool = platform == "antigravity" and isinstance(tool, str) and tool.casefold() in {"invoke_subagent", "send_message"}
+                    if paired_tool and name == "tool-events.jsonl" and event == "post_tool_use":
+                        alternative_bases[tool.casefold()] += 1
+                    if (paired_tool and name == "subagent-events.jsonl" and event == "subagent_tool_observed"
+                            and row.get("source") == "post_tool_use_alternative" and alternative_bases[tool.casefold()]):
+                        alternative_bases[tool.casefold()] -= 1
+                        excluded += value
+                        deduped += 1
+                        continue
+                    overall_values.append(value)
                 if name == "subagent-events.jsonl":
-                    summary["files"][name].update(deduped_alternative_count=len(alternatives), excluded_duplicate_ms=excluded)
+                    summary["files"][name].update(deduped_alternative_count=deduped, excluded_duplicate_ms=excluded)
                 summary["total_events"] += len(rows)
-                summary["total_overhead_ms"] += total - excluded
-                overall_values.extend(value for row in rows if row.get("source") != "post_tool_use_alternative"
-                                      for value in [row.get("handler_elapsed_ms")]
-                                      if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0)
             except (OSError, UnicodeError, ValueError, TypeError) as exc:
                 summary["issues"].append(f"Invalid observation file {name}: {exc}")
     except (OSError, ValueError, RuntimeError) as exc:
         summary["issues"].append(f"Observation lookup unavailable: {exc}")
+    summary["total_overhead_ms"] = sum(overall_values)
+    summary["timed_invocations"] = len(overall_values)
     summary["overall_p50_ms"] = _latency_percentile(overall_values, 0.50)
     summary["overall_p95_ms"] = _latency_percentile(overall_values, 0.95)
     return summary
 
 
 def evaluate_platform_version_compatibility(platform: str, detected_version: str | None) -> dict:
-    minimums = {"codex": "0.170.0", "claude": "2.1.0", "copilot": "1.0.0",
-                "antigravity": "1.5.0", "vscode": "1.140.0"}
-    minimum = minimums.get(platform)
-    result = {"detected_version": detected_version, "minimum_version": minimum,
-              "status": "UNKNOWN", "compatible": None}
-    if minimum is None or not isinstance(detected_version, str):
-        return result
-    match = re.search(r"(?<![\d.])(\d+)\.(\d+)\.(\d+)(?![\d.])", detected_version)
-    if match:
-        compatible = tuple(map(int, match.groups())) >= tuple(map(int, minimum.split(".")))
-        result.update(status="SUPPORTED" if compatible else "UNSUPPORTED", compatible=compatible)
-    return result
+    version = parse_version(detected_version)
+    status = "UNKNOWN" if version is None else "PRERELEASE_UNVERIFIED" if version[1] else "DETECTED"
+    return {"detected_version": detected_version, "minimum_version": None, "status": status,
+            "compatible": None, "claim_boundary": f"{platform} version alone does not establish event support."}
 
 
 def _vscode_harness(repo: Path, observations: dict | None = None) -> dict:
@@ -1019,21 +1175,24 @@ def _vscode_harness(repo: Path, observations: dict | None = None) -> dict:
     local = (repo / ".github/hooks/ai-governance-vscode-infra.json").is_file()
     mode = ("dual_overlap_warning" if copilot and local else "copilot_harness" if copilot
             else "local_harness" if local else "none")
-    warning = ("Both harness configurations exist; VS Code 1.143+ Copilot Harness may fire hooks twice."
+    warning = ("Both harness configurations exist; overlapping hooks may fire twice."
                if copilot and local else None)
     observations = observations if observations is not None else _hook_observations(repo, None)
     platforms = observations.get("observed_runtime_platforms", [])
     return {"mode": mode, "warning": warning,
-            "evidence_level": "config_and_observation" if {"copilot", "vscode"}.intersection(platforms) else "config_only",
+            "evidence_level": "config_and_observation" if "vscode" in platforms else "config_only",
             "claim_boundary": "File presence reflects configuration only; actual runtime harness requires live session evidence.",
             "observed_runtime_platforms": platforms}
 
 
 def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_id: str | None = None, *, detected_versions: dict[str, str | None] | None = None) -> dict:
-    """Inspect hook configuration and evidence without installing or running hooks."""
+    """Inspect hook configuration, local host capabilities, and historical evidence."""
     from governance_tools import codex_hook_trust_status, manage_agent_closeout, model_select_hooks
 
     started = time.perf_counter()
+    hosts = ("codex", "claude", "copilot", "antigravity", "vscode")
+    versions = (probe_hosts(native_events=True) if detected_versions is None else
+                {name: {"version": detected_versions.get(name), "events": None, "source": None} for name in hosts})
     repo = _resolve(repo_root)
     explicit = _resolve(framework_root) if framework_root is not None else None
     _, selected, _, _ = _select_framework_candidate(repo, explicit)
@@ -1182,6 +1341,7 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
                                            {"missing", "standard_stale", "standard_duplicate", "project_adapter_unverified", "conflict", "invalid"}),
                         str(codex_result.get("note") or "Lifecycle binding verification"), delivery="N/A"),
     }
+    trust_rows = []
     try:
         trust = codex_hook_trust_status.inspect_codex_hook_trust(repo, timeout_seconds=2.0)
         if not isinstance(trust, dict) or not isinstance(trust.get("hooks"), list):
@@ -1191,6 +1351,7 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
                or not isinstance(row.get("state"), str) or not isinstance(row.get("reason"), str)
                for row in rows):
             raise ValueError("malformed trust hook row")
+        trust_rows = rows
         rows = [row for row in rows if row["event"] in ("SessionStart", "Stop")]
         for event in ("SessionStart", "Stop"):
             event_rows = [row for row in rows if row["event"] == event]
@@ -1340,11 +1501,27 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
     except OSError as exc:
         evidence.append({"path": str(sessions), "reason": f"Evidence lookup unavailable: {exc}"})
     observations = _hook_observations(repo, session_id)
+    extended = _extended_surfaces(repo, framework, surface, trust_rows, versions)
+    for name, hooks in extended.items():
+        for row in hooks.values():
+            source = {"claude_code": "claude", "copilot_cli": "copilot",
+                      "vscode_copilot": "vscode"}.get(name, name)
+            if name == "vscode_copilot" and row["config_file"].endswith("/ai-governance-hook-infra.json"):
+                # The shared adapter labels Copilot-format calls "copilot" in both products.
+                # Such rows cannot be attributed to VS Code from this telemetry.
+                continue
+            key = _event_key(row["native_event"][0].upper() + row["native_event"][1:])
+            row["adapter_observation_count"] = observations["event_samples"].get(source, {}).get(key, 0)
+        platforms[name]["extended_hooks"] = hooks
+    version_report = {}
+    for name, info in versions.items():
+        version_report[name] = evaluate_platform_version_compatibility(name, info["version"])
+        version_report[name]["source"] = info["source"]
+        version_report[name]["native_config_events"] = sorted(info["events"]) if info["events"] is not None else None
     return {"repo_root": str(repo), "framework_root": str(framework), "report_only": True,
             "memory_delivery_enabled": bool(delivery_sources), "memory_delivery_sources": delivery_sources,
             "platforms": platforms, "runtime_evidence": evidence,
-            "version_compatibility": {name: evaluate_platform_version_compatibility(name, (detected_versions or {}).get(name))
-                                      for name in ("codex", "claude", "copilot", "antigravity", "vscode")},
+            "version_compatibility": version_report,
             "hook_observations": observations,
             "vscode_harness": _vscode_harness(repo, observations),
             "reasons": ["Static configuration does not establish triggering, execution, delivery, or effectiveness."] + bound_reasons,
