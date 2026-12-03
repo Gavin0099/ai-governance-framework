@@ -150,6 +150,36 @@ Memory Check      →  依資格決定升級，不做自動學習
 
 **Hook-first：完整建設、按需觸發。** Hook 是在 AI coding agent 的特定事件發生時，由平台自動呼叫的程式入口。它讓既有的 Memory、Model Select、Task Packet、T0 工具、Validator 與 Closeout 有機會在正確時機運作，不必完全依靠模型記得讀文件或執行固定步驟。
 
+### 用工廠理解 AI Governance
+
+如果把 AI 輔助開發想成一間工廠，各個元件的角色就容易理解：
+
+| 元件 | 工廠中的比喻 | 實際責任 |
+|---|---|---|
+| **Hook** | 自動化產線 | 在適用的事件發生時，自動觸發既有治理功能。 |
+| **Memory** | 工作紀錄與交接資料 | 保存可信的工作狀態、已完成事項與待處理問題。 |
+| **Model Select** | 人力分配系統 | 依任務需求選擇適合的模型、推理深度或確定性工具。 |
+| **Agent** | 工程師 | 理解需求、設計、實作、除錯與審查。 |
+| **T0 Tools** | 自動化機器 | 由程式完成固定檢查、測試執行、結果解析與證據整理。 |
+| **Markdown（MD）** | 工作手冊 | 定義工程慣例、架構原則、產品知識及必要治理規則。 |
+| **Closeout** | 品管與交付 | 核對結果及證據、保存適用紀錄，並在條件滿足時完成結案或交接。 |
+
+只有機器與工作手冊，不代表產線已經自動化。如果 Agent 仍需自己記得讀文件、找記憶、選模型與操作工具，即使框架已有相關能力，也可能產生重複 Context、工具呼叫及返工。Hook-first 的目標是把這些既有能力接到適當的事件，讓 AI 專注於真正需要語意判斷的工程問題。實際能節省多少 Token、時間與費用，仍須由可比較的驗收證據確認。
+
+### 從 AI 自行處理到事件驅動治理
+
+| 步驟 | 原本依賴 Agent 主動執行的方式 | 事件驅動的目標方式 |
+|---|---|---|
+| 1. 需求 | 使用者提出需求 | 使用者提出需求 |
+| 2. 規則 | AI 自行閱讀治理 MD | SessionStart / Prompt 等適用事件提供必要規則與工作邊界。 |
+| 3. 記憶 | AI 自行尋找 Memory | Memory Delivery 按需提供經驗證的工作狀態。 |
+| 4. 選模 | AI 自行選擇模型 | 程式計算路由；由平台原生能力執行派工，提示與實際採用分開驗證。 |
+| 5. 實作 | AI 自行組合、執行工具 | AI 專注工程實作；T0 工具處理確定性工作，適用 Hook 檢查操作。 |
+| 6. 證據 | AI 自行整理測試與結果 | 工具與適用事件自動收集結果、錯誤與 Artifact Evidence。 |
+| 7. 結案 | AI 自己記得結案 | 依平台生命週期及既有契約，執行正式 Closeout、Checkpoint 或可信交接。 |
+
+此表對照的是設計方向，並非宣稱既有流程全部依賴手動操作，或目標流程已全面自動化。重點不是移除 Markdown 或強制所有 Hook 每次執行，而是減少依賴模型記憶與重複推論的固定程序。
+
 ### Hook 能力一覽
 
 以下是四大 Agent 家族（Codex、Claude Code、GitHub Copilot、Antigravity）的**目標能力與責任分工**，不是目前的完成率或全平台支援宣告。Copilot CLI 與 VS Code Copilot 必須分別驗收；Codex 的原生 App 與 CLI 路徑亦須按實際環境區分。
@@ -171,22 +201,11 @@ Memory Check      →  依資格決定升級，不做自動學習
 
 Install / Trust、Context Injection、Diagnostic、Performance 是跨事件的共用能力，並非每個平台都提供同名原生事件。Pre/post-task 治理檢查也不等同於每次原生工具呼叫皆已接線。
 
-### 理想的工作流程
+### 跨平台責任分工
 
-```text
-SessionStart       → 確認身分、環境與必要 Memory
-Prompt Routing     → 計算任務路由與適用工具／模型
-PreToolUse         → 適用的事前檢查
-Agent / T0 Tools   → 語意工程工作 / 確定性操作
-PostToolUse        → 結果、錯誤與證據
-Stop / SessionEnd  → 依條件結案、Checkpoint 或交接
+平台 Adapter 處理原生事件及傳輸協定，共用 Runtime Core 處理治理邏輯。Subagent Start / Stop 負責派工與成果交接，Resume / Compact 負責可信狀態恢復，Diagnostic / Metrics 則按需檢查生效與成本。平台版本或事件格式改變時，優先在相應 Adapter 與相容性驗收處理，不重複實作上層服務。
 
-Subagent Start / Stop → 任務及成果交接
-Resume / Compact      → 恢復可信工作狀態
-Diagnostic / Metrics  → 按需查核生效與成本
-```
-
-平台 Adapter 處理原生事件及傳輸協定，共用 Runtime Core 處理治理邏輯。適合確定性判定與執行的工作優先交給程式；架構取捨、Domain 知識與語意判斷仍保留在 Markdown、Skill 與 Agent。Owner Authority 及適用的強制 Gate 不因自動化而放寬。
+適合確定性判定與執行的工作優先交給程式；架構取捨、Domain 知識與語意判斷仍保留在 Markdown、Skill 與 Agent。Owner Authority 及適用的強制 Gate 不因自動化而放寬。
 
 ### 如何判斷 Hook 真的有效？
 
@@ -274,6 +293,8 @@ docs/                   # explainer、reviewer 入口、release notes
 Your AI agents modify code and claim tasks are complete. This framework makes their **boundaries, evidence, and claims auditable**: task contracts define allowed/forbidden scope; wired gates fail closed on missing scope or evidence; claim ceilings stop "tests passed" from becoming "system is safe"; every closeout receipt states explicit non-claims; a per-repo adoption status table shows exactly which governance surfaces are installed, missing, or unverified.
 
 It is an **audit framework, not a security boundary** — it makes bypass visible and attributable; it does not prevent a deliberately bypassing agent.
+
+The event-driven design connects existing governance services through native lifecycle hooks and platform adapters: deliver bounded context, route work to suitable models or deterministic tools, collect evidence, and handle eligible closeout or handoff. Like a factory automation line, hooks should trigger only when needed, leaving agents to focus on engineering judgment. This is a target architecture, not a claim of complete native support, enforcement, or measured cost savings on every platform.
 
 Quick start:
 
