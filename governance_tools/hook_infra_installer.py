@@ -13,10 +13,11 @@ from pathlib import Path
 DEFAULT_FRAMEWORK_ROOT = Path(__file__).resolve().parents[1]
 TOOL = 'runtime_hooks/adapters/shared_tool_hook.py'
 LIFE = 'runtime_hooks/adapters/shared_lifecycle_ext.py'
+ERROR = 'runtime_hooks/adapters/shared_error_hook.py'
 CORE = {e: 'runtime_hooks/adapters/antigravity/' + s + '.py' for e, s in [('SessionStart', 'session_start'), ('PreInvocation', 'pre_invocation'), ('PostInvocation', 'post_invocation'), ('Stop', 'stop')]}
-SCRIPTS = (TOOL, LIFE, *CORE.values())
+SCRIPTS = (TOOL, LIFE, ERROR, *CORE.values())
 LOCATIONS = {'codex': '.codex/hooks.json', 'claude': '.claude/settings.json', 'copilot': '.github/hooks/ai-governance-hook-infra.json', 'vscode': '.github/hooks/ai-governance-vscode-infra.json', 'antigravity': '.agents/hooks.json'}
-CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 'pre_compact', 'memory_delivery')
+CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 'pre_compact', 'memory_delivery', 'failure_hooks', 'permission_hooks', 'post_compact', 'extended_claude_events')
 NOTE = 'Configuration only; live native execution is verified separately.'
 CODEX_TRUST_NOTE = 'Codex requires explicit /hooks trust approval before repository hooks execute.'
 ANTIGRAVITY_HOOK_NAME = 'ai-governance-hook-infra'
@@ -74,7 +75,7 @@ def _load(path, platform):
 
 
 def _managed(handler, platform):
-    scripts = (TOOL, LIFE) if platform == 'codex' else SCRIPTS
+    scripts = (TOOL, LIFE, ERROR) if platform == 'codex' else SCRIPTS
     return any(script in str(handler.get(key, '')).replace('\\', '/') for script in scripts for key in ('command', 'bash', 'powershell'))
 
 
@@ -152,6 +153,23 @@ def _expected(repo, platform, framework, caps):
             if caps['memory_delivery']:
                 args.append('--enable-memory-delivery')
             events.append(('PreCompact', LIFE, args))
+    if caps['failure_hooks']:
+        if platform != 'codex':
+            events.append(('PostToolUseFailure', TOOL, ['--platform', platform, '--event', 'post_tool_use_failure']))
+        name, event = {'claude': ('StopFailure', 'stop_failure'), 'codex': ('Interrupt', 'interrupt'), 'copilot': ('ErrorOccurred', 'error_occurred'), 'vscode': ('ErrorOccurred', 'error_occurred')}.get(platform, ('StopFailure', 'stop_failure'))
+        events.append((name, ERROR, ['--platform', platform, '--event', event]))
+    if caps['permission_hooks']:
+        events.append(('PermissionRequest', TOOL, ['--platform', platform, '--event', 'permission_request']))
+        if platform == 'claude':
+            events.append(('PermissionDenied', TOOL, ['--platform', platform, '--event', 'permission_denied']))
+    if caps['post_compact']:
+        args = ['--platform', platform, '--event', 'post_compact']
+        if caps['memory_delivery']:
+            args.append('--enable-memory-delivery')
+        events.append(('PostCompact', LIFE, args))
+    if caps['extended_claude_events']:
+        for name, event in [('TaskCreated', 'task_created'), ('TaskCompleted', 'task_completed'), ('TeammateIdle', 'teammate_idle'), ('WorktreeCreate', 'worktree_create'), ('WorktreeRemove', 'worktree_remove'), ('InstructionsLoaded', 'instructions_loaded'), ('ConfigChange', 'config_change')]:
+            events.append((name, LIFE, ['--platform', platform, '--event', event]))
     result = {}
     for name, script, args in events:
         if platform == 'copilot':
@@ -200,12 +218,20 @@ def _validate_caps(platform, caps):
         return 'VS Code PreCompact does not consume additionalContext'
     if caps['pre_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'copilot', 'codex')):
         return 'pre compact requires lifecycle extension on claude, copilot, or codex'
-    if caps['memory_delivery'] and not caps['pre_compact']:
-        return 'memory delivery requires pre compact'
+    if caps['failure_hooks'] and platform == 'antigravity':
+        return 'antigravity encodes failures in PostToolUse and Stop'
+    if caps['permission_hooks'] and platform == 'antigravity':
+        return 'permission hooks are unavailable for antigravity'
+    if caps['post_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'codex')):
+        return 'post compact requires lifecycle extension on claude or codex; unavailable on other platforms'
+    if caps['extended_claude_events'] and platform != 'claude':
+        return 'extended events are only available on claude'
+    if caps['memory_delivery'] and not (caps['pre_compact'] or caps['post_compact']):
+        return 'memory delivery requires pre compact or post compact'
     return None
 
 
-def verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
+def _verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
     path = _path(repo_root, platform)
     caps = dict.fromkeys(CAPS, False)
     result = {'platform': platform, 'location': str(path), 'state': 'NOT_INSTALLED', 'installed': False, 'capabilities': caps, 'scripts_present': {}, 'note': NOTE}
@@ -236,6 +262,10 @@ def verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
     caps['tool_hooks'] = bool(names & {'pretooluse', 'posttooluse'})
     caps['lifecycle_ext'] = bool(names & {'subagentstart', 'subagentstop'})
     caps['pre_compact'] = 'precompact' in names
+    caps['post_compact'] = 'postcompact' in names
+    caps['failure_hooks'] = bool(names & {'posttoolusefailure', 'stopfailure', 'erroroccurred', 'interrupt'})
+    caps['permission_hooks'] = bool(names & {'permissionrequest', 'permissiondenied'})
+    caps['extended_claude_events'] = bool(names & {'taskcreated', 'taskcompleted', 'teammateidle', 'worktreecreate', 'worktreeremove', 'instructionsloaded', 'configchange'})
     expected = _expected(repo_root, platform, framework_root, caps)
     actual = found
     correct = len(actual) == len(expected)
@@ -262,9 +292,9 @@ def verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
     return result
 
 
-def install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_memory_delivery=False, allow_missing_scripts=False):
+def _install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_memory_delivery=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, allow_missing_scripts=False):
     path = _path(repo_root, platform)
-    caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, enable_memory_delivery)))
+    caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, enable_memory_delivery, enable_failure_hooks, enable_permission_hooks, enable_post_compact, enable_extended_claude_events)))
     def outcome(**values):
         if platform == 'codex':
             values['trust_note'] = CODEX_TRUST_NOTE
@@ -302,7 +332,7 @@ def install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, enabl
     return outcome(status='installed', location=str(path))
 
 
-def uninstall(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
+def _uninstall(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
     path = _path(repo_root, platform)
     try:
         data = _load(path, platform)
@@ -319,24 +349,91 @@ def uninstall(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
     return {'status': 'uninstalled', 'location': str(path)}
 
 
+def _harness(repo, mode=None):
+    if mode not in (None, 'copilot', 'local'):
+        raise ValueError('unknown VS Code harness: ' + str(mode))
+    if mode is None:
+        mode = 'copilot' if _path(repo, 'copilot').exists() or not _path(repo, 'vscode').exists() else 'local'
+    return 'copilot' if mode == 'copilot' else 'vscode'
+
+
+def _overlap(repo):
+    try:
+        a = {event.lower() for _, event, _, _ in _entries(_load(_path(repo, 'copilot'), 'copilot'), 'copilot')}
+        b = {event.lower() for _, event, _, _ in _entries(_load(_path(repo, 'vscode'), 'vscode'), 'vscode')}
+        return sorted(a & b)
+    except (OSError, ValueError):
+        return []
+
+
+def _decorate(result, repo, platform, effective):
+    if platform == 'vscode':
+        result['platform'] = 'vscode'
+        overlap = _overlap(repo)
+        result['harness_mode'] = 'dual_overlap_warning' if overlap else ('copilot' if effective == 'copilot' else 'local')
+        if overlap:
+            result['duplicate_harness_warning'] = 'Managed events in both harness files may fire twice: ' + ', '.join(overlap)
+    return result
+
+
+def verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness=None):
+    effective = _harness(repo_root, vscode_harness) if platform == 'vscode' else platform
+    return _decorate(_verify(repo_root, effective, framework_root), repo_root, platform, effective)
+
+
+def install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness='copilot', **options):
+    effective = _harness(repo_root, vscode_harness) if platform == 'vscode' else platform
+    # VS Code does not support compact events even when using the Copilot format.
+    if platform == 'vscode' and (options.get('enable_pre_compact') or options.get('enable_post_compact')):
+        return _decorate({'status': 'blocked', 'location': str(_path(repo_root, effective)), 'message': 'VS Code PreCompact does not consume additionalContext; compact hooks are unavailable'}, repo_root, platform, effective)
+    return _decorate(_install(repo_root, effective, framework_root, **options), repo_root, platform, effective)
+
+
+def upgrade(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness=None, **options):
+    effective = _harness(repo_root, vscode_harness) if platform == 'vscode' else platform
+    previous = _verify(repo_root, effective, framework_root)
+    if previous['state'] == 'UNREADABLE':
+        return _decorate({'status': 'blocked', 'location': previous['location'], 'message': previous['error']}, repo_root, platform, effective)
+    if previous['state'] == 'NOT_INSTALLED':
+        return _decorate({'status': 'not_installed', 'location': previous['location']}, repo_root, platform, effective)
+    flags = {'enable_' + name: value for name, value in previous['capabilities'].items()}
+    flags.update(options)
+    if not any(flags.get('enable_' + name) for name in CAPS):
+        result = _uninstall(repo_root, effective, framework_root)
+        result['status'] = 'upgraded' if result['status'] == 'uninstalled' else result['status']
+        return _decorate(result, repo_root, platform, effective)
+    result = install(repo_root, platform, framework_root, vscode_harness=('copilot' if effective == 'copilot' else 'local'), **flags)
+    result['status'] = {'installed': 'upgraded', 'already_installed': 'already_current'}.get(result['status'], result['status'])
+    return result
+
+
+def uninstall(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness=None):
+    effective = _harness(repo_root, vscode_harness) if platform == 'vscode' else platform
+    return _decorate(_uninstall(repo_root, effective, framework_root), repo_root, platform, effective)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('install', 'verify', 'uninstall'))
+    parser.add_argument('action', choices=('install', 'upgrade', 'verify', 'uninstall'))
     parser.add_argument('--repo', type=Path, required=True)
     parser.add_argument('--platform', choices=tuple(LOCATIONS), required=True)
     parser.add_argument('--framework-root', type=Path, default=DEFAULT_FRAMEWORK_ROOT)
+    parser.add_argument('--vscode-harness', choices=('copilot', 'local'), default=None)
     for name in CAPS:
-        parser.add_argument('--enable-' + name.replace('_', '-'), action='store_true')
+        parser.add_argument('--enable-' + name.replace('_', '-'), action='store_true', default=None)
     parser.add_argument('--allow-missing-scripts', action='store_true')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
-    if args.action == 'install':
-        options = {'enable_' + name: getattr(args, 'enable_' + name) for name in CAPS}
-        result = install(args.repo, args.platform, args.framework_root, allow_missing_scripts=args.allow_missing_scripts, **options)
+    if args.action in ('install', 'upgrade'):
+        options = {'enable_' + name: getattr(args, 'enable_' + name) for name in CAPS if getattr(args, 'enable_' + name) is not None}
+        if args.action == 'install':
+            result = install(args.repo, args.platform, args.framework_root, vscode_harness=args.vscode_harness or 'copilot', allow_missing_scripts=args.allow_missing_scripts, **options)
+        else:
+            result = upgrade(args.repo, args.platform, args.framework_root, vscode_harness=args.vscode_harness, allow_missing_scripts=args.allow_missing_scripts, **options)
     elif args.action == 'verify':
-        result = verify(args.repo, args.platform, args.framework_root)
+        result = verify(args.repo, args.platform, args.framework_root, vscode_harness=args.vscode_harness)
     else:
-        result = uninstall(args.repo, args.platform, args.framework_root)
+        result = uninstall(args.repo, args.platform, args.framework_root, vscode_harness=args.vscode_harness)
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 1 if result.get('status') == 'blocked' or (args.action == 'verify' and not result['installed']) else 0
 

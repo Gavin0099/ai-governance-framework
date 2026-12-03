@@ -38,7 +38,7 @@ def test_noop(roots, platform):
 ])
 def test_invalid_options(roots, platform, flags, reason):
     repo, framework = roots
-    result = h.install(repo, platform, framework, **flags)
+    result = h.install(repo, platform, framework, vscode_harness='local', **flags)
     assert result['status'] == 'blocked'
     assert reason in result['message']
     assert list(repo.iterdir()) == []
@@ -64,7 +64,7 @@ def test_missing_script_and_offline_generation(roots):
 ])
 def test_lifecycle(roots, platform, flags):
     repo, framework = roots
-    assert h.install(repo, platform, framework, **flags)['status'] == 'installed'
+    assert h.install(repo, platform, framework, vscode_harness='local', **flags)['status'] == 'installed'
     path = repo / h.LOCATIONS[platform]
     raw = path.read_bytes()
     assert not raw.startswith(b'\xef\xbb\xbf')
@@ -79,7 +79,7 @@ def test_lifecycle(roots, platform, flags):
     assert all(result['scripts_present'].values())
     for key, enabled in flags.items():
         assert result['capabilities'][key.removeprefix('enable_')] == enabled
-    assert h.install(repo, platform, framework, **flags)['status'] == 'already_installed'
+    assert h.install(repo, platform, framework, vscode_harness='local', **flags)['status'] == 'already_installed'
     assert path.read_bytes() == raw
     assert h.uninstall(repo, platform)['status'] == 'uninstalled'
     assert h.verify(repo, platform, framework)['state'] == 'NOT_INSTALLED'
@@ -97,7 +97,7 @@ def test_preserve_unrelated(roots, platform):
     original = ({'my-other-hook': {'enabled': False, 'PreToolUse': [other]}} if platform == 'antigravity'
                 else {'custom': {'a': 1}, 'hooks': {'PreToolUse': [other]}})
     path.write_text(json.dumps(original), encoding='utf-8')
-    assert h.install(repo, platform, framework, enable_tool_hooks=True)['status'] == 'installed'
+    assert h.install(repo, platform, framework, vscode_harness='local', enable_tool_hooks=True)['status'] == 'installed'
     saved = json.loads(path.read_text(encoding='utf-8'))
     assert (saved['my-other-hook'] if platform == 'antigravity' else saved['hooks'])['PreToolUse'][0] == other
     assert h.uninstall(repo, platform)['status'] == 'uninstalled'
@@ -115,7 +115,7 @@ def test_unreadable_unchanged(roots, platform, raw):
     assert result['state'] == 'UNREADABLE'
     if raw.startswith(b'\xef\xbb\xbf'):
         assert 'BOM' in result['error']
-    assert h.install(repo, platform, framework, enable_tool_hooks=True)['status'] == 'blocked'
+    assert h.install(repo, platform, framework, vscode_harness='local', enable_tool_hooks=True)['status'] == 'blocked'
     assert h.uninstall(repo, platform)['status'] == 'blocked'
     assert path.read_bytes() == raw
 
@@ -132,13 +132,13 @@ def test_copilot_powershell_quote(roots):
 
 def test_duplicate_and_wrong_command_are_stale(roots):
     repo, framework = roots
-    h.install(repo, 'vscode', framework, enable_tool_hooks=True)
+    h.install(repo, 'vscode', framework, vscode_harness='local', enable_tool_hooks=True)
     path = repo / h.LOCATIONS['vscode']
     config = json.loads(path.read_text(encoding='utf-8'))
     config['hooks']['PreToolUse'].append(config['hooks']['PreToolUse'][0])
     path.write_text(json.dumps(config), encoding='utf-8')
     assert h.verify(repo, 'vscode', framework)['state'] == 'STALE_OR_DUPLICATE'
-    assert h.install(repo, 'vscode', framework, enable_tool_hooks=True)['status'] == 'installed'
+    assert h.install(repo, 'vscode', framework, vscode_harness='local', enable_tool_hooks=True)['status'] == 'installed'
     assert h.verify(repo, 'vscode', framework)['installed']
 
 
@@ -221,7 +221,7 @@ def test_copilot_version_invalid(roots, version):
 @pytest.mark.parametrize('mutation', ['wrong_command', 'partial'])
 def test_wrong_command_or_partial_is_stale(roots, mutation):
     repo, framework = roots
-    h.install(repo, 'vscode', framework, enable_tool_hooks=True)
+    h.install(repo, 'vscode', framework, vscode_harness='local', enable_tool_hooks=True)
     path = repo / h.LOCATIONS['vscode']
     config = json.loads(path.read_text(encoding='utf-8'))
     if mutation == 'partial':
@@ -241,7 +241,7 @@ def test_in_repo_framework_paths(roots):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('', encoding='utf-8')
     for platform in ('claude', 'copilot'):
-        assert h.install(repo, platform, framework, enable_tool_hooks=True)['status'] == 'installed'
+        assert h.install(repo, platform, framework, vscode_harness='local', enable_tool_hooks=True)['status'] == 'installed'
         config = json.loads((repo / h.LOCATIONS[platform]).read_text(encoding='utf-8'))
         handler = config['hooks']['PreToolUse'][0]['hooks'][0] if platform == 'claude' else config['hooks']['preToolUse'][0]
         if platform == 'claude':
@@ -350,3 +350,89 @@ def test_codex_cli(roots):
     proc = subprocess.run(base + ['install'] + common + ['--enable-tool-hooks'],
                           text=True, capture_output=True, check=True)
     assert json.loads(proc.stdout)['status'] == 'installed'
+
+
+@pytest.mark.parametrize('platform,expected', [
+    ('claude', {'PostToolUseFailure', 'StopFailure', 'PermissionRequest', 'PermissionDenied'}),
+    ('codex', {'Interrupt', 'PermissionRequest'}),
+    ('copilot', {'postToolUseFailure', 'errorOccurred', 'permissionRequest'}),
+    ('vscode', {'postToolUseFailure', 'errorOccurred', 'permissionRequest'}),
+])
+def test_new_failure_permission_hooks(roots, platform, expected):
+    repo, framework = roots
+    result = h.install(repo, platform, framework, enable_failure_hooks=True, enable_permission_hooks=True)
+    assert result['status'] == 'installed'
+    path = repo / h.LOCATIONS['copilot' if platform == 'vscode' else platform]
+    config = json.loads(path.read_text(encoding='utf-8'))
+    assert set(config['hooks']) == expected
+    checked = h.verify(repo, platform, framework)
+    assert checked['installed']
+    assert checked['capabilities']['failure_hooks'] and checked['capabilities']['permission_hooks']
+    assert h.ERROR in checked['scripts_present']
+
+
+@pytest.mark.parametrize('platform', ['claude', 'codex'])
+def test_post_compact_memory_delivery(roots, platform):
+    repo, framework = roots
+    assert h.install(repo, platform, framework, enable_lifecycle_ext=True, enable_post_compact=True, enable_memory_delivery=True)['status'] == 'installed'
+    config = json.loads((repo / h.LOCATIONS[platform]).read_text(encoding='utf-8'))
+    cmd = config['hooks']['PostCompact'][0]['hooks'][0]['command']
+    assert '--event post_compact --enable-memory-delivery' in cmd
+    assert h.verify(repo, platform, framework)['installed']
+
+
+def test_extended_claude_events(roots):
+    repo, framework = roots
+    assert h.install(repo, 'claude', framework, enable_extended_claude_events=True)['status'] == 'installed'
+    config = json.loads((repo / h.LOCATIONS['claude']).read_text(encoding='utf-8'))
+    assert set(config['hooks']) == {'TaskCreated', 'TaskCompleted', 'TeammateIdle', 'WorktreeCreate', 'WorktreeRemove', 'InstructionsLoaded', 'ConfigChange'}
+    assert '--event worktree_remove' in config['hooks']['WorktreeRemove'][0]['hooks'][0]['command']
+    assert h.verify(repo, 'claude', framework)['installed']
+
+
+@pytest.mark.parametrize('platform,flags', [
+    ('antigravity', {'enable_failure_hooks': True}),
+    ('antigravity', {'enable_permission_hooks': True}),
+    *[(p, {'enable_lifecycle_ext': True, 'enable_post_compact': True}) for p in ('vscode', 'copilot', 'antigravity')],
+    *[(p, {'enable_extended_claude_events': True}) for p in ('vscode', 'copilot', 'codex', 'antigravity')],
+    ('claude', {'enable_post_compact': True}),
+])
+def test_new_invalid_options(roots, platform, flags):
+    repo, framework = roots
+    result = h.install(repo, platform, framework, **flags)
+    assert result['status'] == 'blocked' and result['message']
+    assert not list(repo.iterdir())
+
+
+def test_upgrade_preserves_hooks_and_repairs_stale(roots):
+    repo, framework = roots
+    assert h.upgrade(repo, 'claude', framework)['status'] == 'not_installed'
+    assert h.install(repo, 'claude', framework, enable_tool_hooks=True)['status'] == 'installed'
+    path = repo / h.LOCATIONS['claude']
+    data = json.loads(path.read_text(encoding='utf-8'))
+    other = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': 'echo keep'}]}
+    data['hooks']['PreToolUse'].insert(0, other)
+    data['hooks']['PostToolUse'][0]['hooks'][0]['command'] += ' --stale'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    assert h.upgrade(repo, 'claude', framework)['status'] == 'upgraded'
+    data = json.loads(path.read_text(encoding='utf-8'))
+    assert data['hooks']['PreToolUse'][0] == other
+    assert '--stale' not in data['hooks']['PostToolUse'][0]['hooks'][0]['command']
+    assert h.upgrade(repo, 'claude', framework)['status'] == 'already_current'
+    assert h.upgrade(repo, 'claude', framework, enable_failure_hooks=True)['status'] == 'upgraded'
+    assert h.verify(repo, 'claude', framework)['capabilities']['failure_hooks']
+
+
+def test_vscode_harness_modes_and_overlap(roots):
+    repo, framework = roots
+    assert h.install(repo, 'vscode', framework, enable_tool_hooks=True)['status'] == 'installed'
+    copilot = json.loads((repo / h.LOCATIONS['copilot']).read_text(encoding='utf-8'))
+    assert copilot['version'] == 1 and 'preToolUse' in copilot['hooks']
+    assert '--platform copilot' in copilot['hooks']['preToolUse'][0]['bash']
+    assert h.verify(repo, 'vscode', framework)['harness_mode'] == 'copilot'
+    result = h.install(repo, 'vscode', framework, vscode_harness='local', enable_tool_hooks=True)
+    assert result['status'] == 'installed' and 'duplicate_harness_warning' in result
+    local = json.loads((repo / h.LOCATIONS['vscode']).read_text(encoding='utf-8'))
+    assert 'PreToolUse' in local['hooks'] and 'command' in local['hooks']['PreToolUse'][0]
+    result = h.verify(repo, 'vscode', framework)
+    assert result['harness_mode'] == 'dual_overlap_warning' and 'pretooluse' in result['duplicate_harness_warning']
