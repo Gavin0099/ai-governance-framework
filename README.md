@@ -146,6 +146,56 @@ Memory Check      →  依資格決定升級，不做自動學習
 
 治理文件採分層權威模型：`governance/*.md` 的 frontmatter 由 runtime 機器讀取（authority filter），法典內文供人與 agent 閱讀；[`governance/AUTHORITY.md`](governance/AUTHORITY.md) 是 human-facing 註冊表。canonical > reference > derived，workspace 指引不得覆蓋 repo canonical。
 
+## Hook 基礎建設與事件驅動治理
+
+**Hook-first：完整建設、按需觸發。** Hook 是在 AI coding agent 的特定事件發生時，由平台自動呼叫的程式入口。它讓既有的 Memory、Model Select、Task Packet、T0 工具、Validator 與 Closeout 有機會在正確時機運作，不必完全依靠模型記得讀文件或執行固定步驟。
+
+### Hook 能力一覽
+
+以下是四大 Agent 家族（Codex、Claude Code、GitHub Copilot、Antigravity）的**目標能力與責任分工**，不是目前的完成率或全平台支援宣告。Copilot CLI 與 VS Code Copilot 必須分別驗收；Codex 的原生 App 與 CLI 路徑亦須按實際環境區分。
+
+| 功能 | 觸發時機 | 治理用途 |
+|---|---|---|
+| 安裝與信任（Install / Trust） | 導入、升級或診斷時 | 驗證設定、版本、路徑與平台載入／信任條件；保留人工信任決策，不自動授權。 |
+| SessionStart | 新工作階段開始時 | 確認 Session、Repo、Worktree 身分與適用的工作狀態，建立可追溯的起點。 |
+| Context Injection | 適用的啟動、Prompt、派工或恢復事件 | 按需交付經驗證、有界的 Memory、規則與任務資訊，減少重複讀取；不增加操作權限。 |
+| Prompt 路由 | 使用者提出任務、模型開始處理前 | 依 Model Select 計算適用的 T0–T3 路由、模型與 effort，提供原生派工提示；提示不等於強制選模。 |
+| PreToolUse | 工具執行前 | 在適用的原生權限與攔截範圍內檢查授權、Scope、順序及高風險操作；不取代 Sandbox、Owner Gate 或 Git/CI。 |
+| PostToolUse | 工具執行後或失敗事件 | 收集可核對的 Exit Code、錯誤、測試結果及 Artifact Path；優先重用 T0 與 Receipt，不重跑已執行的測試。 |
+| Subagent Start | 子 Agent 啟動或原生派工時 | 交付有界 Task Packet、允許範圍、必要規則及驗收條件；避免重複載入整套治理文件。 |
+| Subagent Stop | 子 Agent 完成或停止時 | 關聯派工身分、成果、模型、可觀測用量與證據；不以事件存在取代獨立 Review 或驗收。 |
+| Resume / Compact | 恢復 Session 或 Context 壓縮前後 | 恢復可信且最新的工作狀態與必要規則；檢查來源、版本及授權，缺失或矛盾時退回既有讀取流程。 |
+| Stop / SessionEnd | 回合停止或工作階段結束時 | 依平台語意執行正常 no-op、Checkpoint、可信交接或已準備且身分綁定的正式 Closeout；Stop 不等於任務完成。 |
+| 自我診斷（Diagnostic） | 導入後或發現異常時 | 區分已安裝、已載入／信任、已觸發、已執行、已送達、實際有效；缺證據保留 UNKNOWN。 |
+| 效能監測（Performance） | 按需觀測及回歸驗收時 | 量測 Hook 次數、累積延遲、Context 大小、模型用量及重工，避免在高頻事件重複執行重型檢查。 |
+
+Install / Trust、Context Injection、Diagnostic、Performance 是跨事件的共用能力，並非每個平台都提供同名原生事件。Pre/post-task 治理檢查也不等同於每次原生工具呼叫皆已接線。
+
+### 理想的工作流程
+
+```text
+SessionStart       → 確認身分、環境與必要 Memory
+Prompt Routing     → 計算任務路由與適用工具／模型
+PreToolUse         → 適用的事前檢查
+Agent / T0 Tools   → 語意工程工作 / 確定性操作
+PostToolUse        → 結果、錯誤與證據
+Stop / SessionEnd  → 依條件結案、Checkpoint 或交接
+
+Subagent Start / Stop → 任務及成果交接
+Resume / Compact      → 恢復可信工作狀態
+Diagnostic / Metrics  → 按需查核生效與成本
+```
+
+平台 Adapter 處理原生事件及傳輸協定，共用 Runtime Core 處理治理邏輯。適合確定性判定與執行的工作優先交給程式；架構取捨、Domain 知識與語意判斷仍保留在 Markdown、Skill 與 Agent。Owner Authority 及適用的強制 Gate 不因自動化而放寬。
+
+### 如何判斷 Hook 真的有效？
+
+原生支援、程式存在、正確安裝、實際觸發、Context 送達及治理效果是不同層次。平台版本、執行入口、信任狀態及 Session 證據必須分別核對。尚未測試不等於不支援；確實不支援的事件應保留可驗證的替代路徑或明確限制。
+
+Hook 可以提供提示、執行固定程序或在已驗證的範圍內攔截操作；不能因為注入成功、exit 0、測試通過或收據存在就宣稱全面 enforcement 或正式結案成功。既有 Memory Delivery 等 opt-in 能力仍依其設定與驗收條件啟用，不因目標表而預設開啟。
+
+現有接線與技術細節：[`runtime_hooks/README.md`](runtime_hooks/README.md)、[`docs/hook-coverage-model.md`](docs/hook-coverage-model.md)、[`runtime_hooks/ADAPTER_CONTRACT.md`](runtime_hooks/ADAPTER_CONTRACT.md)。跨平台基礎建設、原生驗收與後續改善追蹤：[#376](https://github.com/Gavin0099/ai-governance-framework/issues/376)。
+
 ## 適用場景
 
 本框架在**錯誤成本高、需要證據紀律**的領域價值最大。已用或已評估的
