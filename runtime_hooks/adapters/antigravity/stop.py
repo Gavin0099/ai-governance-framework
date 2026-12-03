@@ -8,13 +8,13 @@ from pathlib import Path
 
 
 def _handover_state(error: object, reason: object, fully_idle: bool | None) -> str:
-    if not error and reason in (None, "", "NO_TOOL_CALL") and fully_idle is not False:
-        return "ready"
     if reason in ("USER_CANCELED", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS",
                   "MAX_TOKEN_BUDGET_EXCEEDED", "TERMINAL_CUSTOM_HOOK"):
         return "interrupted"
     if error or reason == "ERROR":
         return "error"
+    if reason == "NO_TOOL_CALL" and fully_idle is True:
+        return "ready"
     return "incomplete"
 
 

@@ -90,13 +90,16 @@ def test_stop_records_observation(tmp_path):
     observation = json.loads(path.read_text(encoding="utf-8"))
     assert observation.pop("handler_elapsed_ms") >= 0
     assert observation == {**payload, "terminationReason": None, "fullyIdle": None,
-                           "executionNum": None, "handover_state": "ready", "formal_closeout": False}
+                           "executionNum": None, "handover_state": "incomplete", "formal_closeout": False}
     assert observation["formal_closeout"] is False
 
 
 @pytest.mark.parametrize(("reason", "idle", "error", "state"), [
     ("NO_TOOL_CALL", True, None, "ready"),
-    ("", None, "", "ready"),
+    ("", None, "", "incomplete"),
+    (None, True, None, "incomplete"),
+    ("NO_TOOL_CALL", None, None, "incomplete"),
+    ("NO_TOOL_CALL", "true", None, "incomplete"),
     ("USER_CANCELED", False, {"message": "Canceled"}, "interrupted"),
     ("MAX_INVOCATIONS", True, None, "interrupted"),
     ("MAX_FORCED_INVOCATIONS", None, None, "interrupted"),
@@ -115,7 +118,7 @@ def test_stop_classifies_handover(tmp_path, reason, idle, error, state):
     assert result.returncode == 0 and json.loads(result.stdout) == {"decision": "stop"}
     observation = json.loads(path.read_text(encoding="utf-8"))
     assert observation["terminationReason"] == reason
-    assert observation["fullyIdle"] is idle
+    assert observation["fullyIdle"] is (idle if isinstance(idle, bool) else None)
     assert observation["error"] == error
     assert observation["executionNum"] == 7
     assert observation["handover_state"] == state
@@ -130,7 +133,20 @@ def test_stop_normalizes_invalid_idle_and_execution_types(tmp_path):
     observation = json.loads(path.read_text(encoding="utf-8"))
     assert observation["fullyIdle"] is None
     assert observation["executionNum"] is None
+    assert observation["handover_state"] == "incomplete"
+
+
+def test_stop_completed_continuation_can_be_ready(tmp_path):
+    # continuationActive means a prior Stop initiated this turn, not that
+    # background work is still running (fullyIdle carries that signal).
+    payload = {"conversationId": "conv-123", "cwd": str(tmp_path),
+               "continuationActive": True, "terminationReason": "NO_TOOL_CALL",
+               "fullyIdle": True, "error": None}
+    invoke("stop.py", encoded(payload))
+    path = tmp_path / "artifacts/runtime/hook-observations/conv-123/antigravity-stop.json"
+    observation = json.loads(path.read_text(encoding="utf-8"))
     assert observation["handover_state"] == "ready"
+    assert observation["formal_closeout"] is False
 
 
 def test_stop_preserves_exclusive_session_identity_directory(tmp_path):
