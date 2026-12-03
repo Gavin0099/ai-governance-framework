@@ -58,7 +58,11 @@ def test_missing_script_and_offline_generation(roots):
     repo, framework = roots
     (framework / h.TOOL).unlink()
     assert h.install(repo, 'claude', framework, enable_tool_hooks=True)['status'] == 'blocked'
-    assert h.install(repo, 'claude', framework, enable_tool_hooks=True, allow_missing_scripts=True)['status'] == 'installed'
+    staged = h.install(repo, 'claude', framework, enable_tool_hooks=True, allow_missing_scripts=True)
+    assert staged['status'] == 'configuration_prepared'
+    assert staged['configured_events'] == ['PostToolUse', 'PreToolUse']
+    assert staged['missing_scripts'] == [h.TOOL]
+    assert 'installed_events' not in staged
     result = h.verify(repo, 'claude', framework)
     assert result['state'] == 'STALE_OR_DUPLICATE'
     assert result['scripts_present'][h.TOOL] is False
@@ -545,6 +549,66 @@ def test_copilot_older_release_omits_unsupported_events(roots, installed_hosts):
     assert result['installed_events'] == ['errorOccurred', 'postToolUseFailure']
     assert 'permissionRequest' in result['skipped_events']
     assert h.verify(repo, 'copilot', framework)['installed']
+
+
+@pytest.mark.parametrize('platform,version,expected', [
+    ('vscode', '1.142.0', {'preToolUse', 'postToolUse'}),
+    ('vscode', '1.143.0-insider.1', {'preToolUse', 'postToolUse'}),
+    ('vscode', None, {'preToolUse', 'postToolUse'}),
+    ('antigravity', '1.5.3', {'PreToolUse', 'PostToolUse'}),
+    ('antigravity', None, {'PreToolUse', 'PostToolUse'}),
+    ('copilot', '1.0.14', {'preToolUse', 'postToolUse'}),
+    ('copilot', None, {'preToolUse', 'postToolUse'}),
+])
+def test_unverified_host_preserves_installed_config_and_does_not_stage(roots, installed_hosts, platform, version, expected):
+    repo, framework = roots
+    assert h.install(repo, platform, framework, enable_tool_hooks=True)['status'] == 'installed'
+    location = repo / h.LOCATIONS['copilot' if platform == 'vscode' else platform]
+    original = location.read_bytes()
+    installed_hosts[platform] = version
+    checked = h.verify(repo, platform, framework)
+    assert checked['state'] == 'HOST_COMPATIBILITY_UNVERIFIED'
+    assert not checked['installed']
+    assert set(checked['unverified_events']) == expected
+    assert not checked['unsupported_events']
+    upgrade = h.upgrade(repo, platform, framework)
+    assert upgrade['status'] == 'blocked'
+    assert set(upgrade['unverified_events']) == expected
+    assert location.read_bytes() == original
+    assert h.uninstall(repo, platform)['status'] == 'uninstalled'
+    result = h.install(repo, platform, framework, enable_tool_hooks=True, allow_missing_scripts=True)
+    assert result['status'] == 'blocked'
+    assert not location.exists()
+
+
+@pytest.mark.parametrize('platform,version', [
+    ('vscode', '1.143.0'),
+    ('vscode', '2.0.0'),
+    ('antigravity', '1.5.4'),
+    ('antigravity', '2.0.0'),
+    ('copilot', '1.0.15'),
+])
+def test_documented_baselines_and_later_stable_releases_allow_tool_configuration(roots, installed_hosts, platform, version):
+    repo, framework = roots
+    installed_hosts[platform] = version
+    result = h.install(repo, platform, framework, enable_tool_hooks=True)
+    assert result['status'] == 'installed'
+    assert not result['unverified_events']
+    assert h.verify(repo, platform, framework)['installed']
+
+
+def test_vscode_native_schema_checks_requested_event_separately_from_version(roots, monkeypatch):
+    repo, framework = roots
+    monkeypatch.setattr(h, 'probe_host', lambda *_, **__: {
+        'version': '1.150.0-insider.1',
+        'events': {'PreToolUse', 'PostToolUse', 'SubagentStart', 'SubagentStop'},
+    })
+    result = h.install(repo, 'vscode', framework, enable_tool_hooks=True,
+                       enable_lifecycle_ext=True, enable_pre_compact=True)
+    assert result['status'] == 'blocked'
+    assert result['skipped_events'] == {'preCompact': 'The installed hook schema does not expose this event.'}
+    assert not result['unverified_events']
+    assert not list(repo.iterdir())
 
 
 def test_no_codex_native_schema_leaves_existing_config_untouched(roots, monkeypatch):

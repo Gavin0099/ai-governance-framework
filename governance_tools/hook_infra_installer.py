@@ -38,15 +38,40 @@ COPILOT_RELEASES = {
     'subagentStart': (1, 0, 7), 'postToolUseFailure': (1, 0, 15),
     'permissionRequest': (1, 0, 16),
 }
+# These are configuration qualification baselines, not claims about when an event
+# first existed. Apply native evidence when available and leave earlier hosts unverified.
+# https://code.visualstudio.com/updates/v1_143
+# https://code.visualstudio.com/docs/agent-customization/hooks#_events-and-payloads
+VSCODE_COPILOT_BASELINE = (1, 143, 0)
+# 1.5.4 added cwd to the CLI hook payload. Observation adapters use it to
+# bind their records to the active worktree.
+# https://antigravity.google/docs/changelog?tab=cli#v1-5-4
+ANTIGRAVITY_CLI_BASELINE = (1, 5, 4)
+# 1.0.15 established the success-only PostToolUse contract used by this pair.
+COPILOT_TOOL_BASELINE = (1, 0, 15)
+UNVERIFIED = 'UNVERIFIED: '
 
 
 def _event_block(platform, event, host, *, vscode_copilot=False):
+    version = host.get('version')
+    events = host.get('events')
     if platform == 'codex':
-        events = host.get('events')
         if events is None:
-            return 'The installed Codex hook schema could not be read.'
+            return UNVERIFIED + 'The installed Codex hook schema could not be read.'
         if event not in events:
             return 'The installed Codex schema does not expose this event.'
+    if vscode_copilot or platform == 'antigravity':
+        if events is not None and event.casefold() not in {name.casefold() for name in events}:
+            return 'The installed hook schema does not expose this event.'
+        if vscode_copilot and events is None and release_support(version, VSCODE_COPILOT_BASELINE) != 'SUPPORTED':
+            return UNVERIFIED + 'The documented VS Code Copilot harness baseline is stable VS Code 1.143.0.'
+        if platform == 'antigravity' and release_support(version, ANTIGRAVITY_CLI_BASELINE) != 'SUPPORTED':
+            return UNVERIFIED + 'The documented Antigravity CLI hook payload with cwd starts at stable agy 1.5.4.'
+    if platform == 'copilot' and not vscode_copilot:
+        if event in ('preToolUse', 'postToolUse') and release_support(version, COPILOT_TOOL_BASELINE) != 'SUPPORTED':
+            return UNVERIFIED + 'The documented Copilot CLI tool-hook pair uses the stable 1.0.15 success/failure boundary.'
+        if event == 'errorOccurred' and release_support(version, COPILOT_TOOL_BASELINE) != 'SUPPORTED':
+            return UNVERIFIED + 'The Copilot CLI error hook has no qualified configuration for this host version.'
     if platform == 'claude' and event in ('WorktreeCreate', 'WorktreeRemove'):
         return 'Claude uses this hook to manage a custom worktree. The shared adapter only observes.'
     if platform == 'vscode' and event in ('PostToolUseFailure', 'ErrorOccurred', 'PermissionRequest'):
@@ -54,9 +79,12 @@ def _event_block(platform, event, host, *, vscode_copilot=False):
     minimum = (CLAUDE_RELEASES.get(event) if platform == 'claude' else
                COPILOT_RELEASES.get(event) if platform == 'copilot' and not vscode_copilot else None)
     if minimum:
-        status = release_support(host.get('version'), minimum)
+        status = release_support(version, minimum)
+        floor = 'official release floor ' + '.'.join(map(str, minimum))
+        if status == 'UNSUPPORTED':
+            return status + ': ' + floor
         if status != 'SUPPORTED':
-            return status + ': official release floor ' + '.'.join(map(str, minimum))
+            return UNVERIFIED + floor
     return None
 
 
@@ -336,7 +364,10 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     blocked = {event: reason for event in expected
                if (reason := _event_block(platform, event, host, vscode_copilot=vscode_copilot))}
     expected = {event: entry for event, entry in expected.items() if event not in blocked}
-    result['unsupported_events'] = {event: blocked[event] for _, event, _, _ in found if event in blocked}
+    result['unverified_events'] = {event: blocked[event] for _, event, _, _ in found
+                                   if event in blocked and blocked[event].startswith(UNVERIFIED)}
+    result['unsupported_events'] = {event: blocked[event] for _, event, _, _ in found
+                                    if event in blocked and event not in result['unverified_events']}
     result['configured_events'] = sorted({event for _, event, _, _ in found})
     actual = found
     correct = len(actual) == len(expected)
@@ -360,7 +391,11 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
         correct = correct and type(data.get('version')) is int and data['version'] == 1
     if platform == 'claude':
         correct = correct and data.get('disableAllHooks') is not True
-    result['state'] = 'CORRECTLY_INSTALLED' if correct else 'STALE_OR_DUPLICATE'
+    if result['unverified_events']:
+        result.update(state='HOST_COMPATIBILITY_UNVERIFIED',
+                      note='Hook configuration was found. Host compatibility is unverified.')
+    else:
+        result['state'] = 'CORRECTLY_INSTALLED' if correct else 'STALE_OR_DUPLICATE'
     result['installed'] = bool(correct)
     return result
 
@@ -385,16 +420,31 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
     expected = _expected(repo_root, platform, framework_root, caps)
     skipped = {event: reason for event in expected
                if (reason := _event_block(platform, event, host, vscode_copilot=vscode_copilot))}
+    unverified = {event: reason for event, reason in skipped.items() if reason.startswith(UNVERIFIED)}
     expected = {event: entry for event, entry in expected.items() if event not in skipped}
     missing_compact = {event.casefold() for event in skipped}.intersection({'precompact', 'postcompact'})
     if not expected or missing_compact:
-        return outcome(status='blocked', location=str(path), message='Requested events are unavailable in this hook host.', skipped_events=skipped)
+        message = ('Host compatibility for the requested events is unverified. Configuration was preserved.'
+                   if unverified else 'Requested events are unavailable in this hook host.')
+        return outcome(status='blocked', location=str(path), message=message,
+                       skipped_events=skipped, unverified_events=unverified)
     required = {s for s in SCRIPTS if any(s in json.dumps(e).replace('\\\\', '/') for e in expected.values())}
     missing = [s for s in sorted(required) if not (Path(framework_root) / s).is_file()]
     if missing and not allow_missing_scripts:
         return outcome(status='blocked', location=str(path), message='missing adapter scripts: ' + ', '.join(missing))
+    if missing:
+        event_fields = {'configured_events': sorted(expected), 'missing_scripts': missing,
+                        'note': 'Configuration only. Adapter scripts are missing.'}
+        written_state, unchanged_state = 'configuration_prepared', 'configuration_already_prepared'
+    else:
+        event_fields = {'installed_events': sorted(expected)}
+        written_state, unchanged_state = 'installed', 'already_installed'
     try:
         data = _load(path, platform)
+        if any(event in unverified for _, event, _, _ in _entries(data, platform)):
+            return outcome(status='blocked', location=str(path),
+                           message='An existing event has unverified host compatibility. Configuration was preserved.',
+                           skipped_events=skipped, unverified_events=unverified)
         if platform in ('copilot', 'vscode'):
             alternate = 'vscode' if platform == 'copilot' else 'copilot'
             alternate_data = _load(_path(repo_root, alternate), alternate)
@@ -416,11 +466,13 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
         for event, entry in expected.items():
             hooks.setdefault(event, []).append(entry)
         if json.dumps(data, sort_keys=True) == before:
-            return outcome(status='already_installed', location=str(path), installed_events=sorted(expected), skipped_events=skipped)
+            return outcome(status=unchanged_state, location=str(path), skipped_events=skipped,
+                           unverified_events=unverified, **event_fields)
         _write(path, data)
     except (OSError, ValueError) as exc:
         return outcome(status='blocked', location=str(path), message=str(exc))
-    return outcome(status='installed', location=str(path), installed_events=sorted(expected), skipped_events=skipped)
+    return outcome(status=written_state, location=str(path), skipped_events=skipped,
+                   unverified_events=unverified, **event_fields)
 
 
 def _uninstall(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
@@ -521,7 +573,8 @@ def main(argv=None):
     for name in CAPS:
         parser.add_argument('--enable-' + name.replace('_', '-'), action='store_true', default=None)
         parser.add_argument('--disable-' + name.replace('_', '-'), action='store_false', dest='enable_' + name, default=None)
-    parser.add_argument('--allow-missing-scripts', action='store_true')
+    parser.add_argument('--allow-missing-scripts', action='store_true',
+                        help='Prepare configuration when adapters are absent. Host compatibility is still required.')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
     if args.action in ('install', 'upgrade'):
