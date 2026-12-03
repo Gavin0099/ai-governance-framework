@@ -1428,8 +1428,13 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
                 hooks = platform.get("hooks", {})
                 start = hooks.get("SessionStart") or hooks.get("sessionStart")
                 if start:
-                    start.update(triggered="PASS", executed="PASS", delivered="UNKNOWN")
-                    start["reasons"].append(f"Bound session envelope: {envelope_path}")
+                    # The envelope records session identity. The writer also runs
+                    # outside the native launcher, so its output cannot attest
+                    # how SessionStart was dispatched.
+                    start["reasons"].append(
+                        f"Session envelope validated for the selected session and provider: {envelope_path}. "
+                        "Native SessionStart dispatch, execution, and context delivery remain unverified."
+                    )
                 completion = read_bound(completion_path)
                 end = hooks.get("SessionEnd") or hooks.get("sessionEnd") or hooks.get("Stop")
                 if end and platform_name in {"claude_code", "gemini"}:
@@ -1483,8 +1488,13 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
                     if (artifacts is not None and all(path.is_file() for path in artifacts)
                             and status_ok and completion.get("gate_blocked") is not True
                             and closeout_ok and receipt_ok and not blocked):
-                        end.update(triggered="PASS", executed="PASS", effective="PASS")
-                        end["reasons"].append(f"Bound closeout completion: {completion_path}")
+                        # 'native_hook' is an entrypoint argument recorded on the
+                        # receipt. The artifact chain can verify the closeout
+                        # result, but it does not independently identify dispatch.
+                        end["reasons"].append(
+                            f"Bound closeout completion admitted with a receipt labeled native_hook: {completion_path}. "
+                            "Native dispatch, execution, and the effect of this hook remain unverified."
+                        )
                     else:
                         end["reasons"].append(f"Bound closeout completion is not admitted: {completion_path}")
 

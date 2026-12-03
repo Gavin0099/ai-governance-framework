@@ -1,5 +1,6 @@
 import json
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -162,11 +163,30 @@ def _bound_evidence(root, provider="codex"):
     ("github-copilot", "copilot_cli", "sessionStart", "sessionEnd"),
     ("vscode", "vscode_copilot", "sessionStart", "Stop"),
 ])
-def test_session_bound_evidence(tmp_path, provider, platform, start_event, end_event):
+def test_session_artifacts_prove_the_artifact_chain_without_proving_native_dispatch(tmp_path, provider, platform, start_event, end_event):
     sid, _, _, _ = _bound_evidence(tmp_path, provider)
     hooks = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"][platform]["hooks"]
-    assert (hooks[start_event]["triggered"], hooks[start_event]["executed"]) == ("PASS", "PASS")
-    assert tuple(hooks[end_event][key] for key in ("triggered", "executed", "effective")) == ("PASS",) * 3
+    assert tuple(hooks[start_event][key] for key in ("triggered", "executed", "delivered", "effective")) == ("UNKNOWN",) * 4
+    assert "Session envelope validated" in " ".join(hooks[start_event]["reasons"])
+    assert tuple(hooks[end_event][key] for key in ("triggered", "executed", "effective")) == ("UNKNOWN",) * 3
+    assert "Bound closeout completion admitted with a receipt labeled native_hook" in " ".join(hooks[end_event]["reasons"])
+
+
+def test_root_bound_session_envelope_from_direct_writer_is_not_native_evidence(tmp_path, monkeypatch):
+    from runtime_hooks.core._canonical_closeout import write_session_envelope
+
+    for key in tuple(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    root = tmp_path.resolve()
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    sid = "direct-root-bound-session"
+    envelope = write_session_envelope(sid, root, provider="codex", bound_consumer_root=root)
+    assert envelope["schema_version"] == "1.1"
+    report = adoption_doctor.diagnose_hooks(root, FRAMEWORK, sid)
+    start = report["platforms"]["codex"]["hooks"]["SessionStart"]
+    assert "Session envelope validated" in " ".join(start["reasons"])
+    assert tuple(start[key] for key in ("triggered", "executed", "delivered", "effective")) == ("UNKNOWN",) * 4
 
 
 def test_simplified_envelope_is_rejected(tmp_path):
@@ -175,13 +195,15 @@ def test_simplified_envelope_is_rejected(tmp_path):
     path.write_text(json.dumps({"session_id": sid, "provider": "codex"}), encoding="utf-8")
     start = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"]["codex"]["hooks"]["SessionStart"]
     assert (start["triggered"], start["executed"]) == ("UNKNOWN", "UNKNOWN")
+    assert "Session envelope validated" not in " ".join(start["reasons"])
 
 
 @pytest.mark.parametrize("provider,platform", [("claude", "claude_code"), ("gemini", "gemini")])
 def test_checkpoint_closeout_does_not_prove_hook(tmp_path, provider, platform):
     sid, _, _, _ = _bound_evidence(tmp_path, provider)
     hooks = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"][platform]["hooks"]
-    assert hooks["SessionStart"]["executed"] == "PASS"
+    assert hooks["SessionStart"]["executed"] == "UNKNOWN"
+    assert "Session envelope validated" in " ".join(hooks["SessionStart"]["reasons"])
     assert tuple(hooks["SessionEnd"][key] for key in ("triggered", "executed", "effective")) == ("UNKNOWN",) * 3
     assert "checkpoint-only" in " ".join(hooks["SessionEnd"]["reasons"])
 
@@ -197,6 +219,7 @@ def test_receipt_rejects_non_native_or_wrong_agent(tmp_path, provider, platform,
     receipt.write_text(json.dumps(data), encoding="utf-8")
     end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"][platform]["hooks"][event]
     assert end["effective"] == "UNKNOWN"
+    assert "Bound closeout completion is not admitted" in " ".join(end["reasons"])
 
 
 @pytest.mark.parametrize("provider,platform,event", [("github-copilot", "copilot_cli", "sessionEnd"),
@@ -208,6 +231,7 @@ def test_codex_receipt_does_not_validate_copilot(tmp_path, provider, platform, e
     receipt.write_text(json.dumps(data), encoding="utf-8")
     end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"][platform]["hooks"][event]
     assert end["effective"] == "UNKNOWN"
+    assert "Bound closeout completion is not admitted" in " ".join(end["reasons"])
 
 
 def test_receipt_directory_error_does_not_promote(tmp_path, monkeypatch):
@@ -234,6 +258,7 @@ def test_receipt_symlink_outside_directory_is_not_admitted(tmp_path):
         pytest.skip("creating symlinks is not permitted")
     end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"]["codex"]["hooks"]["Stop"]
     assert end["effective"] == "UNKNOWN"
+    assert "Bound closeout completion is not admitted" in " ".join(end["reasons"])
 
 
 def test_receipt_resolving_outside_directory_is_not_admitted(tmp_path, monkeypatch):
@@ -246,6 +271,7 @@ def test_receipt_resolving_outside_directory_is_not_admitted(tmp_path, monkeypat
     monkeypatch.setattr(Path, "resolve", resolve_outside)
     end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"]["codex"]["hooks"]["Stop"]
     assert end["effective"] == "UNKNOWN"
+    assert "Bound closeout completion is not admitted" in " ".join(end["reasons"])
 
 
 def test_session_id_path_traversal_rejected(tmp_path):
@@ -315,6 +341,7 @@ def test_session_bound_rejects_invalid_evidence(tmp_path, case):
     completion.write_text(json.dumps(marker), encoding="utf-8")
     end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"]["codex"]["hooks"]["Stop"]
     assert end["effective"] == "UNKNOWN"
+    assert "Bound closeout completion is not admitted" in " ".join(end["reasons"])
 
 
 @pytest.mark.parametrize("payload,expected,events", [
