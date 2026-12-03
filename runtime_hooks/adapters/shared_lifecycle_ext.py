@@ -60,7 +60,7 @@ def _delivery(payload, platform):
     text = delivery.get("payload") if delivery.get("inject") is True else None
     if not isinstance(text, str) or not text:
         return {}
-    if platform == "claude":
+    if platform in ("claude", "codex"):
         return {"hookSpecificOutput": {"hookEventName": "PreCompact", "additionalContext": text}}
     return {"additionalContext": text}
 
@@ -70,7 +70,7 @@ def main(argv=None):
     result = {}
     try:
         parser = argparse.ArgumentParser()
-        parser.add_argument("--platform", required=True, choices=("claude", "copilot", "vscode"))
+        parser.add_argument("--platform", required=True, choices=("claude", "codex", "copilot", "vscode"))
         parser.add_argument("--event", required=True, choices=("subagent_start", "subagent_stop", "pre_compact"))
         parser.add_argument("--enable-memory-delivery", action="store_true")
         args = parser.parse_args(argv)
