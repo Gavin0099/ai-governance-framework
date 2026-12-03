@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -835,11 +837,143 @@ def format_human(report: AdoptionDoctorReport) -> str:
     return "\n".join(lines)
 
 
+def diagnose_hooks(repo_root: Path, framework_root: Path | None = None) -> dict:
+    """Inspect hook configuration and evidence without installing or running hooks."""
+    from governance_tools import codex_hook_trust_status, manage_agent_closeout, model_select_hooks
+
+    started = time.perf_counter()
+    repo = _resolve(repo_root)
+    explicit = _resolve(framework_root) if framework_root is not None else None
+    _, selected, _, _ = _select_framework_candidate(repo, explicit)
+    framework = explicit or selected or model_select_hooks.DEFAULT_FRAMEWORK_ROOT
+
+    def surface(installed: str, reason: str, *, delivery: str = "UNKNOWN") -> dict:
+        return {"installed": installed, "trusted_or_loaded": "UNKNOWN",
+                "triggered": "UNKNOWN", "executed": "UNKNOWN",
+                "delivered": delivery, "effective": "UNKNOWN", "reasons": [reason]}
+
+    def route(result: dict) -> dict:
+        reason = f"Model routing configuration: {result.get('state', 'UNKNOWN')}"
+        if result.get("error"):
+            reason += f"; unreadable: {result['error']}"
+        if result.get("installed") and result.get("script_present") is False:
+            reason += "; hook script is missing"
+        installed = result.get("installed") and result.get("script_present", True)
+        return surface("PASS" if installed else "FAIL", reason)
+
+    claude = route(model_select_hooks.verify(repo, framework))
+    copilot = route(model_select_hooks.verify_copilot(repo, framework))
+    platforms = {"claude_code": claude, "copilot_cli": copilot,
+                 "vscode_copilot": route(model_select_hooks.verify_copilot(repo, framework))}
+    lifecycle = {}
+    for agent in ("claude", "codex", "copilot", "gemini"):
+        try:
+            lifecycle[agent] = manage_agent_closeout.get_adapter(agent).verify(repo, framework)
+        except (OSError, ValueError, UnicodeError) as exc:
+            lifecycle[agent] = {"installed": None, "note": f"Verification unavailable: {exc}"}
+
+    def lifecycle_surface(result: dict, installed=None) -> dict:
+        value = result.get("installed") if installed is None else installed
+        status = "UNKNOWN" if value is None else "PASS" if value else "FAIL"
+        return surface(status, result.get("note") or "Lifecycle binding verification", delivery="N/A")
+
+    def child_copy(entry: dict) -> dict:
+        return {**entry, "reasons": list(entry["reasons"])}
+
+    def aggregate_hooks(entry: dict) -> None:
+        children = list(entry["hooks"].values())
+        states = [child["installed"] for child in children]
+        entry["installed"] = "FAIL" if "FAIL" in states else "PASS" if all(s == "PASS" for s in states) else "UNKNOWN"
+        entry["reasons"] = [reason for child in children for reason in child["reasons"]]
+
+    claude["hooks"] = {"UserPromptSubmit": child_copy(claude),
+                       "SessionEnd": lifecycle_surface(lifecycle["claude"])}
+    aggregate_hooks(claude)
+    for name, key, event in (("copilot_cli", "cli_session_end", "sessionEnd"),
+                             ("vscode_copilot", "vscode_stop", "Stop")):
+        entry = platforms[name]
+        result = lifecycle["copilot"]
+        entry["hooks"] = {"userPromptTransformed": child_copy(entry),
+                          event: lifecycle_surface(result, result.get(key))}
+        aggregate_hooks(entry)
+
+    codex = lifecycle_surface(lifecycle["codex"])
+    codex["delivered"] = "UNKNOWN"  # SessionStart can deliver context.
+    codex_result = lifecycle["codex"]
+    def codex_installation(key: str, passing: set[str], failing: set[str]) -> str:
+        if key not in codex_result:
+            return codex["installed"]
+        value = codex_result[key]
+        if value in passing:
+            return "PASS"
+        if value in failing:
+            return "FAIL"
+        return "UNKNOWN"
+
+    codex["hooks"] = {
+        "SessionStart": surface(codex_installation("session_start_state", {"installed_correctly"},
+                                                    {"not_installed", "installed_incorrectly"}),
+                                str(codex_result.get("note") or "Lifecycle binding verification")),
+        "Stop": surface(codex_installation("configuration_state", {"standard", "project_adapter_verified"},
+                                           {"missing", "standard_stale", "standard_duplicate", "project_adapter_unverified", "conflict", "invalid"}),
+                        str(codex_result.get("note") or "Lifecycle binding verification"), delivery="N/A"),
+    }
+    try:
+        trust = codex_hook_trust_status.inspect_codex_hook_trust(repo, timeout_seconds=2.0)
+        if not isinstance(trust, dict) or not isinstance(trust.get("hooks"), list):
+            raise ValueError("malformed trust result")
+        rows = trust["hooks"]
+        if any(not isinstance(row, dict) or not isinstance(row.get("event"), str)
+               or not isinstance(row.get("state"), str) or not isinstance(row.get("reason"), str)
+               for row in rows):
+            raise ValueError("malformed trust hook row")
+        rows = [row for row in rows if row["event"] in ("SessionStart", "Stop")]
+        for event in ("SessionStart", "Stop"):
+            event_rows = [row for row in rows if row["event"] == event]
+            states = {row["state"] for row in event_rows}
+            item = codex["hooks"][event]
+            if states & {"installed_untrusted", "installed_modified", "installed_not_loaded"}:
+                item["trusted_or_loaded"] = "FAIL"
+            elif event_rows and all(row.get("adopted") is True for row in event_rows):
+                item["trusted_or_loaded"] = "PASS"
+            item["reasons"].extend(row["reason"] for row in event_rows)
+        levels = [item["trusted_or_loaded"] for item in codex["hooks"].values()]
+        codex["trusted_or_loaded"] = "FAIL" if "FAIL" in levels else "PASS" if all(x == "PASS" for x in levels) else "UNKNOWN"
+        codex["reasons"].extend(row["reason"] for row in rows)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+        codex["reasons"].append(f"Codex trust unavailable: {exc}")
+    platforms["codex"] = codex
+    gemini = lifecycle_surface(lifecycle["gemini"])
+    gemini["hooks"] = {"SessionEnd": child_copy(gemini)}
+    platforms["gemini"] = gemini
+    platforms["antigravity"] = surface("UNKNOWN", "No lifecycle installation verifier is available for Antigravity.")
+
+    # Existence is useful for investigation, but is not event- or session-bound
+    # proof. Never promote runtime levels on a filename alone.
+    evidence = []
+    sessions = repo / "artifacts" / "runtime" / "sessions"
+    try:
+        for path in sessions.glob("*/session-envelope.json"):
+            if path.is_file():
+                evidence.append({"path": str(path), "reason": "Session envelope found; hook invocation and delivery are not established by its presence."})
+            if len(evidence) >= 100:
+                break
+    except OSError as exc:
+        evidence.append({"path": str(sessions), "reason": f"Evidence lookup unavailable: {exc}"})
+    return {"repo_root": str(repo), "framework_root": str(framework), "report_only": True,
+            "memory_delivery_enabled": os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1",
+            "platforms": platforms, "runtime_evidence": evidence,
+            "reasons": ["Static configuration does not establish triggering, execution, delivery, or effectiveness."],
+            "measured_elapsed_ms": (time.perf_counter() - started) * 1000.0}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Report-only AI Governance adoption posture diagnostic.")
     parser.add_argument("--repo", default=".", help="Target repo root to inspect.")
     parser.add_argument("--framework-root", help="Optional explicit framework root.")
     parser.add_argument("--format", choices=("human", "json"), default="human")
+    parser.add_argument("--json", action="store_true", help="Output JSON.")
+    parser.add_argument("--hooks", action="store_true", help="Include read-only hook diagnostics.")
     return parser
 
 
@@ -851,7 +985,17 @@ def main() -> int:
         return 2
     framework_root = Path(args.framework_root) if args.framework_root else None
     report = inspect_adoption(repo_root, framework_root=framework_root)
-    if args.format == "json":
+    if args.hooks:
+        hooks = diagnose_hooks(repo_root, framework_root)
+        if args.format == "json" or args.json:
+            output = report_to_dict(report)
+            output["hook_diagnostics"] = hooks
+            print(json.dumps(output, ensure_ascii=False, indent=2))
+        else:
+            print(format_human(report))
+            print("\n[hook_diagnostics]")
+            print(json.dumps(hooks, ensure_ascii=False, indent=2))
+    elif args.format == "json" or args.json:
         print(format_json(report))
     else:
         print(format_human(report))
