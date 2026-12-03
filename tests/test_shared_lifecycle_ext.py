@@ -69,6 +69,23 @@ def test_junction_escape_is_rejected(tmp_path, escape_at):
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
+def test_observations_junction_to_sessions_is_rejected(tmp_path):
+    sessions = tmp_path / "artifacts/runtime/sessions"
+    sessions.mkdir(parents=True)
+    envelope = sessions / "existing.json"
+    envelope.write_bytes(b"existing session data")
+    observations = sessions.parent / "hook-observations"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(observations), str(sessions)],
+                   check=True, capture_output=True)
+
+    result = invoke(tmp_path, "subagent_start", {"cwd": str(tmp_path), "parentAgentId": "parent"})
+
+    assert result.returncode == 0 and json.loads(result.stdout) == {}
+    assert list(sessions.iterdir()) == [envelope]
+    assert envelope.read_bytes() == b"existing session data"
+
+
 def test_observation_does_not_touch_session_directory(tmp_path):
     session_dir = tmp_path / "artifacts/runtime/sessions/session"
     session_dir.mkdir(parents=True)

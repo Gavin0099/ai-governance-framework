@@ -29,13 +29,16 @@ def _record(payload, platform, event, started):
         return
     root = Path(payload.get("cwd") or os.getcwd()).resolve()
     obs_root = (root / "artifacts" / "runtime" / "hook-observations").resolve()
-    if not obs_root.is_relative_to(root):
+    sessions = (root / "artifacts" / "runtime" / "sessions").resolve()
+    if not obs_root.is_relative_to(root) or obs_root.is_relative_to(sessions):
         return
     target = obs_root / bound / "subagent-events.jsonl"
-    if not target.resolve().is_relative_to(obs_root):
+    if not target.resolve().is_relative_to(obs_root) or target.resolve().is_relative_to(sessions):
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not target.resolve().is_relative_to(obs_root):
+    if (obs_root.resolve().is_relative_to(sessions)
+            or not target.resolve().is_relative_to(obs_root)
+            or target.resolve().is_relative_to(sessions)):
         return
     agent_name = field("agent_name", "agentName") or field("agent_display_name", "agentDisplayName")
     record = {"timestamp": datetime.now(timezone.utc).isoformat(), "platform": platform,
