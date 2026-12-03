@@ -1,0 +1,105 @@
+"""Opt-in tool event adapter; no hook engine or platform wiring."""
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+SHELLS = {"bash", "powershell", "run_command"}
+SESSION = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+PATTERNS = (
+    r"\bgit\s+push\b[^\n;&|]*?(?:--force(?:\s|$|=)|-f(?:\s|$))",
+    r"\bgit\s+reset\s+--hard(?:\s|$)",
+    r"\brm\s+-rf\s+['\"]?(?:/(?:\s|$|['\"])|~(?:/|\s|$|['\"]))",
+    r"\bRemove-Item\b(?=[^\n;&|]*-Recurse\b)(?=[^\n;&|]*-Force\b)[^\n;&|]*?(?:['\"](?:[A-Za-z]:[\\/]|[\\/])['\"]|(?<![\w:])(?:[A-Za-z]:[\\/]|[\\/])(?=\s|$))",
+)
+
+
+def emit(value):
+    try:
+        sys.stdout.buffer.write((json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8"))
+    except Exception:
+        pass
+
+
+def extract(data):
+    call = data.get("toolCall")
+    call = call if isinstance(call, dict) else {}
+    args = data.get("tool_input", data.get("toolArgs", call.get("args", {})))
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, TypeError):
+            args = {}
+    args = args if isinstance(args, dict) else {}
+    name = data.get("tool_name", data.get("toolName", call.get("name", "")))
+    command = args.get("command", args.get("CommandLine", ""))
+    return name if isinstance(name, str) else "", command if isinstance(command, str) else ""
+
+
+def record(data, platform, name, started):
+    sid = data.get("session_id", data.get("sessionId", data.get("conversationId")))
+    cwd = data.get("cwd")
+    if not isinstance(sid, str) or not SESSION.fullmatch(sid) or not isinstance(cwd, str):
+        return
+    try:
+        root = Path(cwd).resolve(strict=True)
+        if not root.is_dir():
+            return
+        sessions = (root / "artifacts" / "runtime" / "sessions").resolve()
+        if not sessions.is_relative_to(root):
+            return
+        target = sessions / sid / "tool-events.jsonl"
+        if not target.resolve().is_relative_to(sessions):
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.resolve().is_relative_to(sessions):
+            return
+        error = data.get("error") or data.get("tool_error") or data.get("is_error")
+        event = {"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                 "platform": platform, "tool_name": name, "has_error": bool(error),
+                 "error_preview": str(error)[:240] if error else "",
+                 "handler_elapsed_ms": round((time.monotonic() - started) * 1000, 3)}
+        with target.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
+    except Exception:
+        pass
+
+
+def main():
+    started = time.monotonic()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--platform", required=True, choices=("claude", "copilot", "vscode", "antigravity"))
+    parser.add_argument("--event", required=True, choices=("pre_tool_use", "post_tool_use"))
+    parser.add_argument("--enable-destructive-guard", action="store_true")
+    options = parser.parse_args()
+    allow = {"decision": "allow"} if options.platform == "antigravity" else {}
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("expected object")
+        name, command = extract(data)
+        if options.event == "post_tool_use":
+            record(data, options.platform, name, started)
+            emit({})
+            return
+        enabled = options.enable_destructive_guard or os.environ.get("AI_GOVERNANCE_ENABLE_DESTRUCTIVE_GUARD") == "1"
+        if enabled and name.casefold() in SHELLS and any(re.search(p, command, re.I) for p in PATTERNS):
+            reason = "Destructive shell command blocked by the opt-in guard."
+            if options.platform in ("claude", "vscode"):
+                emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
+            elif options.platform == "antigravity":
+                emit({"decision": "deny", "reason": reason})
+            else:
+                emit({"permissionDecision": "deny", "permissionDecisionReason": reason})
+            return
+    except Exception:
+        pass
+    emit({} if options.event == "post_tool_use" else allow)
+
+
+if __name__ == "__main__":
+    main()
