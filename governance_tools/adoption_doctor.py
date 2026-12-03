@@ -929,7 +929,7 @@ def _latency_percentile(values: list, percentile: float) -> float:
 def _hook_observations(repo: Path, session_id: str | None) -> dict:
     root = repo / "artifacts/runtime/hook-observations"
     summary = {"session_id": None, "files": {}, "total_events": 0, "total_overhead_ms": 0,
-               "overall_p50_ms": 0, "overall_p95_ms": 0, "issues": [],
+               "overall_p50_ms": 0, "overall_p95_ms": 0, "issues": [], "observed_runtime_platforms": [],
                "note": "Telemetry is observational and does not establish formal closeout."}
     overall_values = []
     try:
@@ -969,6 +969,9 @@ def _hook_observations(repo: Path, session_id: str | None) -> dict:
                 rows = [json.loads(line) for line in content.splitlines() if line.strip()] if name.endswith(".jsonl") else [json.loads(content)]
                 if any(not isinstance(row, dict) for row in rows):
                     raise ValueError("expected event objects")
+                if name in ("tool-events.jsonl", "subagent-events.jsonl"):
+                    platforms = {row["platform"] for row in rows if isinstance(row.get("platform"), str) and row["platform"]}
+                    summary["observed_runtime_platforms"] = sorted(set(summary["observed_runtime_platforms"]) | platforms)
                 values = [row.get("handler_elapsed_ms") for row in rows]
                 values = [value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0]
                 total = sum(values)
@@ -1011,14 +1014,19 @@ def evaluate_platform_version_compatibility(platform: str, detected_version: str
     return result
 
 
-def _vscode_harness(repo: Path) -> dict:
+def _vscode_harness(repo: Path, observations: dict | None = None) -> dict:
     copilot = (repo / ".github/hooks/ai-governance-hook-infra.json").is_file()
     local = (repo / ".github/hooks/ai-governance-vscode-infra.json").is_file()
     mode = ("dual_overlap_warning" if copilot and local else "copilot_harness" if copilot
             else "local_harness" if local else "none")
     warning = ("Both harness configurations exist; VS Code 1.143+ Copilot Harness may fire hooks twice."
                if copilot and local else None)
-    return {"mode": mode, "warning": warning}
+    observations = observations if observations is not None else _hook_observations(repo, None)
+    platforms = observations.get("observed_runtime_platforms", [])
+    return {"mode": mode, "warning": warning,
+            "evidence_level": "config_and_observation" if {"copilot", "vscode"}.intersection(platforms) else "config_only",
+            "claim_boundary": "File presence reflects configuration only; actual runtime harness requires live session evidence.",
+            "observed_runtime_platforms": platforms}
 
 
 def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_id: str | None = None, *, detected_versions: dict[str, str | None] | None = None) -> dict:
@@ -1331,13 +1339,14 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
                 break
     except OSError as exc:
         evidence.append({"path": str(sessions), "reason": f"Evidence lookup unavailable: {exc}"})
+    observations = _hook_observations(repo, session_id)
     return {"repo_root": str(repo), "framework_root": str(framework), "report_only": True,
             "memory_delivery_enabled": bool(delivery_sources), "memory_delivery_sources": delivery_sources,
             "platforms": platforms, "runtime_evidence": evidence,
             "version_compatibility": {name: evaluate_platform_version_compatibility(name, (detected_versions or {}).get(name))
                                       for name in ("codex", "claude", "copilot", "antigravity", "vscode")},
-            "hook_observations": _hook_observations(repo, session_id),
-            "vscode_harness": _vscode_harness(repo),
+            "hook_observations": observations,
+            "vscode_harness": _vscode_harness(repo, observations),
             "reasons": ["Static configuration does not establish triggering, execution, delivery, or effectiveness."] + bound_reasons,
             "measured_elapsed_ms": (time.perf_counter() - started) * 1000.0}
 

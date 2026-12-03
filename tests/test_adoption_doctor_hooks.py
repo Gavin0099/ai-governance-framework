@@ -473,6 +473,29 @@ def test_vscode_harness_modes(tmp_path, copilot, local, mode):
     result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)["vscode_harness"]
     assert result["mode"] == mode
     assert ("twice" in result["warning"]) if copilot and local else result["warning"] is None
+    assert result["evidence_level"] == "config_only"
+    assert result["claim_boundary"] == "File presence reflects configuration only; actual runtime harness requires live session evidence."
+    assert result["observed_runtime_platforms"] == []
+
+
+@pytest.mark.parametrize("platform", ["copilot", "vscode"])
+def test_vscode_harness_runtime_platforms(tmp_path, platform):
+    session = tmp_path / "artifacts/runtime/hook-observations/session-123"
+    session.mkdir(parents=True)
+    (session / "tool-events.jsonl").write_text(json.dumps({"platform": platform}) + "\n", encoding="utf-8")
+    (session / "subagent-events.jsonl").write_text(json.dumps({"platform": "claude"}) + "\n", encoding="utf-8")
+    result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, "session-123")["vscode_harness"]
+    assert result["evidence_level"] == "config_and_observation"
+    assert result["observed_runtime_platforms"] == sorted(["claude", platform])
+
+
+def test_vscode_harness_other_runtime_platform_does_not_upgrade(tmp_path):
+    session = tmp_path / "artifacts/runtime/hook-observations/session-123"
+    session.mkdir(parents=True)
+    (session / "subagent-events.jsonl").write_text(json.dumps({"platform": "claude"}) + "\n", encoding="utf-8")
+    result = adoption_doctor._vscode_harness(tmp_path)
+    assert result["evidence_level"] == "config_only"
+    assert result["observed_runtime_platforms"] == ["claude"]
 
 
 @pytest.mark.parametrize("version,status,compatible", [
