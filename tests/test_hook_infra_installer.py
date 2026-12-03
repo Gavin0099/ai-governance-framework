@@ -343,6 +343,25 @@ def test_codex_preserves_existing_hooks_and_commands(roots):
     assert json.loads(path.read_text(encoding='utf-8')) == original
 
 
+def test_codex_interrupt_timeout_upgrade(roots):
+    repo, framework = roots
+    flags = dict(enable_tool_hooks=True, enable_failure_hooks=True, enable_permission_hooks=True)
+    assert h.install(repo, 'codex', framework, **flags)['status'] == 'installed'
+    path = repo / h.LOCATIONS['codex']
+    config = json.loads(path.read_text(encoding='utf-8'))
+    for event, timeout in [('Interrupt', 3), ('PreToolUse', 10), ('PermissionRequest', 10)]:
+        assert config['hooks'][event][0]['hooks'][0]['timeout'] == timeout
+    config['hooks']['Interrupt'][0]['hooks'][0]['timeout'] = 10
+    path.write_text(json.dumps(config), encoding='utf-8')
+    assert h.verify(repo, 'codex', framework)['state'] == 'STALE_OR_DUPLICATE'
+    assert h.upgrade(repo, 'codex', framework)['status'] == 'upgraded'
+    assert h.verify(repo, 'codex', framework)['state'] == 'CORRECTLY_INSTALLED'
+    config = json.loads(path.read_text(encoding='utf-8'))
+    assert config['hooks']['Interrupt'][0]['hooks'][0]['timeout'] == 3
+    assert config['hooks']['PreToolUse'][0]['hooks'][0]['timeout'] == 10
+    assert config['hooks']['PermissionRequest'][0]['hooks'][0]['timeout'] == 10
+
+
 def test_codex_cli(roots):
     repo, framework = roots
     base = [sys.executable, '-m', 'governance_tools.hook_infra_installer']

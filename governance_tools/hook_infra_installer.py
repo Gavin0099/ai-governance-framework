@@ -176,6 +176,8 @@ def _expected(repo, platform, framework, caps):
         if platform == 'copilot':
             name = name[0].lower() + name[1:]
         handler = _command(repo, framework, platform, script, args)
+        if platform == 'codex' and name == 'Interrupt':
+            handler['timeout'] = 3
         result[name] = {'matcher': '*', 'hooks': [handler]} if _grouped(platform, name) else handler
     return result
 
