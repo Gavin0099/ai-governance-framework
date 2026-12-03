@@ -716,3 +716,44 @@ def test_user_script_references_and_empty_events_survive_install_uninstall(roots
     assert h.install(repo, 'claude', framework, enable_tool_hooks=True)['status'] == 'installed'
     assert h.uninstall(repo, 'claude')['status'] == 'uninstalled'
     assert json.loads(path.read_bytes()) == original
+
+
+def test_codex_opt_in_observers_preserve_formal_stop(roots, monkeypatch):
+    repo, framework = roots
+    path = repo / h.LOCATIONS['codex']
+    path.parent.mkdir()
+    formal_stop = {'hooks': [{'type': 'command', 'command': 'operator-owned-stop'}]}
+    path.write_text(json.dumps({'hooks': {'Stop': [formal_stop]}}), encoding='utf-8')
+    monkeypatch.setattr(h, 'probe_host', lambda *_a, **_kw: {
+        'version': '0.173.0-alpha.4.1', 'events': {'PostModelRequest', 'SessionEnd'}})
+
+    result = h.install(repo, 'codex', framework, enable_codex_post_model_request=True,
+                       enable_codex_session_end=True)
+    assert result['installed_events'] == ['PostModelRequest', 'SessionEnd']
+    hooks = json.loads(path.read_bytes())['hooks']
+    assert hooks['Stop'] == [formal_stop]
+    assert 'matcher' not in hooks['PostModelRequest'][0]
+    assert hooks['SessionEnd'][0]['hooks'][0]['timeout'] == 3
+    assert h.verify(repo, 'codex', framework)['installed']
+    saved = path.read_bytes()
+    assert h.upgrade(repo, 'codex', framework)['status'] == 'already_current'
+    assert path.read_bytes() == saved
+    assert h.uninstall(repo, 'codex', framework)['status'] == 'uninstalled'
+    assert json.loads(path.read_bytes())['hooks'] == {'Stop': [formal_stop]}
+
+
+@pytest.mark.parametrize('missing_event', ['PostModelRequest', 'SessionEnd'])
+def test_codex_requested_observers_require_exact_event_schema(roots, monkeypatch, missing_event):
+    repo, framework = roots
+    path = repo / h.LOCATIONS['codex']
+    path.parent.mkdir()
+    previous = b'{"hooks":{"Stop":[]}}'
+    path.write_bytes(previous)
+    monkeypatch.setattr(h, 'probe_host', lambda *_a, **_kw: {
+        'version': '0.173.0-alpha.4.1',
+        'events': {'PostModelRequest', 'SessionEnd'} - {missing_event}})
+    result = h.install(repo, 'codex', framework, enable_codex_post_model_request=True,
+                       enable_codex_session_end=True)
+    assert result['status'] == 'blocked'
+    assert set(result['skipped_events']) == {missing_event}
+    assert path.read_bytes() == previous

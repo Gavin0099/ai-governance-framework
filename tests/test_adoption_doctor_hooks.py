@@ -602,3 +602,48 @@ def test_extended_installed_requires_actual_adapter_path_and_event_arguments(tmp
     assert hooks["PreToolUse"]["installed"] == "PASS"
     assert hooks["PermissionRequest"]["installed"] == "FAIL"
     assert hooks["PreToolUse"]["triggered"] == "UNKNOWN"
+
+
+def test_codex_advisory_observer_evidence_does_not_promote_execution(tmp_path, monkeypatch):
+    from governance_tools import codex_hook_trust_status, hook_infra_installer
+
+    observer_events = {"PostModelRequest", "SessionEnd"}
+    host = {"version": "0.173.0-alpha.4.1", "events": observer_events, "source": "codex"}
+    monkeypatch.setattr(hook_infra_installer, "probe_host", lambda *_, **__: host)
+    monkeypatch.setattr(adoption_doctor, "probe_hosts", lambda **_: {"codex": host})
+    monkeypatch.setattr(codex_hook_trust_status, "inspect_codex_hook_trust", lambda *_, **__: {"hooks": [
+        {"event": event, "group_index": 0, "hook_index": 0, "adopted": False,
+         "state": "installed_not_loaded", "reason": "Hook not loaded"}
+        for event in observer_events
+    ]})
+    assert hook_infra_installer.install(
+        tmp_path, "codex", FRAMEWORK, enable_codex_post_model_request=True,
+        enable_codex_session_end=True,
+    )["status"] == "installed"
+    observations = tmp_path / "artifacts/runtime/hook-observations/sample"
+    observations.mkdir(parents=True)
+    for event, filename in {
+        "post_model_request": "model-request-events.jsonl",
+        "session_end": "session-lifecycle-events.jsonl",
+    }.items():
+        (observations / filename).write_text(json.dumps({
+            "platform": "codex", "event": event, "session_id": "sample",
+        }), encoding="utf-8")
+    report = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, "sample")
+    codex = report["platforms"]["codex"]
+    assert "SessionEnd" not in codex["hooks"]  # Lifecycle closeout status belongs to Stop.
+    for event in observer_events:
+        row = codex["extended_hooks"][event]
+        assert row["installed"] == "PASS" and row["trusted_or_loaded"] == "FAIL"
+        assert row["adapter_observation_count"] == 1
+        assert [row[key] for key in ("triggered", "executed", "delivered", "effective")] == [
+            "UNKNOWN", "UNKNOWN", "N/A", "UNKNOWN",
+        ]
+
+    config = tmp_path / ".codex/hooks.json"
+    bindings = json.loads(config.read_bytes())
+    handler = bindings["hooks"]["SessionEnd"][0]["hooks"][0]
+    handler["commandWindows"] = "python alternate.py"
+    config.write_text(json.dumps(bindings), encoding="utf-8")
+    report = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, "sample")
+    assert report["platforms"]["codex"]["extended_hooks"]["SessionEnd"]["installed"] == "FAIL"

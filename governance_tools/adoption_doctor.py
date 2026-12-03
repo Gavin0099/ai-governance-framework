@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from governance_tools.hook_host_probe import parse_version, probe_hosts
+from governance_tools.hook_infra_installer import CODEX_OBSERVATIONS, CODEX_OBSERVER
 
 
 REPORT_VERSION = "0.1"
@@ -848,7 +849,8 @@ def format_human(report: AdoptionDoctorReport) -> str:
 _ANTIGRAVITY_EVENTS = ("SessionStart", "PreInvocation", "PostInvocation", "Stop", "PreToolUse", "PostToolUse")
 _OBSERVATION_FILES = ("tool-events.jsonl", "subagent-events.jsonl", "invocation-events.jsonl", "antigravity-stop.json",
                       "permission-events.jsonl", "compact-events.jsonl", "task-events.jsonl", "worktree-events.jsonl",
-                      "config-events.jsonl", "error-events.jsonl")
+                      "config-events.jsonl", "error-events.jsonl",
+                      "model-request-events.jsonl", "session-lifecycle-events.jsonl")
 
 _TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied")
 _LIFECYCLE_EVENTS = ("SubagentStart", "SubagentStop", "PreCompact", "PostCompact", "TaskCreated",
@@ -856,7 +858,8 @@ _LIFECYCLE_EVENTS = ("SubagentStart", "SubagentStop", "PreCompact", "PostCompact
                      "InstructionsLoaded", "ConfigChange")
 _ERROR_EVENTS = ("StopFailure", "ErrorOccurred", "Interrupt")
 _EXTENDED_SOURCES = (
-    ("codex", "codex", ".codex/hooks.json", (*_TOOL_EVENTS[:2], "PermissionRequest", *_LIFECYCLE_EVENTS[:4], "Interrupt")),
+    ("codex", "codex", ".codex/hooks.json", (*_TOOL_EVENTS[:2], "PermissionRequest", *_LIFECYCLE_EVENTS[:4],
+                                            "Interrupt", *CODEX_OBSERVATIONS.values())),
     ("claude_code", "claude", ".claude/settings.json", (*_TOOL_EVENTS, *_LIFECYCLE_EVENTS, "StopFailure")),
     ("copilot_cli", "copilot", ".github/hooks/ai-governance-hook-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
     ("vscode_copilot", "copilot", ".github/hooks/ai-governance-hook-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
@@ -887,7 +890,10 @@ def _extended_installation(repo, framework, platform, path, events):
         for event in events:
             native_event = event[0].lower() + event[1:] if platform == "copilot" else event
             event_key = _event_key(event)
-            if event in _ANTIGRAVITY_EVENTS[:4] and platform == "antigravity":
+            codex_observer = platform == "codex" and event in CODEX_OBSERVATIONS.values()
+            if codex_observer:
+                script = CODEX_OBSERVER.removeprefix("runtime_hooks/adapters/")
+            elif event in _ANTIGRAVITY_EVENTS[:4] and platform == "antigravity":
                 script = "antigravity/" + event_key + ".py"
             elif event in _TOOL_EVENTS:
                 script = "shared_tool_hook.py"
@@ -922,7 +928,11 @@ def _extended_installation(repo, framework, platform, path, events):
                             if script_arg.startswith("$CLAUDE_PROJECT_DIR/"):
                                 script_arg = script_arg.removeprefix("$CLAUDE_PROJECT_DIR/")
                             valid = valid and _resolve(repo / script_arg) == _resolve(target)
-                            if script.startswith("shared_"):
+                            if codex_observer:
+                                valid = (valid and "commandWindows" not in handler and entry.get("matcher") is None
+                                         and len(args) == 6 and args[2:5] == ["--event", event, "--project-root"]
+                                         and _resolve(repo / args[5]) == repo)
+                            elif script.startswith("shared_"):
                                 valid = valid and args[2:6] == ["--platform", platform, "--event", event_key]
                             elif event == "SessionStart":
                                 valid = valid and len(args) == 4 and args[2] == "--project-root" and _resolve(repo / args[3]) == repo

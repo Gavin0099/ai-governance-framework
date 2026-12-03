@@ -17,9 +17,11 @@ TOOL = 'runtime_hooks/adapters/shared_tool_hook.py'
 LIFE = 'runtime_hooks/adapters/shared_lifecycle_ext.py'
 ERROR = 'runtime_hooks/adapters/shared_error_hook.py'
 CORE = {e: 'runtime_hooks/adapters/antigravity/' + s + '.py' for e, s in [('SessionStart', 'session_start'), ('PreInvocation', 'pre_invocation'), ('PostInvocation', 'post_invocation'), ('Stop', 'stop')]}
-SCRIPTS = (TOOL, LIFE, ERROR, *CORE.values())
+CODEX_OBSERVER = 'runtime_hooks/adapters/codex/session_observations.py'
+SCRIPTS = (TOOL, LIFE, ERROR, *CORE.values(), CODEX_OBSERVER)
+CODEX_OBSERVATIONS = {'codex_post_model_request': 'PostModelRequest', 'codex_session_end': 'SessionEnd'}
 LOCATIONS = {'codex': '.codex/hooks.json', 'claude': '.claude/settings.json', 'copilot': '.github/hooks/ai-governance-hook-infra.json', 'vscode': '.github/hooks/ai-governance-vscode-infra.json', 'antigravity': '.agents/hooks.json'}
-CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 'pre_compact', 'memory_delivery', 'failure_hooks', 'permission_hooks', 'post_compact', 'extended_claude_events')
+CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 'pre_compact', 'memory_delivery', 'failure_hooks', 'permission_hooks', 'post_compact', 'extended_claude_events', *CODEX_OBSERVATIONS)
 NOTE = 'Configuration only; live native execution is verified separately.'
 CODEX_TRUST_NOTE = 'Codex requires explicit /hooks trust approval before repository hooks execute.'
 ANTIGRAVITY_HOOK_NAME = 'ai-governance-hook-infra'
@@ -158,7 +160,7 @@ def _load(path, platform):
 
 
 def _managed(handler, platform):
-    scripts = (TOOL, LIFE, ERROR) if platform == 'codex' else SCRIPTS
+    scripts = (TOOL, LIFE, ERROR, CODEX_OBSERVER) if platform == 'codex' else (TOOL, LIFE, ERROR, *CORE.values())
     for key in ('command', 'bash', 'powershell'):
         command = handler.get(key)
         if not isinstance(command, str):
@@ -274,6 +276,10 @@ def _expected(repo, platform, framework, caps):
         if caps['memory_delivery']:
             args.append('--enable-memory-delivery')
         events.append(('PostCompact', LIFE, args))
+    for capability, event in CODEX_OBSERVATIONS.items():
+        if caps[capability]:
+            events.append((event, CODEX_OBSERVER,
+                           ['--event', event, '--project-root', _cmd_quote(Path(repo).resolve().as_posix())]))
     if caps['extended_claude_events']:
         for name, event in [('TaskCreated', 'task_created'), ('TaskCompleted', 'task_completed'), ('TeammateIdle', 'teammate_idle'), ('WorktreeCreate', 'worktree_create'), ('WorktreeRemove', 'worktree_remove'), ('InstructionsLoaded', 'instructions_loaded'), ('ConfigChange', 'config_change')]:
             events.append((name, LIFE, ['--platform', platform, '--event', event]))
@@ -282,10 +288,15 @@ def _expected(repo, platform, framework, caps):
         if platform == 'copilot':
             name = name[0].lower() + name[1:]
         handler = _command(repo, framework, platform, script, args)
-        if platform == 'codex' and name == 'Interrupt':
+        if platform == 'codex' and name in ('Interrupt', 'SessionEnd'):
             handler['timeout'] = 3
-        matcher = '.*' if platform == 'antigravity' else '*'
-        result[name] = {'matcher': matcher, 'hooks': [handler]} if _grouped(platform, name) else handler
+        if name in CODEX_OBSERVATIONS.values():
+            result[name] = {'hooks': [handler]}
+        elif _grouped(platform, name):
+            matcher = '.*' if platform == 'antigravity' else '*'
+            result[name] = {'matcher': matcher, 'hooks': [handler]}
+        else:
+            result[name] = handler
     return result
 
 
@@ -338,6 +349,8 @@ def _validate_caps(platform, caps):
         return 'post compact requires lifecycle extension on claude or codex; unavailable on other platforms'
     if caps['extended_claude_events'] and platform != 'claude':
         return 'extended events are only available on claude'
+    if platform != 'codex' and any(caps[capability] for capability in CODEX_OBSERVATIONS):
+        return 'model request and session end observations are only available for codex'
     if caps['memory_delivery'] and not (caps['pre_compact'] or caps['post_compact']):
         return 'memory delivery requires pre compact or post compact'
     return None
@@ -378,6 +391,7 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     caps['failure_hooks'] = bool(names & {'posttoolusefailure', 'stopfailure', 'erroroccurred', 'interrupt'})
     caps['permission_hooks'] = bool(names & {'permissionrequest', 'permissiondenied'})
     caps['extended_claude_events'] = bool(names & {'taskcreated', 'taskcompleted', 'teammateidle', 'worktreecreate', 'worktreeremove', 'instructionsloaded', 'configchange'})
+    caps.update({capability: event.casefold() in names for capability, event in CODEX_OBSERVATIONS.items()})
     expected = _expected(repo_root, platform, framework_root, caps)
     blocked = {event: reason for event in expected
                if (reason := _event_block(platform, event, host, vscode_copilot=vscode_copilot))}
@@ -396,7 +410,7 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
         if want is None:
             correct = False
         elif _grouped(platform, event):
-            if group.get('matcher') != want['matcher'] or handler != want['hooks'][0]:
+            if group.get('matcher') != want.get('matcher') or handler != want['hooks'][0]:
                 correct = False
         elif handler != want:
             correct = False
@@ -418,9 +432,9 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     return result
 
 
-def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_memory_delivery=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, allow_missing_scripts=False):
+def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_memory_delivery=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, enable_codex_post_model_request=False, enable_codex_session_end=False, allow_missing_scripts=False):
     path = _path(repo_root, platform)
-    caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, enable_memory_delivery, enable_failure_hooks, enable_permission_hooks, enable_post_compact, enable_extended_claude_events)))
+    caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, enable_memory_delivery, enable_failure_hooks, enable_permission_hooks, enable_post_compact, enable_extended_claude_events, enable_codex_post_model_request, enable_codex_session_end)))
     def outcome(**values):
         values['detected_version'] = host.get('version')
         if platform == 'codex':
@@ -440,8 +454,8 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
                if (reason := _event_block(platform, event, host, vscode_copilot=vscode_copilot))}
     unverified = {event: reason for event, reason in skipped.items() if reason.startswith(UNVERIFIED)}
     expected = {event: entry for event, entry in expected.items() if event not in skipped}
-    missing_compact = {event.casefold() for event in skipped}.intersection({'precompact', 'postcompact'})
-    if not expected or missing_compact:
+    required_events = {'precompact', 'postcompact', *(event.casefold() for event in CODEX_OBSERVATIONS.values())}
+    if not expected or required_events.intersection(event.casefold() for event in skipped):
         message = ('Host compatibility for the requested events is unverified. Configuration was preserved.'
                    if unverified else 'Requested events are unavailable in this hook host.')
         return outcome(status='blocked', location=str(path), message=message,
