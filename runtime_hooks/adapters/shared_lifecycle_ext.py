@@ -1,4 +1,4 @@
-"""Opt-in memory delivery and best-effort lifecycle observation."""
+"""Best-effort lifecycle observation and optional Claude compaction instructions."""
 
 import argparse
 from datetime import datetime, timezone
@@ -11,17 +11,21 @@ from time import perf_counter
 
 
 _SUBAGENT_EVENTS = ("subagent_start", "subagent_stop")
-_COMPACT_EVENTS = {"pre_compact": "PreCompact", "post_compact": "PostCompact"}
+_COMPACT_EVENTS = ("pre_compact", "post_compact")
 _TASK_EVENTS = ("task_created", "task_completed", "teammate_idle")
 _WORKTREE_EVENTS = ("worktree_create", "worktree_remove")
 _CONFIG_EVENTS = ("instructions_loaded", "config_change")
 
 
-def _emit(result):
+def _emit(context):
     try:
-        sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
+        stream = sys.stdout.buffer
+        output = ((context or "{}") + "\n").encode("utf-8")
+        bytes_written = stream.write(output)
+        stream.flush()
     except Exception:
-        pass
+        return False
+    return bool(context) and bytes_written == len(output)
 
 
 def _observation_target(root, bound, filename):
@@ -39,7 +43,7 @@ def _observation_target(root, bound, filename):
     return target, destination
 
 
-def _record(payload, platform, event, started, memory_delivered):
+def _record(payload, platform, event, started, context_emitted):
     def field(*names):
         for name in names[:-1]:
             value = payload.get(name)
@@ -60,9 +64,13 @@ def _record(payload, platform, event, started, memory_delivered):
                    "agent_name": agent_name, "model": payload.get("model")}
     elif event in _COMPACT_EVENTS:
         filename = "compact-events.jsonl"
-        details = {"trigger": field("trigger", "source"), "memory_delivered": memory_delivered}
-        if platform in ("copilot", "vscode"):
-            details.update(memory_delivered=False, notification_only=True)
+        details = {
+            "trigger": field("trigger", "source"),
+            "notification_only": not _supports_compaction_instructions(platform, event),
+            "context_emitted": context_emitted,
+            # The hook can observe its stdout write, not model receipt.
+            "memory_delivered": False,
+        }
     elif event in _TASK_EVENTS:
         filename = "task-events.jsonl"
         subject = field("subject", "title", "task_subject")
@@ -97,9 +105,13 @@ def _record(payload, platform, event, started, memory_delivered):
         stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
-def _delivery(payload, platform, event):
-    if platform not in ("claude", "codex"):
-        return {}
+def _supports_compaction_instructions(platform, event):
+    # Codex delivers recovery context through SessionStart(source="compact").
+    # Claude consumes plain stdout from PreCompact as summary instructions.
+    return platform == "claude" and event == "pre_compact"
+
+
+def _compaction_instructions(payload):
     # Direct script invocation starts with adapters/ on sys.path.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from runtime_hooks.core.memory_delivery import build_memory_delivery
@@ -107,14 +119,11 @@ def _delivery(payload, platform, event):
     root = Path(payload.get("cwd") or os.getcwd()).resolve()
     delivery = build_memory_delivery(root)
     text = delivery.get("payload") if delivery.get("inject") is True else None
-    if not isinstance(text, str) or not text:
-        return {}
-    return {"hookSpecificOutput": {"hookEventName": _COMPACT_EVENTS[event], "additionalContext": text}}
+    return text if isinstance(text, str) else ""
 
 
 def main(argv=None):
     started = perf_counter()
-    result = {}
     try:
         parser = argparse.ArgumentParser()
         parser.add_argument("--platform", required=True, choices=("claude", "codex", "copilot", "vscode"))
@@ -126,17 +135,23 @@ def main(argv=None):
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         if not isinstance(payload, dict):
             raise ValueError("expected object")
-        if args.event in _COMPACT_EVENTS and (
-            args.enable_memory_delivery or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"
-        ):
-            try:
-                result = _delivery(payload, args.platform, args.event)
-            except (Exception, SystemExit):
-                pass
-        _record(payload, args.platform, args.event, started, memory_delivered=bool(result))
+    except (Exception, SystemExit):
+        _emit("")
+        return 0
+
+    context = ""
+    if _supports_compaction_instructions(args.platform, args.event) and (
+        args.enable_memory_delivery or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"
+    ):
+        try:
+            context = _compaction_instructions(payload)
+        except (Exception, SystemExit):
+            pass
+    context_emitted = _emit(context)
+    try:
+        _record(payload, args.platform, args.event, started, context_emitted)
     except (Exception, SystemExit):
         pass
-    _emit(result)
     return 0
 
 

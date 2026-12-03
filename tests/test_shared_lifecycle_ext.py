@@ -176,23 +176,27 @@ def test_disabled_delivery_does_not_call_engine(monkeypatch, tmp_path, platform,
     monkeypatch.setattr(memory_delivery, "build_memory_delivery", lambda *a: pytest.fail("called"))
     assert run_main(monkeypatch, tmp_path, platform, [], event=event, payload={"source": "auto"}) == {}
     record, = read_records(tmp_path, "compact-events.jsonl")
-    assert_record(record, event, platform, trigger="auto", memory_delivered=False)
+    assert_record(record, event, platform, trigger="auto", memory_delivered=False,
+                  context_emitted=False, notification_only=(platform, event) != ("claude", "pre_compact"))
 
 
-def run_main(monkeypatch, root, platform, extra, *, event, payload=None):
+def run_main(monkeypatch, root, platform, extra, *, event, payload=None, plain_output=False):
     values = {"cwd": str(root), "session_id": "session", **(payload or {})}
     input_stream = io.TextIOWrapper(io.BytesIO(json.dumps(values).encode()), encoding="utf-8")
     output = io.BytesIO()
     monkeypatch.setattr(sys, "stdin", input_stream)
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding="cp1252", write_through=True))
     assert bridge.main(["--platform", platform, "--event", event, *extra]) == 0
-    return json.loads(output.getvalue().decode("utf-8"))
+    text = output.getvalue().decode("utf-8")
+    return text if plain_output else json.loads(text)
 
 
-@pytest.mark.parametrize("event,hook_name", [("pre_compact", "PreCompact"), ("post_compact", "PostCompact")])
+@pytest.mark.parametrize("event", COMPACT_EVENTS)
 @pytest.mark.parametrize("platform", ["claude", "codex", "copilot", "vscode"])
 @pytest.mark.parametrize("enable_by_env", [False, True])
-def test_enabled_delivery_format_and_utf8(monkeypatch, tmp_path, platform, enable_by_env, event, hook_name):
+def test_enabled_compact_hook_uses_supported_output_and_never_claims_delivery(
+    monkeypatch, tmp_path, platform, enable_by_env, event
+):
     calls = []
     monkeypatch.setattr(memory_delivery, "build_memory_delivery",
                         lambda root: calls.append(root) or {"inject": True, "payload": "狀態"})
@@ -200,44 +204,58 @@ def test_enabled_delivery_format_and_utf8(monkeypatch, tmp_path, platform, enabl
         monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", "1")
     else:
         monkeypatch.delenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", raising=False)
-    result = run_main(monkeypatch, tmp_path, platform, [] if enable_by_env else ["--enable-memory-delivery"],
-                      event=event, payload={"trigger": "manual", "source": "auto"})
-    expected = {}
-    if platform in ("claude", "codex"):
-        expected = {"hookSpecificOutput": {"hookEventName": hook_name, "additionalContext": "狀態"}}
-    assert result == expected and calls == ([tmp_path.resolve()] if expected else [])
+    emits_context = platform == "claude" and event == "pre_compact"
+    result = run_main(
+        monkeypatch, tmp_path, platform, [] if enable_by_env else ["--enable-memory-delivery"],
+        event=event, payload={"trigger": "manual", "source": "auto"}, plain_output=emits_context,
+    )
+    assert result == ("狀態\n" if emits_context else {})
+    assert calls == ([tmp_path.resolve()] if emits_context else [])
     record, = read_records(tmp_path, "compact-events.jsonl")
-    details = {"trigger": "manual", "memory_delivered": bool(expected)}
-    if platform in ("copilot", "vscode"):
-        details["notification_only"] = True
-    assert_record(record, event, platform, **details)
+    assert_record(record, event, platform, trigger="manual", memory_delivered=False,
+                  context_emitted=emits_context, notification_only=not emits_context)
 
 
-@pytest.mark.parametrize("event", COMPACT_EVENTS)
-@pytest.mark.parametrize("platform", ["claude", "codex"])
 @pytest.mark.parametrize("delivery_result", [None, {"inject": True, "payload": ""},
                                              {"inject": False, "payload": "not delivered"}])
-def test_delivery_empty_or_exception_is_fail_open(monkeypatch, tmp_path, delivery_result, platform, event):
+def test_claude_pre_compact_empty_or_exception_is_fail_open(monkeypatch, tmp_path, delivery_result):
     def delivery(root):
         if delivery_result is None:
             raise RuntimeError("failure")
         return delivery_result
     monkeypatch.setattr(memory_delivery, "build_memory_delivery", delivery)
-    assert run_main(monkeypatch, tmp_path, platform, ["--enable-memory-delivery"], event=event) == {}
+    assert run_main(monkeypatch, tmp_path, "claude", ["--enable-memory-delivery"], event="pre_compact") == {}
     record, = read_records(tmp_path, "compact-events.jsonl")
-    assert_record(record, event, platform, trigger=None, memory_delivered=False)
+    assert_record(record, "pre_compact", "claude", trigger=None, memory_delivered=False,
+                  context_emitted=False, notification_only=False)
 
 
-@pytest.mark.parametrize("event,hook_name", [("pre_compact", "PreCompact"), ("post_compact", "PostCompact")])
-def test_observation_io_failure_preserves_compact_delivery(monkeypatch, tmp_path, event, hook_name):
+def test_observation_io_failure_preserves_claude_compact_instructions(monkeypatch, tmp_path):
     path = tmp_path / "artifacts/runtime/hook-observations/session/compact-events.jsonl"
     path.mkdir(parents=True)
     monkeypatch.setattr(memory_delivery, "build_memory_delivery",
                         lambda root: {"inject": True, "payload": "context"})
-    assert run_main(monkeypatch, tmp_path, "codex", ["--enable-memory-delivery"], event=event) == {
-        "hookSpecificOutput": {"hookEventName": hook_name, "additionalContext": "context"},
-    }
+    assert run_main(monkeypatch, tmp_path, "claude", ["--enable-memory-delivery"], event="pre_compact",
+                    plain_output=True) == "context\n"
     assert list(path.iterdir()) == []
+
+
+def test_claude_pre_compact_stdout_failure_records_no_emission(monkeypatch, tmp_path):
+    class BrokenPipe:
+        @property
+        def buffer(self):
+            raise BrokenPipeError("stdout closed")
+
+    payload = {"cwd": str(tmp_path), "session_id": "session"}
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+    monkeypatch.setattr(sys, "stdout", BrokenPipe())
+    monkeypatch.setattr(memory_delivery, "build_memory_delivery",
+                        lambda root: {"inject": True, "payload": "context"})
+
+    assert bridge.main(["--platform", "claude", "--event", "pre_compact", "--enable-memory-delivery"]) == 0
+    record, = read_records(tmp_path, "compact-events.jsonl")
+    assert_record(record, "pre_compact", "claude", trigger=None, memory_delivered=False,
+                  context_emitted=False, notification_only=False)
 
 
 def test_compact_observations_append_in_session_order(tmp_path):
@@ -247,7 +265,8 @@ def test_compact_observations_append_in_session_order(tmp_path):
     records = read_records(tmp_path, "compact-events.jsonl")
     assert [record["event"] for record in records] == list(COMPACT_EVENTS)
     for record in records:
-        assert_record(record, record["event"], "codex", trigger=None, memory_delivered=False)
+        assert_record(record, record["event"], "codex", trigger=None, memory_delivered=False,
+                      context_emitted=False, notification_only=True)
 
 
 @pytest.mark.parametrize("event,payload,expected", [
