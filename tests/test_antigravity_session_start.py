@@ -120,7 +120,8 @@ def test_bound_conversation_only_runs_in_its_own_worktree(repo, tmp_path):
         assert "errorMessage" in output["injectSteps"][0]
     fresh = "fresh-multi-root"
     with pytest.raises(ValueError, match="workspacePaths"):
-        session_start.run({**payload, "conversationId": fresh, "workspacePaths": [str(repo), str(other)]}, repo)
+        session_start.run({"hookEventName": "SessionStart", "conversationId": fresh, "cwd": str(repo),
+                           "workspacePaths": [str(repo), str(other)]}, repo)
     assert read_session_envelope(fresh, repo) is None
     assert "terminationBehavior" not in invoke_pre([str(repo), str(other)], fresh)
     assert source.read_bytes() == prior_identity
