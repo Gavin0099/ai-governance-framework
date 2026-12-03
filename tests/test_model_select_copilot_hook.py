@@ -29,6 +29,12 @@ def test_no_signal_prompt_leaves_the_prompt_unchanged():
     assert hint.transform(_payload("ok")) == {}
 
 
+def test_subagent_payload_is_skipped_to_prevent_recursive_delegation():
+    for field in ("agentId", "parentAgentId", "agent_id", "parent_agent_id"):
+        payload = {**_payload("fix the failing unit test bug in parser"), field: "sub-1"}
+        assert hint.transform(payload) == {}
+
+
 def test_malformed_payload_is_a_no_op():
     assert hint.transform({}) == {}
     assert hint.transform({"prompt": 1, "transformedPrompt": 2}) == {}

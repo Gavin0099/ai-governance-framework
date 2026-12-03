@@ -31,6 +31,10 @@ def _route_hint(prompt: str) -> str | None:
 
 def transform(payload: dict) -> dict:
     """Return the hook output for one payload; ``{}`` leaves the prompt unchanged."""
+    # Subagent turns already carry the parent's routed model; re-injecting the
+    # delegation hint inside a subagent causes recursive `task` spawning.
+    if any(payload.get(k) for k in ("agentId", "parentAgentId", "agent_id", "parent_agent_id")):
+        return {}
     prompt = payload.get("prompt")
     transformed = payload.get("transformedPrompt", payload.get("transformed_prompt"))
     if not isinstance(prompt, str) or not isinstance(transformed, str):
