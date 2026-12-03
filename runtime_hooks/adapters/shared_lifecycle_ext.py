@@ -61,6 +61,8 @@ def _record(payload, platform, event, started, memory_delivered):
     elif event in _COMPACT_EVENTS:
         filename = "compact-events.jsonl"
         details = {"trigger": field("trigger", "source"), "memory_delivered": memory_delivered}
+        if platform in ("copilot", "vscode"):
+            details.update(memory_delivered=False, notification_only=True)
     elif event in _TASK_EVENTS:
         filename = "task-events.jsonl"
         subject = field("subject", "title", "task_subject")
@@ -96,8 +98,7 @@ def _record(payload, platform, event, started, memory_delivered):
 
 
 def _delivery(payload, platform, event):
-    hook_specific = platform in ("claude", "codex")
-    if not hook_specific and (platform != "copilot" or event != "pre_compact"):
+    if platform not in ("claude", "codex"):
         return {}
     # Direct script invocation starts with adapters/ on sys.path.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -108,9 +109,7 @@ def _delivery(payload, platform, event):
     text = delivery.get("payload") if delivery.get("inject") is True else None
     if not isinstance(text, str) or not text:
         return {}
-    if hook_specific:
-        return {"hookSpecificOutput": {"hookEventName": _COMPACT_EVENTS[event], "additionalContext": text}}
-    return {"additionalContext": text}
+    return {"hookSpecificOutput": {"hookEventName": _COMPACT_EVENTS[event], "additionalContext": text}}
 
 
 def main(argv=None):

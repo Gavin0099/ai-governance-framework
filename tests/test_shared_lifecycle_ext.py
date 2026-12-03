@@ -202,14 +202,15 @@ def test_enabled_delivery_format_and_utf8(monkeypatch, tmp_path, platform, enabl
         monkeypatch.delenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", raising=False)
     result = run_main(monkeypatch, tmp_path, platform, [] if enable_by_env else ["--enable-memory-delivery"],
                       event=event, payload={"trigger": "manual", "source": "auto"})
-    expected = {"additionalContext": "狀態"}
+    expected = {}
     if platform in ("claude", "codex"):
-        expected = {"hookSpecificOutput": {"hookEventName": hook_name, **expected}}
-    elif platform == "vscode" or event == "post_compact":
-        expected = {}
+        expected = {"hookSpecificOutput": {"hookEventName": hook_name, "additionalContext": "狀態"}}
     assert result == expected and calls == ([tmp_path.resolve()] if expected else [])
     record, = read_records(tmp_path, "compact-events.jsonl")
-    assert_record(record, event, platform, trigger="manual", memory_delivered=bool(expected))
+    details = {"trigger": "manual", "memory_delivered": bool(expected)}
+    if platform in ("copilot", "vscode"):
+        details["notification_only"] = True
+    assert_record(record, event, platform, **details)
 
 
 @pytest.mark.parametrize("event", COMPACT_EVENTS)
