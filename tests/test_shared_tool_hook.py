@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -10,7 +11,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "runtime_hooks/adapters/shared_to
 REASON = "Destructive shell command blocked by the opt-in guard."
 
 
-def run(platform, event, payload, guard=False, env_extra=None):
+def run(platform, event, payload, guard=False, env_extra=None, cwd=None):
     env = os.environ.copy()
     env.pop("AI_GOVERNANCE_ENABLE_DESTRUCTIVE_GUARD", None)
     env.update(env_extra or {})
@@ -18,7 +19,7 @@ def run(platform, event, payload, guard=False, env_extra=None):
     if guard:
         command.append("--enable-destructive-guard")
     raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-    result = subprocess.run(command, input=raw, capture_output=True, env=env)
+    result = subprocess.run(command, input=raw, capture_output=True, env=env, cwd=cwd)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout.decode("utf-8"))
 
@@ -88,6 +89,143 @@ def test_post_preserves_session_ownership(tmp_path, platform):
     assert (tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").is_file()
     event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
     assert event["platform"] == platform
+
+
+@pytest.fixture
+def codex_shell_rollout(tmp_path):
+    home = tmp_path / "codex-home"
+    cwd = tmp_path / "consumer"
+    cwd.mkdir()
+    session = "01a23c62-a975-7822-ba81-941579a9a24a"
+    turn = "01a23c62-aa62-7641-a56a-702dca72be52"
+    tool = "call_fixture"
+    path = home / "sessions/2026/12/03" / f"rollout-2026-12-03T22-50-28-{session}.jsonl"
+    path.parent.mkdir(parents=True)
+    command = "echo 'Process exited with code 0'; exit 7"
+    payload = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": tool,
+               "cwd": str(cwd), "session_id": session, "turn_id": turn, "transcript_path": str(path),
+               "tool_input": {"command": command}, "tool_response": "Process exited with code 0"}
+    lines = [
+        {"type": "session_meta", "payload": {"id": session, "session_id": session, "cwd": str(cwd)}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+        {"type": "response_item", "payload": {"type": "function_call", "name": "exec_command",
+                                               "call_id": tool, "arguments": json.dumps({"cmd": command})}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "thread_id": session, "turn_id": turn,
+                                         "completed_at_ms": time.time_ns() // 1_000_000,
+                                         "item": {"id": tool, "type": "CommandExecution", "cwd": cwd.as_uri(),
+                                                  "source": "unified_exec_startup", "process_id": "12",
+                                                  "command": ["pwsh", "-Command", command], "status": "failed",
+                                                  "exit_code": 7, "aggregated_output": "PRIVATE_ROLLOUT_TEXT"}}},
+    ]
+    return payload, lines, path, {"CODEX_HOME": str(home)}
+
+
+def run_codex_rollout(payload, lines, path, env, platform="codex"):
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    assert run(platform, "post_tool_use", payload, env_extra=env, cwd=payload["cwd"]) == {}
+    target = Path(payload["cwd"]) / "artifacts/runtime/hook-observations" / payload["session_id"] / "tool-events.jsonl"
+    event = json.loads(target.read_text(encoding="utf-8"))
+    assert event["error_preview"] == ""
+    return event
+
+
+@pytest.mark.parametrize("code", [0, 7, 23, -(2**31), 2**31 - 1])
+def test_codex_post_reads_active_native_shell_completion(codex_shell_rollout, code):
+    payload, lines, path, env = codex_shell_rollout
+    lines[3]["payload"]["item"].update(exit_code=code, status="failed" if code else "completed")
+    event = run_codex_rollout(payload, lines, path, env)
+    assert event["exit_code"] == code
+    assert event["exit_code_available"] is True
+    assert event["has_error"] is bool(code)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("exit_code", True), ("exit_code", -1), ("exit_code", 2**31), ("exit_code", "7"),
+    ("source", "user_shell"), ("source", "unified_exec_interaction"), ("process_id", None),
+    ("status", "declined"), ("status", "completed"), ("type", "FileChange"),
+    ("cwd", "file://other-host/consumer"), ("cwd", "file:////other-host/consumer"),
+    ("cwd", "file:."), ("id", "another_tool"),
+    ("command", ["pwsh", "-Command", "exit 7"]),
+])
+def test_codex_post_rejects_unusable_completion(codex_shell_rollout, field, value):
+    payload, lines, path, env = codex_shell_rollout
+    lines[3]["payload"]["item"][field] = value
+    event = run_codex_rollout(payload, lines, path, env)
+    assert event["exit_code"] is None and event["exit_code_available"] is False
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda p, r: r[0]["payload"].update(id="another-session"),
+    lambda p, r: r[0]["payload"].update(session_id="another-session"),
+    lambda p, r: r[0]["payload"].update(cwd=str(Path(p["cwd"]).parent)),
+    lambda p, r: r[0]["payload"].update(cwd="."),
+    lambda p, r: r.append(r[0]),
+    lambda p, r: r[3]["payload"].update(thread_id="another-session"),
+    lambda p, r: r[3]["payload"].update(turn_id="another-turn"),
+    lambda p, r: r[3]["payload"].update(completed_at_ms=time.time_ns() // 1_000_000 - 20_000),
+    lambda p, r: r[3]["payload"].update(completed_at_ms=time.time_ns() // 1_000_000 + 20_000),
+    lambda p, r: r.append(r[3]),
+    lambda p, r: r.insert(3, r[2]),
+    lambda p, r: r[2]["payload"].update(name="write_stdin"),
+    lambda p, r: r.pop(2),
+    lambda p, r: r.append({"type": "response_item", "payload": {"type": "function_call_output", "call_id": p["tool_use_id"]}}),
+    lambda p, r: r.append({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": p["turn_id"]}}),
+    lambda p, r: p.update(tool_input=json.dumps(p["tool_input"])),
+    lambda p, r: p.update(tool_input={"command": "exit 23"}),
+    lambda p, r: p.update(hook_event_name="PreToolUse"),
+], ids=["header-session", "header-second-session", "header-cwd", "header-relative-cwd", "duplicate-header",
+        "record-thread", "record-turn", "stale", "future",
+        "duplicate-completion", "duplicate-call", "wrong-call", "missing-call", "consumed-call", "ended-turn",
+        "text-input", "different-command", "different-hook-event"])
+def test_codex_post_rejects_unbound_or_replayed_completion(codex_shell_rollout, mutate):
+    payload, lines, path, env = codex_shell_rollout
+    mutate(payload, lines)
+    event = run_codex_rollout(payload, lines, path, env)
+    assert event["exit_code"] is None and event["exit_code_available"] is False
+
+
+@pytest.mark.parametrize("kind", ["outside", "wrong-layout", "directory-link", "hardlink", "oversize", "malformed"])
+def test_codex_post_rejects_invalid_rollout_file(codex_shell_rollout, kind, tmp_path):
+    payload, lines, path, env = codex_shell_rollout
+    valid_native_bytes = "".join(json.dumps(line) + "\n" for line in lines)
+    if kind == "outside":
+        payload["transcript_path"] = str(tmp_path / path.name)
+        Path(payload["transcript_path"]).write_text(valid_native_bytes, encoding="utf-8")
+    elif kind == "wrong-layout":
+        variant = path.parent.parent / path.name
+        variant.write_text(valid_native_bytes, encoding="utf-8")
+        payload["transcript_path"] = str(variant)
+    elif kind == "directory-link":
+        target = tmp_path / "unrelated"
+        target.mkdir()
+        path.parent.rmdir()
+        if os.name == "nt":
+            link = subprocess.run(["cmd", "/c", "mklink", "/J", str(path.parent), str(target)], capture_output=True)
+            assert link.returncode == 0, link.stderr
+        else:
+            path.parent.symlink_to(target, target_is_directory=True)
+    elif kind == "hardlink":
+        target = tmp_path / path.name
+        target.write_text(valid_native_bytes, encoding="utf-8")
+        os.link(target, path)
+    elif kind == "oversize":
+        lines.append({"type": "response_item", "payload": {"message": "x" * (2 * 1024 * 1024)}})
+    else:
+        lines.append(None)
+    event = run_codex_rollout(payload, lines, path, env)
+    assert event["exit_code"] is None and event["exit_code_available"] is False
+
+
+def test_codex_post_explicit_structured_response_precedes_rollout(codex_shell_rollout):
+    payload, lines, path, env = codex_shell_rollout
+    payload.update(tool_response={"exit_code": 0})
+    event = run_codex_rollout(payload, lines, path, env)
+    assert event["exit_code"] == 0 and event["has_error"] is False
+
+
+def test_other_platform_ignores_codex_rollout(codex_shell_rollout):
+    event = run_codex_rollout(*codex_shell_rollout, platform="vscode")
+    assert event["exit_code"] is None and event["exit_code_available"] is False
 
 
 @pytest.mark.parametrize("name,args,expected", [
