@@ -31,6 +31,7 @@ def test_noop(roots, platform):
     ('claude', {'enable_destructive_guard': True}, 'requires tool hooks'),
     ('vscode', {'enable_lifecycle_ext': True, 'enable_pre_compact': True}, 'does not consume additionalContext'),
     ('claude', {'enable_antigravity_core': True}, 'only valid'),
+    ('codex', {'enable_antigravity_core': True}, 'only valid'),
     ('claude', {'enable_memory_delivery': True}, 'requires pre compact'),
     ('copilot', {'enable_pre_compact': True}, 'requires lifecycle'),
     ('antigravity', {'enable_lifecycle_ext': True}, 'unavailable'),
@@ -56,6 +57,7 @@ def test_missing_script_and_offline_generation(roots):
 
 @pytest.mark.parametrize('platform,flags', [
     ('claude', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
+    ('codex', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
     ('copilot', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
     ('vscode', dict(enable_tool_hooks=True, enable_lifecycle_ext=True)),
     ('antigravity', dict(enable_tool_hooks=True, enable_antigravity_core=True)),
@@ -67,7 +69,7 @@ def test_lifecycle(roots, platform, flags):
     raw = path.read_bytes()
     assert not raw.startswith(b'\xef\xbb\xbf')
     config = json.loads(raw)
-    assert len(config[h.ANTIGRAVITY_HOOK_NAME] if platform == 'antigravity' else config['hooks']) == {'claude': 5, 'copilot': 5, 'vscode': 4, 'antigravity': 6}[platform]
+    assert len(config[h.ANTIGRAVITY_HOOK_NAME] if platform == 'antigravity' else config['hooks']) == {'claude': 5, 'codex': 5, 'copilot': 5, 'vscode': 4, 'antigravity': 6}[platform]
     if platform == 'antigravity':
         hooks = config[h.ANTIGRAVITY_HOOK_NAME]
         assert hooks['SessionStart'][0]['command'].endswith('--project-root "' + repo.resolve().as_posix() + '"')
@@ -294,3 +296,57 @@ def test_antigravity_postinvocation_alone_is_detected_as_incomplete(roots):
 
 def test_cmd_quote_embedded_double_quote():
     assert h._cmd_quote('path with "quote"') == r'"path with \"quote\""'
+
+
+def test_codex_preserves_existing_hooks_and_commands(roots):
+    repo, framework = roots
+    path = repo / '.codex/hooks.json'
+    path.parent.mkdir(parents=True)
+    custom = lambda command: {'type': 'command', 'command': command, 'timeout': 10}
+    original = {
+        'custom': {'keep': True},
+        'hooks': {event: [{'matcher': '*', 'hooks': [custom('echo ' + event)]}]
+                  for event in ('SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd', 'PreToolUse')},
+    }
+    # Core adapter paths are not managed by the Codex installer.
+    original['hooks']['Stop'][0]['hooks'].append(custom('python ' + h.CORE['Stop']))
+    path.write_text(json.dumps(original), encoding='utf-8')
+    flags = dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True,
+                 enable_pre_compact=True, enable_memory_delivery=True)
+    result = h.install(repo, 'codex', framework, **flags)
+    assert result['status'] == 'installed'
+    assert '/hooks' in result['trust_note']
+    config = json.loads(path.read_text(encoding='utf-8'))
+    for event, groups in original['hooks'].items():
+        assert config['hooks'][event][0] == groups[0]
+    expected = {
+        'PreToolUse': (h.TOOL, 'pre_tool_use', ' --enable-destructive-guard'),
+        'PostToolUse': (h.TOOL, 'post_tool_use', ''),
+        'SubagentStart': (h.LIFE, 'subagent_start', ''),
+        'SubagentStop': (h.LIFE, 'subagent_stop', ''),
+        'PreCompact': (h.LIFE, 'pre_compact', ' --enable-memory-delivery'),
+    }
+    for event, (script, name, extra) in expected.items():
+        group = config['hooks'][event][-1]
+        assert group == {'matcher': '*', 'hooks': [{
+            'type': 'command',
+            'command': 'python "' + (framework / script).resolve().as_posix() + '" --platform codex --event ' + name + extra,
+            'timeout': 10,
+        }]}
+    verification = h.verify(repo, 'codex', framework)
+    assert verification['installed']
+    assert '/hooks' in verification['trust_note']
+    saved = path.read_bytes()
+    assert h.install(repo, 'codex', framework, **flags)['status'] == 'already_installed'
+    assert path.read_bytes() == saved
+    assert h.uninstall(repo, 'codex')['status'] == 'uninstalled'
+    assert json.loads(path.read_text(encoding='utf-8')) == original
+
+
+def test_codex_cli(roots):
+    repo, framework = roots
+    base = [sys.executable, '-m', 'governance_tools.hook_infra_installer']
+    common = ['--repo', str(repo), '--platform', 'codex', '--framework-root', str(framework)]
+    proc = subprocess.run(base + ['install'] + common + ['--enable-tool-hooks'],
+                          text=True, capture_output=True, check=True)
+    assert json.loads(proc.stdout)['status'] == 'installed'

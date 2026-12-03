@@ -15,9 +15,10 @@ TOOL = 'runtime_hooks/adapters/shared_tool_hook.py'
 LIFE = 'runtime_hooks/adapters/shared_lifecycle_ext.py'
 CORE = {e: 'runtime_hooks/adapters/antigravity/' + s + '.py' for e, s in [('SessionStart', 'session_start'), ('PreInvocation', 'pre_invocation'), ('PostInvocation', 'post_invocation'), ('Stop', 'stop')]}
 SCRIPTS = (TOOL, LIFE, *CORE.values())
-LOCATIONS = {'claude': '.claude/settings.json', 'copilot': '.github/hooks/ai-governance-hook-infra.json', 'vscode': '.github/hooks/ai-governance-vscode-infra.json', 'antigravity': '.agents/hooks.json'}
+LOCATIONS = {'codex': '.codex/hooks.json', 'claude': '.claude/settings.json', 'copilot': '.github/hooks/ai-governance-hook-infra.json', 'vscode': '.github/hooks/ai-governance-vscode-infra.json', 'antigravity': '.agents/hooks.json'}
 CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 'pre_compact', 'memory_delivery')
 NOTE = 'Configuration only; live native execution is verified separately.'
+CODEX_TRUST_NOTE = 'Codex requires explicit /hooks trust approval before repository hooks execute.'
 ANTIGRAVITY_HOOK_NAME = 'ai-governance-hook-infra'
 
 
@@ -38,7 +39,7 @@ def _path(repo, platform):
 
 
 def _grouped(platform, event):
-    return platform == 'claude' or (platform == 'antigravity' and event in ('PreToolUse', 'PostToolUse'))
+    return platform in ('claude', 'codex') or (platform == 'antigravity' and event in ('PreToolUse', 'PostToolUse'))
 
 
 def _load(path, platform):
@@ -72,8 +73,9 @@ def _load(path, platform):
     return data
 
 
-def _managed(handler):
-    return any(script in str(handler.get(key, '')).replace('\\', '/') for script in SCRIPTS for key in ('command', 'bash', 'powershell'))
+def _managed(handler, platform):
+    scripts = (TOOL, LIFE) if platform == 'codex' else SCRIPTS
+    return any(script in str(handler.get(key, '')).replace('\\', '/') for script in scripts for key in ('command', 'bash', 'powershell'))
 
 
 def _remove(data, platform):
@@ -95,11 +97,11 @@ def _remove_from_hooks(hooks, platform):
         for entry in hooks[event]:
             if _grouped(platform, event):
                 handlers = entry['hooks']
-                rest = [h for h in handlers if not _managed(h)]
+                rest = [h for h in handlers if not _managed(h, platform)]
                 removed += len(handlers) - len(rest)
                 if rest or not handlers:
                     kept.append({**entry, 'hooks': rest})
-            elif _managed(entry):
+            elif _managed(entry, platform):
                 removed += 1
             else:
                 kept.append(entry)
@@ -183,7 +185,7 @@ def _entries(data, platform):
             for entry in entries:
                 handlers = entry['hooks'] if _grouped(platform, event) else [entry]
                 for handler in handlers:
-                    if _managed(handler):
+                    if _managed(handler, platform):
                         yield name, event, entry, handler
 
 
@@ -196,8 +198,8 @@ def _validate_caps(platform, caps):
         return 'lifecycle extension is unavailable for antigravity'
     if caps['pre_compact'] and platform == 'vscode':
         return 'VS Code PreCompact does not consume additionalContext'
-    if caps['pre_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'copilot')):
-        return 'pre compact requires lifecycle extension on claude or copilot'
+    if caps['pre_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'copilot', 'codex')):
+        return 'pre compact requires lifecycle extension on claude, copilot, or codex'
     if caps['memory_delivery'] and not caps['pre_compact']:
         return 'memory delivery requires pre compact'
     return None
@@ -207,6 +209,8 @@ def verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
     path = _path(repo_root, platform)
     caps = dict.fromkeys(CAPS, False)
     result = {'platform': platform, 'location': str(path), 'state': 'NOT_INSTALLED', 'installed': False, 'capabilities': caps, 'scripts_present': {}, 'note': NOTE}
+    if platform == 'codex':
+        result['trust_note'] = CODEX_TRUST_NOTE
     try:
         data = _load(path, platform)
     except (OSError, ValueError) as exc:
@@ -261,20 +265,24 @@ def verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
 def install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_memory_delivery=False, allow_missing_scripts=False):
     path = _path(repo_root, platform)
     caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, enable_memory_delivery)))
+    def outcome(**values):
+        if platform == 'codex':
+            values['trust_note'] = CODEX_TRUST_NOTE
+        return values
     reason = _validate_caps(platform, caps)
     if reason:
-        return {'status': 'blocked', 'location': str(path), 'message': reason}
+        return outcome(status='blocked', location=str(path), message=reason)
     if not any(caps.values()):
         try:
             _load(path, platform)
         except (OSError, ValueError) as exc:
-            return {'status': 'blocked', 'location': str(path), 'message': str(exc)}
-        return {'status': 'noop', 'location': str(path)}
+            return outcome(status='blocked', location=str(path), message=str(exc))
+        return outcome(status='noop', location=str(path))
     expected = _expected(repo_root, platform, framework_root, caps)
     required = {s for s in SCRIPTS if any(s in json.dumps(e).replace('\\\\', '/') for e in expected.values())}
     missing = [s for s in sorted(required) if not (Path(framework_root) / s).is_file()]
     if missing and not allow_missing_scripts:
-        return {'status': 'blocked', 'location': str(path), 'message': 'missing adapter scripts: ' + ', '.join(missing)}
+        return outcome(status='blocked', location=str(path), message='missing adapter scripts: ' + ', '.join(missing))
     try:
         data = _load(path, platform)
         before = json.dumps(data, sort_keys=True)
@@ -287,11 +295,11 @@ def install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, enabl
         for event, entry in expected.items():
             hooks.setdefault(event, []).append(entry)
         if json.dumps(data, sort_keys=True) == before:
-            return {'status': 'already_installed', 'location': str(path)}
+            return outcome(status='already_installed', location=str(path))
         _write(path, data)
     except (OSError, ValueError) as exc:
-        return {'status': 'blocked', 'location': str(path), 'message': str(exc)}
-    return {'status': 'installed', 'location': str(path)}
+        return outcome(status='blocked', location=str(path), message=str(exc))
+    return outcome(status='installed', location=str(path))
 
 
 def uninstall(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
