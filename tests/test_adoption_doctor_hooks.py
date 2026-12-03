@@ -1,4 +1,5 @@
 import json
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
@@ -123,24 +124,120 @@ def test_claude_lifecycle_events_are_independent(tmp_path, monkeypatch):
     assert platform['hooks']['SessionEnd']['installed'] == 'PASS'
 
 
-@pytest.mark.parametrize('blocked, effective', [(False, 'PASS'), (True, 'UNKNOWN')])
-def test_session_bound_evidence(tmp_path, blocked, effective):
-    sid = 'session-123'
-    envelope = tmp_path / 'artifacts/runtime/sessions' / sid / 'session-envelope.json'
-    completion = tmp_path / 'artifacts/runtime/closeout-completions' / (sid + '.json')
-    envelope.parent.mkdir(parents=True)
-    completion.parent.mkdir(parents=True)
-    envelope.write_text(json.dumps({'session_id': sid, 'provider': 'claude'}))
-    completion.write_text(json.dumps({'session_id': sid, 'completed_at': '2026-12-03T00:00:00Z', 'required_artifacts': ['artifacts/runtime/closeouts/session-123.json'], 'canonical_closeout_sha256': 'abc123'}))
-    closeout = tmp_path / 'artifacts/runtime/closeouts' / (sid + '.json')
+def _bound_evidence(root, provider="codex"):
+    from runtime_hooks.core._canonical_closeout import write_session_envelope
+    from governance_tools.session_closeout_entry import _write_closeout_receipt
+
+    sid = "session-123"
+    write_session_envelope(sid, root, provider=provider, started_at="2026-12-03T00:00:00Z", repo_head_before="fixture")
+    runtime = root / "artifacts/runtime"
+    closeout = runtime / "closeouts" / f"{sid}.json"
     closeout.parent.mkdir(parents=True)
-    closeout.write_text(json.dumps({'session_id': sid, 'closeout_status': 'valid', 'gate_blocked': blocked}))
-    platform = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)['platforms']['claude_code']
-    start, end = platform['hooks']['SessionStart'], platform['hooks']['SessionEnd']
-    assert (start['triggered'], start['executed'], start['delivered'], start['effective']) == ('PASS', 'PASS', 'UNKNOWN', 'UNKNOWN')
-    assert (end['triggered'], end['executed'], end['effective']) == ((effective,) * 3)
-    assert str(envelope) in ' '.join(start['reasons'])
-    assert str(completion) in ' '.join(end['reasons'])
+    closeout.write_text(json.dumps({"session_id": sid, "closeout_status": "valid"}), encoding="utf-8")
+    completion = runtime / "closeout-completions" / f"{sid}.json"
+    completion.parent.mkdir(parents=True)
+    completion.write_text(json.dumps({"session_id": sid,
+        "required_artifacts": [str(closeout.relative_to(root))],
+        "canonical_closeout_sha256": hashlib.sha256(closeout.read_bytes()).hexdigest()}), encoding="utf-8")
+    agent_id = {"github-copilot": "copilot_cli", "vscode": "vscode_copilot"}.get(provider, provider)
+    receipt = _write_closeout_receipt(root, agent_id=agent_id, trigger_mode="native_hook",
+        entrypoint="governance_tools.session_closeout_entry", exit_code=0,
+        closeout_artifact_path=str(closeout), memory_eligibility_evaluated=True,
+        memory_write_required=False, memory_write_performed=False,
+        memory_eligibility_reason="not_required", session_id=sid,
+        hook_outcome={"ok": True, "gate_blocked": False, "errors": []})
+    return sid, completion, closeout, receipt
+
+
+@pytest.mark.parametrize("provider,platform,start_event,end_event", [
+    ("codex", "codex", "SessionStart", "Stop"),
+    ("github-copilot", "copilot_cli", "sessionStart", "sessionEnd"),
+    ("vscode", "vscode_copilot", "sessionStart", "Stop"),
+])
+def test_session_bound_evidence(tmp_path, provider, platform, start_event, end_event):
+    sid, _, _, _ = _bound_evidence(tmp_path, provider)
+    hooks = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"][platform]["hooks"]
+    assert (hooks[start_event]["triggered"], hooks[start_event]["executed"]) == ("PASS", "PASS")
+    assert tuple(hooks[end_event][key] for key in ("triggered", "executed", "effective")) == ("PASS",) * 3
+
+
+def test_simplified_envelope_is_rejected(tmp_path):
+    sid, _, _, _ = _bound_evidence(tmp_path)
+    path = tmp_path / "artifacts/runtime/sessions" / sid / "session-envelope.json"
+    path.write_text(json.dumps({"session_id": sid, "provider": "codex"}), encoding="utf-8")
+    start = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"]["codex"]["hooks"]["SessionStart"]
+    assert (start["triggered"], start["executed"]) == ("UNKNOWN", "UNKNOWN")
+
+
+@pytest.mark.parametrize("provider,platform", [("claude", "claude_code"), ("gemini", "gemini")])
+def test_checkpoint_closeout_does_not_prove_hook(tmp_path, provider, platform):
+    sid, _, _, _ = _bound_evidence(tmp_path, provider)
+    hooks = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"][platform]["hooks"]
+    assert hooks["SessionStart"]["executed"] == "PASS"
+    assert tuple(hooks["SessionEnd"][key] for key in ("triggered", "executed", "effective")) == ("UNKNOWN",) * 3
+    assert "checkpoint-only" in " ".join(hooks["SessionEnd"]["reasons"])
+
+
+@pytest.mark.parametrize("provider,platform,event", [("codex", "codex", "Stop"),
+    ("github-copilot", "copilot_cli", "sessionEnd"), ("vscode", "vscode_copilot", "Stop")])
+@pytest.mark.parametrize("field,value", [("trigger_mode", "wrapper"), ("trigger_mode", "manual_fallback"),
+    ("agent_id", "wrong-agent")])
+def test_receipt_rejects_non_native_or_wrong_agent(tmp_path, provider, platform, event, field, value):
+    sid, _, _, receipt = _bound_evidence(tmp_path, provider)
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    data[field] = value
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+    end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"][platform]["hooks"][event]
+    assert end["effective"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("provider,platform,event", [("github-copilot", "copilot_cli", "sessionEnd"),
+    ("vscode", "vscode_copilot", "Stop")])
+def test_codex_receipt_does_not_validate_copilot(tmp_path, provider, platform, event):
+    sid, _, _, receipt = _bound_evidence(tmp_path, provider)
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    data["agent_id"] = "codex"
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+    end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"][platform]["hooks"][event]
+    assert end["effective"] == "UNKNOWN"
+
+
+def test_receipt_directory_error_does_not_promote(tmp_path, monkeypatch):
+    sid, _, _, receipt = _bound_evidence(tmp_path)
+    original_glob = Path.glob
+    def failing_glob(path, pattern):
+        if path == receipt.parent:
+            raise OSError("receipt directory unavailable")
+        return original_glob(path, pattern)
+    monkeypatch.setattr(Path, "glob", failing_glob)
+    end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"]["codex"]["hooks"]["Stop"]
+    assert end["effective"] == "UNKNOWN"
+    assert "Receipt lookup unavailable" in " ".join(end["reasons"])
+
+
+def test_receipt_symlink_outside_directory_is_not_admitted(tmp_path):
+    sid, _, _, receipt = _bound_evidence(tmp_path)
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(receipt.read_bytes())
+    receipt.unlink()
+    try:
+        receipt.symlink_to(outside)
+    except OSError:
+        pytest.skip("creating symlinks is not permitted")
+    end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"]["codex"]["hooks"]["Stop"]
+    assert end["effective"] == "UNKNOWN"
+
+
+def test_receipt_resolving_outside_directory_is_not_admitted(tmp_path, monkeypatch):
+    sid, _, _, receipt = _bound_evidence(tmp_path)
+    original_resolve = Path.resolve
+    def resolve_outside(path, *args, **kwargs):
+        if path == receipt:
+            return tmp_path / "outside.json"
+        return original_resolve(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "resolve", resolve_outside)
+    end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"]["codex"]["hooks"]["Stop"]
+    assert end["effective"] == "UNKNOWN"
 
 
 def test_session_id_path_traversal_rejected(tmp_path):
@@ -188,27 +285,25 @@ def test_vscode_stop_only_does_not_fail_session_start(tmp_path):
     assert start['installed'] == 'UNKNOWN'
 
 
-@pytest.mark.parametrize('case', ['completion_blocked', 'legacy_failed', 'missing_marker', 'closeout_invalid', 'receipt_blocked'])
+@pytest.mark.parametrize("case", ["completion_blocked", "legacy_failed", "missing_marker", "non_hex", "mismatch", "missing_closeout", "missing_receipt", "closeout_invalid", "receipt_blocked", "blocked_and_admitted"])
 def test_session_bound_rejects_invalid_evidence(tmp_path, case):
-    sid = 'session-123'
-    runtime = tmp_path / 'artifacts/runtime'
-    envelope = runtime / 'sessions' / sid / 'session-envelope.json'
-    completion = runtime / 'closeout-completions' / (sid + '.json')
-    closeout = runtime / 'closeouts' / (sid + '.json')
-    for path in (envelope, completion, closeout):
-        path.parent.mkdir(parents=True, exist_ok=True)
-    envelope.write_text(json.dumps({'session_id': sid, 'provider': 'claude'}))
-    marker = {'session_id': sid, 'canonical_closeout_sha256': 'abc'}
-    record = {'session_id': sid, 'closeout_status': 'valid'}
-    if case == 'completion_blocked': marker['gate_blocked'] = True
-    if case == 'legacy_failed': marker['status'] = 'failed'
-    if case == 'missing_marker': marker.pop('canonical_closeout_sha256')
-    if case == 'closeout_invalid': record['closeout_status'] = 'invalid'
-    if case == 'receipt_blocked':
-        receipt = runtime / 'closeout-receipts/closeout_receipt_test.json'
-        receipt.parent.mkdir(parents=True)
-        receipt.write_text(json.dumps({'session_id': sid, 'hook_outcome': {'gate_blocked': True}}))
-    completion.write_text(json.dumps(marker))
-    closeout.write_text(json.dumps(record))
-    end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)['platforms']['claude_code']['hooks']['SessionEnd']
-    assert end['effective'] == 'UNKNOWN'
+    sid, completion, closeout, receipt = _bound_evidence(tmp_path)
+    marker = json.loads(completion.read_text(encoding="utf-8"))
+    if case == "completion_blocked": marker["gate_blocked"] = True
+    if case == "legacy_failed": marker["status"] = "failed"
+    if case == "missing_marker": marker.pop("canonical_closeout_sha256")
+    if case == "non_hex": marker["canonical_closeout_sha256"] = "abc123"
+    if case == "mismatch": marker["canonical_closeout_sha256"] = "0" * 64
+    if case == "missing_closeout": closeout.unlink()
+    if case == "missing_receipt": receipt.unlink()
+    if case == "closeout_invalid":
+        closeout.write_text(json.dumps({"session_id": sid, "closeout_status": "invalid"}), encoding="utf-8")
+        marker["canonical_closeout_sha256"] = hashlib.sha256(closeout.read_bytes()).hexdigest()
+    if case in ("receipt_blocked", "blocked_and_admitted"):
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        data["hook_outcome"]["gate_blocked"] = True
+        target = receipt if case == "receipt_blocked" else receipt.parent / "blocked.json"
+        target.write_text(json.dumps(data), encoding="utf-8")
+    completion.write_text(json.dumps(marker), encoding="utf-8")
+    end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"]["codex"]["hooks"]["Stop"]
+    assert end["effective"] == "UNKNOWN"

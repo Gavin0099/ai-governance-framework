@@ -9,6 +9,7 @@ install, update, delete, fetch, stage, rewrite, or enforce anything.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -1055,7 +1056,15 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
                 except (OSError, ValueError, UnicodeError) as exc:
                     bound_reasons.append(f"Bound evidence unavailable at {path}: {exc}")
                     return None
-            envelope = read_bound(envelope_path)
+            from runtime_hooks.core._canonical_closeout import read_session_envelope, _completion_artifact_paths
+            from governance_tools.shared_closeout_ownership import _receipt_schema
+
+            try:
+                envelope = read_session_envelope(session_id, repo)
+            except (OSError, UnicodeError, ValueError):
+                envelope = None
+            if envelope is None:
+                bound_reasons.append(f"Invalid or unavailable session envelope: {envelope_path}")
             names = {"claude": "claude_code", "codex": "codex", "github-copilot": "copilot_cli", "copilot": "copilot_cli", "vscode": "vscode_copilot", "vscode_copilot": "vscode_copilot", "antigravity": "antigravity", "gemini": "gemini"}
             provider = envelope.get("provider") if envelope else None
             platform_name = names.get(provider) if isinstance(provider, str) else None
@@ -1070,35 +1079,57 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
                     start["reasons"].append(f"Bound session envelope: {envelope_path}")
                 completion = read_bound(completion_path)
                 end = hooks.get("SessionEnd") or hooks.get("sessionEnd") or hooks.get("Stop")
-                if completion and end:
+                if end and platform_name in {"claude_code", "gemini"}:
+                    end["reasons"].append(f"{platform_name} SessionEnd is checkpoint-only; formal closeout is verified separately.")
+                elif completion and end:
                     digest = completion.get("canonical_closeout_sha256")
-                    artifacts = completion.get("required_artifacts")
-                    has_marker = (isinstance(digest, str) and bool(digest.strip())) or (
-                        isinstance(artifacts, list) and bool(artifacts)
-                        and all(isinstance(item, str) and item.strip() for item in artifacts))
+                    artifacts = _completion_artifact_paths(repo, completion.get("required_artifacts"))
                     statuses = [completion[key] for key in ("status", "state", "closeout_status") if key in completion]
                     status_ok = all(isinstance(status, str) and status.lower() in
                                     {"released", "admitted", "ok", "valid", "completed", "success", "pass"}
                                     for status in statuses)
                     closeout_path = repo / "artifacts/runtime/closeouts" / f"{session_id}.json"
-                    closeout_ok = True
-                    if closeout_path.exists():
+                    closeout_ok = False
+                    try:
                         closeout = read_bound(closeout_path)
-                        closeout_ok = bool(closeout and closeout.get("closeout_status") == "valid"
-                                           and closeout.get("gate_blocked") is not True)
-                    receipt_ok = True
+                        closeout_ok = (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+                                       and hashlib.sha256(closeout_path.read_bytes()).hexdigest() == digest
+                                       and bool(closeout) and closeout.get("closeout_status") == "valid"
+                                       and closeout.get("gate_blocked") is not True)
+                    except (OSError, ValueError):
+                        pass
+                    receipt_ok = False
+                    blocked = False
                     receipt_dir = repo / "artifacts/runtime/closeout-receipts"
-                    for receipt_path in receipt_dir.glob("closeout_receipt_*.json"):
-                        try:
-                            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-                            if isinstance(receipt, dict) and receipt.get("session_id") == session_id:
+                    agent_ids = {"codex": {"codex"}, "copilot_cli": {"copilot", "copilot_cli", "github-copilot"},
+                                 "vscode_copilot": {"vscode", "vscode_copilot", "copilot"},
+                                 "antigravity": {"antigravity"}}
+                    try:
+                        for receipt_path in receipt_dir.glob("*.json"):
+                            try:
+                                if not receipt_path.resolve().is_relative_to(receipt_dir.resolve()):
+                                    continue
+                                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                                if not isinstance(receipt, dict) or receipt.get("session_id") != session_id:
+                                    continue
                                 outcome = receipt.get("hook_outcome")
                                 if receipt.get("gate_blocked") is True or (isinstance(outcome, dict) and outcome.get("gate_blocked") is True):
-                                    receipt_ok = False
-                                    end["reasons"].append(f"Bound receipt is blocked: {receipt_path}")
-                        except (OSError, ValueError, UnicodeError):
-                            continue
-                    if has_marker and status_ok and completion.get("gate_blocked") is not True and closeout_ok and receipt_ok:
+                                    blocked = True
+                                _receipt_schema(receipt)
+                                if (receipt.get("trigger_mode") == "native_hook"
+                                        and receipt.get("agent_id") in agent_ids.get(platform_name, set())
+                                        and type(receipt.get("exit_code")) is int and receipt["exit_code"] == 0
+                                        and isinstance(outcome, dict) and outcome.get("ok") is True
+                                        and outcome.get("gate_blocked") is False and outcome.get("errors") == []):
+                                    receipt_ok = True
+                            except (OSError, ValueError, UnicodeError, KeyError, TypeError):
+                                continue
+                    except OSError as exc:
+                        receipt_ok = False
+                        end["reasons"].append(f"Receipt lookup unavailable at {receipt_dir}: {exc}")
+                    if (artifacts is not None and all(path.is_file() for path in artifacts)
+                            and status_ok and completion.get("gate_blocked") is not True
+                            and closeout_ok and receipt_ok and not blocked):
                         end.update(triggered="PASS", executed="PASS", effective="PASS")
                         end["reasons"].append(f"Bound closeout completion: {completion_path}")
                     else:
