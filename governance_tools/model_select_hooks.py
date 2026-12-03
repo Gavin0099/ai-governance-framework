@@ -95,13 +95,66 @@ def install(repo_root: Path, framework_root: Path = DEFAULT_FRAMEWORK_ROOT) -> d
     return {"status": "installed", "location": str(path)}
 
 
+COPILOT_HOOK_SCRIPT = Path("runtime_hooks/adapters/copilot/model_route_hint.py")
+COPILOT_EVENT = "userPromptTransformed"
+COPILOT_CONFIG = Path(".github/hooks/model-select-route.json")
+
+
+def copilot_config(repo_root: Path, framework_root: Path) -> dict:
+    """Copilot CLI repository hook file. Owned by this module; written without a BOM.
+
+    ``userPromptSubmitted`` output is ignored by Copilot CLI, so the route is
+    attached on ``userPromptTransformed``. Repository hooks only run in a
+    trusted folder.
+    """
+    script = framework_root.resolve() / COPILOT_HOOK_SCRIPT
+    try:
+        target = script.relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        target = script.as_posix()
+    command = f"python {shlex.quote(target)}"
+    return {"version": 1, "hooks": {COPILOT_EVENT: [
+        {"type": "command", "bash": command, "powershell": command, "timeoutSec": TIMEOUT}]}}
+
+
+def verify_copilot(repo_root: Path, framework_root: Path = DEFAULT_FRAMEWORK_ROOT) -> dict:
+    path = repo_root / COPILOT_CONFIG
+    try:
+        current = json.loads(path.read_text(encoding="utf-8"))
+        state = "CORRECTLY_INSTALLED" if current == copilot_config(repo_root, framework_root) else "STALE_OR_DUPLICATE"
+    except FileNotFoundError:
+        state = "NOT_INSTALLED"
+    except (OSError, ValueError) as exc:  # includes a BOM, which Copilot CLI also rejects
+        return {"installed": False, "state": "UNREADABLE", "location": str(path), "error": str(exc)}
+    return {"installed": state == "CORRECTLY_INSTALLED", "state": state, "location": str(path),
+            "script_present": (framework_root / COPILOT_HOOK_SCRIPT).is_file(),
+            "note": "Configuration only; Copilot CLI applies repository hooks in a trusted folder."}
+
+
+def install_copilot(repo_root: Path, framework_root: Path = DEFAULT_FRAMEWORK_ROOT) -> dict:
+    path = repo_root / COPILOT_CONFIG
+    if not (framework_root / COPILOT_HOOK_SCRIPT).is_file():
+        return {"status": "blocked", "location": str(path), "message": "copilot model_route_hint.py not found"}
+    if verify_copilot(repo_root, framework_root)["installed"]:
+        return {"status": "already_installed", "location": str(path)}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(copilot_config(repo_root, framework_root), indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return {"status": "installed", "location": str(path)}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=("install", "verify"))
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--framework-root", type=Path, default=DEFAULT_FRAMEWORK_ROOT)
+    parser.add_argument("--platform", choices=("claude", "copilot"), default="claude")
     args = parser.parse_args(argv)
-    fn = install if args.action == "install" else verify
+    if args.platform == "copilot":
+        fn = install_copilot if args.action == "install" else verify_copilot
+    else:
+        fn = install if args.action == "install" else verify
     result = fn(args.repo, args.framework_root)
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     ok = result.get("installed") if args.action == "verify" else result["status"] != "blocked"
