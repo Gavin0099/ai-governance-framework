@@ -37,10 +37,18 @@ def main() -> int:
         triggered = limit is not None and limit > 0 and invocation_num >= limit
         root = Path(cwd).resolve()
         obs_root = (root / "artifacts" / "runtime" / "hook-observations").resolve()
+        sessions = (root / "artifacts" / "runtime" / "sessions").resolve()
         target = root / "artifacts" / "runtime" / "hook-observations" / sid / "invocation-events.jsonl"
-        if not obs_root.is_relative_to(root) or not target.resolve().is_relative_to(obs_root):
+        if (not obs_root.is_relative_to(root) or obs_root.is_relative_to(sessions)
+                or not target.resolve().is_relative_to(obs_root)
+                or target.resolve().is_relative_to(sessions)):
             raise ValueError("Observation path escapes project root")
         target.parent.mkdir(parents=True, exist_ok=True)
+        obs_root = (root / "artifacts" / "runtime" / "hook-observations").resolve()
+        if (not obs_root.is_relative_to(root) or obs_root.is_relative_to(sessions)
+                or not target.resolve().is_relative_to(obs_root)
+                or target.resolve().is_relative_to(sessions)):
+            raise ValueError("Observation path escapes isolation boundary")
         observation = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "platform": "antigravity",

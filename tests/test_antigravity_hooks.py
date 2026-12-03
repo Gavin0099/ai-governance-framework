@@ -200,6 +200,29 @@ def test_post_invocation_rejects_observation_root_escape(tmp_path):
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
+@pytest.mark.parametrize("script", ["stop.py", "post_invocation.py"])
+def test_observation_root_junction_to_sessions_is_rejected(tmp_path, script):
+    runtime = tmp_path / "artifacts/runtime"
+    sessions = runtime / "sessions"
+    sessions.mkdir(parents=True)
+    marker = sessions / "existing.txt"
+    marker.write_text("preserve", encoding="utf-8")
+    junction = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(runtime / "hook-observations"), str(sessions)],
+        capture_output=True, check=False,
+    )
+    assert junction.returncode == 0, junction.stderr
+    payload = post_payload(tmp_path) if script == "post_invocation.py" else {
+        "conversationId": "conv-123", "cwd": str(tmp_path)
+    }
+    result = invoke(script, encoded(payload))
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == ({"decision": "stop"} if script == "stop.py" else {})
+    assert list(sessions.iterdir()) == [marker]
+    assert marker.read_text(encoding="utf-8") == "preserve"
+
+
 @pytest.mark.parametrize("data", [b"{", b"[]", b'\xff'])
 def test_post_invocation_bad_input_fails_open(data):
     result = invoke("post_invocation.py", data)
