@@ -35,6 +35,7 @@ CLAUDE_RELEASES = {
     'ConfigChange': (2, 1, 49), 'InstructionsLoaded': (2, 1, 69),
     'PostCompact': (2, 1, 76), 'StopFailure': (2, 1, 78),
     'TaskCreated': (2, 1, 84), 'PermissionDenied': (2, 1, 89),
+    'Interrupt': (2, 1, 335),
 }
 # Command hooks use a timeout field, introduced in 1.0.41 after the first hook release.
 CLAUDE_TOOL_BASELINE = (1, 0, 41)
@@ -267,6 +268,8 @@ def _expected(repo, platform, framework, caps):
             events.append(('PostToolUseFailure', TOOL, ['--platform', platform, '--event', 'post_tool_use_failure']))
         name, event = {'codex': ('Interrupt', 'interrupt'), 'copilot': ('ErrorOccurred', 'error_occurred'), 'vscode': ('ErrorOccurred', 'error_occurred')}.get(platform, ('StopFailure', 'stop_failure'))
         events.append((name, ERROR, ['--platform', platform, '--event', event]))
+        if platform == 'claude':
+            events.append(('Interrupt', ERROR, ['--platform', 'claude', '--event', 'interrupt']))
     if caps['permission_hooks']:
         events.append(('PermissionRequest', TOOL, ['--platform', platform, '--event', 'permission_request']))
         if platform == 'claude':

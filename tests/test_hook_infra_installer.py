@@ -157,6 +157,17 @@ def test_duplicate_and_wrong_command_are_stale(roots):
     assert h.verify(repo, 'vscode', framework)['installed']
 
 
+@pytest.mark.parametrize('version,expected', [('2.1.334', False), ('2.1.335', True), ('2.1.336', True)])
+def test_claude_interrupt_installation_requires_native_release(roots, installed_hosts, version, expected):
+    repo, framework = roots
+    installed_hosts['claude'] = version
+    result = h.install(repo, 'claude', framework, enable_failure_hooks=True)
+    assert result['status'] == 'installed'
+    assert ('Interrupt' in result['installed_events']) is expected
+    assert 'StopFailure' in result['installed_events']
+    assert h.verify(repo, 'claude', framework)['installed']
+
+
 def test_cli_round_trip(roots, tmp_path, monkeypatch):
     repo, framework = roots
     # The installer runs in a child process, outside the in-process host fixture.

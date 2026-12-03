@@ -860,7 +860,7 @@ _ERROR_EVENTS = ("StopFailure", "ErrorOccurred", "Interrupt")
 _EXTENDED_SOURCES = (
     ("codex", "codex", ".codex/hooks.json", (*_TOOL_EVENTS[:2], "PermissionRequest", *_LIFECYCLE_EVENTS[:4],
                                             "Interrupt", *CODEX_OBSERVATIONS.values())),
-    ("claude_code", "claude", ".claude/settings.json", (*_TOOL_EVENTS, *_LIFECYCLE_EVENTS, "StopFailure")),
+    ("claude_code", "claude", ".claude/settings.json", (*_TOOL_EVENTS, *_LIFECYCLE_EVENTS, "StopFailure", "Interrupt")),
     ("copilot_cli", "copilot", ".github/hooks/ai-governance-hook-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
     ("vscode_copilot", "copilot", ".github/hooks/ai-governance-hook-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
     ("vscode_copilot", "vscode", ".github/hooks/ai-governance-vscode-infra.json", (*_TOOL_EVENTS[:4], *_LIFECYCLE_EVENTS[:3], "ErrorOccurred")),
