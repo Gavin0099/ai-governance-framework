@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -855,14 +856,56 @@ def _antigravity_installation(repo: Path) -> tuple[str, str, list[str]]:
         if not isinstance(data, dict):
             raise ValueError("expected named hook object")
         events = set()
+        scripts = {"SessionStart": "antigravity/session_start.py", "PreInvocation": "antigravity/pre_invocation.py",
+                   "PostInvocation": "antigravity/post_invocation.py", "Stop": "antigravity/stop.py",
+                   "PreToolUse": "shared_tool_hook.py", "PostToolUse": "shared_tool_hook.py"}
         for hook in data.values():
             if not isinstance(hook, dict) or hook.get("enabled", True) is not True:
                 continue
             for event in _ANTIGRAVITY_EVENTS:
                 if event not in hook:
                     continue
-                serialized = json.dumps(hook[event]).replace("\\\\", "/")
-                if "runtime_hooks/adapters/antigravity/" in serialized or "shared_tool_hook.py" in serialized:
+                entries = hook[event]
+                if not isinstance(entries, list):
+                    raise ValueError(f"{event} must be a list")
+                handlers = []
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        raise ValueError(f"{event} contains a non-object")
+                    if event in ("PreToolUse", "PostToolUse"):
+                        if not isinstance(entry.get("matcher"), str) or not isinstance(entry.get("hooks"), list):
+                            raise ValueError(f"{event} requires matcher and hooks groups")
+                        handlers.extend(entry["hooks"])
+                    else:
+                        if "hooks" in entry or "matcher" in entry:
+                            raise ValueError(f"{event} requires flat handlers")
+                        handlers.append(entry)
+                for handler in handlers:
+                    if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
+                        raise ValueError(f"{event} handler requires a command string")
+                    tokens = [token.strip('"') for token in shlex.split(handler["command"], posix=False)]
+                    paths = [token.replace("\\", "/") for token in tokens]
+                    adapter = "runtime_hooks/adapters/" + scripts[event]
+                    governance = any("runtime_hooks/adapters/antigravity/" in token or token.endswith("shared_tool_hook.py") for token in paths)
+                    if not governance:
+                        continue
+                    if not any(token == adapter or token.endswith("/" + adapter) for token in paths):
+                        raise ValueError(f"{event} has wrong governance adapter; expected {adapter}")
+                    def flag_value(flag):
+                        indices = [i for i, token in enumerate(tokens) if token == flag]
+                        if len(indices) != 1 or indices[0] + 1 >= len(tokens):
+                            raise ValueError(f"{event} requires exactly one {flag} value")
+                        return tokens[indices[0] + 1]
+                    if event == "SessionStart":
+                        root = Path(flag_value("--project-root"))
+                        if _resolve(root if root.is_absolute() else repo / root) != _resolve(repo):
+                            raise ValueError(f"{event} --project-root does not match repository")
+                    if event in ("PreToolUse", "PostToolUse"):
+                        if flag_value("--platform") != "antigravity":
+                            raise ValueError(f"{event} requires --platform antigravity")
+                        expected = "pre_tool_use" if event == "PreToolUse" else "post_tool_use"
+                        if flag_value("--event") != expected:
+                            raise ValueError(f"{event} requires --event {expected}")
                     events.add(event)
         detected = [event for event in _ANTIGRAVITY_EVENTS if event in events]
         return ("PASS" if detected else "FAIL", f"Antigravity configuration: {path}", detected)
@@ -917,7 +960,13 @@ def _hook_observations(repo: Path, session_id: str | None) -> dict:
                 summary["files"][name] = {"count": len(rows), "total_ms": total,
                                           "avg_ms": total / len(values) if values else 0,
                                           "max_ms": max(values, default=0)}
-                summary["total_overhead_ms"] += total
+                excluded = 0
+                if name == "subagent-events.jsonl":
+                    alternatives = [row for row in rows if row.get("source") == "post_tool_use_alternative"]
+                    excluded = sum(value for row in alternatives for value in [row.get("handler_elapsed_ms")]
+                                   if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0)
+                    summary["files"][name].update(deduped_alternative_count=len(alternatives), excluded_duplicate_ms=excluded)
+                summary["total_overhead_ms"] += total - excluded
             except (OSError, UnicodeError, ValueError, TypeError) as exc:
                 summary["issues"].append(f"Invalid observation file {name}: {exc}")
     except (OSError, ValueError, RuntimeError) as exc:
@@ -925,7 +974,22 @@ def _hook_observations(repo: Path, session_id: str | None) -> dict:
     return summary
 
 
-def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_id: str | None = None) -> dict:
+def evaluate_platform_version_compatibility(platform: str, detected_version: str | None) -> dict:
+    minimums = {"codex": "0.170.0", "claude": "2.1.0", "copilot": "1.0.0",
+                "antigravity": "1.5.0", "vscode": "1.140.0"}
+    minimum = minimums.get(platform)
+    result = {"detected_version": detected_version, "minimum_version": minimum,
+              "status": "UNKNOWN", "compatible": None}
+    if minimum is None or not isinstance(detected_version, str):
+        return result
+    match = re.fullmatch(r"\s*v?(\d+)\.(\d+)\.(\d+)\s*", detected_version)
+    if match:
+        compatible = tuple(map(int, match.groups())) >= tuple(map(int, minimum.split(".")))
+        result.update(status="SUPPORTED" if compatible else "UNSUPPORTED", compatible=compatible)
+    return result
+
+
+def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_id: str | None = None, *, detected_versions: dict[str, str | None] | None = None) -> dict:
     """Inspect hook configuration and evidence without installing or running hooks."""
     from governance_tools import codex_hook_trust_status, manage_agent_closeout, model_select_hooks
 
@@ -1238,6 +1302,8 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
     return {"repo_root": str(repo), "framework_root": str(framework), "report_only": True,
             "memory_delivery_enabled": bool(delivery_sources), "memory_delivery_sources": delivery_sources,
             "platforms": platforms, "runtime_evidence": evidence,
+            "version_compatibility": {name: evaluate_platform_version_compatibility(name, (detected_versions or {}).get(name))
+                                      for name in ("codex", "claude", "copilot", "antigravity", "vscode")},
             "hook_observations": _hook_observations(repo, session_id),
             "reasons": ["Static configuration does not establish triggering, execution, delivery, or effectiveness."] + bound_reasons,
             "measured_elapsed_ms": (time.perf_counter() - started) * 1000.0}

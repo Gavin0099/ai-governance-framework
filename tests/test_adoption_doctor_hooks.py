@@ -310,9 +310,9 @@ def test_session_bound_rejects_invalid_evidence(tmp_path, case):
 
 
 @pytest.mark.parametrize("payload,expected,events", [
-    ({"ai-governance-hook-infra": {"SessionStart": {"command": "python runtime_hooks/adapters/antigravity/start.py"}, "Stop": {"command": "python shared_tool_hook.py"}}}, "PASS", ["SessionStart", "Stop"]),
-    ({"custom": {"enabled": False, "Stop": "python shared_tool_hook.py"}}, "FAIL", []),
-    ({"custom": {"Stop": "python unrelated.py"}}, "FAIL", []),
+    ({"ai-governance-hook-infra": {"Stop": [{"command": "python runtime_hooks/adapters/antigravity/stop.py"}]}}, "PASS", ["Stop"]),
+    ({"custom": {"enabled": False, "Stop": [{"command": "python shared_tool_hook.py"}]}}, "FAIL", []),
+    ({"custom": {"Stop": [{"command": "python unrelated.py"}]}}, "FAIL", []),
 ])
 def test_antigravity_named_hooks(tmp_path, payload, expected, events):
     path = tmp_path / ".agents/hooks.json"
@@ -330,6 +330,77 @@ def test_antigravity_invalid_json_fails(tmp_path, data):
     assert adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)["platforms"]["antigravity"]["installed"] == "FAIL"
 
 
+@pytest.mark.parametrize("event,command,reason", [
+    ("SessionStart", "python runtime_hooks/adapters/antigravity/session_start.py", "--project-root"),
+    ("SessionStart", "python runtime_hooks/adapters/antigravity/session_start.py --project-root wrong", "--project-root"),
+    ("PreToolUse", "python runtime_hooks/adapters/shared_tool_hook.py --platform antigravity", "--event"),
+    ("PreToolUse", "python runtime_hooks/adapters/shared_tool_hook.py --platform wrong --event pre_tool_use", "--platform"),
+])
+def test_antigravity_invalid_required_arguments(tmp_path, event, command, reason):
+    handlers = [{"command": command}]
+    entries = [{"matcher": "*", "hooks": handlers}] if event == "PreToolUse" else handlers
+    path = tmp_path / ".agents/hooks.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"governance": {event: entries}}), encoding="utf-8")
+    status, message, _ = adoption_doctor._antigravity_installation(tmp_path)
+    assert status == "FAIL"
+    assert reason in message
+
+
+@pytest.mark.parametrize("event,entries", [
+    ("SessionStart", [{"matcher": "*", "hooks": [{"command": "python example.py"}]}]),
+    ("PreToolUse", [{"command": "python example.py"}]),
+    ("Stop", {"command": "python example.py"}),
+])
+def test_antigravity_malformed_event_shape(tmp_path, event, entries):
+    path = tmp_path / ".agents/hooks.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"governance": {event: entries}}), encoding="utf-8")
+    assert adoption_doctor._antigravity_installation(tmp_path)[0] == "FAIL"
+
+
+def test_antigravity_quoted_paths_and_valid_flags(tmp_path):
+    repo = tmp_path / "repo with spaces"
+    path = repo / ".agents/hooks.json"
+    path.parent.mkdir(parents=True)
+    start = f'python "C:\\framework with spaces\\runtime_hooks\\adapters\\antigravity\\session_start.py" --project-root "{repo}"'
+    tool = 'python "C:\\framework with spaces\\runtime_hooks\\adapters\\shared_tool_hook.py" --platform antigravity --event pre_tool_use'
+    path.write_text(json.dumps({"governance": {"SessionStart": [{"command": start}], "PreToolUse": [{"matcher": "*", "hooks": [{"command": tool}]}]}}), encoding="utf-8")
+    status, _, events = adoption_doctor._antigravity_installation(repo)
+    assert status == "PASS"
+    assert events == ["SessionStart", "PreToolUse"]
+
+
+@pytest.mark.parametrize("platform,version,status,compatible", [
+    ("codex", "0.170.0", "SUPPORTED", True), ("claude", "2.0.9", "UNSUPPORTED", False),
+    ("copilot", "not a version", "UNKNOWN", None), ("vscode", None, "UNKNOWN", None),
+    ("antigravity", "1.4.9", "UNSUPPORTED", False), ("vscode", "1.140.0", "SUPPORTED", True),
+])
+def test_platform_version_compatibility(platform, version, status, compatible):
+    result = adoption_doctor.evaluate_platform_version_compatibility(platform, version)
+    assert (result["status"], result["compatible"]) == (status, compatible)
+
+
+def test_diagnose_version_compatibility_injected_and_unprobed(tmp_path):
+    result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, detected_versions={"codex": "0.169.9"})
+    assert result["version_compatibility"]["codex"]["status"] == "UNSUPPORTED"
+    assert result["version_compatibility"]["codex"]["compatible"] is False
+    assert result["version_compatibility"]["claude"]["compatible"] is None
+
+
+def test_hook_observations_excludes_alternative_latency(tmp_path):
+    session = tmp_path / "artifacts/runtime/hook-observations/session-123"
+    session.mkdir(parents=True)
+    (session / "tool-events.jsonl").write_text(json.dumps({"handler_elapsed_ms": 10}) + "\n", encoding="utf-8")
+    rows = [{"handler_elapsed_ms": 10, "source": "post_tool_use_alternative"}, {"handler_elapsed_ms": 4}]
+    (session / "subagent-events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    obs = adoption_doctor._hook_observations(tmp_path, "session-123")
+    assert obs["total_overhead_ms"] == 14
+    assert obs["files"]["subagent-events.jsonl"]["count"] == 2
+    assert obs["files"]["subagent-events.jsonl"]["deduped_alternative_count"] == 1
+    assert obs["files"]["subagent-events.jsonl"]["excluded_duplicate_ms"] == 10
+
+
 def test_hook_observation_stats_do_not_promote_closeout(tmp_path):
     session = tmp_path / "artifacts/runtime/hook-observations/session-123"
     session.mkdir(parents=True)
@@ -340,7 +411,7 @@ def test_hook_observation_stats_do_not_promote_closeout(tmp_path):
     obs = result["hook_observations"]
     assert obs["session_id"] == "session-123"
     assert obs["files"]["tool-events.jsonl"] == {"count": 2, "total_ms": 4, "avg_ms": 2, "max_ms": 3}
-    assert obs["files"]["subagent-events.jsonl"] == {"count": 2, "total_ms": 6, "avg_ms": 3, "max_ms": 4}
+    assert obs["files"]["subagent-events.jsonl"] == {"count": 2, "total_ms": 6, "avg_ms": 3, "max_ms": 4, "deduped_alternative_count": 0, "excluded_duplicate_ms": 0}
     assert obs["files"]["invocation-events.jsonl"] == {"count": 2, "total_ms": 12, "avg_ms": 6, "max_ms": 7}
     assert obs["files"]["antigravity-stop.json"] == {"count": 1, "total_ms": 8, "avg_ms": 8, "max_ms": 8}
     assert obs["total_overhead_ms"] == 30
