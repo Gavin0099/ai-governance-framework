@@ -16,7 +16,7 @@ def test_missing_hooks(tmp_path):
     result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)
     for platform in ("claude_code", "copilot_cli", "vscode_copilot", "codex", "gemini"):
         assert result["platforms"][platform]["installed"] == "FAIL"
-    assert result["platforms"]["antigravity"]["installed"] == "UNKNOWN"
+    assert result["platforms"]["antigravity"]["installed"] == "FAIL"
 
 
 def test_bom_is_unreadable(tmp_path):
@@ -307,3 +307,60 @@ def test_session_bound_rejects_invalid_evidence(tmp_path, case):
     completion.write_text(json.dumps(marker), encoding="utf-8")
     end = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, sid)["platforms"]["codex"]["hooks"]["Stop"]
     assert end["effective"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("payload,expected,events", [
+    ({"ai-governance-hook-infra": {"SessionStart": {"command": "python runtime_hooks/adapters/antigravity/start.py"}, "Stop": {"command": "python shared_tool_hook.py"}}}, "PASS", ["SessionStart", "Stop"]),
+    ({"custom": {"enabled": False, "Stop": "python shared_tool_hook.py"}}, "FAIL", []),
+    ({"custom": {"Stop": "python unrelated.py"}}, "FAIL", []),
+])
+def test_antigravity_named_hooks(tmp_path, payload, expected, events):
+    path = tmp_path / ".agents/hooks.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)["platforms"]["antigravity"]
+    assert (result["installed"], result["events"]) == (expected, events)
+
+
+@pytest.mark.parametrize("data", [b"\xef\xbb\xbf{}", b"{broken"])
+def test_antigravity_invalid_json_fails(tmp_path, data):
+    path = tmp_path / ".agents/hooks.json"
+    path.parent.mkdir()
+    path.write_bytes(data)
+    assert adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)["platforms"]["antigravity"]["installed"] == "FAIL"
+
+
+def test_hook_observation_stats_do_not_promote_closeout(tmp_path):
+    session = tmp_path / "artifacts/runtime/hook-observations/session-123"
+    session.mkdir(parents=True)
+    for name, values in {"tool-events.jsonl": [1, 3], "subagent-events.jsonl": [2, 4], "invocation-events.jsonl": [5, 7]}.items():
+        (session / name).write_text("".join(json.dumps({"handler_elapsed_ms": value}) + "\n" for value in values), encoding="utf-8")
+    (session / "antigravity-stop.json").write_text(json.dumps({"handler_elapsed_ms": 8}), encoding="utf-8")
+    result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, "session-123")
+    obs = result["hook_observations"]
+    assert obs["session_id"] == "session-123"
+    assert obs["files"]["tool-events.jsonl"] == {"count": 2, "total_ms": 4, "avg_ms": 2, "max_ms": 3}
+    assert obs["files"]["subagent-events.jsonl"] == {"count": 2, "total_ms": 6, "avg_ms": 3, "max_ms": 4}
+    assert obs["files"]["invocation-events.jsonl"] == {"count": 2, "total_ms": 12, "avg_ms": 6, "max_ms": 7}
+    assert obs["files"]["antigravity-stop.json"] == {"count": 1, "total_ms": 8, "avg_ms": 8, "max_ms": 8}
+    assert obs["total_overhead_ms"] == 30
+    assert all(platform["effective"] == "UNKNOWN" for platform in result["platforms"].values())
+    assert adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)["hook_observations"]["session_id"] == "session-123"
+
+
+def test_observation_resolved_escape_is_refused(tmp_path, monkeypatch):
+    root = tmp_path / "artifacts/runtime/hook-observations"
+    session = root / "session-123"
+    session.mkdir(parents=True)
+    path = session / "tool-events.jsonl"
+    path.write_text('{"handler_elapsed_ms": 100}', encoding="utf-8")
+    original = Path.resolve
+    def escaped(self, *args, **kwargs):
+        if self == path:
+            return tmp_path.parent / "outside.jsonl"
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "resolve", escaped)
+    obs = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK, "session-123")["hook_observations"]
+    assert "tool-events.jsonl" not in obs["files"]
+    assert obs["total_overhead_ms"] == 0
+    assert "escapes" in " ".join(obs["issues"])

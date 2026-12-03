@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -839,6 +840,91 @@ def format_human(report: AdoptionDoctorReport) -> str:
     return "\n".join(lines)
 
 
+
+_ANTIGRAVITY_EVENTS = ("SessionStart", "PreInvocation", "PostInvocation", "Stop", "PreToolUse", "PostToolUse")
+_OBSERVATION_FILES = ("tool-events.jsonl", "subagent-events.jsonl", "invocation-events.jsonl", "antigravity-stop.json")
+
+
+def _antigravity_installation(repo: Path) -> tuple[str, str, list[str]]:
+    path = repo / ".agents/hooks.json"
+    try:
+        raw = path.read_bytes()
+        if raw.startswith(b"\xef\xbb\xbf"):
+            raise ValueError("UTF-8 BOM is not allowed")
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("expected named hook object")
+        events = set()
+        for hook in data.values():
+            if not isinstance(hook, dict) or hook.get("enabled", True) is not True:
+                continue
+            for event in _ANTIGRAVITY_EVENTS:
+                if event not in hook:
+                    continue
+                serialized = json.dumps(hook[event]).replace("\\\\", "/")
+                if "runtime_hooks/adapters/antigravity/" in serialized or "shared_tool_hook.py" in serialized:
+                    events.add(event)
+        detected = [event for event in _ANTIGRAVITY_EVENTS if event in events]
+        return ("PASS" if detected else "FAIL", f"Antigravity configuration: {path}", detected)
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        return "FAIL", f"Antigravity configuration unavailable or invalid: {exc}", []
+
+
+def _hook_observations(repo: Path, session_id: str | None) -> dict:
+    root = repo / "artifacts/runtime/hook-observations"
+    summary = {"session_id": None, "files": {}, "total_overhead_ms": 0, "issues": [],
+               "note": "Telemetry is observational and does not establish formal closeout."}
+    try:
+        resolved_root = root.resolve()
+        if not _is_relative_to(resolved_root, repo):
+            raise ValueError("observation root escapes repository")
+        if session_id is not None:
+            if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session_id):
+                raise ValueError("invalid session_id")
+            candidates = [root / session_id]
+        else:
+            candidates = []
+            if root.is_dir():
+                for candidate in root.iterdir():
+                    if not _is_relative_to(candidate.resolve(), resolved_root):
+                        summary["issues"].append(f"Session path escapes observation root: {candidate.name}")
+                    elif candidate.is_dir():
+                        candidates.append(candidate)
+                candidates.sort(key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
+        if not candidates:
+            return summary
+        session = candidates[0]
+        if not _is_relative_to(session.resolve(), resolved_root):
+            raise ValueError("session path escapes observation root")
+        if not session.is_dir():
+            return summary
+        summary["session_id"] = session.name
+        for name in _OBSERVATION_FILES:
+            path = session / name
+            if not _is_relative_to(path.resolve(), resolved_root):
+                summary["issues"].append(f"Observation file escapes observation root: {name}")
+                continue
+            if not path.is_file():
+                continue
+            try:
+                content = path.read_text(encoding="utf-8")
+                rows = [json.loads(line) for line in content.splitlines() if line.strip()] if name.endswith(".jsonl") else [json.loads(content)]
+                if any(not isinstance(row, dict) for row in rows):
+                    raise ValueError("expected event objects")
+                values = [row.get("handler_elapsed_ms") for row in rows]
+                values = [value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0]
+                total = sum(values)
+                summary["files"][name] = {"count": len(rows), "total_ms": total,
+                                          "avg_ms": total / len(values) if values else 0,
+                                          "max_ms": max(values, default=0)}
+                summary["total_overhead_ms"] += total
+            except (OSError, UnicodeError, ValueError, TypeError) as exc:
+                summary["issues"].append(f"Invalid observation file {name}: {exc}")
+    except (OSError, ValueError, RuntimeError) as exc:
+        summary["issues"].append(f"Observation lookup unavailable: {exc}")
+    return summary
+
+
 def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_id: str | None = None) -> dict:
     """Inspect hook configuration and evidence without installing or running hooks."""
     from governance_tools import codex_hook_trust_status, manage_agent_closeout, model_select_hooks
@@ -1022,7 +1108,9 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
                        "SessionEnd": event_surface("gemini", "SessionEnd")}
     aggregate_hooks(gemini)
     platforms["gemini"] = gemini
-    platforms["antigravity"] = surface("UNKNOWN", "No lifecycle installation verifier is available for Antigravity.")
+    antigravity_status, antigravity_reason, antigravity_events = _antigravity_installation(repo)
+    platforms["antigravity"] = surface(antigravity_status, antigravity_reason)
+    platforms["antigravity"]["events"] = antigravity_events
 
     delivery_sources = []
     if os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1":
@@ -1150,6 +1238,7 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
     return {"repo_root": str(repo), "framework_root": str(framework), "report_only": True,
             "memory_delivery_enabled": bool(delivery_sources), "memory_delivery_sources": delivery_sources,
             "platforms": platforms, "runtime_evidence": evidence,
+            "hook_observations": _hook_observations(repo, session_id),
             "reasons": ["Static configuration does not establish triggering, execution, delivery, or effectiveness."] + bound_reasons,
             "measured_elapsed_ms": (time.perf_counter() - started) * 1000.0}
 
