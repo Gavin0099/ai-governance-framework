@@ -12,6 +12,7 @@ failure exits 0 with no output, and the prompt is left unchanged.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,8 +26,15 @@ def _route_hint(prompt: str) -> str | None:
     from model_route_hint import route_hint
 
     hint = route_hint(prompt, platform="copilot")
-    # Copilot CLI delegates with its `task` tool (which takes a `model`), not Claude's Agent tool.
-    return hint.replace("with the Agent tool", "with the `task` tool") if hint else hint
+    if not hint:
+        return hint
+    hint = hint.replace("with the Agent tool", "with the `task` tool")
+    route = re.search(r"routes to T\d+ -> `([^`]+)` at effort `([^`]+)`", hint)
+    if route:
+        profile, effort = route.groups()
+        clause = f"with the `task` tool and model `{profile}`"
+        hint = hint.replace(clause, f"{clause}, and `reasoning_effort` `{effort}`")
+    return hint
 
 
 def transform(payload: dict) -> dict:
