@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -12,6 +13,18 @@ from runtime_hooks.core import memory_delivery
 
 
 SCRIPT = Path(bridge.__file__).resolve()
+COMPACT_EVENTS = ("pre_compact", "post_compact")
+OBSERVATION_LOGS = (
+    ("pre_compact", "compact-events.jsonl"),
+    ("post_compact", "compact-events.jsonl"),
+    ("task_created", "task-events.jsonl"),
+    ("task_completed", "task-events.jsonl"),
+    ("teammate_idle", "task-events.jsonl"),
+    ("worktree_create", "worktree-events.jsonl"),
+    ("worktree_remove", "worktree-events.jsonl"),
+    ("instructions_loaded", "config-events.jsonl"),
+    ("config_change", "config-events.jsonl"),
+)
 
 
 def invoke(root, event, payload, platform="claude", extra=(), env=None):
@@ -23,6 +36,19 @@ def invoke(root, event, payload, platform="claude", extra=(), env=None):
         input=payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8"),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root, env=variables, check=False,
     )
+
+
+def read_records(root, filename):
+    path = root / "artifacts/runtime/hook-observations/session" / filename
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def assert_record(record, event, platform="claude", **details):
+    assert datetime.fromisoformat(record["timestamp"]).utcoffset() == timezone.utc.utcoffset(None)
+    assert record["handler_elapsed_ms"] >= 0
+    assert record == {"timestamp": record["timestamp"], "platform": platform,
+                      "event": event, "session_id": "session", **details,
+                      "handler_elapsed_ms": record["handler_elapsed_ms"]}
 
 
 @pytest.mark.parametrize("event", ["subagent_start", "subagent_stop"])
@@ -70,20 +96,33 @@ def test_junction_escape_is_rejected(tmp_path, escape_at):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
-def test_observations_junction_to_sessions_is_rejected(tmp_path):
+@pytest.mark.parametrize("event,filename", (("subagent_start", "subagent-events.jsonl"), *OBSERVATION_LOGS))
+@pytest.mark.parametrize("junction_at", ["observations", "session", "sessions"])
+def test_observation_and_sessions_junctions_stay_isolated(tmp_path, event, filename, junction_at):
     sessions = tmp_path / "artifacts/runtime/sessions"
-    sessions.mkdir(parents=True)
-    envelope = sessions / "existing.json"
-    envelope.write_bytes(b"existing session data")
     observations = sessions.parent / "hook-observations"
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(observations), str(sessions)],
+    if junction_at == "sessions":
+        protected = observations / "session"
+        link = sessions
+        destination = protected
+    else:
+        protected = sessions / "session"
+        link = observations if junction_at == "observations" else observations / "session"
+        destination = sessions if junction_at == "observations" else protected
+    protected.mkdir(parents=True)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    envelope = protected / "session-envelope.json"
+    envelope.write_bytes(b"existing session data")
+    log = protected / filename
+    log.write_bytes(b"existing log")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(destination)],
                    check=True, capture_output=True)
 
-    result = invoke(tmp_path, "subagent_start", {"cwd": str(tmp_path), "parentAgentId": "parent"})
-
+    result = invoke(tmp_path, event, {"session_id": "session"})
     assert result.returncode == 0 and json.loads(result.stdout) == {}
-    assert list(sessions.iterdir()) == [envelope]
+    assert set(protected.iterdir()) == {envelope, log}
     assert envelope.read_bytes() == b"existing session data"
+    assert log.read_bytes() == b"existing log"
 
 
 def test_observation_does_not_touch_session_directory(tmp_path):
@@ -130,25 +169,30 @@ def test_copilot_native_agent_name_is_recorded(tmp_path, name_field):
     assert record["agent_type"] == record["agent_name"] == "security-review"
 
 
+@pytest.mark.parametrize("event", COMPACT_EVENTS)
 @pytest.mark.parametrize("platform", ["claude", "codex"])
-def test_disabled_delivery_does_not_call_engine(monkeypatch, tmp_path, platform):
+def test_disabled_delivery_does_not_call_engine(monkeypatch, tmp_path, platform, event):
     monkeypatch.delenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", raising=False)
     monkeypatch.setattr(memory_delivery, "build_memory_delivery", lambda *a: pytest.fail("called"))
-    assert run_main(monkeypatch, tmp_path, platform, []) == {}
+    assert run_main(monkeypatch, tmp_path, platform, [], event=event, payload={"source": "auto"}) == {}
+    record, = read_records(tmp_path, "compact-events.jsonl")
+    assert_record(record, event, platform, trigger="auto", memory_delivered=False)
 
 
-def run_main(monkeypatch, root, platform, extra):
-    input_stream = io.TextIOWrapper(io.BytesIO(json.dumps({"cwd": str(root)}).encode()), encoding="utf-8")
+def run_main(monkeypatch, root, platform, extra, *, event, payload=None):
+    values = {"cwd": str(root), "session_id": "session", **(payload or {})}
+    input_stream = io.TextIOWrapper(io.BytesIO(json.dumps(values).encode()), encoding="utf-8")
     output = io.BytesIO()
     monkeypatch.setattr(sys, "stdin", input_stream)
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding="cp1252", write_through=True))
-    assert bridge.main(["--platform", platform, "--event", "pre_compact", *extra]) == 0
+    assert bridge.main(["--platform", platform, "--event", event, *extra]) == 0
     return json.loads(output.getvalue().decode("utf-8"))
 
 
+@pytest.mark.parametrize("event,hook_name", [("pre_compact", "PreCompact"), ("post_compact", "PostCompact")])
 @pytest.mark.parametrize("platform", ["claude", "codex", "copilot", "vscode"])
 @pytest.mark.parametrize("enable_by_env", [False, True])
-def test_enabled_delivery_format_and_utf8(monkeypatch, tmp_path, platform, enable_by_env):
+def test_enabled_delivery_format_and_utf8(monkeypatch, tmp_path, platform, enable_by_env, event, hook_name):
     calls = []
     monkeypatch.setattr(memory_delivery, "build_memory_delivery",
                         lambda root: calls.append(root) or {"inject": True, "payload": "狀態"})
@@ -156,28 +200,128 @@ def test_enabled_delivery_format_and_utf8(monkeypatch, tmp_path, platform, enabl
         monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", "1")
     else:
         monkeypatch.delenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", raising=False)
-    result = run_main(monkeypatch, tmp_path, platform, [] if enable_by_env else ["--enable-memory-delivery"])
+    result = run_main(monkeypatch, tmp_path, platform, [] if enable_by_env else ["--enable-memory-delivery"],
+                      event=event, payload={"trigger": "manual", "source": "auto"})
     expected = {"additionalContext": "狀態"}
     if platform in ("claude", "codex"):
-        expected = {"hookSpecificOutput": {"hookEventName": "PreCompact", **expected}}
-    if platform == "vscode":
+        expected = {"hookSpecificOutput": {"hookEventName": hook_name, **expected}}
+    elif platform == "vscode" or event == "post_compact":
         expected = {}
-    assert result == expected and calls == ([] if platform == "vscode" else [tmp_path.resolve()])
+    assert result == expected and calls == ([tmp_path.resolve()] if expected else [])
+    record, = read_records(tmp_path, "compact-events.jsonl")
+    assert_record(record, event, platform, trigger="manual", memory_delivered=bool(expected))
 
 
+@pytest.mark.parametrize("event", COMPACT_EVENTS)
 @pytest.mark.parametrize("platform", ["claude", "codex"])
-@pytest.mark.parametrize("failure", [False, True])
-def test_delivery_empty_or_exception_is_fail_open(monkeypatch, tmp_path, failure, platform):
+@pytest.mark.parametrize("delivery_result", [None, {"inject": True, "payload": ""},
+                                             {"inject": False, "payload": "not delivered"}])
+def test_delivery_empty_or_exception_is_fail_open(monkeypatch, tmp_path, delivery_result, platform, event):
     def delivery(root):
-        if failure:
+        if delivery_result is None:
             raise RuntimeError("failure")
-        return {"inject": False, "payload": ""}
+        return delivery_result
     monkeypatch.setattr(memory_delivery, "build_memory_delivery", delivery)
-    assert run_main(monkeypatch, tmp_path, platform, ["--enable-memory-delivery"]) == {}
+    assert run_main(monkeypatch, tmp_path, platform, ["--enable-memory-delivery"], event=event) == {}
+    record, = read_records(tmp_path, "compact-events.jsonl")
+    assert_record(record, event, platform, trigger=None, memory_delivered=False)
 
 
-def test_malformed_json_and_cp1252_environment(tmp_path):
-    result = invoke(tmp_path, "subagent_start", b"{", env={"PYTHONIOENCODING": "cp1252"})
+@pytest.mark.parametrize("event,hook_name", [("pre_compact", "PreCompact"), ("post_compact", "PostCompact")])
+def test_observation_io_failure_preserves_compact_delivery(monkeypatch, tmp_path, event, hook_name):
+    path = tmp_path / "artifacts/runtime/hook-observations/session/compact-events.jsonl"
+    path.mkdir(parents=True)
+    monkeypatch.setattr(memory_delivery, "build_memory_delivery",
+                        lambda root: {"inject": True, "payload": "context"})
+    assert run_main(monkeypatch, tmp_path, "codex", ["--enable-memory-delivery"], event=event) == {
+        "hookSpecificOutput": {"hookEventName": hook_name, "additionalContext": "context"},
+    }
+    assert list(path.iterdir()) == []
+
+
+def test_compact_observations_append_in_session_order(tmp_path):
+    for event in COMPACT_EVENTS:
+        result = invoke(tmp_path, event, {"sessionId": "session", "parentAgentId": "other"}, platform="codex")
+        assert result.returncode == 0 and result.stdout == b"{}\n"
+    records = read_records(tmp_path, "compact-events.jsonl")
+    assert [record["event"] for record in records] == list(COMPACT_EVENTS)
+    for record in records:
+        assert_record(record, record["event"], "codex", trigger=None, memory_delivered=False)
+
+
+@pytest.mark.parametrize("event,payload,expected", [
+    ("task_created", {"task_id": "t1", "subject": "書" * 241, "status": "open", "teammate_id": "a1"},
+     {"task_id": "t1", "subject": "書" * 240, "status": "open", "teammate_id": "a1"}),
+    ("task_completed", {"taskId": "t2", "title": "review", "state": "done", "teammateId": "a2"},
+     {"task_id": "t2", "subject": "review", "status": "done", "teammate_id": "a2"}),
+    ("teammate_idle", {"id": "t3", "task_subject": "handoff", "agent_id": "a3"},
+     {"task_id": "t3", "subject": "handoff", "status": None, "teammate_id": "a3"}),
+])
+def test_task_observation(tmp_path, event, payload, expected):
+    result = invoke(tmp_path, event, {"sessionId": "session", **payload})
+    assert result.returncode == 0 and result.stdout == b"{}\n"
+    record, = read_records(tmp_path, "task-events.jsonl")
+    assert_record(record, event, **expected)
+
+
+@pytest.mark.parametrize("event,payload", [
+    ("worktree_create", {"worktree_path": "trees/topic", "branch": "topic"}),
+    ("worktree_create", {"worktreePath": "trees/topic", "branch_name": "topic"}),
+    ("worktree_remove", {"path": "trees/topic", "branchName": "topic"}),
+])
+def test_worktree_observation(tmp_path, event, payload):
+    result = invoke(tmp_path, event, {"session_id": "session", **payload})
+    assert result.returncode == 0 and result.stdout == b"{}\n"
+    record, = read_records(tmp_path, "worktree-events.jsonl")
+    assert_record(record, event, worktree_path="trees/topic", branch="topic")
+    assert not (tmp_path / "trees").exists()
+
+
+@pytest.mark.parametrize("event,payload,file_path,change_type", [
+    ("instructions_loaded", {"file_path": "CLAUDE.md", "change_type": "startup"}, "CLAUDE.md", "startup"),
+    ("instructions_loaded", {"filePath": "AGENTS.md", "reason": "reload"}, "AGENTS.md", "reload"),
+    ("config_change", {"path": "settings.json", "source": "project"}, "settings.json", "project"),
+    ("config_change", {"source": "user"}, "user", "user"),
+])
+def test_config_observation(tmp_path, event, payload, file_path, change_type):
+    result = invoke(tmp_path, event, {"session_id": "session", **payload})
+    assert result.returncode == 0 and result.stdout == b"{}\n"
+    record, = read_records(tmp_path, "config-events.jsonl")
+    assert_record(record, event, file_path=file_path, change_type=change_type)
+
+
+@pytest.mark.parametrize("event,filename", OBSERVATION_LOGS)
+def test_new_observations_do_not_touch_existing_sessions(tmp_path, event, filename):
+    sessions = tmp_path / "artifacts/runtime/sessions/session"
+    sessions.mkdir(parents=True)
+    envelope = sessions / "session-envelope.json"
+    envelope.write_bytes(b"existing session data")
+    result = invoke(tmp_path, event, {"session_id": "session"})
+    assert result.returncode == 0 and result.stdout == b"{}\n"
+    assert read_records(tmp_path, filename)[0]["event"] == event
+    assert list(sessions.iterdir()) == [envelope]
+    assert envelope.read_bytes() == b"existing session data"
+
+
+@pytest.mark.parametrize("event,filename", OBSERVATION_LOGS)
+def test_new_observation_write_failure_is_fail_open(tmp_path, event, filename):
+    target = tmp_path / "artifacts/runtime/hook-observations/session" / filename
+    target.mkdir(parents=True)
+    result = invoke(tmp_path, event, {"session_id": "session"})
+    assert result.returncode == 0 and result.stdout == b"{}\n"
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize("event", [event for event, _ in OBSERVATION_LOGS])
+def test_new_observations_require_safe_session_id(tmp_path, event):
+    result = invoke(tmp_path, event, {"session_id": "../escape", "parent_agent_id": "valid-parent"})
+    assert result.returncode == 0 and result.stdout == b"{}\n"
+    assert not (tmp_path / "artifacts").exists()
+
+
+@pytest.mark.parametrize("event", ["subagent_start", "post_compact", "task_created", "worktree_create", "config_change"])
+def test_malformed_json_and_cp1252_environment(tmp_path, event):
+    result = invoke(tmp_path, event, b"{", env={"PYTHONIOENCODING": "cp1252"})
     assert result.returncode == 0 and result.stdout == b"{}\n"
 
 
