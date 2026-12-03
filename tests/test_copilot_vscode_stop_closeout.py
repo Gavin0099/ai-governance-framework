@@ -146,6 +146,7 @@ def test_unprepared_vscode_end_leaves_no_orphans_and_next_session_prepares_and_r
     before = runtime_bytes(root)
     ended = vscode_end(root, "unprepared-vscode", surface=surface, camel_case=camel_case)
     assert ended["ok"] and ended["status"] == "no_prepared_candidate", ended
+    assert ended["provider"] == "github-copilot-vscode", ended
     assert runtime_bytes(root) == before
     assert not (root / own.AREA / "owner.json").exists()
     for directory in ("candidates", "closeout_candidates", "closeouts"):
@@ -220,10 +221,12 @@ def test_prepared_vscode_session_end_uses_protected_closeout(repo, surface, came
     prepare(repo, SID, session_start=start_vscode)
     result = vscode_end(repo, surface=surface, camel_case=camel_case, transcript_path=transcript(repo))
     assert result["ok"] and result["status"] == "closeout_invoked", result
+    assert result["provider"] == "github-copilot-vscode", result
     assert result["closeout_status"] == "valid" and owner(repo)["state"] == "RELEASED"
     before = runtime_bytes(repo)
     again = vscode_end(repo, surface=surface, camel_case=camel_case)
     assert again["ok"] and again["status"] == "no_prepared_candidate", again
+    assert again["provider"] == "github-copilot-vscode", again
     assert runtime_bytes(repo) == before
 
 
@@ -601,7 +604,7 @@ def test_cli_end_without_a_prepared_candidate_keeps_the_existing_path(repo):
     assert not (repo / own.AREA / "owner.json").exists()
 
 
-@pytest.mark.parametrize("client", ["github/cli", None])
+@pytest.mark.parametrize("client", ["github/cli", "unknown-client", None])
 def test_shared_cli_session_end_without_a_framework_envelope_keeps_legacy_path(repo, client):
     if client is not None:
         register("cli-a", client)
@@ -610,6 +613,7 @@ def test_shared_cli_session_end_without_a_framework_envelope_keeps_legacy_path(r
         event_type="session_end", surface="auto",
     )
     assert ended["status"] == "session_end_invoked", ended
+    assert ended["provider"] == "github-copilot", ended
     assert not (repo / own.AREA / "owner.json").exists()
 
 
