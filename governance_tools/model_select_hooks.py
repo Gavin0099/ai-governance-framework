@@ -100,6 +100,13 @@ COPILOT_EVENT = "userPromptTransformed"
 COPILOT_CONFIG = Path(".github/hooks/model-select-route.json")
 
 
+def _ps_quote(arg: str) -> str:
+    """Quote a path argument for PowerShell single-quoted string rules."""
+    if not arg or any(ch.isspace() or ch in "'\"`$();&|<>" for ch in arg):
+        return "'" + arg.replace("'", "''") + "'"
+    return arg
+
+
 def copilot_config(repo_root: Path, framework_root: Path) -> dict:
     """Copilot CLI repository hook file. Owned by this module; written without a BOM.
 
@@ -112,9 +119,9 @@ def copilot_config(repo_root: Path, framework_root: Path) -> dict:
         target = script.relative_to(repo_root.resolve()).as_posix()
     except ValueError:
         target = script.as_posix()
-    command = f"python {shlex.quote(target)}"
     return {"version": 1, "hooks": {COPILOT_EVENT: [
-        {"type": "command", "bash": command, "powershell": command, "timeoutSec": TIMEOUT}]}}
+        {"type": "command", "bash": f"python {shlex.quote(target)}",
+         "powershell": f"python {_ps_quote(target)}", "timeoutSec": TIMEOUT}]}}
 
 
 def verify_copilot(repo_root: Path, framework_root: Path = DEFAULT_FRAMEWORK_ROOT) -> dict:

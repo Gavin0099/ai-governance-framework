@@ -73,3 +73,29 @@ def test_verify_flags_a_bom_file_as_unreadable(tmp_path):
     path.parent.mkdir(parents=True)
     path.write_bytes(b"\xef\xbb\xbf{}")
     assert hooks.verify_copilot(tmp_path, ROOT)["state"] == "UNREADABLE"
+
+
+def test_hook_process_writes_utf8_even_under_cp1252_stdout():
+    import os
+
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    payload = _payload("fix the failing unit test bug in parser \U0001f680")
+    done = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(payload).encode("utf-8"),
+                          capture_output=True, env=env)
+    assert done.returncode == 0
+    out = json.loads(done.stdout.decode("utf-8"))
+    assert "\U0001f680" in out["modifiedTransformedPrompt"]
+
+
+def test_copilot_config_quotes_powershell_paths_with_spaces_and_apostrophes(tmp_path):
+    from governance_tools import model_select_hooks as hooks
+
+    fw = tmp_path / "O'Reilly dir"
+    script = fw / hooks.COPILOT_HOOK_SCRIPT
+    script.parent.mkdir(parents=True)
+    script.write_text("# stub\n", encoding="utf-8")
+    repo = tmp_path / "consumer"
+    repo.mkdir()
+    entry = hooks.copilot_config(repo, fw)["hooks"]["userPromptTransformed"][0]
+    assert "O''Reilly dir" in entry["powershell"]
+    assert entry["powershell"].startswith("python '") and entry["powershell"].endswith("'")

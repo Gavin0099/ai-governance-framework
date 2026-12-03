@@ -49,10 +49,11 @@ def main() -> int:
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
         output = transform(payload) if isinstance(payload, dict) else {}
+        if output:
+            sys.stdout.buffer.write(json.dumps(output, ensure_ascii=False).encode("utf-8") + b"\n")
+            sys.stdout.buffer.flush()
     except Exception:  # noqa: BLE001 - a routing hint must never block the prompt
         return 0
-    if output:
-        sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
     return 0
 
 
