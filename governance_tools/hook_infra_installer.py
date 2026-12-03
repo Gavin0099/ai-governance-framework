@@ -10,6 +10,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from governance_tools.hook_host_probe import probe_host, release_support
+
 DEFAULT_FRAMEWORK_ROOT = Path(__file__).resolve().parents[1]
 TOOL = 'runtime_hooks/adapters/shared_tool_hook.py'
 LIFE = 'runtime_hooks/adapters/shared_lifecycle_ext.py'
@@ -21,6 +23,41 @@ CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 
 NOTE = 'Configuration only; live native execution is verified separately.'
 CODEX_TRUST_NOTE = 'Codex requires explicit /hooks trust approval before repository hooks execute.'
 ANTIGRAVITY_HOOK_NAME = 'ai-governance-hook-infra'
+# Event introduction is bound to the vendor changelogs, not a platform-wide floor.
+# https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md
+# https://github.com/github/copilot-cli/blob/main/changelog.md
+CLAUDE_RELEASES = {
+    'SubagentStart': (2, 0, 43), 'PermissionRequest': (2, 0, 45),
+    'TaskCompleted': (2, 1, 33), 'TeammateIdle': (2, 1, 33),
+    'ConfigChange': (2, 1, 49), 'InstructionsLoaded': (2, 1, 69),
+    'PostCompact': (2, 1, 76), 'StopFailure': (2, 1, 78),
+    'TaskCreated': (2, 1, 84), 'PermissionDenied': (2, 1, 89),
+}
+COPILOT_RELEASES = {
+    'subagentStop': (0, 0, 401), 'preCompact': (1, 0, 5),
+    'subagentStart': (1, 0, 7), 'postToolUseFailure': (1, 0, 15),
+    'permissionRequest': (1, 0, 16),
+}
+
+
+def _event_block(platform, event, host, *, vscode_copilot=False):
+    if platform == 'codex':
+        events = host.get('events')
+        if events is None:
+            return 'The installed Codex hook schema could not be read.'
+        if event not in events:
+            return 'The installed Codex schema does not expose this event.'
+    if platform == 'claude' and event in ('WorktreeCreate', 'WorktreeRemove'):
+        return 'Claude uses this hook to manage a custom worktree. The shared adapter only observes.'
+    if platform == 'vscode' and event in ('PostToolUseFailure', 'ErrorOccurred', 'PermissionRequest'):
+        return 'This event is unavailable in the VS Code Local harness.'
+    minimum = (CLAUDE_RELEASES.get(event) if platform == 'claude' else
+               COPILOT_RELEASES.get(event) if platform == 'copilot' and not vscode_copilot else None)
+    if minimum:
+        status = release_support(host.get('version'), minimum)
+        if status != 'SUPPORTED':
+            return status + ': official release floor ' + '.'.join(map(str, minimum))
+    return None
 
 
 def _ps_quote(arg):
@@ -76,15 +113,39 @@ def _load(path, platform):
 
 def _managed(handler, platform):
     scripts = (TOOL, LIFE, ERROR) if platform == 'codex' else SCRIPTS
-    return any(script in str(handler.get(key, '')).replace('\\', '/') for script in scripts for key in ('command', 'bash', 'powershell'))
+    for key in ('command', 'bash', 'powershell'):
+        command = handler.get(key)
+        if not isinstance(command, str):
+            continue
+        # The managed command starts with Python and invokes an adapter path.
+        # References in user commands, arguments or backup filenames are retained.
+        normalized = command.replace('\\', '/')
+        if key == 'powershell':
+            match = re.match(r"^python (?:'((?:''|[^'\n])*)'|([^\s]+))(?=\s|$)", normalized)
+            if not match:
+                continue
+            segment = next(part for part in match.groups() if part is not None)
+        else:
+            try:
+                tokens = shlex.split(normalized)
+            except ValueError:
+                continue
+            if len(tokens) < 2 or tokens[0] != 'python':
+                continue
+            segment = tokens[1]
+        if any(segment == script or segment.endswith('/' + script) for script in scripts):
+            return True
+    return False
 
 
 def _remove(data, platform):
     removed = 0
-    containers = data.values() if platform == 'antigravity' else [data.get('hooks', {})]
+    containers = ([data.get(ANTIGRAVITY_HOOK_NAME, {})] if platform == 'antigravity'
+                  else [data.get('hooks', {})])
     for hooks in containers:
         removed += _remove_from_hooks(hooks, platform)
-    if platform == 'antigravity' and removed and set(data.get(ANTIGRAVITY_HOOK_NAME, {})) <= {'enabled'}:
+    if (platform == 'antigravity' and removed and set(data.get(ANTIGRAVITY_HOOK_NAME, {})) <= {'enabled'}
+            and data.get(ANTIGRAVITY_HOOK_NAME, {}).get('enabled') is not False):
         data.pop(ANTIGRAVITY_HOOK_NAME, None)
     return removed
 
@@ -92,7 +153,7 @@ def _remove(data, platform):
 def _remove_from_hooks(hooks, platform):
     removed = 0
     for event in list(hooks):
-        if platform == 'antigravity' and event == 'enabled':
+        if (platform == 'antigravity' and event == 'enabled') or not hooks[event]:
             continue
         kept = []
         for entry in hooks[event]:
@@ -100,7 +161,7 @@ def _remove_from_hooks(hooks, platform):
                 handlers = entry['hooks']
                 rest = [h for h in handlers if not _managed(h, platform)]
                 removed += len(handlers) - len(rest)
-                if rest or not handlers:
+                if rest or not handlers or set(entry) - {'matcher', 'hooks'}:
                     kept.append({**entry, 'hooks': rest})
             elif _managed(entry, platform):
                 removed += 1
@@ -156,9 +217,8 @@ def _expected(repo, platform, framework, caps):
     if caps['failure_hooks']:
         if platform != 'codex':
             events.append(('PostToolUseFailure', TOOL, ['--platform', platform, '--event', 'post_tool_use_failure']))
-        if platform != 'claude':
-            name, event = {'codex': ('Interrupt', 'interrupt'), 'copilot': ('ErrorOccurred', 'error_occurred'), 'vscode': ('ErrorOccurred', 'error_occurred')}.get(platform, ('StopFailure', 'stop_failure'))
-            events.append((name, ERROR, ['--platform', platform, '--event', event]))
+        name, event = {'codex': ('Interrupt', 'interrupt'), 'copilot': ('ErrorOccurred', 'error_occurred'), 'vscode': ('ErrorOccurred', 'error_occurred')}.get(platform, ('StopFailure', 'stop_failure'))
+        events.append((name, ERROR, ['--platform', platform, '--event', event]))
     if caps['permission_hooks']:
         events.append(('PermissionRequest', TOOL, ['--platform', platform, '--event', 'permission_request']))
         if platform == 'claude':
@@ -169,7 +229,7 @@ def _expected(repo, platform, framework, caps):
             args.append('--enable-memory-delivery')
         events.append(('PostCompact', LIFE, args))
     if caps['extended_claude_events']:
-        for name, event in [('TaskCompleted', 'task_completed'), ('TeammateIdle', 'teammate_idle'), ('WorktreeCreate', 'worktree_create'), ('WorktreeRemove', 'worktree_remove'), ('ConfigChange', 'config_change')]:
+        for name, event in [('TaskCreated', 'task_created'), ('TaskCompleted', 'task_completed'), ('TeammateIdle', 'teammate_idle'), ('WorktreeCreate', 'worktree_create'), ('WorktreeRemove', 'worktree_remove'), ('InstructionsLoaded', 'instructions_loaded'), ('ConfigChange', 'config_change')]:
             events.append((name, LIFE, ['--platform', platform, '--event', event]))
     result = {}
     for name, script, args in events:
@@ -178,7 +238,8 @@ def _expected(repo, platform, framework, caps):
         handler = _command(repo, framework, platform, script, args)
         if platform == 'codex' and name == 'Interrupt':
             handler['timeout'] = 3
-        result[name] = {'matcher': '*', 'hooks': [handler]} if _grouped(platform, name) else handler
+        matcher = '.*' if platform == 'antigravity' else '*'
+        result[name] = {'matcher': matcher, 'hooks': [handler]} if _grouped(platform, name) else handler
     return result
 
 
@@ -217,18 +278,16 @@ def _validate_caps(platform, caps):
         return 'destructive guard requires tool hooks'
     if caps['lifecycle_ext'] and platform == 'antigravity':
         return 'lifecycle extension is unavailable for antigravity'
-    if caps['pre_compact'] and platform == 'vscode':
-        return 'VS Code PreCompact does not consume additionalContext'
-    if platform == 'copilot' and caps['pre_compact'] and caps['memory_delivery']:
+    if platform in ('copilot', 'vscode') and caps['pre_compact'] and caps['memory_delivery']:
         return 'Copilot preCompact is notification-only and does not consume additionalContext; use sessionStart for context delivery'
-    if caps['pre_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'copilot', 'codex')):
-        return 'pre compact requires lifecycle extension on claude, copilot, or codex'
+    if caps['pre_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'copilot', 'codex', 'vscode')):
+        return 'pre compact requires lifecycle extension on claude, copilot, codex, or vscode'
     if caps['failure_hooks'] and platform == 'antigravity':
         return 'antigravity encodes failures in PostToolUse and Stop'
     if caps['permission_hooks'] and platform == 'antigravity':
         return 'permission hooks are unavailable for antigravity'
-    if caps['post_compact'] and platform == 'claude':
-        return 'PostCompact is not yet supported in Claude Code 2.1.x; use SessionStart (compact) for post-compact recovery'
+    if platform == 'claude' and caps['memory_delivery'] and (caps['pre_compact'] or caps['post_compact']):
+        return 'Claude compact hooks do not consume the adapter additionalContext; use SessionStart (compact) for context delivery'
     if caps['post_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'codex')):
         return 'post compact requires lifecycle extension on claude or codex; unavailable on other platforms'
     if caps['extended_claude_events'] and platform != 'claude':
@@ -238,10 +297,10 @@ def _validate_caps(platform, caps):
     return None
 
 
-def _verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
+def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     path = _path(repo_root, platform)
     caps = dict.fromkeys(CAPS, False)
-    result = {'platform': platform, 'location': str(path), 'state': 'NOT_INSTALLED', 'installed': False, 'capabilities': caps, 'scripts_present': {}, 'note': NOTE}
+    result = {'platform': platform, 'location': str(path), 'state': 'NOT_INSTALLED', 'installed': False, 'capabilities': caps, 'scripts_present': {}, 'note': NOTE, 'detected_version': host.get('version')}
     if platform == 'codex':
         result['trust_note'] = CODEX_TRUST_NOTE
     try:
@@ -274,6 +333,11 @@ def _verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
     caps['permission_hooks'] = bool(names & {'permissionrequest', 'permissiondenied'})
     caps['extended_claude_events'] = bool(names & {'taskcreated', 'taskcompleted', 'teammateidle', 'worktreecreate', 'worktreeremove', 'instructionsloaded', 'configchange'})
     expected = _expected(repo_root, platform, framework_root, caps)
+    blocked = {event: reason for event in expected
+               if (reason := _event_block(platform, event, host, vscode_copilot=vscode_copilot))}
+    expected = {event: entry for event, entry in expected.items() if event not in blocked}
+    result['unsupported_events'] = {event: blocked[event] for _, event, _, _ in found if event in blocked}
+    result['configured_events'] = sorted({event for _, event, _, _ in found})
     actual = found
     correct = len(actual) == len(expected)
     for name, event, group, handler in actual:
@@ -283,7 +347,7 @@ def _verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
         if want is None:
             correct = False
         elif _grouped(platform, event):
-            if group.get('matcher') != '*' or handler != want['hooks'][0]:
+            if group.get('matcher') != want['matcher'] or handler != want['hooks'][0]:
                 correct = False
         elif handler != want:
             correct = False
@@ -294,15 +358,18 @@ def _verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
         correct = correct and data.get(ANTIGRAVITY_HOOK_NAME, {}).get('enabled') is not False
     if platform == 'copilot':
         correct = correct and type(data.get('version')) is int and data['version'] == 1
+    if platform == 'claude':
+        correct = correct and data.get('disableAllHooks') is not True
     result['state'] = 'CORRECTLY_INSTALLED' if correct else 'STALE_OR_DUPLICATE'
     result['installed'] = bool(correct)
     return result
 
 
-def _install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_memory_delivery=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, allow_missing_scripts=False):
+def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_memory_delivery=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, allow_missing_scripts=False):
     path = _path(repo_root, platform)
     caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, enable_memory_delivery, enable_failure_hooks, enable_permission_hooks, enable_post_compact, enable_extended_claude_events)))
     def outcome(**values):
+        values['detected_version'] = host.get('version')
         if platform == 'codex':
             values['trust_note'] = CODEX_TRUST_NOTE
         return values
@@ -316,27 +383,44 @@ def _install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, enab
             return outcome(status='blocked', location=str(path), message=str(exc))
         return outcome(status='noop', location=str(path))
     expected = _expected(repo_root, platform, framework_root, caps)
+    skipped = {event: reason for event in expected
+               if (reason := _event_block(platform, event, host, vscode_copilot=vscode_copilot))}
+    expected = {event: entry for event, entry in expected.items() if event not in skipped}
+    missing_compact = {event.casefold() for event in skipped}.intersection({'precompact', 'postcompact'})
+    if not expected or missing_compact:
+        return outcome(status='blocked', location=str(path), message='Requested events are unavailable in this hook host.', skipped_events=skipped)
     required = {s for s in SCRIPTS if any(s in json.dumps(e).replace('\\\\', '/') for e in expected.values())}
     missing = [s for s in sorted(required) if not (Path(framework_root) / s).is_file()]
     if missing and not allow_missing_scripts:
         return outcome(status='blocked', location=str(path), message='missing adapter scripts: ' + ', '.join(missing))
     try:
         data = _load(path, platform)
+        if platform in ('copilot', 'vscode'):
+            alternate = 'vscode' if platform == 'copilot' else 'copilot'
+            alternate_data = _load(_path(repo_root, alternate), alternate)
+            other_events = {event.casefold() for _, event, _, _ in _entries(alternate_data, alternate)}
+            overlap = sorted(event for event in expected if event.casefold() in other_events)
+            if overlap:
+                return outcome(status='blocked', location=str(path), message='The alternate VS Code hook configuration already binds: ' + ', '.join(overlap))
+        if platform == 'copilot' and 'version' in data and (type(data['version']) is not int or data['version'] != 1):
+            return outcome(status='blocked', location=str(path), message='Unsupported existing Copilot hook configuration version.')
+        if platform == 'claude' and data.get('disableAllHooks') is True:
+            return outcome(status='blocked', location=str(path), message='Claude hooks are disabled by existing project settings.')
+        if platform == 'antigravity' and data.get(ANTIGRAVITY_HOOK_NAME, {}).get('enabled') is False:
+            return outcome(status='blocked', location=str(path), message='The Antigravity hook group is disabled by existing settings.')
         before = json.dumps(data, sort_keys=True)
         _remove(data, platform)
         if platform == 'copilot':
             data.setdefault('version', 1)
         hooks = data.setdefault(ANTIGRAVITY_HOOK_NAME if platform == 'antigravity' else 'hooks', {})
-        if platform == 'antigravity' and hooks.get('enabled') is False:
-            hooks['enabled'] = True
         for event, entry in expected.items():
             hooks.setdefault(event, []).append(entry)
         if json.dumps(data, sort_keys=True) == before:
-            return outcome(status='already_installed', location=str(path))
+            return outcome(status='already_installed', location=str(path), installed_events=sorted(expected), skipped_events=skipped)
         _write(path, data)
     except (OSError, ValueError) as exc:
         return outcome(status='blocked', location=str(path), message=str(exc))
-    return outcome(status='installed', location=str(path))
+    return outcome(status='installed', location=str(path), installed_events=sorted(expected), skipped_events=skipped)
 
 
 def _uninstall(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
@@ -380,25 +464,33 @@ def _decorate(result, repo, platform, effective):
         result['harness_mode'] = 'dual_overlap_warning' if overlap else ('copilot' if effective == 'copilot' else 'local')
         if overlap:
             result['duplicate_harness_warning'] = 'Managed events in both harness files may fire twice: ' + ', '.join(overlap)
+            if result.get('installed'):
+                result.update(installed=False, state='STALE_OR_DUPLICATE')
     return result
 
 
 def verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness=None):
     effective = _harness(repo_root, vscode_harness) if platform == 'vscode' else platform
-    return _decorate(_verify(repo_root, effective, framework_root), repo_root, platform, effective)
+    host = probe_host(platform, native_events=platform == 'codex')
+    result = _verify(repo_root, effective, framework_root, host, vscode_copilot=platform == 'vscode' and effective == 'copilot')
+    return _decorate(result, repo_root, platform, effective)
 
 
-def install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness='copilot', **options):
+def _install_harness(repo_root, platform, framework_root, host, effective, options):
+    result = _install(repo_root, effective, framework_root, host, vscode_copilot=platform == 'vscode' and effective == 'copilot', **options)
+    return _decorate(result, repo_root, platform, effective)
+
+
+def install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness=None, **options):
     effective = _harness(repo_root, vscode_harness) if platform == 'vscode' else platform
-    # VS Code does not support compact events even when using the Copilot format.
-    if platform == 'vscode' and (options.get('enable_pre_compact') or options.get('enable_post_compact')):
-        return _decorate({'status': 'blocked', 'location': str(_path(repo_root, effective)), 'message': 'VS Code PreCompact does not consume additionalContext; compact hooks are unavailable'}, repo_root, platform, effective)
-    return _decorate(_install(repo_root, effective, framework_root, **options), repo_root, platform, effective)
+    host = probe_host(platform, native_events=platform == 'codex')
+    return _install_harness(repo_root, platform, framework_root, host, effective, options)
 
 
 def upgrade(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness=None, **options):
     effective = _harness(repo_root, vscode_harness) if platform == 'vscode' else platform
-    previous = _verify(repo_root, effective, framework_root)
+    host = probe_host(platform, native_events=platform == 'codex')
+    previous = _verify(repo_root, effective, framework_root, host, vscode_copilot=platform == 'vscode' and effective == 'copilot')
     if previous['state'] == 'UNREADABLE':
         return _decorate({'status': 'blocked', 'location': previous['location'], 'message': previous['error']}, repo_root, platform, effective)
     if previous['state'] == 'NOT_INSTALLED':
@@ -409,7 +501,7 @@ def upgrade(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscod
         result = _uninstall(repo_root, effective, framework_root)
         result['status'] = 'upgraded' if result['status'] == 'uninstalled' else result['status']
         return _decorate(result, repo_root, platform, effective)
-    result = install(repo_root, platform, framework_root, vscode_harness=('copilot' if effective == 'copilot' else 'local'), **flags)
+    result = _install_harness(repo_root, platform, framework_root, host, effective, flags)
     result['status'] = {'installed': 'upgraded', 'already_installed': 'already_current'}.get(result['status'], result['status'])
     return result
 
@@ -434,7 +526,7 @@ def main(argv=None):
     if args.action in ('install', 'upgrade'):
         options = {'enable_' + name: getattr(args, 'enable_' + name) for name in CAPS if getattr(args, 'enable_' + name) is not None}
         if args.action == 'install':
-            result = install(args.repo, args.platform, args.framework_root, vscode_harness=args.vscode_harness or 'copilot', allow_missing_scripts=args.allow_missing_scripts, **options)
+            result = install(args.repo, args.platform, args.framework_root, vscode_harness=args.vscode_harness, allow_missing_scripts=args.allow_missing_scripts, **options)
         else:
             result = upgrade(args.repo, args.platform, args.framework_root, vscode_harness=args.vscode_harness, allow_missing_scripts=args.allow_missing_scripts, **options)
     elif args.action == 'verify':

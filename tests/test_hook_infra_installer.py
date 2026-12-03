@@ -8,6 +8,16 @@ import pytest
 from governance_tools import hook_infra_installer as h
 
 
+@pytest.fixture(autouse=True)
+def installed_hosts(monkeypatch):
+    versions = {'claude': '2.1.55', 'copilot': '1.0.105', 'vscode': '1.146.0',
+                'antigravity': '1.5.10', 'codex': '0.171.0-alpha.13'}
+    events = {'PreToolUse', 'PostToolUse', 'SubagentStart', 'SubagentStop', 'PreCompact',
+              'PostCompact', 'Interrupt', 'PermissionRequest'}
+    monkeypatch.setattr(h, 'probe_host', lambda name, **_: {'version': versions[name], 'events': events if name == 'codex' else None})
+    return versions
+
+
 @pytest.fixture
 def roots(tmp_path):
     repo = tmp_path / "consumer with ' quote"
@@ -29,7 +39,7 @@ def test_noop(roots, platform):
 
 @pytest.mark.parametrize('platform,flags,reason', [
     ('claude', {'enable_destructive_guard': True}, 'requires tool hooks'),
-    ('vscode', {'enable_lifecycle_ext': True, 'enable_pre_compact': True}, 'does not consume additionalContext'),
+    ('vscode', {'enable_lifecycle_ext': True, 'enable_pre_compact': True, 'enable_memory_delivery': True}, 'does not consume additionalContext'),
     ('claude', {'enable_antigravity_core': True}, 'only valid'),
     ('codex', {'enable_antigravity_core': True}, 'only valid'),
     ('claude', {'enable_memory_delivery': True}, 'requires pre compact'),
@@ -56,7 +66,7 @@ def test_missing_script_and_offline_generation(roots):
 
 
 @pytest.mark.parametrize('platform,flags', [
-    ('claude', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
+    ('claude', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True)),
     ('codex', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True, enable_memory_delivery=True)),
     ('copilot', dict(enable_tool_hooks=True, enable_destructive_guard=True, enable_lifecycle_ext=True, enable_pre_compact=True)),
     ('vscode', dict(enable_tool_hooks=True, enable_lifecycle_ext=True)),
@@ -175,18 +185,21 @@ def test_antigravity_disabled_wrong_location_and_cleanup(roots):
     config[h.ANTIGRAVITY_HOOK_NAME]['enabled'] = False
     path.write_text(json.dumps(config), encoding='utf-8')
     assert h.verify(repo, 'antigravity', framework)['state'] == 'STALE_OR_DUPLICATE'
-    assert h.install(repo, 'antigravity', framework, enable_tool_hooks=True)['status'] == 'installed'
+    assert h.install(repo, 'antigravity', framework, enable_tool_hooks=True)['status'] == 'blocked'
+    assert json.loads(path.read_text(encoding='utf-8')) == config
+    config[h.ANTIGRAVITY_HOOK_NAME]['enabled'] = True
+    path.write_text(json.dumps(config), encoding='utf-8')
     config = json.loads(path.read_text(encoding='utf-8'))
     assert config[h.ANTIGRAVITY_HOOK_NAME].get('enabled') is not False
     config['other'] = {'enabled': False, 'PreToolUse': config[h.ANTIGRAVITY_HOOK_NAME].pop('PreToolUse')}
     path.write_text(json.dumps(config), encoding='utf-8')
     assert h.verify(repo, 'antigravity', framework)['state'] == 'STALE_OR_DUPLICATE'
     assert h.uninstall(repo, 'antigravity')['status'] == 'uninstalled'
-    assert json.loads(path.read_text(encoding='utf-8')) == {'other': {'enabled': False}}
+    assert json.loads(path.read_text(encoding='utf-8')) == {'other': config['other']}
 
 
 @pytest.mark.parametrize('platform,caps', [
-    ('vscode', {'lifecycle_ext': True, 'pre_compact': True}),
+    ('vscode', {'lifecycle_ext': True, 'pre_compact': True, 'memory_delivery': True}),
     ('antigravity', {'lifecycle_ext': True}),
     ('claude', {'antigravity_core': True}),
 ])
@@ -363,6 +376,10 @@ def test_codex_interrupt_timeout_upgrade(roots):
 
 
 def test_codex_cli(roots):
+    from governance_tools.hook_host_probe import probe_host
+
+    if not probe_host('codex', native_events=True)['events']:
+        pytest.skip('No Codex executable with a native hook schema')
     repo, framework = roots
     base = [sys.executable, '-m', 'governance_tools.hook_infra_installer']
     common = ['--repo', str(repo), '--platform', 'codex', '--framework-root', str(framework)]
@@ -372,7 +389,7 @@ def test_codex_cli(roots):
 
 
 @pytest.mark.parametrize('platform,expected', [
-    ('claude', {'PostToolUseFailure', 'PermissionRequest', 'PermissionDenied'}),
+    ('claude', {'PostToolUseFailure', 'PermissionRequest'}),
     ('codex', {'Interrupt', 'PermissionRequest'}),
     ('copilot', {'postToolUseFailure', 'errorOccurred', 'permissionRequest'}),
     ('vscode', {'postToolUseFailure', 'errorOccurred', 'permissionRequest'}),
@@ -404,8 +421,8 @@ def test_extended_claude_events(roots):
     repo, framework = roots
     assert h.install(repo, 'claude', framework, enable_extended_claude_events=True)['status'] == 'installed'
     config = json.loads((repo / h.LOCATIONS['claude']).read_text(encoding='utf-8'))
-    assert set(config['hooks']) == {'TaskCompleted', 'TeammateIdle', 'WorktreeCreate', 'WorktreeRemove', 'ConfigChange'}
-    assert '--event worktree_remove' in config['hooks']['WorktreeRemove'][0]['hooks'][0]['command']
+    assert set(config['hooks']) == {'TaskCompleted', 'TeammateIdle', 'ConfigChange'}
+    assert '--event config_change' in config['hooks']['ConfigChange'][0]['hooks'][0]['command']
     assert h.verify(repo, 'claude', framework)['installed']
 
 
@@ -450,28 +467,42 @@ def test_vscode_harness_modes_and_overlap(roots):
     assert '--platform copilot' in copilot['hooks']['preToolUse'][0]['bash']
     assert h.verify(repo, 'vscode', framework)['harness_mode'] == 'copilot'
     result = h.install(repo, 'vscode', framework, vscode_harness='local', enable_tool_hooks=True)
-    assert result['status'] == 'installed' and 'duplicate_harness_warning' in result
+    assert result['status'] == 'blocked' and 'PreToolUse' in result['message']
+    assert not (repo / h.LOCATIONS['vscode']).exists()
+    assert h.uninstall(repo, 'vscode')['status'] == 'uninstalled'
+    assert h.install(repo, 'vscode', framework, vscode_harness='local', enable_tool_hooks=True)['status'] == 'installed'
     local = json.loads((repo / h.LOCATIONS['vscode']).read_text(encoding='utf-8'))
     assert 'PreToolUse' in local['hooks'] and 'command' in local['hooks']['PreToolUse'][0]
+    # Existing dual bindings created by older versions are detected without repair.
+    (repo / h.LOCATIONS['copilot']).write_text(json.dumps(copilot), encoding='utf-8')
     result = h.verify(repo, 'vscode', framework)
+    assert not result['installed']
     assert result['harness_mode'] == 'dual_overlap_warning' and 'pretooluse' in result['duplicate_harness_warning']
 
 
-def test_claude_compatible_events_only(roots):
+def test_claude_compatible_events_only(roots, installed_hosts):
     repo, framework = roots
     flags = dict(enable_tool_hooks=True, enable_lifecycle_ext=True,
-                 enable_pre_compact=True, enable_memory_delivery=True,
+                 enable_pre_compact=True,
                  enable_failure_hooks=True, enable_permission_hooks=True,
                  enable_extended_claude_events=True)
     assert h.install(repo, 'claude', framework, **flags)['status'] == 'installed'
     path = repo / h.LOCATIONS['claude']
     original = path.read_bytes()
     hooks = json.loads(original)['hooks']
-    assert not {'StopFailure', 'TaskCreated', 'InstructionsLoaded', 'PostCompact'} & hooks.keys()
-    result = h.install(repo, 'claude', framework, enable_post_compact=True)
+    assert not {'StopFailure', 'PermissionDenied', 'TaskCreated', 'InstructionsLoaded', 'PostCompact', 'WorktreeCreate', 'WorktreeRemove'} & hooks.keys()
+    result = h.upgrade(repo, 'claude', framework, enable_post_compact=True)
     assert result['status'] == 'blocked'
-    assert result['message'] == 'PostCompact is not yet supported in Claude Code 2.1.x; use SessionStart (compact) for post-compact recovery'
+    assert result['skipped_events']['PostCompact'] == 'UNSUPPORTED: official release floor 2.1.76'
     assert path.read_bytes() == original
+    installed_hosts['claude'] = '2.1.76-rc.1'
+    assert h.upgrade(repo, 'claude', framework, enable_post_compact=True)['status'] == 'blocked'
+    installed_hosts['claude'] = '2.1.89'
+    assert h.upgrade(repo, 'claude', framework, enable_post_compact=True)['status'] == 'upgraded'
+    hooks = json.loads(path.read_bytes())['hooks']
+    assert {'StopFailure', 'PermissionDenied', 'TaskCreated', 'InstructionsLoaded', 'PostCompact'} <= hooks.keys()
+    assert {'WorktreeCreate', 'WorktreeRemove'}.isdisjoint(hooks)
+    assert h.verify(repo, 'claude', framework)['installed']
 
 
 def test_copilot_precompact_memory_delivery_is_blocked(roots):
@@ -487,3 +518,48 @@ def test_copilot_precompact_memory_delivery_is_blocked(roots):
     assert 'preCompact' in config['hooks']
     assert '--enable-memory-delivery' not in json.dumps(config['hooks']['preCompact'])
     assert h.verify(repo, 'copilot', framework)['installed']
+
+
+@pytest.mark.parametrize('harness,event', [('copilot', 'preCompact'), ('local', 'PreCompact')])
+def test_vscode_precompact_can_observe_without_claiming_delivery(roots, harness, event):
+    repo, framework = roots
+    result = h.install(repo, 'vscode', framework, vscode_harness=harness,
+                       enable_lifecycle_ext=True, enable_pre_compact=True)
+    assert result['status'] == 'installed'
+    assert event in result['installed_events']
+    assert h.verify(repo, 'vscode', framework)['installed']
+
+
+def test_copilot_older_release_omits_unsupported_events(roots, installed_hosts):
+    repo, framework = roots
+    installed_hosts['copilot'] = '1.0.15'
+    result = h.install(repo, 'copilot', framework, enable_failure_hooks=True, enable_permission_hooks=True)
+    assert result['status'] == 'installed'
+    assert result['installed_events'] == ['errorOccurred', 'postToolUseFailure']
+    assert 'permissionRequest' in result['skipped_events']
+    assert h.verify(repo, 'copilot', framework)['installed']
+
+
+def test_no_codex_native_schema_leaves_existing_config_untouched(roots, monkeypatch):
+    repo, framework = roots
+    assert h.install(repo, 'codex', framework, enable_tool_hooks=True)['status'] == 'installed'
+    path = repo / h.LOCATIONS['codex']
+    original = path.read_bytes()
+    monkeypatch.setattr(h, 'probe_host', lambda *_, **__: {'version': '0.171.0-alpha.13', 'events': None})
+    assert h.upgrade(repo, 'codex', framework)['status'] == 'blocked'
+    assert not h.verify(repo, 'codex', framework)['installed']
+    assert path.read_bytes() == original
+    assert h.uninstall(repo, 'codex')['status'] == 'uninstalled'
+
+
+def test_user_script_references_and_empty_events_survive_install_uninstall(roots):
+    repo, framework = roots
+    path = repo / h.LOCATIONS['claude']
+    path.parent.mkdir()
+    hooks = [{'hooks': [{'type': 'command', 'command': 'echo ' + h.TOOL},
+                        {'type': 'command', 'command': 'python ' + h.TOOL + '.backup'}]}]
+    original = {'hooks': {'PreToolUse': hooks, 'SessionStart': []}, 'extra': False}
+    path.write_text(json.dumps(original), encoding='utf-8')
+    assert h.install(repo, 'claude', framework, enable_tool_hooks=True)['status'] == 'installed'
+    assert h.uninstall(repo, 'claude')['status'] == 'uninstalled'
+    assert json.loads(path.read_bytes()) == original
