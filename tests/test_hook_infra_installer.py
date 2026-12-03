@@ -10,7 +10,7 @@ from governance_tools import hook_infra_installer as h
 
 @pytest.fixture
 def roots(tmp_path):
-    repo = tmp_path / 'consumer'
+    repo = tmp_path / "consumer with ' quote"
     framework = tmp_path / "framework with ' quote"
     repo.mkdir()
     for script in h.SCRIPTS:
@@ -67,7 +67,11 @@ def test_lifecycle(roots, platform, flags):
     raw = path.read_bytes()
     assert not raw.startswith(b'\xef\xbb\xbf')
     config = json.loads(raw)
-    assert len(config[h.ANTIGRAVITY_HOOK_NAME] if platform == 'antigravity' else config['hooks']) == {'claude': 5, 'copilot': 5, 'vscode': 4, 'antigravity': 5}[platform]
+    assert len(config[h.ANTIGRAVITY_HOOK_NAME] if platform == 'antigravity' else config['hooks']) == {'claude': 5, 'copilot': 5, 'vscode': 4, 'antigravity': 6}[platform]
+    if platform == 'antigravity':
+        hooks = config[h.ANTIGRAVITY_HOOK_NAME]
+        assert hooks['SessionStart'][0]['command'].endswith('--project-root "' + repo.resolve().as_posix() + '"')
+        assert hooks['PostInvocation'][0]['command'].endswith('runtime_hooks/adapters/antigravity/post_invocation.py"')
     result = h.verify(repo, platform, framework)
     assert result['installed'] and result['state'] == 'CORRECTLY_INSTALLED'
     assert all(result['scripts_present'].values())
@@ -261,3 +265,32 @@ def test_antigravity_disabled_empty_named_hook_is_stale(roots):
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({h.ANTIGRAVITY_HOOK_NAME: {'enabled': False}}), encoding='utf-8')
     assert h.verify(repo, 'antigravity', framework)['state'] == 'STALE_OR_DUPLICATE'
+
+
+@pytest.mark.parametrize('replacement', ['', '--project-root "wrong repo"'])
+def test_antigravity_session_start_wrong_project_root_is_stale(roots, replacement):
+    repo, framework = roots
+    assert h.install(repo, 'antigravity', framework, enable_antigravity_core=True)['status'] == 'installed'
+    path = repo / h.LOCATIONS['antigravity']
+    config = json.loads(path.read_text(encoding='utf-8'))
+    handler = config[h.ANTIGRAVITY_HOOK_NAME]['SessionStart'][0]
+    handler['command'] = handler['command'].split(' --project-root', 1)[0] + (' ' + replacement if replacement else '')
+    path.write_text(json.dumps(config), encoding='utf-8')
+    assert h.verify(repo, 'antigravity', framework)['state'] == 'STALE_OR_DUPLICATE'
+
+
+def test_antigravity_postinvocation_alone_is_detected_as_incomplete(roots):
+    repo, framework = roots
+    h.install(repo, 'antigravity', framework, enable_antigravity_core=True)
+    path = repo / h.LOCATIONS['antigravity']
+    config = json.loads(path.read_text(encoding='utf-8'))
+    hooks = config[h.ANTIGRAVITY_HOOK_NAME]
+    config[h.ANTIGRAVITY_HOOK_NAME] = {'PostInvocation': hooks['PostInvocation']}
+    path.write_text(json.dumps(config), encoding='utf-8')
+    result = h.verify(repo, 'antigravity', framework)
+    assert result['capabilities']['antigravity_core']
+    assert result['state'] == 'STALE_OR_DUPLICATE'
+
+
+def test_cmd_quote_embedded_double_quote():
+    assert h._cmd_quote('path with "quote"') == r'"path with \"quote\""'

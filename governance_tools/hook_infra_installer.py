@@ -13,7 +13,7 @@ from pathlib import Path
 DEFAULT_FRAMEWORK_ROOT = Path(__file__).resolve().parents[1]
 TOOL = 'runtime_hooks/adapters/shared_tool_hook.py'
 LIFE = 'runtime_hooks/adapters/shared_lifecycle_ext.py'
-CORE = {e: 'runtime_hooks/adapters/antigravity/' + s + '.py' for e, s in [('SessionStart', 'session_start'), ('PreInvocation', 'pre_invocation'), ('Stop', 'stop')]}
+CORE = {e: 'runtime_hooks/adapters/antigravity/' + s + '.py' for e, s in [('SessionStart', 'session_start'), ('PreInvocation', 'pre_invocation'), ('PostInvocation', 'post_invocation'), ('Stop', 'stop')]}
 SCRIPTS = (TOOL, LIFE, *CORE.values())
 LOCATIONS = {'claude': '.claude/settings.json', 'copilot': '.github/hooks/ai-governance-hook-infra.json', 'vscode': '.github/hooks/ai-governance-vscode-infra.json', 'antigravity': '.agents/hooks.json'}
 CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 'pre_compact', 'memory_delivery')
@@ -25,6 +25,10 @@ def _ps_quote(arg):
     if not arg or re.search(r'[^A-Za-z0-9._:/\\-]', arg):
         return "'" + arg.replace("'", "''") + "'"
     return arg
+
+
+def _cmd_quote(arg):
+    return arg if re.fullmatch(r'[A-Za-z0-9._:/\\-]+', arg) else '"' + arg.replace('"', r'\"') + '"'
 
 
 def _path(repo, platform):
@@ -118,8 +122,7 @@ def _command(repo, framework, platform, script, args):
     elif platform == 'copilot':
         bash = 'python ' + shlex.quote(rel if rel is not None else path)
     else:
-        quoted = path if re.fullmatch(r'[A-Za-z0-9._:/\\-]+', path) else '"' + path.replace('"', r'\"') + '"'
-        bash = 'python ' + quoted
+        bash = 'python ' + _cmd_quote(path)
     tail = ' '.join(args)
     bash += (' ' + tail) if tail else ''
     if platform == 'copilot':
@@ -132,7 +135,7 @@ def _command(repo, framework, platform, script, args):
 def _expected(repo, platform, framework, caps):
     events = []
     if caps['antigravity_core']:
-        events.extend((event, script, []) for event, script in CORE.items())
+        events.extend((event, script, ['--project-root', _cmd_quote(Path(repo).resolve().as_posix())] if event == 'SessionStart' else []) for event, script in CORE.items())
     if caps['tool_hooks']:
         for name, event in [('PreToolUse', 'pre_tool_use'), ('PostToolUse', 'post_tool_use')]:
             args = ['--platform', platform, '--event', event]
@@ -225,7 +228,7 @@ def verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
             caps['destructive_guard'] = True
         if '--enable-memory-delivery' in command:
             caps['memory_delivery'] = True
-    caps['antigravity_core'] = bool(names & {'sessionstart', 'preinvocation', 'stop'})
+    caps['antigravity_core'] = bool(names & {'sessionstart', 'preinvocation', 'postinvocation', 'stop'})
     caps['tool_hooks'] = bool(names & {'pretooluse', 'posttooluse'})
     caps['lifecycle_ext'] = bool(names & {'subagentstart', 'subagentstop'})
     caps['pre_compact'] = 'precompact' in names
