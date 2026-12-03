@@ -1,0 +1,125 @@
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from runtime_hooks.adapters import shared_lifecycle_ext as bridge
+from runtime_hooks.core import memory_delivery
+
+
+SCRIPT = Path(bridge.__file__).resolve()
+
+
+def invoke(root, event, payload, platform="claude", extra=(), env=None):
+    variables = os.environ.copy()
+    variables.pop("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", None)
+    variables.update(env or {})
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--platform", platform, "--event", event, *extra],
+        input=payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8"),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root, env=variables, check=False,
+    )
+
+
+@pytest.mark.parametrize("event", ["subagent_start", "subagent_stop"])
+@pytest.mark.parametrize("camel", [True, False])
+def test_events_write_under_parent(tmp_path, event, camel):
+    values = {"session_id": "session", "agent_id": "agent", "parent_agent_id": "parent",
+              "agent_type": "助手", "model": "model", "cwd": str(tmp_path)}
+    if camel:
+        values = {"sessionId": "session", "agentId": "agent", "parentAgentId": "parent",
+                  "agentType": "助手", "model": "model", "cwd": str(tmp_path)}
+    result = invoke(tmp_path, event, values)
+    assert result.returncode == 0 and json.loads(result.stdout) == {}
+    path = tmp_path / "artifacts/runtime/sessions/parent/subagent-events.jsonl"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["event"], record["session_id"], record["agent_id"],
+            record["parent_agent_id"], record["agent_type"], record["model"]) == (
+                event, "session", "agent", "parent", "助手", "model")
+    assert record["timestamp"] and record["handler_elapsed_ms"] >= 0
+
+
+def test_traversal_is_rejected(tmp_path):
+    result = invoke(tmp_path, "subagent_start", {"cwd": str(tmp_path), "parentAgentId": "../evil"})
+    assert result.returncode == 0 and json.loads(result.stdout) == {}
+    assert not (tmp_path / "artifacts").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
+@pytest.mark.parametrize("escape_at", ["sessions", "target"])
+def test_junction_escape_is_rejected(tmp_path, escape_at):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "workspace"
+    sessions = root / "artifacts/runtime/sessions"
+    if escape_at == "sessions":
+        sessions.parent.mkdir(parents=True)
+        link = sessions
+    else:
+        sessions.mkdir(parents=True)
+        link = sessions / "parent"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                   check=True, capture_output=True)
+    result = invoke(root, "subagent_start", {"cwd": str(root), "parentAgentId": "parent"})
+    assert result.returncode == 0 and json.loads(result.stdout) == {}
+    assert list(outside.iterdir()) == []
+
+
+def test_disabled_delivery_does_not_call_engine(monkeypatch, tmp_path):
+    monkeypatch.delenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", raising=False)
+    monkeypatch.setattr(memory_delivery, "build_memory_delivery", lambda *a: pytest.fail("called"))
+    assert run_main(monkeypatch, tmp_path, "claude", []) == {}
+
+
+def run_main(monkeypatch, root, platform, extra):
+    input_stream = io.TextIOWrapper(io.BytesIO(json.dumps({"cwd": str(root)}).encode()), encoding="utf-8")
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", input_stream)
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding="cp1252", write_through=True))
+    assert bridge.main(["--platform", platform, "--event", "pre_compact", *extra]) == 0
+    return json.loads(output.getvalue().decode("utf-8"))
+
+
+@pytest.mark.parametrize("platform", ["claude", "copilot", "vscode"])
+@pytest.mark.parametrize("enable_by_env", [False, True])
+def test_enabled_delivery_format_and_utf8(monkeypatch, tmp_path, platform, enable_by_env):
+    calls = []
+    monkeypatch.setattr(memory_delivery, "build_memory_delivery",
+                        lambda root: calls.append(root) or {"inject": True, "payload": "狀態"})
+    if enable_by_env:
+        monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", "1")
+    else:
+        monkeypatch.delenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", raising=False)
+    result = run_main(monkeypatch, tmp_path, platform, [] if enable_by_env else ["--enable-memory-delivery"])
+    expected = {"additionalContext": "狀態"}
+    if platform == "claude":
+        expected = {"hookSpecificOutput": {"hookEventName": "PreCompact", **expected}}
+    assert result == expected and calls == [tmp_path.resolve()]
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_delivery_empty_or_exception_is_fail_open(monkeypatch, tmp_path, failure):
+    def delivery(root):
+        if failure:
+            raise RuntimeError("failure")
+        return {"inject": False, "payload": ""}
+    monkeypatch.setattr(memory_delivery, "build_memory_delivery", delivery)
+    assert run_main(monkeypatch, tmp_path, "claude", ["--enable-memory-delivery"]) == {}
+
+
+def test_malformed_json_and_cp1252_environment(tmp_path):
+    result = invoke(tmp_path, "subagent_start", b"{", env={"PYTHONIOENCODING": "cp1252"})
+    assert result.returncode == 0 and result.stdout == b"{}\n"
+
+
+def test_stdout_failure_is_suppressed(monkeypatch):
+    class Broken:
+        @property
+        def buffer(self):
+            raise OSError("closed")
+    monkeypatch.setattr(sys, "stdout", Broken())
+    bridge._emit({"message": "狀態"})
