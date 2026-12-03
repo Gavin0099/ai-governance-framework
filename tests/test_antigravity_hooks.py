@@ -350,6 +350,34 @@ def test_shared_error_appends_bounded_previews(tmp_path):
     assert [record["error_preview"] for record in records] == ["測" * 240, '{"message": "Interrupted"}']
 
 
+@pytest.mark.parametrize(("error", "expected_type"), [
+    ("unknown", "unknown"), ("invalid_request", "invalid_request"), ("", None),
+    ("Provider error text " * 30, None),
+])
+def test_claude_stop_failure_preserves_native_error_type(tmp_path, error, expected_type):
+    sid = "claude-stop-failure"
+    payload = {
+        "hook_event_name": "StopFailure",
+        "session_id": sid,
+        "cwd": str(tmp_path),
+        "error": error,
+        "last_assistant_message": "API error with provider response details",
+    }
+
+    result = invoke_error(encoded(payload), platform="claude", event="stop_failure")
+
+    assert result.returncode == 0 and result.stdout == b"{}\n"
+    runtime = tmp_path / "artifacts/runtime"
+    path = runtime / "hook-observations" / sid / "error-events.jsonl"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["error_type"] == expected_type
+    assert record["error_preview"] == error[:240]
+    assert record["incomplete_session"] is True
+    assert record["formal_closeout"] is False
+    assert not (runtime / "sessions").exists()
+    assert not (runtime / "shared-closeout").exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
 def test_shared_error_rejects_target_inside_resolved_sessions(tmp_path):
     runtime = tmp_path / "artifacts/runtime"

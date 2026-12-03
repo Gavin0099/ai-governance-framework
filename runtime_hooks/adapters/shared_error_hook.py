@@ -55,15 +55,23 @@ def main() -> int:
         project_root = payload.get("project_root") or payload.get("cwd")
         target = observation_target(project_root, sid, "error-events.jsonl")
 
-        error = payload.get("error") or payload.get("message") or payload.get("details") or ""
+        native_error = payload.get("error")
+        error = native_error or payload.get("message") or payload.get("details") or ""
+        error_type = (payload.get("error_type") or payload.get("errorType")
+                      or payload.get("reason") or payload.get("terminationReason") or None)
+        # Claude puts the StopFailure category in "error", which other hooks use for a message.
+        if (args.platform == "claude" and args.event == "stop_failure"
+                and payload.get("hook_event_name") == "StopFailure"
+                and isinstance(native_error, str)
+                and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", native_error)):
+            error_type = native_error
         preview = error if isinstance(error, str) else json.dumps(error, ensure_ascii=False)
         observation = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "platform": args.platform,
             "event": args.event,
             "session_id": sid,
-            "error_type": (payload.get("error_type") or payload.get("errorType")
-                           or payload.get("reason") or payload.get("terminationReason") or None),
+            "error_type": error_type,
             "error_preview": preview[:240],
             "incomplete_session": True,
             "formal_closeout": False,
