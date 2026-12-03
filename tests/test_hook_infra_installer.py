@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -156,8 +157,17 @@ def test_duplicate_and_wrong_command_are_stale(roots):
     assert h.verify(repo, 'vscode', framework)['installed']
 
 
-def test_cli_round_trip(roots):
+def test_cli_round_trip(roots, tmp_path, monkeypatch):
     repo, framework = roots
+    # The installer runs in a child process, outside the in-process host fixture.
+    if os.name == 'nt':
+        claude = tmp_path / 'claude.cmd'
+        claude.write_text('@echo off\necho 2.1.55\n', encoding='ascii')
+    else:
+        claude = tmp_path / 'claude'
+        claude.write_text('#!/bin/sh\necho 2.1.55\n', encoding='ascii')
+        claude.chmod(0o755)
+    monkeypatch.setenv('CLAUDE_BINARY', str(claude))
     base = [sys.executable, '-m', 'governance_tools.hook_infra_installer']
     common = ['--repo', str(repo), '--platform', 'claude', '--framework-root', str(framework), '--json']
     def call(action, extra=()):
