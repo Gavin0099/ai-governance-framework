@@ -25,6 +25,33 @@ def test_task_prompt_appends_route_to_the_model_facing_prompt():
     assert "`task` tool" in text and "Agent tool" not in text
 
 
+def test_routed_effort_is_explicit_in_task_tool_call():
+    for prompt, tier, profile, effort in (
+        ("summarize this document", "T1", "claude-haiku-5.5", "medium"),
+        ("fix the failing unit test bug in parser", "T2", "gemini-4-hydrogen", "medium"),
+        ("security review of the boundary validator", "T3", "gemini-4-neon", "high"),
+    ):
+        text = hint.transform(_payload(prompt))["modifiedTransformedPrompt"]
+        assert f"routes to {tier} -> `{profile}` at effort `{effort}`" in text
+        assert f"with the `task` tool and model `{profile}`, and `reasoning_effort` `{effort}`" in text
+
+
+def test_t0_does_not_instruct_task_or_reasoning_effort():
+    text = hint.transform(_payload("run the tests"))["modifiedTransformedPrompt"]
+    assert "routes to T0" in text
+    assert "`task` tool" not in text and "reasoning_effort" not in text
+
+
+def test_route_without_effort_keeps_model_only_instruction(monkeypatch):
+    from types import SimpleNamespace
+
+    original = "routes to T2 -> `example` (reason). Delegate with the Agent tool and model `example`."
+    monkeypatch.setitem(sys.modules, "model_route_hint", SimpleNamespace(route_hint=lambda *a, **kw: original))
+    text = hint._route_hint("example")
+    assert "with the `task` tool and model `example`" in text
+    assert "reasoning_effort" not in text
+
+
 def test_no_signal_prompt_leaves_the_prompt_unchanged():
     assert hint.transform(_payload("ok")) == {}
 
