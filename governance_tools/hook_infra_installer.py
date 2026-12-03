@@ -245,6 +245,23 @@ def _command(repo, framework, platform, script, args):
     return {'type': 'command', 'command': bash, 'timeout': 10}
 
 
+def codex_observer_handler(repo, framework, event):
+    root = Path(repo).resolve().as_posix()
+    entry = (Path(framework).resolve() / CODEX_OBSERVER).as_posix()
+    handler = _command(repo, framework, 'codex', CODEX_OBSERVER,
+                       ['--event', event, '--project-root', _cmd_quote(root)])
+    if any(char in entry + root for char in ('$', '`', '"', chr(92))):
+        from runtime_hooks.adapters.codex.session_start import encode_powershell
+
+        arguments = [entry, '--event', event, '--project-root', root]
+        handler['command'] = shlex.join(['python', *arguments])
+        command = '& python ' + ' '.join(_ps_quote(arg) for arg in arguments)
+        handler['commandWindows'] = encode_powershell(command + '; exit $LASTEXITCODE')
+    if event == 'SessionEnd':
+        handler['timeout'] = 3
+    return handler
+
+
 def _expected(repo, platform, framework, caps):
     events = []
     if caps['antigravity_core']:
@@ -281,8 +298,7 @@ def _expected(repo, platform, framework, caps):
         events.append(('PostCompact', LIFE, args))
     for capability, event in CODEX_OBSERVATIONS.items():
         if caps[capability]:
-            events.append((event, CODEX_OBSERVER,
-                           ['--event', event, '--project-root', _cmd_quote(Path(repo).resolve().as_posix())]))
+            events.append((event, CODEX_OBSERVER, []))
     if caps['extended_claude_events']:
         for name, event in [('TaskCreated', 'task_created'), ('TaskCompleted', 'task_completed'), ('TeammateIdle', 'teammate_idle'), ('WorktreeCreate', 'worktree_create'), ('WorktreeRemove', 'worktree_remove'), ('InstructionsLoaded', 'instructions_loaded'), ('ConfigChange', 'config_change')]:
             events.append((name, LIFE, ['--platform', platform, '--event', event]))
@@ -290,16 +306,14 @@ def _expected(repo, platform, framework, caps):
     for name, script, args in events:
         if platform == 'copilot':
             name = name[0].lower() + name[1:]
+        if script == CODEX_OBSERVER:
+            result[name] = {'hooks': [codex_observer_handler(repo, framework, name)]}
+            continue
         handler = _command(repo, framework, platform, script, args)
-        if platform == 'codex' and name in ('Interrupt', 'SessionEnd'):
+        if platform == 'codex' and name == 'Interrupt':
             handler['timeout'] = 3
-        if name in CODEX_OBSERVATIONS.values():
-            result[name] = {'hooks': [handler]}
-        elif _grouped(platform, name):
-            matcher = '.*' if platform == 'antigravity' else '*'
-            result[name] = {'matcher': matcher, 'hooks': [handler]}
-        else:
-            result[name] = handler
+        matcher = '.*' if platform == 'antigravity' else '*'
+        result[name] = {'matcher': matcher, 'hooks': [handler]} if _grouped(platform, name) else handler
     return result
 
 

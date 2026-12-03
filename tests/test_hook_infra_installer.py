@@ -768,3 +768,33 @@ def test_codex_requested_observers_require_exact_event_schema(roots, monkeypatch
     assert result['status'] == 'blocked'
     assert set(result['skipped_events']) == {missing_event}
     assert path.read_bytes() == previous
+
+
+def test_codex_observer_keeps_shell_metacharacters_literal(tmp_path, monkeypatch):
+    import base64
+    import shlex
+    from governance_tools import adoption_doctor
+
+    repo = tmp_path / "$H376_REVIEW_LITERAL"
+    repo.mkdir()
+    framework = Path(__file__).resolve().parents[1]
+    observer_events = {"PostModelRequest", "SessionEnd"}
+    host = {"version": "0.173.0-alpha.4.1", "events": observer_events, "source": "codex"}
+    monkeypatch.setattr(h, "probe_host", lambda *_, **__: host)
+    assert h.install(repo, "codex", framework, enable_codex_session_end=True)["status"] == "installed"
+    path = repo / h.LOCATIONS["codex"]
+    hooks = json.loads(path.read_bytes())["hooks"]
+    handler = hooks["SessionEnd"][0]["hooks"][0]
+    assert shlex.split(handler["command"])[-1] == repo.resolve().as_posix()
+    windows_command = handler["commandWindows"].split()
+    decoded = base64.b64decode(windows_command[-1]).decode("utf-16-le")
+    assert "'" + repo.resolve().as_posix() + "'" in decoded
+    if os.name == "nt":
+        event = {"hook_event_name": "SessionEnd", "session_id": "test",
+                 "cwd": str(repo.resolve()), "reason": "other"}
+        result = subprocess.run(windows_command, cwd=repo, input=json.dumps(event),
+                                text=True, capture_output=True, check=False)
+        assert result.returncode == 0, result.stderr
+        assert (repo / "artifacts/runtime/hook-observations/test/session-lifecycle-events.jsonl").is_file()
+    hits, error = adoption_doctor._extended_installation(repo.resolve(), framework, "codex", path, observer_events)
+    assert error is None and hits == {"SessionEnd": [(True, 0, 0)]}

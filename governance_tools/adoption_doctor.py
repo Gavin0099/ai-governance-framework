@@ -24,7 +24,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from governance_tools.hook_host_probe import parse_version, probe_hosts
-from governance_tools.hook_infra_installer import CODEX_OBSERVATIONS, CODEX_OBSERVER
+from governance_tools.hook_infra_installer import (
+    CODEX_OBSERVATIONS, CODEX_OBSERVER, codex_observer_handler,
+)
 
 
 REPORT_VERSION = "0.1"
@@ -919,6 +921,10 @@ def _extended_installation(repo, framework, platform, path, events):
                         if not any(isinstance(cmd, str) and adapter in cmd.replace(chr(92), "/") for cmd in commands):
                             continue
                         valid = handler.get("type") == "command" and target.is_file()
+                        if codex_observer:
+                            valid = valid and entry.get("matcher") is None and handler == codex_observer_handler(repo, framework, event)
+                            hits.setdefault(event, []).append((valid, group_index, hook_index))
+                            continue
                         for field, command in zip(command_fields, commands):
                             args = _hook_command_tokens(field, command)
                             if len(args) < 2 or args[0] != "python":
@@ -928,11 +934,7 @@ def _extended_installation(repo, framework, platform, path, events):
                             if script_arg.startswith("$CLAUDE_PROJECT_DIR/"):
                                 script_arg = script_arg.removeprefix("$CLAUDE_PROJECT_DIR/")
                             valid = valid and _resolve(repo / script_arg) == _resolve(target)
-                            if codex_observer:
-                                valid = (valid and "commandWindows" not in handler and entry.get("matcher") is None
-                                         and len(args) == 6 and args[2:5] == ["--event", event, "--project-root"]
-                                         and _resolve(repo / args[5]) == repo)
-                            elif script.startswith("shared_"):
+                            if script.startswith("shared_"):
                                 valid = valid and args[2:6] == ["--platform", platform, "--event", event_key]
                             elif event == "SessionStart":
                                 valid = valid and len(args) == 4 and args[2] == "--project-root" and _resolve(repo / args[3]) == repo
