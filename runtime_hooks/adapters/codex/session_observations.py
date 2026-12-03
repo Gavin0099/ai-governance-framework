@@ -77,6 +77,10 @@ def record(payload, root, event):
     else:
         details = _model_attempt(payload)
         filename = "model-request-events.jsonl"
+    runtime = root / "artifacts/runtime"
+    observation_dir = runtime / "hook-observations" / sid
+    if observation_dir.is_relative_to((runtime / "sessions").resolve()):
+        raise ValueError("observation directory aliases the session registry")
     # Create each component only under an already verified parent. Resolving
     # missing Windows paths while another callback creates them can return
     # inconsistent results, so resolve the directory only after mkdir.
@@ -89,15 +93,17 @@ def record(payload, root, event):
     expected = parent / filename
     observation = {"timestamp": datetime.now(timezone.utc).isoformat(), "platform": "codex",
                    "session_id": sid, "event": EVENTS[event], **details}
-    _append(expected, (json.dumps(observation, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+    _append(root, sid, expected,
+            (json.dumps(observation, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
 
 
-def _append(path, line):
+def _append(root, sid, path, line):
     # The Windows CRT's append mode can seek and write separately across
     # processes. A sidecar lock serializes both open and write; the OS releases
     # it on close or process termination. The same convention covers POSIX.
+    session_registry = (root / "artifacts/runtime/sessions").resolve()
     lock = path.with_name(path.name + ".lock")
-    if lock.resolve() != lock:
+    if lock.is_relative_to(session_registry) or lock.resolve() != lock:
         raise ValueError("observation lock redirects outside its binding")
     deadline = monotonic() + 1
     while True:
@@ -121,7 +127,7 @@ def _append(path, line):
                 raise
             sleep(0.01)
     with guard:
-        if path.resolve() != path or lock.resolve() != lock:
+        if _observation_target(root, sid, path.name) != (path, path) or lock.resolve() != lock:
             raise ValueError("observation target changed")
         with path.open("ab", buffering=0) as stream:
             previous_size = stream.seek(0, os.SEEK_END)

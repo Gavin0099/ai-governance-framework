@@ -1,6 +1,7 @@
 """The Codex observer records native facts without joining the closeout chain."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import subprocess
 import sys
 from threading import Barrier
@@ -153,3 +154,22 @@ def test_native_utf8_worktree_path_does_not_depend_on_console_code_page(repo):
     assert result.returncode == 0, result.stderr
     row, = read_records(directory, "session-lifecycle-events.jsonl")
     assert row["reason"] == "other"
+
+
+@pytest.mark.parametrize("alias_scope", ("observation_root", "session_dir"))
+def test_observer_rejects_sessions_alias_to_observations(repo, alias_scope):
+    runtime = repo / "artifacts/runtime"
+    observations = runtime / "hook-observations"
+    observations.mkdir(parents=True)
+    sessions = runtime / "sessions"
+    destination = observations if alias_scope == "observation_root" else observations / "probe-session"
+    destination.mkdir(exist_ok=True)
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(sessions), str(destination)],
+                       capture_output=True, check=True)
+    else:
+        sessions.symlink_to(destination, target_is_directory=True)
+    assert sessions.resolve() == destination
+    result = cli(repo, "SessionEnd", {**payload(repo, "SessionEnd"), "reason": "other"})
+    assert result.returncode == 1 and result.stdout == ""
+    assert not list(destination.iterdir())
