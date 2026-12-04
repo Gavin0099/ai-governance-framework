@@ -115,6 +115,34 @@ the nested `codex exec` never started, and `codex exec` has no native subagent
 tool; report the stage model as unknown there. Copilot CLI kept the work on its
 session model and has no prompt-context hook, so its routing is not automatic.
 
+## VS Code Agent Host dispatch
+
+Use `--platform vscode` with a running local VS Code Agent Host that exposes
+AHP 1.1 and a native Node.js 22+ executable on `PATH`. Point
+`MODEL_SELECT_VSCODE_ENDPOINT` at the host's trusted loopback WebSocket
+address (`ws://127.0.0.1:PORT`). Supply its connection token in
+`MODEL_SELECT_VSCODE_CONNECTION_TOKEN` and, if the host needs separate
+GitHub-resource authentication, supply the authorized credential in
+`MODEL_SELECT_VSCODE_GITHUB_TOKEN`. Keep tokens out of command arguments.
+
+Pass one `--vscode-profile TIER=MODEL` per authorized tier, or pass the same
+mapping as `vscode_profiles` to `dispatch_task`. Set `--copilot-state-root`
+(`copilot_state_root` in Python) if the host uses a nondefault native
+`session-state` directory. VS Code has no built-in model defaults. The
+dispatcher checks the selected concrete model against the host's catalog.
+The existing `--max-escalations` option bounds replacement through the
+specified tiers. With the CLI, add `--require-output-text TEXT` to treat a
+verified reply missing that literal text as rejected. Auto-only accounts hold
+model work on this route.
+
+The headless route checks each model call in a turn against the local Copilot
+SDK transcript using the native session and both call IDs. Repeated host
+notifications for the same call count once. The dispatcher sums the matched
+native token records, and missing or conflicting evidence holds further
+dispatch.
+A turn that needs interactive input or approval is held for the operator.
+The native host controls model transport retries and tool permissions.
+
 ## Codex Desktop dispatch
 
 To apply an explicitly selected profile on a session that exposes `spawn_agent`

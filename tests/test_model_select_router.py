@@ -94,7 +94,8 @@ def test_select_route_platform_tier_defaults(policy, platform, tier, profile):
 
 
 def test_registry_has_structured_profiles_and_cannot_be_modified():
-    assert set(PROFILE_REGISTRY) == {"codex", "claude", "copilot", "antigravity"}
+    assert set(PROFILE_REGISTRY) == {"codex", "claude", "copilot", "antigravity", "vscode"}
+    assert set(PROFILE_REGISTRY["vscode"]) == {"T0"}
     assert set(PROFILE_REGISTRY["codex"]) == {"T0", "T1", "T2", "T3"}
     assert PROFILE_REGISTRY["codex"]["T1"].cost_rank < PROFILE_REGISTRY["codex"]["T2"].cost_rank
     with pytest.raises(TypeError):
@@ -737,7 +738,7 @@ def test_candidate_records_carry_every_registry_field():
 
 
 def test_every_platform_has_a_candidate_for_each_model_tier():
-    for platform in PROFILE_REGISTRY:
+    for platform in PROFILE_REGISTRY.keys() - {"vscode"}:
         tiers = {r.tier for r in PROFILE_CANDIDATES if r.platform == platform and r.status in {"candidate", "qualified"}}
         assert tiers == {"T1", "T2", "T3"}, platform
 
@@ -771,5 +772,43 @@ def test_list_profiles_cli_filters_by_platform(capsys):
     assert router_main(["--list-profiles", "--platform", "claude"]) == 0
     records = json.loads(capsys.readouterr().out)
     assert records == profile_records("claude") and {r["platform"] for r in records} == {"claude"}
+    assert profile_records("vscode") == []
     with pytest.raises(ValueError):
-        profile_records("vscode")
+        profile_records("unknown-platform")
+
+
+def test_vscode_route_requires_explicit_tier_profiles_and_native_inventory(policy):
+    profiles = {"T1": "model-one", "T2": "model-two"}
+    assert select_route("vscode", "T1", policy_path=policy)["hold_reason"] == "no_authorized_profile_available"
+    route = select_route("vscode", "T1", policy_path=policy, vscode_profiles=profiles)
+    assert (route["decision"], route["effective_profile"]) == ("SELECTED", "model-one")
+    replacement = escalate_route(route, vscode_profiles=profiles)
+    assert (replacement["tier"], replacement["effective_profile"]) == ("T2", "model-two")
+    refused = escalate_route(route, vscode_profiles=profiles, available_profiles=["model-one"])
+    assert refused["hold_reason"] == "no_stronger_profile_available"
+    unapproved = select_route("vscode", "T1", requested_profile="different-model", strict_profile=True,
+                              available_profiles=["different-model"], policy_path=policy, vscode_profiles=profiles)
+    assert unapproved["hold_reason"] == "required_profile_unavailable: different-model"
+
+
+@pytest.mark.parametrize("profiles", [
+    {"T0": "unapproved"}, {"T1": "auto"}, {"T1": "auto:balance"}, {"T1": "deterministic"},
+    {"T1": "same", "T2": "SAME"}, ["model-one"],
+])
+def test_vscode_route_rejects_invalid_explicit_platform_profiles(policy, profiles):
+    with pytest.raises(ValueError, match="vscode_profiles"):
+        select_route("vscode", "T1", policy_path=policy, vscode_profiles=profiles)
+
+
+def test_vscode_profile_config_does_not_relax_account_or_change_other_platforms(policy):
+    profiles = {"T1": "model-one"}
+    held = select_route("vscode", "T1", policy_path=policy, vscode_profiles=profiles, account_mode="auto_only")
+    assert held["hold_reason"] == "vscode_auto_only_unsupported"
+    with pytest.raises(ValueError, match="requires platform vscode"):
+        select_route("copilot", "T1", policy_path=policy, vscode_profiles=profiles)
+
+
+@pytest.mark.parametrize("name", ["AUTO", "Auto", "auto"])
+def test_vscode_profile_rejects_auto_case_insensitively(policy, name):
+    with pytest.raises(ValueError, match="distinct concrete native models"):
+        select_route("vscode", "T1", policy_path=policy, vscode_profiles={"T1": name})
