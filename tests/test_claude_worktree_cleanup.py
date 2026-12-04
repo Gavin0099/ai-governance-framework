@@ -147,10 +147,10 @@ def test_authorized_clean_worktree_is_removed_by_git_after_exit(case, monkeypatc
     run_git = c.git
     commands = []
 
-    def record_git(repo, *args):
+    def record_git(repo, *args, **kwargs):
         if args[:2] == ('worktree', 'remove'):
             commands.append((repo, args))
-        return run_git(repo, *args)
+        return run_git(repo, *args, **kwargs)
 
     monkeypatch.setattr(c, 'git', record_git)
     assert c.process(payload, root)['cleanup_mode'] == 'same_session_post_tool_git_worktree_remove'
@@ -178,11 +178,11 @@ def test_git_removal_failure_does_not_fall_back_or_retry(case, monkeypatch):
     run_git = c.git
     commands = []
 
-    def fail_git_remove(repo, *args):
+    def fail_git_remove(repo, *args, **kwargs):
         if args[:2] == ('worktree', 'remove'):
             commands.append(args)
             raise subprocess.CalledProcessError(1, args)
-        return run_git(repo, *args)
+        return run_git(repo, *args, **kwargs)
 
     monkeypatch.setattr(c, 'git', fail_git_remove)
     with pytest.raises(subprocess.CalledProcessError):
@@ -448,6 +448,79 @@ def test_index_flags_that_hide_changes_preserve_worktree(case, monkeypatch, flag
     with pytest.raises(ValueError, match='index flags suppress'):
         c.process(payload, root)
     assert (target / 'file').read_text(encoding='utf-8') == 'keep'
+
+
+def test_nested_git_metadata_is_preserved_even_when_status_is_clean(case, monkeypatch):
+    root, target, auth, manifest, payload = case
+    nested = target / 'tracked-subdirectory'
+    nested.mkdir()
+    (nested / 'tracked').write_text('tracked', encoding='utf-8')
+    git(target, 'add', 'tracked-subdirectory/tracked')
+    git(target, 'commit', '-m', 'track a nested directory')
+    manifest['expected_head'] = git(target, 'rev-parse', 'HEAD')
+    authorize_git_removal(auth, manifest)
+    git(nested, 'init')
+    assert not git(target, 'status', '--porcelain', '--ignored=matching', '--untracked-files=all')
+    observe(case, monkeypatch)
+    run_git = c.git
+
+    def prevent_remove(repo, *args, **kwargs):
+        assert args[:2] != ('worktree', 'remove')
+        return run_git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(c, 'git', prevent_remove)
+    with pytest.raises(ValueError, match='nested Git metadata'):
+        c.process(payload, root)
+    assert (nested / '.git' / 'HEAD').is_file()
+    assert c.is_registered(root, target)
+
+
+def test_fresh_blob_check_rejects_edit_hidden_from_git_status(case, monkeypatch):
+    root, target, auth, manifest, payload = case
+    authorize_git_removal(auth, manifest)
+    observe(case, monkeypatch)
+    tracked = target / 'file'
+    times = tracked.stat()
+    tracked.write_text('keep', encoding='utf-8')
+    os.utime(tracked, ns=(times.st_atime_ns, times.st_mtime_ns))
+    run_git = c.git
+
+    def simulate_clean_cache(repo, *args, **kwargs):
+        assert args[:2] != ('worktree', 'remove')
+        if repo == target and args[0] == 'status':
+            return ''
+        return run_git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(c, 'git', simulate_clean_cache)
+    with pytest.raises(ValueError, match='tracked content differs from the index'):
+        c.process(payload, root)
+    assert tracked.read_text(encoding='utf-8') == 'keep'
+    assert c.is_registered(root, target)
+
+
+def test_locked_descendant_preserves_git_registration(case, monkeypatch):
+    root, target, auth, manifest, payload = case
+    authorize_git_removal(auth, manifest)
+    observe(case, monkeypatch)
+    monkeypatch.setattr(c, 'delete_access', lambda path: 32 if Path(path) == target / 'file' else 0)
+    with pytest.raises(ValueError, match='delete access denied within'):
+        c.process(payload, root)
+    assert (target / 'file').is_file()
+    assert c.is_registered(root, target)
+
+
+def test_pending_cherry_pick_metadata_preserves_worktree(case, monkeypatch):
+    root, target, auth, manifest, payload = case
+    authorize_git_removal(auth, manifest)
+    observe(case, monkeypatch)
+    git_dir = Path(git(target, 'rev-parse', '--absolute-git-dir'))
+    cherry_pick = git_dir / 'CHERRY_PICK_HEAD'
+    cherry_pick.write_text(manifest['expected_head'] + '\n', encoding='utf-8')
+    assert not git(target, 'status', '--porcelain')
+    with pytest.raises(ValueError, match='pending or unexpected Git state'):
+        c.process(payload, root)
+    assert cherry_pick.is_file()
+    assert c.is_registered(root, target)
 
 
 @pytest.mark.parametrize('location', ['target', 'descendant_dir', 'descendant_file'])

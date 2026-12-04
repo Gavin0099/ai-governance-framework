@@ -55,7 +55,7 @@ def delete_access(path):
     return 0
 
 
-def git(root, *args):
+def git(root, *args, input_text=None):
     # Inherited Git overrides can redirect the repository, index or worktree.
     environment = {key: value for key, value in os.environ.items()
                    if not key.upper().startswith('GIT_')}
@@ -70,7 +70,7 @@ def git(root, *args):
         raise FileNotFoundError('Git is unavailable on the absolute host PATH')
     return subprocess.run(
         [str(executable), '-C', str(root), *args], check=True, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, encoding='utf-8', env=environment,
+        stderr=subprocess.PIPE, input=input_text, text=True, encoding='utf-8', env=environment,
     ).stdout.strip()
 
 
@@ -93,40 +93,84 @@ def directory_identity(path):
     return info.st_dev, info.st_ino
 
 
-def require_no_reparse_descendants(path):
+def check_removal_tree(path, *, linked_checkout=False):
     directories = [path]
     while directories:
-        with os.scandir(directories.pop()) as entries:
+        directory = directories.pop()
+        with os.scandir(directory) as entries:
             for entry in entries:
                 info = entry.stat(follow_symlinks=False)
                 if is_reparse_point(info):
                     raise ValueError('worktree or Git metadata contains a reparse point')
+                if linked_checkout and entry.name.rstrip(' .').casefold() == '.git':
+                    if directory != path or not stat.S_ISREG(info.st_mode):
+                        raise ValueError('worktree contains nested Git metadata')
+                if delete_access(entry.path) != 0:
+                    raise ValueError('delete access denied within worktree or Git metadata')
                 if stat.S_ISDIR(info.st_mode):
-                    directories.append(entry.path)
+                    directories.append(Path(entry.path))
+
+
+def check_worktree_metadata(git_dir):
+    ordinary = {'HEAD', 'ORIG_HEAD', 'index', 'gitdir', 'commondir', 'COMMIT_EDITMSG', 'config.worktree'}
+    for entry in git_dir.iterdir():
+        if entry.name in ordinary and entry.is_file():
+            continue
+        if entry.name == 'logs' and entry.is_dir():
+            if all(log.name == 'HEAD' and log.is_file() for log in entry.iterdir()):
+                continue
+        if entry.name == 'refs' and entry.is_dir() and not any(entry.iterdir()):
+            continue
+        raise ValueError('worktree metadata contains pending or unexpected Git state')
+
+
+def verify_tracked_contents(target):
+    paths, expected_blobs = [], []
+    for entry in git(target, 'ls-files', '-v', '--stage', '-z').split('\0'):
+        if not entry:
+            continue
+        details, separator, filename = entry.partition('\t')
+        fields = details.split()
+        if len(fields) != 4 or fields[0] != 'H':
+            raise ValueError('index flags suppress worktree change detection')
+        _, mode, blob, stage = fields
+        relative = Path(filename)
+        if (not separator or not filename or filename.startswith('"') or '\n' in filename or '\r' in filename
+                or relative.anchor or '..' in relative.parts
+                or mode not in ('100644', '100755') or stage != '0' or not _HEAD.fullmatch(blob)):
+            raise ValueError('unsupported Git index entry for worktree cleanup')
+        paths.append(filename)
+        expected_blobs.append(blob)
+    # A fresh, Git-normalized hash catches modifications hidden by the Windows stat cache.
+    measured = git(target, 'hash-object', '--stdin-paths',
+                   input_text=''.join(path + '\n' for path in paths)).splitlines()
+    if measured != expected_blobs:
+        raise ValueError('tracked content differs from the index')
 
 
 def remove_registered_worktree(root, target, common, expected, identity):
     if git_common_dir(target) != common:
         raise ValueError('worktree Git common directory changed')
+    if git(target, 'rev-parse', 'HEAD') != expected:
+        raise ValueError('worktree HEAD changed')
     git_dir = safe_path(git(target, 'rev-parse', '--absolute-git-dir'))
     if git_dir.parent != common / 'worktrees':
         raise ValueError('not a linked Git worktree')
     if os.path.lexists(target / _RUNTIME):
         raise ValueError('worktree contains runtime artifacts')
-    require_no_reparse_descendants(target)
-    require_no_reparse_descendants(git_dir)
+    check_removal_tree(target, linked_checkout=True)
+    check_removal_tree(git_dir)
+    check_worktree_metadata(git_dir)
     # Refuse settings or index flags that can hide local changes from Git status.
     config = dict(item.split('\n', 1) if '\n' in item else (item, '')
                   for item in git(target, 'config', '--null', '--list').split('\0') if item)
     if any(config.get(key, 'false').lower() not in ('false', 'no', 'off', '0')
            for key in ('core.fsmonitor', 'core.ignorestat')):
         raise ValueError('Git configuration can suppress worktree change detection')
-    index = git(target, 'ls-files', '-v', '-z')
-    if any(not entry.startswith('H ') for entry in index.split('\0') if entry):
-        raise ValueError('index flags suppress worktree change detection')
     if git(target, 'status', '--porcelain=v1', '--untracked-files=all',
            '--ignored=matching', '--ignore-submodules=none'):
         raise ValueError('worktree is not clean')
+    verify_tracked_contents(target)
     if git(target, 'rev-parse', 'HEAD') != expected:
         raise ValueError('worktree HEAD changed')
     if directory_identity(target) != identity:
