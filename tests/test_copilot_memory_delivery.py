@@ -131,6 +131,35 @@ def _success(result):
     assert CURRENT_SID in result["additionalContext"]
 
 
+def test_vscode_resume_delivers_updated_plan_and_preserves_session(consumer, monkeypatch, capsys):
+    payload = _payload(consumer, "vscode")
+    plan = consumer / "PLAN.md"
+    plan.write_text("# Previous plan\nOUTDATED PLAN MARKER", encoding="utf-8")
+    args = ("--event-type", "session_start", "--surface", "auto")
+    code, started = _main(monkeypatch, capsys, {**payload, "source": "new"}, *args,
+                          "--enable-memory-delivery")
+    assert code == 0
+    assert "OUTDATED PLAN MARKER" not in started["additionalContext"]
+    envelope = Path(started["session_envelope_path"])
+    before = envelope.read_bytes()
+    plan.write_text("# 現行計畫 🧪\nNEW PLAN MARKER\n" + "x" * 700 + "END MARKER", encoding="utf-8")
+
+    code, resumed = _main(monkeypatch, capsys, {**payload, "source": "resume"}, *args,
+                          "--enable-memory-delivery")
+
+    assert code == 0
+    assert resumed["status"] == "session_envelope_preserved"
+    context = resumed["additionalContext"].removeprefix(started["additionalContext"] + "\n\n")
+    assert context.startswith("Current PLAN.md excerpt:\n# 現行計畫 🧪\nNEW PLAN MARKER")
+    assert len(context) <= 600 and "END MARKER" not in context
+    assert envelope.read_bytes() == before
+
+    plan.unlink()
+    code, no_plan = _main(monkeypatch, capsys, {**payload, "source": "resume"}, *args,
+                          "--enable-memory-delivery")
+    assert code == 0 and no_plan["additionalContext"] == started["additionalContext"]
+
+
 @pytest.mark.parametrize("env_value", [None, "0", "true"])
 def test_default_off_preserves_complete_output_and_skips_imports(
     consumer, surface, monkeypatch, capsys, env_value,

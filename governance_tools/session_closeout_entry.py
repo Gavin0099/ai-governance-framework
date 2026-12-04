@@ -40,7 +40,11 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from governance_tools.session_end_hook import run_session_end_hook, format_human_result
+from governance_tools.session_end_hook import (
+    _require_vscode_recovery_transcript_absent,
+    format_human_result,
+    run_session_end_hook,
+)
 from governance_tools import shared_closeout_ownership as ownership
 from governance_tools.prepare_closeout_candidate import (
     PreparationError,
@@ -58,6 +62,7 @@ from runtime_hooks.core._git_environment import isolated_git_environment
 
 ALLOWED_TRIGGER_MODES = {"native_hook", "manual_fallback", "wrapper", "synthetic_smoke", "unknown"}
 CLOSEOUT_RECEIPT_SCHEMA_VERSION = "1.5"
+VSCODE_RECOVERY_MODE = ownership.VSCODE_RECOVERY_MODE
 
 # Runtime binding (schema 1.4+): receipts carry the detected runtime profile
 # ids so evaluation can group evidence per runtime. Report-only; binding
@@ -116,6 +121,10 @@ def _append_trigger_evidence(
     entrypoint: str,
     exit_code: int,
     closeout_artifact_path: str | None,
+    session_id: str | None,
+    closeout_mode: str | None = None,
+    failure_stage: str | None = None,
+    error: str | None = None,
 ) -> Path:
     artifact_dir = project_root / "artifacts" / "runtime"
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -125,9 +134,15 @@ def _append_trigger_evidence(
         "agent_id": agent_id,
         "trigger_mode": trigger_mode if trigger_mode in ALLOWED_TRIGGER_MODES else "unknown",
         "entrypoint": entrypoint,
+        "session_id": session_id,
         "exit_code": exit_code,
         "closeout_artifact_path": closeout_artifact_path or "",
     }
+    if closeout_mode is not None:
+        record["closeout_mode"] = closeout_mode
+    if failure_stage is not None:
+        record["failure_stage"] = failure_stage
+        record["error"] = error
     with evidence_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
     return evidence_path
@@ -272,6 +287,7 @@ def _build_closeout_receipt(
     memory_workflow_guard_summary: "dict[str, Any] | None" = None,
     hook_outcome: "dict[str, Any] | None" = None,
     r2_lease: ownership.Lease | None = None,
+    closeout_mode: str | None = None,
 ) -> dict:
     """Capture all dynamic receipt observations exactly once; do not publish."""
     closeout_path_obj = Path(closeout_artifact_path).resolve() if closeout_artifact_path else None
@@ -326,6 +342,9 @@ def _build_closeout_receipt(
     if r2_lease is not None:
         owner = ownership._matching(r2_lease, session_id)
         receipt["r2_binding"] = ownership.receipt_binding(owner)
+    if closeout_mode is not None:
+        receipt["closeout_mode"] = closeout_mode
+        receipt["sample_origin"] = "unknown"
     return receipt
 
 
@@ -386,6 +405,10 @@ def run(
     transcript_path: "Path | None" = None,
     hook_session_id: "str | None" = None,
     ledger_write_allowed: "bool | None" = None,
+    *,
+    closeout_mode: str | None = None,
+    r2_lease: ownership.Lease | None = None,
+    r2_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Execute the closeout pipeline for the given project root.
@@ -409,11 +432,17 @@ def run(
     run_session_end_hook, so a rejected root cannot reach any writer.
     """
     project_root = _validate_explicit_project_root(str(project_root))
+    recovery_options = {}
+    if closeout_mode is not None:
+        ownership._require(r2_lease is not None and r2_binding is not None,
+                           "RELEASE_PROOF_INVALID", "protected recovery requires a reserved R2 binding")
+        recovery_options.update(closeout_mode=closeout_mode, r2_lease=r2_lease, r2_binding=r2_binding)
     return run_session_end_hook(
         project_root=project_root,
         transcript_path=transcript_path,
         hook_session_id=hook_session_id,
         ledger_write_allowed=ledger_write_allowed,
+        **recovery_options,
     )
 
 
@@ -658,6 +687,7 @@ def _run_protected_closeout_with_lease(
     lease, *, session_id, transcript_path=None, agent_id="codex",
     trigger_mode="wrapper", entrypoint="governance_tools.session_closeout_entry",
     ledger_write_allowed=None, after_begin=None, after_run=None, before_receipt_material=None,
+    generation: int | None = None, closeout_mode: str | None = None,
 ) -> dict:
     """Run under the caller's uninterrupted R2 lease; never acquire another lock.
 
@@ -667,22 +697,50 @@ def _run_protected_closeout_with_lease(
     project_root = ownership._lease(lease)
     ownership._require(trigger_mode in ALLOWED_TRIGGER_MODES
                        and trigger_mode != "manual_fallback", "RELEASE_PROOF_INVALID")
+    recovery_options = {}
+    if closeout_mode is not None:
+        ownership._require(
+            closeout_mode == VSCODE_RECOVERY_MODE and agent_id == "copilot"
+            and trigger_mode == "wrapper" and transcript_path is None and generation is not None,
+            "RELEASE_PROOF_INVALID", "invalid VS Code recovery context",
+        )
+        _require_vscode_recovery_transcript_absent(project_root, session_id)
+        recovery_options["closeout_mode"] = closeout_mode
     candidate = _verify_direct_closeout_framework_binding(lease, session_id)
     if agent_id.strip().lower() == "codex" and trigger_mode == "native_hook":
         _verify_codex_stop_tool_claims(lease, session_id, candidate)
-    reserved = ownership.begin_closeout(lease, session_id)
+    reserved = ownership.begin_closeout(lease, session_id, generation)
     if after_begin is not None:
         after_begin(reserved)
+    hook_options = {}
+    if closeout_mode is not None:
+        hook_options = dict(
+            closeout_mode=closeout_mode, r2_lease=lease, r2_binding=ownership.receipt_binding(reserved),
+        )
     result = run(
         project_root,
         transcript_path=transcript_path,
         hook_session_id=session_id,
         ledger_write_allowed=ledger_write_allowed,
+        **hook_options,
     )
     hook_outcome = _capture_hook_outcome(result, session_id)
+    if closeout_mode is not None:
+        canonical = ownership._json(ownership._path(
+            project_root, f"artifacts/runtime/closeouts/{session_id}.json",
+        ))
+        ownership._require(
+            hook_outcome is not None and result["closeout_status"] == "valid"
+            and canonical.get("session_id") == session_id
+            and canonical.get("closeout_status") == "valid"
+            and ownership._completion(project_root, session_id, verify_canonical=True),
+            "RELEASE_PROOF_INVALID", "valid canonical closeout required for recovery",
+        )
     if after_run is not None:
         after_run(result)
     closeout_artifact_path = result.get("canonical_closeout_artifact") or result.get("closeout_file")
+    if not isinstance(closeout_artifact_path, str):
+        closeout_artifact_path = None
     eligibility_evaluated, memory_write_required, memory_eligibility_reason = _evaluate_memory_eligibility(result)
     daily_memory_write_attempted = bool(
         result.get("daily_memory_write_attempted", False)
@@ -714,7 +772,7 @@ def _run_protected_closeout_with_lease(
         stale_detected,
     ) = _apply_stale_duplicate_guard(
         project_root=project_root,
-        closeout_artifact_path=closeout_artifact_path if isinstance(closeout_artifact_path, str) else None,
+        closeout_artifact_path=closeout_artifact_path,
         memory_write_required=memory_write_required,
         memory_eligibility_reason=memory_eligibility_reason,
     )
@@ -745,21 +803,19 @@ def _run_protected_closeout_with_lease(
     # E3: extract memory workflow dispatch surface from hook result.
     _mw = result.get("memory_workflow") or {}
 
-    evidence_path = _append_trigger_evidence(
-        project_root,
+    gate_blocked = closeout_mode is not None and hook_outcome["gate_blocked"]
+    exit_code = 1 if gate_blocked else 0
+    trigger_context = dict(
         agent_id=agent_id,
         trigger_mode=trigger_mode,
         entrypoint=entrypoint,
-        exit_code=0,
-        closeout_artifact_path=closeout_artifact_path if isinstance(closeout_artifact_path, str) else None,
+        closeout_artifact_path=closeout_artifact_path,
+        **recovery_options,
     )
-    receipt_path = _write_closeout_receipt(
-        project_root,
-        agent_id=agent_id,
-        trigger_mode=trigger_mode,
-        entrypoint=entrypoint,
-        exit_code=0,
-        closeout_artifact_path=closeout_artifact_path if isinstance(closeout_artifact_path, str) else None,
+    receipt_options = dict(
+        **trigger_context,
+        exit_code=exit_code,
+        session_id=_sid,
         memory_eligibility_evaluated=eligibility_evaluated,
         memory_write_required=memory_write_required,
         memory_write_performed=memory_write_performed,
@@ -771,7 +827,6 @@ def _run_protected_closeout_with_lease(
         daily_memory_record_identity=daily_memory_record_identity,
         daily_memory_writer=daily_memory_writer,
         daily_memory_write_error=daily_memory_write_error,
-        session_id=_sid,
         memory_write_claim_verified=_claim_verified,
         memory_write_claim_verification_reason=_claim_reason,
         memory_authority_guard_ran=bool(_ma.get("memory_authority_guard_ran", False)),
@@ -793,7 +848,29 @@ def _run_protected_closeout_with_lease(
         r2_lease=lease,
         before_receipt_material=before_receipt_material,
     )
-    ownership.finalize_release(lease, receipt_path)
+    failure_stage = "receipt_write"
+    try:
+        receipt_path = _write_closeout_receipt(project_root, **receipt_options)
+        if not gate_blocked:
+            failure_stage = "release"
+            ownership.finalize_release(lease, receipt_path)
+    except Exception as exc:
+        if closeout_mode is not None:
+            try:
+                _append_trigger_evidence(
+                    project_root, session_id=session_id, exit_code=1,
+                    failure_stage=failure_stage, error=str(exc), **trigger_context,
+                )
+            except OSError as audit_error:
+                print(f"[session_closeout_entry] Could not write closeout trigger evidence: {audit_error}",
+                      file=sys.stderr)
+        raise
+    evidence_path = _append_trigger_evidence(
+        project_root, session_id=session_id, exit_code=exit_code, **trigger_context,
+        **({"failure_stage": "gate", "error": "closeout gate blocked"} if gate_blocked else {}),
+    )
+    if closeout_mode is not None:
+        result["exit_code"] = exit_code
     result["trigger_evidence_artifact"] = str(evidence_path)
     result["closeout_receipt_artifact"] = str(receipt_path)
     return result
@@ -960,6 +1037,9 @@ def main() -> int:
             entrypoint="governance_tools.session_closeout_entry",
             exit_code=1,
             closeout_artifact_path=None,
+            session_id=_hook_session_id,
+            failure_stage="protected_closeout",
+            error=str(exc),
         )
         _write_closeout_receipt(
             project_root,

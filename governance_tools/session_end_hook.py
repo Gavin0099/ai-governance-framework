@@ -69,6 +69,7 @@ from governance_tools.memory_authority_baseline import (
     compare as _baseline_compare,
 )
 from governance_tools.memory_workflow import assess_memory_workflow
+from governance_tools import shared_closeout_ownership as ownership
 
 
 CLOSEOUT_FILE = "artifacts/session-closeout.txt"
@@ -2062,15 +2063,56 @@ def _render_bound_candidate_for_memory(candidate: dict[str, Any]) -> str:
     )
 
 
+def _require_vscode_recovery_transcript_absent(project_root: Path, session_id: str) -> None:
+    envelope = read_session_envelope(session_id, project_root) or {}
+    ownership._require(
+        envelope.get("schema_version") == "1.1" and envelope.get("provider") == "github-copilot-vscode",
+        "VSCODE_IDENTITY_NOT_ROOT_BOUND",
+    )
+    bound_path = envelope.get("transcript_path")
+    ownership._require(isinstance(bound_path, str) and bool(bound_path), "RECOVERY_TRANSCRIPT_UNBOUND")
+    path = Path(bound_path)
+    ownership._require(
+        path.is_absolute() and path.name == "events.jsonl" and path.parent.name == session_id
+        and path.parent.parent.name == "session-state" and path.parent.resolve() == path.parent,
+        "RECOVERY_TRANSCRIPT_UNBOUND", "invalid session transcript path",
+    )
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    raise ownership.OwnershipError("RECOVERY_TRANSCRIPT_PRESENT", "use the native closeout path")
+
+
 def run_session_end_hook(
     project_root: Path,
     *,
     transcript_path: Path | None = None,
     hook_session_id: str | None = None,
     ledger_write_allowed: bool | None = None,
+    closeout_mode: str | None = None,
+    r2_lease: ownership.Lease | None = None,
+    r2_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     closeout_path = project_root / CLOSEOUT_FILE
-    closeout_trigger_mode = "manual"
+    closeout_trigger_mode = closeout_mode or "manual"
+    if closeout_mode is not None:
+        ownership._require(
+            closeout_mode == ownership.VSCODE_RECOVERY_MODE and bool(hook_session_id)
+            and transcript_path is None and r2_lease is not None and isinstance(r2_binding, dict)
+            and type(r2_binding.get("generation")) is int,
+            "RELEASE_PROOF_INVALID", "protected recovery requires a reserved R2 binding",
+        )
+        ownership._require(ownership._lease(r2_lease) == project_root.resolve(),
+                           "RELEASE_PROOF_INVALID", "recovery lease belongs to another worktree")
+        reserved = ownership._matching(r2_lease, hook_session_id, r2_binding["generation"])
+        ownership._require(
+            reserved["state"] == "HOLD" and reserved["hold_reason"] == "closeout_pending"
+            and reserved["receipt_identity"] is not None and r2_binding == ownership.receipt_binding(reserved),
+            "RELEASE_PROOF_INVALID", "protected recovery requires the active R2 reservation",
+        )
+        ownership._payloads(r2_lease, reserved)
+        _require_vscode_recovery_transcript_absent(project_root, hook_session_id)
     current_session_id = read_current_session_id(project_root)
     # A repository-wide pointer is not evidence of which concurrent Codex
     # session requested closeout. Never consume its candidate via fallback.
@@ -2093,7 +2135,9 @@ def run_session_end_hook(
     # unsafe hook payload id is an explicit identity claim and is rejected.
     validate_session_id(session_id)
     session_id_source = (
-        "hook_payload"
+        "explicit_recovery"
+        if closeout_mode
+        else "hook_payload"
         if hook_session_id
         else "current_session_file"
         if current_session_id
@@ -2197,6 +2241,8 @@ def run_session_end_hook(
         "repo_activation_recency": readiness.get("activation_recency"),
         "repo_activation_gap": readiness.get("activation_gap"),
     }
+    if closeout_mode:
+        checks["closeout_mode"] = closeout_mode
 
     # Pass response_text only for working_state and verified promotion tiers.
     # MEMORY_TIER_NONE still records a fail-closed daily outcome without making
@@ -2399,9 +2445,9 @@ def run_session_end_hook(
     # Pre-closeout transcript ingest bridge (Gap 1 + Gap 2 + auto-detection).
     # Must run before compute_codeburn_token_summary so the query resolves
     # preferred_session_id → scope=current_session.
-    # Bridge is now always called; it handles None/missing transcript_path by
-    # attempting auto-detection from ~/.claude/projects/.
-    if not replay_guarded:
+    # Recovery has no native transcript. Do not attribute an auto-detected
+    # transcript from another provider or session to the recovered identity.
+    if not replay_guarded and not closeout_mode:
         _ingest_transcript_for_closeout(project_root, session_id, transcript_path)
 
     # Memory authority observation surface — Phase 1 (non-blocking, repo-scoped).

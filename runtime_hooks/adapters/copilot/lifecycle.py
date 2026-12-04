@@ -566,6 +566,21 @@ def _run_session_end(
     )
 
 
+def _resume_plan_context(project_root: Path, max_chars: int) -> str:
+    heading = "Current PLAN.md excerpt:\n"
+    if type(max_chars) is not int or max_chars <= len(heading):
+        return ""
+    plan = project_root / "PLAN.md"
+    try:
+        if not plan.is_file() or plan.resolve(strict=True) != plan:
+            return ""
+        with plan.open(encoding="utf-8-sig") as stream:
+            excerpt = stream.read(min(max_chars, 600) - len(heading)).strip()
+    except (OSError, ValueError, RuntimeError):
+        return ""
+    return heading + excerpt if excerpt else ""
+
+
 def run_lifecycle_event(
     payload: dict[str, Any],
     *,
@@ -633,6 +648,14 @@ def run_lifecycle_event(
         }
         result.update(_session_id_context(result, verified_provider=envelope.get("verified_provider")))
         if enable_memory_delivery and result.get("ok"):
+            if (result["provider"] == PROVIDER_BY_SURFACE["vscode"]
+                    and result["session_envelope_binding"] == "root_bound"
+                    and result["status"] == "session_envelope_preserved" and payload.get("source") == "resume"):
+                plan_context = _resume_plan_context(normalized["project_root"], memory_delivery_max_chars)
+                if plan_context:
+                    result["additionalContext"] = "\n\n".join(
+                        part for part in (result.get("additionalContext"), plan_context) if part
+                    )
             # Optional delivery never runs before mandatory identity binding succeeds.
             try:
                 from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope
@@ -795,7 +818,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         reconfigure_stdout = getattr(sys.stdout, "reconfigure", None)
         if callable(reconfigure_stdout):
             reconfigure_stdout(encoding="utf-8")
-    print(json.dumps(result, ensure_ascii=False))
+    # Escaped Unicode keeps opt-in PLAN text portable across VS Code hook shells.
+    ascii_output = result.get("provider") == PROVIDER_BY_SURFACE["vscode"] and bool(result.get("memory_delivery"))
+    print(json.dumps(result, ensure_ascii=ascii_output))
     return 0 if result.get("ok") else 1
 
 

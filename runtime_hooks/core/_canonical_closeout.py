@@ -194,6 +194,18 @@ def write_session_envelope(
     }
     if binding is not None:
         payload["repo_binding"] = binding
+        if provider == "github-copilot-vscode":
+            from governance_tools.copilot_session_state import (
+                provider_for_session, session_state_dir,
+            )
+
+            try:
+                if provider_for_session(normalized_session_id) == provider:
+                    session_dir = session_state_dir(normalized_session_id).resolve()
+                    payload["transcript_path"] = str(session_dir / "events.jsonl")
+            except (ValueError, OSError, RuntimeError):
+                # Identity can still start. Recovery requires this optional binding.
+                pass
         temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         try:
             with temporary.open("x", encoding="utf-8") as stream:
