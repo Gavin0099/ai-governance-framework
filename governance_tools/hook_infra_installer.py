@@ -19,8 +19,8 @@ ERROR = 'runtime_hooks/adapters/shared_error_hook.py'
 CORE = {e: 'runtime_hooks/adapters/antigravity/' + s + '.py' for e, s in [('SessionStart', 'session_start'), ('PreInvocation', 'pre_invocation'), ('PostInvocation', 'post_invocation'), ('Stop', 'stop')]}
 CLAUDE_CLEANUP = 'runtime_hooks/adapters/claude_worktree_cleanup.py'
 CLAUDE_CLEANUP_EVENTS = ('WorktreeRemove', 'PostToolUse:ExitWorktree')
-CLAUDE_CLEANUP_NOTE = ('WorktreeRemove applies to custom/hook-managed worktrees; cleanup only removes '
-                       'an empty directory non-recursively after Git deregistration.')
+CLAUDE_CLEANUP_NOTE = ('WorktreeRemove requires an existing custom/hook-managed remover in project settings; '
+                       'cleanup only removes an empty directory non-recursively after Git deregistration.')
 CODEX_OBSERVER = 'runtime_hooks/adapters/codex/session_observations.py'
 SCRIPTS = (TOOL, LIFE, ERROR, *CORE.values(), CODEX_OBSERVER, CLAUDE_CLEANUP)
 CODEX_OBSERVATIONS = {'codex_post_model_request': 'PostModelRequest', 'codex_session_end': 'SessionEnd'}
@@ -229,6 +229,18 @@ def _remove(data, platform):
             and data.get(ANTIGRAVITY_HOOK_NAME, {}).get('enabled') is not False):
         data.pop(ANTIGRAVITY_HOOK_NAME, None)
     return removed
+
+
+def _has_claude_worktree_remover(data):
+    # Adding the first WorktreeRemove hook suppresses Claude's Git fallback.
+    for group in data.get('hooks', {}).get('WorktreeRemove', []):
+        for handler in group['hooks']:
+            command = handler.get('command')
+            if (handler.get('type') == 'command' and isinstance(command, str) and command.strip()
+                    and not handler.get('if') and not handler.get('async') and not handler.get('asyncRewake')
+                    and not _managed(handler, 'claude')):
+                return True
+    return False
 
 
 def _remove_from_hooks(hooks, platform):
@@ -480,6 +492,8 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
         correct = correct and type(data.get('version')) is int and data['version'] == 1
     if platform == 'claude':
         correct = correct and data.get('disableAllHooks') is not True
+        if caps['claude_worktree_cleanup']:
+            correct = correct and _has_claude_worktree_remover(data)
     if result['unverified_events']:
         result.update(state='HOST_COMPATIBILITY_UNVERIFIED',
                       note='Hook configuration was found. Host compatibility is unverified.')
@@ -548,6 +562,10 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
             return outcome(status='blocked', location=str(path), message='Unsupported existing Copilot hook configuration version.')
         if platform == 'claude' and data.get('disableAllHooks') is True:
             return outcome(status='blocked', location=str(path), message='Claude hooks are disabled by existing project settings.')
+        if caps['claude_worktree_cleanup'] and not _has_claude_worktree_remover(data):
+            return outcome(status='blocked', location=str(path),
+                           message='A synchronous custom WorktreeRemove command in project settings is required. '
+                                   'Configuration was preserved.')
         if platform == 'antigravity' and data.get(ANTIGRAVITY_HOOK_NAME, {}).get('enabled') is False:
             return outcome(status='blocked', location=str(path), message='The Antigravity hook group is disabled by existing settings.')
         before = json.dumps(data, sort_keys=True)

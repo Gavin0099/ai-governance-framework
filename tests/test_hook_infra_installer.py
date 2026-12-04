@@ -800,22 +800,37 @@ def test_codex_observer_keeps_shell_metacharacters_literal(tmp_path, monkeypatch
     assert error is None and hits == {"SessionEnd": [(True, 0, 0)]}
 
 
-def test_claude_cleanup_opt_in_lifecycle(roots, installed_hosts):
+@pytest.fixture
+def custom_claude_remover(roots):
+    repo, _ = roots
+    path = repo / h.LOCATIONS['claude']
+    path.parent.mkdir()
+    data = {'hooks': {'WorktreeCreate': [{'hooks': [{'type': 'command', 'command': './create-worktree'}]}],
+                      'WorktreeRemove': [{'hooks': [{'type': 'command', 'command': './remove-worktree'}]}]}}
+    path.write_text(json.dumps(data), encoding='utf-8')
+    return path, data
+
+
+def test_claude_cleanup_opt_in_lifecycle(roots, installed_hosts, custom_claude_remover):
     repo, framework = roots
+    path, original = custom_claude_remover
     installed_hosts['claude'] = '2.1.72'
     assert h.install(repo, 'claude', framework)['status'] == 'noop'
     result = h.install(repo, 'claude', framework, enable_claude_worktree_cleanup=True)
     assert result['status'] == 'installed'
     config = json.loads((repo / h.LOCATIONS['claude']).read_text(encoding='utf-8'))
     assert config['hooks']['PostToolUse'][0]['matcher'] == 'ExitWorktree'
-    assert 'WorktreeRemove' in config['hooks']
+    assert config['hooks']['WorktreeRemove'][0] == original['hooks']['WorktreeRemove'][0]
+    assert len(config['hooks']['WorktreeRemove']) == 2
     assert h.verify(repo, 'claude', framework)['installed']
     assert h.upgrade(repo, 'claude', framework, enable_claude_worktree_cleanup=False)['status'] == 'upgraded'
     assert not h.verify(repo, 'claude', framework)['installed']
+    assert json.loads(path.read_bytes()) == original
 
 
-def test_claude_cleanup_coexists_and_uninstalls(roots, installed_hosts):
+def test_claude_cleanup_coexists_and_uninstalls(roots, installed_hosts, custom_claude_remover):
     repo, framework = roots
+    path, original = custom_claude_remover
     installed_hosts['claude'] = '2.1.72'
     result = h.install(repo, 'claude', framework, enable_tool_hooks=True, enable_claude_worktree_cleanup=True)
     assert result['status'] == 'installed'
@@ -824,6 +839,22 @@ def test_claude_cleanup_coexists_and_uninstalls(roots, installed_hosts):
     assert {group['matcher'] for group in groups} == {'*', 'ExitWorktree'}
     assert h.uninstall(repo, 'claude', framework)['status'] == 'uninstalled'
     assert not h.verify(repo, 'claude', framework)['installed']
+    assert json.loads(path.read_bytes()) == original
+
+
+def test_claude_cleanup_preserves_git_fallback_without_custom_remover(roots, installed_hosts, custom_claude_remover):
+    repo, framework = roots
+    path, original = custom_claude_remover
+    installed_hosts['claude'] = '2.1.72'
+    del original['hooks']['WorktreeRemove']
+    path.write_text(json.dumps(original), encoding='utf-8')
+    before = path.read_bytes()
+
+    result = h.install(repo, 'claude', framework, enable_claude_worktree_cleanup=True)
+
+    assert result['status'] == 'blocked'
+    assert 'custom WorktreeRemove' in result['message']
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize('missing_event', ['WorktreeRemove', 'PostToolUse'])
@@ -864,7 +895,7 @@ def test_claude_cleanup_requires_exit_worktree_release(roots, monkeypatch, versi
 
 
 @pytest.mark.parametrize('version', ['2.1.72', '2.1.89'])
-def test_claude_cleanup_accepts_supported_release(roots, installed_hosts, version):
+def test_claude_cleanup_accepts_supported_release(roots, installed_hosts, version, custom_claude_remover):
     repo, framework = roots
     installed_hosts['claude'] = version
     result = h.install(repo, 'claude', framework, enable_claude_worktree_cleanup=True)
@@ -874,7 +905,7 @@ def test_claude_cleanup_accepts_supported_release(roots, installed_hosts, versio
 
 
 @pytest.mark.parametrize('missing_event', ['WorktreeRemove', 'PostToolUse'])
-def test_claude_cleanup_verify_rejects_half_install(roots, missing_event, installed_hosts):
+def test_claude_cleanup_verify_rejects_half_install(roots, missing_event, installed_hosts, custom_claude_remover):
     repo, framework = roots
     installed_hosts['claude'] = '2.1.72'
     assert h.install(repo, 'claude', framework, enable_claude_worktree_cleanup=True)['status'] == 'installed'
@@ -884,3 +915,16 @@ def test_claude_cleanup_verify_rejects_half_install(roots, missing_event, instal
     path.write_text(json.dumps(config), encoding='utf-8')
 
     assert not h.verify(repo, 'claude', framework)['installed']
+
+
+def test_claude_cleanup_verify_rejects_observer_as_only_remover(roots, installed_hosts, custom_claude_remover):
+    repo, framework = roots
+    path, _ = custom_claude_remover
+    installed_hosts['claude'] = '2.1.72'
+    assert h.install(repo, 'claude', framework, enable_claude_worktree_cleanup=True)['status'] == 'installed'
+    config = json.loads(path.read_bytes())
+    config['hooks']['WorktreeRemove'].pop(0)
+    path.write_text(json.dumps(config), encoding='utf-8')
+
+    assert not h.verify(repo, 'claude', framework)['installed']
+    assert h.upgrade(repo, 'claude', framework)['status'] == 'blocked'
