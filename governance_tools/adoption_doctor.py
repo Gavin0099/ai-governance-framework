@@ -25,8 +25,8 @@ from pathlib import Path
 
 from governance_tools.hook_host_probe import parse_version, probe_hosts
 from governance_tools.hook_infra_installer import (
-    CLAUDE_CLEANUP_NOTE, CODEX_OBSERVATIONS, CODEX_OBSERVER,
-    _verify as _verify_hook_infra, codex_observer_handler,
+    CLAUDE_CLEANUP_EVENTS, CLAUDE_CLEANUP_NOTE, CODEX_OBSERVATIONS, CODEX_OBSERVER,
+    codex_observer_handler, verify_claude_worktree_cleanup,
 )
 
 
@@ -981,18 +981,15 @@ def _extended_surfaces(repo, framework, surface, trust_rows, versions):
                     row["reasons"].append(trust["reason"])
             key = f"{platform}:{event}" if name == "vscode_copilot" else event
             result.setdefault(name, {})[key] = row
-        if platform == "claude" and error is None:
-            cleanup = _verify_hook_infra(repo, platform, framework, versions[platform])
-            if cleanup["capabilities"]["claude_worktree_cleanup"]:
-                state = cleanup["state"]
-                installed = {"CORRECTLY_INSTALLED": "PASS", "HOST_COMPATIBILITY_UNVERIFIED": "UNKNOWN"}.get(state, "FAIL")
-                for key, event in (("WorktreeRemove", "WorktreeRemove"), ("PostToolUse:ExitWorktree", "PostToolUse")):
-                    row = surface(installed, f"Claude worktree cleanup installer: {state}. {CLAUDE_CLEANUP_NOTE}",
-                                  delivery="N/A")
-                    row["reasons"].extend(cleanup.get("unsupported_events", {}).values())
-                    row["reasons"].extend(cleanup.get("unverified_events", {}).values())
+        if platform == "claude":
+            cleanup = verify_claude_worktree_cleanup(repo, framework, versions.get(platform, {}))
+            if cleanup is not None:
+                installed, reason = cleanup
+                for key in CLAUDE_CLEANUP_EVENTS:
+                    row = surface(installed, f"{reason} {CLAUDE_CLEANUP_NOTE}", delivery="N/A")
                     # Shared lifecycle/tool samples are not observations of the cleanup adapter.
-                    row.update(config_file=relative, native_event=event, adapter_observation_count=None)
+                    row.update(config_file=relative, native_event=key.partition(":")[0],
+                               adapter_observation_count=None)
                     result[name][key] = row
     return result
 

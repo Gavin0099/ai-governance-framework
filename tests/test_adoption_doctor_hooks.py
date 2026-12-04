@@ -54,12 +54,20 @@ def test_installed_configuration_is_not_runtime_evidence(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("host_version", "keep_remover", "expected"),
-    [("2.1.72", True, "PASS"), ("2.1.72", False, "FAIL"), ("2.1.71", True, "FAIL"),
-     (None, True, "UNKNOWN")],
+    ("host_version", "change", "expected"),
+    [
+        ("2.1.72", None, "PASS"),
+        ("2.1.72", "removed_custom_remover", "FAIL"),
+        ("2.1.71", None, "FAIL"),
+        (None, None, "UNKNOWN"),
+        ("2.1.72", "unrelated_tool_matcher", "PASS"),
+        (None, "wrong_cleanup_matcher", "FAIL"),
+        ("2.1.72", "duplicate_cleanup", "FAIL"),
+        ("2.1.72", "disabled_hooks", "FAIL"),
+    ],
 )
 def test_claude_cleanup_reports_actual_installer_configuration(tmp_path, monkeypatch, host_version,
-                                                        keep_remover, expected):
+                                                               change, expected):
     path = tmp_path / ".claude/settings.json"
     path.parent.mkdir()
     path.write_text(json.dumps({"hooks": {
@@ -67,12 +75,24 @@ def test_claude_cleanup_reports_actual_installer_configuration(tmp_path, monkeyp
     }}), encoding="utf-8")
     monkeypatch.setattr(hook_infra_installer, "probe_host",
                         lambda *args, **kwargs: {"version": "2.1.72", "events": None})
-    result = hook_infra_installer.install(tmp_path, "claude", FRAMEWORK, enable_claude_worktree_cleanup=True)
+    result = hook_infra_installer.install(
+        tmp_path, "claude", FRAMEWORK, enable_claude_worktree_cleanup=True,
+        enable_tool_hooks=change == "unrelated_tool_matcher",
+    )
     assert result["status"] == "installed"
-    if not keep_remover:
-        settings = json.loads(path.read_text(encoding="utf-8"))
-        settings["hooks"]["WorktreeRemove"].pop(0)
-        path.write_text(json.dumps(settings), encoding="utf-8")
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    configured = settings["hooks"]
+    if change == "removed_custom_remover":
+        configured["WorktreeRemove"].pop(0)
+    elif change == "unrelated_tool_matcher":
+        configured["PreToolUse"][0]["matcher"] = "Bash"
+    elif change == "wrong_cleanup_matcher":
+        configured["PostToolUse"][0]["matcher"] = "Bash"
+    elif change == "duplicate_cleanup":
+        configured["PostToolUse"].append(configured["PostToolUse"][0])
+    elif change == "disabled_hooks":
+        settings["disableAllHooks"] = True
+    path.write_text(json.dumps(settings), encoding="utf-8")
 
     report = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK,
                                            detected_versions={"claude": host_version})
@@ -81,7 +101,7 @@ def test_claude_cleanup_reports_actual_installer_configuration(tmp_path, monkeyp
         assert hooks[hook]["installed"] == expected
         assert hooks[hook]["triggered"] == hooks[hook]["effective"] == "UNKNOWN"
         assert hooks[hook]["adapter_observation_count"] is None
-    assert hooks["PostToolUse"]["installed"] == "FAIL"
+    assert hooks["PostToolUse"]["installed"] == ("PASS" if change == "unrelated_tool_matcher" else "FAIL")
 
 
 def test_cli_hooks_json(tmp_path):

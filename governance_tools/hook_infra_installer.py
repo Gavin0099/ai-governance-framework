@@ -194,6 +194,10 @@ def _load(path, platform):
 
 def _managed(handler, platform):
     scripts = (TOOL, LIFE, ERROR, CODEX_OBSERVER) if platform == 'codex' else (TOOL, LIFE, ERROR, *CORE.values(), CLAUDE_CLEANUP)
+    return _invokes_script(handler, scripts)
+
+
+def _invokes_script(handler, scripts):
     for key in ('command', 'bash', 'powershell'):
         command = handler.get(key)
         if not isinstance(command, str):
@@ -306,6 +310,14 @@ def codex_observer_handler(repo, framework, event):
     return handler
 
 
+def _claude_cleanup_entries(repo, framework):
+    handler = _command(repo, framework, 'claude', CLAUDE_CLEANUP, [])
+    return {
+        CLAUDE_CLEANUP_EVENTS[0]: {'matcher': '*', 'hooks': [handler]},
+        CLAUDE_CLEANUP_EVENTS[1]: {'matcher': 'ExitWorktree', 'hooks': [handler]},
+    }
+
+
 def _expected(repo, platform, framework, caps):
     events = []
     if caps['antigravity_core']:
@@ -359,9 +371,7 @@ def _expected(repo, platform, framework, caps):
         matcher = '.*' if platform == 'antigravity' else '*'
         result[name] = {'matcher': matcher, 'hooks': [handler]} if _grouped(platform, name) else handler
     if caps['claude_worktree_cleanup']:
-        handler = _command(repo, framework, platform, CLAUDE_CLEANUP, [])
-        result['WorktreeRemove'] = {'matcher': '*', 'hooks': [handler]}
-        result['PostToolUse:ExitWorktree'] = {'matcher': 'ExitWorktree', 'hooks': [handler]}
+        result.update(_claude_cleanup_entries(repo, framework))
     return result
 
 
@@ -391,6 +401,40 @@ def _entries(data, platform):
                 for handler in handlers:
                     if _managed(handler, platform):
                         yield name, event, entry, handler
+
+
+def verify_claude_worktree_cleanup(repo, framework, host):
+    """Report the opt-in pair's own configuration and host compatibility."""
+    path = _path(repo, 'claude')
+    try:
+        if not path.resolve().is_relative_to(Path(repo).resolve()):
+            return None
+        data = _load(path, 'claude')
+    except (OSError, ValueError, RuntimeError):
+        return None
+    entries = [
+        (_config_key(event, handler), group.get('matcher'), handler)
+        for _, event, group, handler in _entries(data, 'claude')
+        if _invokes_script(handler, (CLAUDE_CLEANUP,))
+    ]
+    if not entries:
+        return None
+    expected = _claude_cleanup_entries(repo, framework)
+    expected_entries = [(event, group['matcher'], group['hooks'][0]) for event, group in expected.items()]
+    if data.get('disableAllHooks') is True:
+        return 'FAIL', 'Hooks are disabled in project settings.'
+    if len(entries) != len(expected_entries) or not all(entry in entries for entry in expected_entries):
+        return 'FAIL', 'The configured cleanup hook pair is missing, invalid, or duplicated.'
+    if not (Path(framework) / CLAUDE_CLEANUP).is_file():
+        return 'FAIL', 'The cleanup adapter script is missing.'
+    if not _has_claude_worktree_remover(data):
+        return 'FAIL', 'The synchronous custom WorktreeRemove command is missing.'
+    blocked = _blocked_events('claude', expected, host)
+    if blocked:
+        reasons = list(dict.fromkeys(blocked.values()))
+        state = 'UNKNOWN' if any(reason.startswith(UNVERIFIED) for reason in reasons) else 'FAIL'
+        return state, ' '.join(reasons)
+    return 'PASS', 'Both cleanup hook commands match the installer configuration.'
 
 
 def _validate_caps(platform, caps):
