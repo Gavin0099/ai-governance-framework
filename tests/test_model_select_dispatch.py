@@ -1619,3 +1619,117 @@ def test_copilot_bin_override_still_refuses_shell_shims(tmp_path, monkeypatch, n
 def test_classify_zh_tw_task_wording(text, tier):
     # The owner writes zh-TW; without these patterns every request fell back to T2.
     assert dispatch.classify_task_tier(text) == (tier, f"description: {tier}")
+
+
+@pytest.mark.parametrize("mismatch", [None, "call_id", "client", "second_usage", "wrong_model", "wrong_tokens"])
+def test_vscode_builtin_turn_verifies_matching_native_call_or_holds(policy, tmp_path, monkeypatch, mismatch):
+    repo, state = tmp_path / "repo", tmp_path / "state"
+    repo.mkdir()
+    model = "synthetic-model"
+    call = {"schemaVersion": 1, "sdkSessionId": COPILOT_SID, "apiCallId": "response-one",
+            "providerCallId": "request-one", "model": model, "inputTokens": 12, "outputTokens": 3}
+    native_usage = {**COPILOT_USAGE, "model": model, "providerCallId": "request-one",
+                    "accounting": {"sourceSessionId": COPILOT_SID, "usageId": "response-one", "sequence": 1}}
+    events = [
+        {"type": "session.start", "data": {"sessionId": COPILOT_SID, "selectedModel": model,
+                                          "context": {"cwd": str(repo)}}},
+        {"type": "assistant.turn_start", "data": {"turnId": "0"}},
+        {"type": "session.usage_record", "data": {"usage": native_usage}},
+        {"type": "assistant.turn_end", "data": {"turnId": "0"}},
+    ]
+    if mismatch == "call_id":
+        native_usage["accounting"]["usageId"] = "another-request"
+    if mismatch == "second_usage":
+        events.insert(3, copy.deepcopy(events[2]))
+    if mismatch == "wrong_model":
+        call["model"] = "different-model"
+    if mismatch == "wrong_tokens":
+        native_usage["inputTokens"] = 40
+    copilot_state(state, repo, client="github/cli" if mismatch == "client" else "vscode-agent-host", events=events)
+    payload = {"status": "completed", "stdout": '{"model":"prompt-content-not-evidence"}',
+               "session_uri": "ahp-session:/session-one", "chat_uri": "ahp-chat:/chat-one",
+               "turn_id": "turn-one", "model_calls": [call]}
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_ENDPOINT", "ws://127.0.0.1:12000/")
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_CONNECTION_TOKEN", "fixture-connection-secret")
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_GITHUB_TOKEN", "fixture-provider-secret")
+    monkeypatch.setenv("NODE_OPTIONS", "fixture-node-options")
+    monkeypatch.setenv("HTTPS_PROXY", "fixture-proxy")
+    monkeypatch.setattr(dispatch, "_vscode_node", lambda cwd: "node.exe")
+    completed = subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
+    with patch.object(dispatch.subprocess, "run", return_value=completed) as run:
+        result = dispatch.dispatch_task("summary", task_kind="summary", cwd=repo, platform="vscode",
+                                       vscode_profiles={"T1": model, "T2": "another-authorized-model"},
+                                       policy_path=policy, copilot_state_root=state, max_escalations=1)
+    run.assert_called_once()
+    args, kwargs = run.call_args
+    assert args[0][0] == "node.exe" and args[0][1].endswith("model_select_vscode_ahp.mjs")
+    assert "fixture" not in str(args) and kwargs["shell"] is False
+    assert "MODEL_SELECT_VSCODE_CONNECTION_TOKEN" not in kwargs["env"] and "NODE_OPTIONS" not in kwargs["env"]
+    assert "HTTPS_PROXY" not in kwargs["env"]
+    assert json.loads(kwargs["input"])["model"] == model
+    assert "fixture-provider-secret" not in json.dumps(result)
+    assert result["escalation_count"] == 0
+    if mismatch is None:
+        assert result["status"] == "COMPLETED" and result["model_verified"] is True
+        attempt = result["attempts"][0]
+        assert attempt["effective_model"] == model
+        assert attempt["model_evidence"]["session_id"] == COPILOT_SID
+        assert attempt["model_evidence"]["api_call_id"] == "response-one"
+        assert attempt["usage"]["input_tokens"] == 12 and attempt["usage"]["output_tokens"] == 3
+    else:
+        assert result["status"] == "HOLD" and not result["model_verified"]
+        assert result["hold_reason"] == "vscode_dispatch_unconfirmed"
+
+
+def test_vscode_cli_requires_configured_profiles_and_can_preview_explicit_route(capsys):
+    argv = ["--platform", "vscode", "--task", "summary", "--dry-run"]
+    assert dispatch.main(argv) == 2
+    assert json.loads(capsys.readouterr().out)["hold_reason"] == "no_authorized_profile_available"
+    assert dispatch.main([*argv, "--vscode-profile", "T1=selected-model"]) == 0
+    assert json.loads(capsys.readouterr().out)["final_profile"] == "selected-model"
+    assert dispatch.main([*argv, "--vscode-profile", "T1=model-one", "--vscode-profile", "T1=model-two"]) == 1
+    assert "one --vscode-profile" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_vscode_cli_requires_literal_output_via_existing_acceptance_check(capsys):
+    def execute(task, **kwargs):
+        assert task == "summary"
+        accept = kwargs["acceptance_check"]
+        assert accept({"stdout": "prefix READY [1] suffix"}) == (True, None)
+        assert accept({"stdout": "READY 1"}) == (False, "required_output_text_missing")
+        return {"status": "COMPLETED"}
+
+    with patch.object(dispatch, "dispatch_task", side_effect=execute):
+        rc = dispatch.main(["--platform", "vscode", "--task", "summary", "--require-output-text", "READY [1]"])
+    assert rc == 0 and json.loads(capsys.readouterr().out)["status"] == "COMPLETED"
+    assert dispatch.main(["--platform", "copilot", "--task", "summary", "--require-output-text", "READY"]) == 1
+    assert "requires platform vscode" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_vscode_unconfirmed_native_error_cannot_trigger_replacement(policy, tmp_path, monkeypatch):
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_ENDPOINT", "ws://127.0.0.1:12000")
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_CONNECTION_TOKEN", "connection-secret")
+    monkeypatch.setattr(dispatch, "_vscode_node", lambda cwd: "node.exe")
+    payload = {"status": "uncertain", "reason": "host_turn_error"}
+    completed = subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
+    with patch.object(dispatch.subprocess, "run", return_value=completed) as run:
+        result = dispatch.dispatch_task("summary", platform="vscode", cwd=tmp_path,
+                                       vscode_profiles={"T1": "model-one", "T2": "model-two"},
+                                       max_escalations=1, policy_path=policy)
+    run.assert_called_once()
+    assert result["status"] == "HOLD" and result["escalation_count"] == 0
+    assert result["hold_reason"] == "vscode_dispatch_unconfirmed"
+    assert result["attempts"][0]["telemetry_error"] == "vscode_host_result_unconfirmed: host_turn_error"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows executable search boundary")
+def test_vscode_node_does_not_execute_cwd_decoy(tmp_path, monkeypatch):
+    (tmp_path / "node.exe").write_bytes(b"decoy")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", ";.;")
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_ENDPOINT", "ws://127.0.0.1:12000/")
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_CONNECTION_TOKEN", "secret")
+    with patch.object(dispatch.subprocess, "run") as run:
+        result = dispatch._vscode_executor("model", "task", tmp_path, tmp_path)
+    assert result["stderr"] == "vscode_native_node_required"
+    run.assert_not_called()
