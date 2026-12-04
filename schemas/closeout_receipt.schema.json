@@ -104,6 +104,10 @@
       "type": "string",
       "minLength": 1
     },
+    "closeout_mode": {
+      "const": "protected_recovery_after_session_end_timeout",
+      "description": "Explicit protected recovery of a prepared VS Code session after an interrupted native closeout. Does not attest that the native hook completed."
+    },
     "exit_code": {
       "type": "integer",
       "minimum": 0
@@ -331,6 +335,53 @@
 
   "allOf": [
     {"if": {"required": ["r2_binding"], "properties": {}}, "then": {"properties": {"schema_version": {"const": "1.5"}}}},
+    {
+      "if": {
+        "required": ["entrypoint"],
+        "properties": {
+          "entrypoint": {"pattern": "(?:^|[./\\\\])vscode_recovery_closeout(?:\\.py)?$"}
+        }
+      },
+      "then": {
+        "required": ["closeout_mode", "trigger_mode"],
+        "properties": {"trigger_mode": {"const": "wrapper"}}
+      }
+    },
+    {
+      "if": {"required": ["closeout_mode"]},
+      "then": {
+        "required": ["r2_binding", "hook_outcome"],
+        "properties": {
+          "agent_id": {"const": "copilot"},
+          "trigger_mode": {"const": "wrapper"},
+          "sample_origin": {"const": "unknown"}
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["closeout_mode", "hook_outcome"],
+        "properties": {
+          "hook_outcome": {
+            "required": ["gate_blocked"],
+            "properties": {"gate_blocked": {"const": true}}
+          }
+        }
+      },
+      "then": {"properties": {"exit_code": {"minimum": 1}}}
+    },
+    {
+      "if": {
+        "required": ["closeout_mode", "hook_outcome"],
+        "properties": {
+          "hook_outcome": {
+            "required": ["gate_blocked"],
+            "properties": {"gate_blocked": {"const": false}}
+          }
+        }
+      },
+      "then": {"properties": {"exit_code": {"const": 0}}}
+    },
     {
       "if": {
         "properties": { "trigger_mode": { "const": "manual_fallback" } }

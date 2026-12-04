@@ -17,11 +17,15 @@ TOOL = 'runtime_hooks/adapters/shared_tool_hook.py'
 LIFE = 'runtime_hooks/adapters/shared_lifecycle_ext.py'
 ERROR = 'runtime_hooks/adapters/shared_error_hook.py'
 CORE = {e: 'runtime_hooks/adapters/antigravity/' + s + '.py' for e, s in [('SessionStart', 'session_start'), ('PreInvocation', 'pre_invocation'), ('PostInvocation', 'post_invocation'), ('Stop', 'stop')]}
+CLAUDE_CLEANUP = 'runtime_hooks/adapters/claude_worktree_cleanup.py'
+CLAUDE_CLEANUP_EVENTS = ('WorktreeRemove', 'PostToolUse:ExitWorktree')
+CLAUDE_CLEANUP_NOTE = ('WorktreeRemove requires an existing custom/hook-managed remover in project settings; '
+                       'cleanup only removes an empty directory non-recursively after Git deregistration.')
 CODEX_OBSERVER = 'runtime_hooks/adapters/codex/session_observations.py'
-SCRIPTS = (TOOL, LIFE, ERROR, *CORE.values(), CODEX_OBSERVER)
+SCRIPTS = (TOOL, LIFE, ERROR, *CORE.values(), CODEX_OBSERVER, CLAUDE_CLEANUP)
 CODEX_OBSERVATIONS = {'codex_post_model_request': 'PostModelRequest', 'codex_session_end': 'SessionEnd'}
 LOCATIONS = {'codex': '.codex/hooks.json', 'claude': '.claude/settings.json', 'copilot': '.github/hooks/ai-governance-hook-infra.json', 'vscode': '.github/hooks/ai-governance-vscode-infra.json', 'antigravity': '.agents/hooks.json'}
-CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 'pre_compact', 'memory_delivery', 'failure_hooks', 'permission_hooks', 'post_compact', 'extended_claude_events', *CODEX_OBSERVATIONS)
+CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 'pre_compact', 'memory_delivery', 'failure_hooks', 'permission_hooks', 'post_compact', 'extended_claude_events', *CODEX_OBSERVATIONS, 'claude_worktree_cleanup')
 NOTE = 'Configuration only; live native execution is verified separately.'
 CODEX_TRUST_NOTE = 'Codex requires explicit /hooks trust approval before repository hooks execute.'
 ANTIGRAVITY_HOOK_NAME = 'ai-governance-hook-infra'
@@ -32,7 +36,8 @@ CLAUDE_RELEASES = {
     'SubagentStop': (1, 0, 41), 'PreCompact': (1, 0, 48),
     'SubagentStart': (2, 0, 43), 'PermissionRequest': (2, 0, 45),
     'TaskCompleted': (2, 1, 33), 'TeammateIdle': (2, 1, 33),
-    'ConfigChange': (2, 1, 49), 'InstructionsLoaded': (2, 1, 69),
+    'ConfigChange': (2, 1, 49), 'WorktreeRemove': (2, 1, 50),
+    'InstructionsLoaded': (2, 1, 69),
     'PostCompact': (2, 1, 76), 'StopFailure': (2, 1, 78),
     'TaskCreated': (2, 1, 84), 'PermissionDenied': (2, 1, 89),
     'Interrupt': (2, 1, 335),
@@ -65,13 +70,19 @@ COPILOT_TOOL_BASELINE = (1, 0, 15)
 UNVERIFIED = 'UNVERIFIED: '
 
 
-def _event_block(platform, event, host, *, vscode_copilot=False):
+def _event_block(platform, event, host, *, vscode_copilot=False, claude_cleanup=False):
     version = host.get('version')
     events = host.get('events')
-    if platform == 'claude' and event in ('WorktreeCreate', 'WorktreeRemove'):
+    if platform == 'claude' and (event == 'WorktreeCreate' or
+                                 (event == 'WorktreeRemove' and not claude_cleanup)):
         return 'Claude uses this hook to manage a custom worktree. The shared adapter only observes.'
     if platform == 'vscode' and event in ('PostToolUseFailure', 'ErrorOccurred', 'PermissionRequest'):
         return 'This event is unavailable in the VS Code Local harness.'
+    if platform == 'claude' and claude_cleanup:
+        status = release_support(version, (2, 1, 72))
+        if status != 'SUPPORTED':
+            return (('UNSUPPORTED: ' if status == 'UNSUPPORTED' else UNVERIFIED) +
+                    'Claude worktree cleanup requires stable Claude Code 2.1.72 or newer (ExitWorktree).')
     if events is not None and event.casefold() not in {name.casefold() for name in events}:
         return 'The installed hook schema does not expose this event.'
     if platform == 'codex':
@@ -107,6 +118,27 @@ def _event_block(platform, event, host, *, vscode_copilot=False):
     if parse_version(version) is None:
         return UNVERIFIED + 'No host release or event schema was detected.'
     return None
+
+
+def _blocked_events(platform, expected, host, *, vscode_copilot=False):
+    cleanup = CLAUDE_CLEANUP_EVENTS[1] in expected
+    blocked = {}
+    for key in expected:
+        event = key.partition(':')[0]
+        reason = _event_block(platform, event, host, vscode_copilot=vscode_copilot,
+                              claude_cleanup=cleanup and key in CLAUDE_CLEANUP_EVENTS)
+        if reason:
+            blocked[key] = reason
+    if cleanup and any(key in blocked for key in CLAUDE_CLEANUP_EVENTS):
+        for key in CLAUDE_CLEANUP_EVENTS:
+            blocked.setdefault(key, 'The Claude worktree cleanup hooks require both events.')
+    return blocked
+
+
+def _config_key(event, handler):
+    if event == 'PostToolUse' and CLAUDE_CLEANUP in str(handler):
+        return CLAUDE_CLEANUP_EVENTS[1]
+    return event
 
 
 def _ps_quote(arg):
@@ -161,7 +193,7 @@ def _load(path, platform):
 
 
 def _managed(handler, platform):
-    scripts = (TOOL, LIFE, ERROR, CODEX_OBSERVER) if platform == 'codex' else (TOOL, LIFE, ERROR, *CORE.values())
+    scripts = (TOOL, LIFE, ERROR, CODEX_OBSERVER) if platform == 'codex' else (TOOL, LIFE, ERROR, *CORE.values(), CLAUDE_CLEANUP)
     for key in ('command', 'bash', 'powershell'):
         command = handler.get(key)
         if not isinstance(command, str):
@@ -197,6 +229,18 @@ def _remove(data, platform):
             and data.get(ANTIGRAVITY_HOOK_NAME, {}).get('enabled') is not False):
         data.pop(ANTIGRAVITY_HOOK_NAME, None)
     return removed
+
+
+def _has_claude_worktree_remover(data):
+    # Adding the first WorktreeRemove hook suppresses Claude's Git fallback.
+    for group in data.get('hooks', {}).get('WorktreeRemove', []):
+        for handler in group['hooks']:
+            command = handler.get('command')
+            if (handler.get('type') == 'command' and isinstance(command, str) and command.strip()
+                    and not handler.get('if') and not handler.get('async') and not handler.get('asyncRewake')
+                    and not _managed(handler, 'claude')):
+                return True
+    return False
 
 
 def _remove_from_hooks(hooks, platform):
@@ -314,6 +358,10 @@ def _expected(repo, platform, framework, caps):
             handler['timeout'] = 3
         matcher = '.*' if platform == 'antigravity' else '*'
         result[name] = {'matcher': matcher, 'hooks': [handler]} if _grouped(platform, name) else handler
+    if caps['claude_worktree_cleanup']:
+        handler = _command(repo, framework, platform, CLAUDE_CLEANUP, [])
+        result['WorktreeRemove'] = {'matcher': '*', 'hooks': [handler]}
+        result['PostToolUse:ExitWorktree'] = {'matcher': 'ExitWorktree', 'hooks': [handler]}
     return result
 
 
@@ -346,6 +394,8 @@ def _entries(data, platform):
 
 
 def _validate_caps(platform, caps):
+    if caps['claude_worktree_cleanup'] and platform != 'claude':
+        return 'worktree cleanup is only available on claude'
     if caps['antigravity_core'] and platform != 'antigravity':
         return 'antigravity core is only valid for antigravity'
     if caps['destructive_guard'] and not caps['tool_hooks']:
@@ -401,29 +451,31 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
         if '--enable-memory-delivery' in command:
             caps['memory_delivery'] = True
     caps['antigravity_core'] = bool(names & {'sessionstart', 'preinvocation', 'postinvocation', 'stop'})
-    caps['tool_hooks'] = bool(names & {'pretooluse', 'posttooluse'})
+    caps['tool_hooks'] = any(event.lower() in {'pretooluse', 'posttooluse'} and TOOL in str(handler) for _, event, _, handler in found)
+    caps['claude_worktree_cleanup'] = any(CLAUDE_CLEANUP in str(handler) for _, _, _, handler in found)
     caps['lifecycle_ext'] = bool(names & {'subagentstart', 'subagentstop'})
     caps['pre_compact'] = 'precompact' in names
     caps['post_compact'] = 'postcompact' in names
     caps['failure_hooks'] = bool(names & {'posttoolusefailure', 'stopfailure', 'erroroccurred', 'interrupt'})
     caps['permission_hooks'] = bool(names & {'permissionrequest', 'permissiondenied'})
-    caps['extended_claude_events'] = bool(names & {'taskcreated', 'taskcompleted', 'teammateidle', 'worktreecreate', 'worktreeremove', 'instructionsloaded', 'configchange'})
+    caps['extended_claude_events'] = any(event.lower() in {'taskcreated', 'taskcompleted', 'teammateidle', 'worktreecreate', 'worktreeremove', 'instructionsloaded', 'configchange'} and LIFE in str(handler) for _, event, _, handler in found)
     caps.update({capability: event.casefold() in names for capability, event in CODEX_OBSERVATIONS.items()})
     expected = _expected(repo_root, platform, framework_root, caps)
-    blocked = {event: reason for event in expected
-               if (reason := _event_block(platform, event, host, vscode_copilot=vscode_copilot))}
+    blocked = _blocked_events(platform, expected, host, vscode_copilot=vscode_copilot)
     expected = {event: entry for event, entry in expected.items() if event not in blocked}
-    result['unverified_events'] = {event: blocked[event] for _, event, _, _ in found
-                                   if event in blocked and blocked[event].startswith(UNVERIFIED)}
-    result['unsupported_events'] = {event: blocked[event] for _, event, _, _ in found
-                                    if event in blocked and event not in result['unverified_events']}
+    blocked_config = {event: blocked[key] for _, event, _, handler in found
+                      if (key := _config_key(event, handler)) in blocked}
+    result['unverified_events'] = {event: reason for event, reason in blocked_config.items()
+                                   if reason.startswith(UNVERIFIED)}
+    result['unsupported_events'] = {event: reason for event, reason in blocked_config.items()
+                                    if not reason.startswith(UNVERIFIED)}
     result['configured_events'] = sorted({event for _, event, _, _ in found})
     actual = found
     correct = len(actual) == len(expected)
     for name, event, group, handler in actual:
         if platform == 'antigravity' and name != ANTIGRAVITY_HOOK_NAME:
             correct = False
-        want = expected.get(event)
+        want = expected.get(_config_key(event, handler))
         if want is None:
             correct = False
         elif _grouped(platform, event):
@@ -431,7 +483,7 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
                 correct = False
         elif handler != want:
             correct = False
-    correct = correct and len({event for _, event, _, _ in actual}) == len(actual)
+    correct = correct and len({_config_key(event, handler) for _, event, _, handler in actual}) == len(actual)
     correct = correct and all(result['scripts_present'].values())
     correct = correct and _validate_caps(platform, caps) is None
     if platform == 'antigravity':
@@ -440,6 +492,8 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
         correct = correct and type(data.get('version')) is int and data['version'] == 1
     if platform == 'claude':
         correct = correct and data.get('disableAllHooks') is not True
+        if caps['claude_worktree_cleanup']:
+            correct = correct and _has_claude_worktree_remover(data)
     if result['unverified_events']:
         result.update(state='HOST_COMPATIBILITY_UNVERIFIED',
                       note='Hook configuration was found. Host compatibility is unverified.')
@@ -449,11 +503,13 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     return result
 
 
-def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_memory_delivery=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, enable_codex_post_model_request=False, enable_codex_session_end=False, allow_missing_scripts=False):
+def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_memory_delivery=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, enable_codex_post_model_request=False, enable_codex_session_end=False, enable_claude_worktree_cleanup=False, allow_missing_scripts=False):
     path = _path(repo_root, platform)
-    caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, enable_memory_delivery, enable_failure_hooks, enable_permission_hooks, enable_post_compact, enable_extended_claude_events, enable_codex_post_model_request, enable_codex_session_end)))
+    caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, enable_memory_delivery, enable_failure_hooks, enable_permission_hooks, enable_post_compact, enable_extended_claude_events, enable_codex_post_model_request, enable_codex_session_end, enable_claude_worktree_cleanup)))
     def outcome(**values):
         values['detected_version'] = host.get('version')
+        if caps['claude_worktree_cleanup']:
+            values['claude_worktree_cleanup_note'] = CLAUDE_CLEANUP_NOTE
         if platform == 'codex':
             values['trust_note'] = CODEX_TRUST_NOTE
         return values
@@ -467,11 +523,12 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
             return outcome(status='blocked', location=str(path), message=str(exc))
         return outcome(status='noop', location=str(path))
     expected = _expected(repo_root, platform, framework_root, caps)
-    skipped = {event: reason for event in expected
-               if (reason := _event_block(platform, event, host, vscode_copilot=vscode_copilot))}
+    skipped = _blocked_events(platform, expected, host, vscode_copilot=vscode_copilot)
     unverified = {event: reason for event, reason in skipped.items() if reason.startswith(UNVERIFIED)}
     expected = {event: entry for event, entry in expected.items() if event not in skipped}
     required_events = {'precompact', 'postcompact', *(event.casefold() for event in CODEX_OBSERVATIONS.values())}
+    if caps['claude_worktree_cleanup']:
+        required_events.update(event.casefold() for event in CLAUDE_CLEANUP_EVENTS)
     if not expected or required_events.intersection(event.casefold() for event in skipped):
         message = ('Host compatibility for the requested events is unverified. Configuration was preserved.'
                    if unverified else 'Requested events are unavailable in this hook host.')
@@ -505,6 +562,10 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
             return outcome(status='blocked', location=str(path), message='Unsupported existing Copilot hook configuration version.')
         if platform == 'claude' and data.get('disableAllHooks') is True:
             return outcome(status='blocked', location=str(path), message='Claude hooks are disabled by existing project settings.')
+        if caps['claude_worktree_cleanup'] and not _has_claude_worktree_remover(data):
+            return outcome(status='blocked', location=str(path),
+                           message='A synchronous custom WorktreeRemove command in project settings is required. '
+                                   'Configuration was preserved.')
         if platform == 'antigravity' and data.get(ANTIGRAVITY_HOOK_NAME, {}).get('enabled') is False:
             return outcome(status='blocked', location=str(path), message='The Antigravity hook group is disabled by existing settings.')
         before = json.dumps(data, sort_keys=True)
@@ -513,7 +574,7 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
             data.setdefault('version', 1)
         hooks = data.setdefault(ANTIGRAVITY_HOOK_NAME if platform == 'antigravity' else 'hooks', {})
         for event, entry in expected.items():
-            hooks.setdefault(event, []).append(entry)
+            hooks.setdefault(event.split(':')[0], []).append(entry)
         if json.dumps(data, sort_keys=True) == before:
             return outcome(status=unchanged_state, location=str(path), skipped_events=skipped,
                            unverified_events=unverified, **event_fields)

@@ -264,7 +264,7 @@ class TestSchemaVersion:
         version_1_5_clause = next(
             clause
             for clause in schema["allOf"]
-            if clause["if"]["properties"].get("schema_version", {}).get("const")
+            if clause["if"].get("properties", {}).get("schema_version", {}).get("const")
             == "1.5"
         )
         assert _OUTCOME_FIELDS == set(version_1_5_clause["then"]["required"])
