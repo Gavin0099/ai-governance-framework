@@ -42,6 +42,7 @@ from governance_tools.model_select_router import (
     DEFAULT_POLICY_PATH,
     PROFILE_REGISTRY,
     escalate_route,
+    parse_vscode_profiles,
     select_route,
 )
 
@@ -228,7 +229,99 @@ def _copilot_root(state_root):
             else copilot_home() / "session-state").resolve()
 
 
-def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, state_root):
+def _match_vscode_dispatch_usage(events, session_id, model_calls):
+    """Match the AHP turn's calls to the complete accounting stream of its fresh SDK session."""
+    pending = {call["apiCallId"]: call for call in model_calls}
+    if len(pending) != len(model_calls) or len({call["providerCallId"] for call in model_calls}) != len(model_calls):
+        raise ValueError("vscode_model_call_duplicate")
+
+    verified = []
+    completed = False
+    watermark = None
+    active_turn = None
+    seen_turns = set()
+    turn_has_usage = False
+    shutdown = False
+    for event in events:
+        kind, data = event.get("type"), event["data"]
+        if shutdown:
+            raise ValueError("vscode_event_after_shutdown")
+        if kind == "assistant.turn_start":
+            if active_turn is not None and not completed:
+                raise ValueError("vscode_native_turn_mismatch")
+            active_turn = data.get("turnId")
+            if not isinstance(active_turn, str) or not active_turn or active_turn in seen_turns:
+                raise ValueError("vscode_native_turn_invalid")
+            seen_turns.add(active_turn)
+            completed = False
+            turn_has_usage = False
+        elif kind == "assistant.turn_end":
+            if active_turn is None or data.get("turnId") != active_turn or completed or not turn_has_usage:
+                raise ValueError("vscode_native_turn_mismatch")
+            completed = True
+        elif kind == "session.shutdown":
+            shutdown = True
+            if "usageAccountingWatermarks" in data:
+                marks = data["usageAccountingWatermarks"]
+                if not isinstance(marks, dict) or marks.keys() != {session_id} or type(marks[session_id]) is not int:
+                    raise ValueError("vscode_native_usage_watermark_invalid")
+                watermark = marks[session_id]
+        elif kind == "session.usage_record":
+            usage = data.get("usage")
+            accounting = usage.get("accounting") if isinstance(usage, dict) else None
+            api_call_id = accounting.get("usageId") if isinstance(accounting, dict) else None
+            call = pending.pop(api_call_id, None) if isinstance(api_call_id, str) else None
+            sequence = len(verified) + 1
+            if (active_turn is None or completed or call is None or accounting.get("sourceSessionId") != session_id
+                    or type(accounting.get("sequence")) is not int or accounting["sequence"] != sequence
+                    or usage.get("providerCallId") != call["providerCallId"]
+                    or any(type(usage.get(field)) is not int for field in ("inputTokens", "outputTokens"))
+                    or any(usage.get(field) != call[field] for field in ("model", "inputTokens", "outputTokens"))):
+                raise ValueError("vscode_native_call_mismatch")
+            for field, value in usage.items():
+                if field.endswith("Tokens") and value is not None and (
+                        type(value) is not int or value < 0 or value > sys.maxsize):
+                    raise ValueError("vscode_native_token_invalid")
+            verified.append({
+                "api_call_id": api_call_id,
+                "provider_call_id": call["providerCallId"],
+                "sequence": sequence,
+                "model": call["model"],
+                "usage": {key: _number(usage.get(alias)) for key, alias in
+                          {**_COPILOT_TOKENS, "cache_write_tokens": "cacheWriteTokens"}.items()},
+            })
+            turn_has_usage = True
+            completed = False
+
+    if pending or not verified or not completed or (watermark is not None and watermark != len(verified)):
+        raise ValueError("vscode_native_usage_missing_or_ambiguous")
+    if shutdown:
+        totals = {key: sum(call["usage"][key] for call in verified)
+                  if all(call["usage"][key] is not None for call in verified) else None
+                  for key in (*_COPILOT_TOKENS, "cache_write_tokens")}
+        holders = [data]
+        if "usage" in data:
+            if not isinstance(data["usage"], dict):
+                raise ValueError("vscode_shutdown_usage_invalid")
+            holders.append(data["usage"])
+        metrics = data.get("modelMetrics", {})
+        if not isinstance(metrics, dict):
+            raise ValueError("vscode_shutdown_usage_invalid")
+        for metric in metrics.values():
+            if not isinstance(metric, dict) or not isinstance(metric.get("usage", {}), dict):
+                raise ValueError("vscode_shutdown_usage_invalid")
+            holders.extend((metric, metric.get("usage", {})))
+        for holder in holders:
+            for key, alias in {**_COPILOT_TOKENS, "cache_write_tokens": "cacheWriteTokens"}.items():
+                for field in (alias, "total" + alias[0].upper() + alias[1:], key):
+                    if field in holder and holder[field] is not None:
+                        value = holder[field]
+                        if type(value) is not int or value < 0 or value > sys.maxsize or totals[key] != value:
+                            raise ValueError("vscode_shutdown_usage_mismatch")
+    return verified
+
+
+def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, state_root, model_calls=None):
     """Read only the named native session, never the newest session or stdout.
 
     workspace.yaml distinguishes CLI from VS Code in their shared runtime.
@@ -291,8 +384,12 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         if event.get("type") not in {"session.start", "session.resume", "session.model_change",
                                      "assistant.message", "assistant.usage", "session.shutdown"}:
             continue
+        concrete_change = (model_calls is not None and event["type"] == "session.model_change"
+                           and data.get("newModel") == expected_profile and data.get("autoTier") is None)
+        if concrete_change:
+            selected.add(data["newModel"])
         for key, target in (("selectedModel", selected), ("responseModel", responses), ("autoTier", auto_tiers)):
-            if key in data:
+            if key in data and not (concrete_change and key == "autoTier"):
                 if not isinstance(data[key], str) or not data[key].strip():
                     raise ValueError("copilot_model_metadata_malformed")
                 target.add(data[key])
@@ -318,6 +415,10 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 shutdowns.append(measurements)
             elif any(alias in data for alias in _COPILOT_TOKENS.values()):
                 shutdowns.append([{key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()}])
+    verified_calls = None
+    if model_calls is not None:
+        verified_calls = _match_vscode_dispatch_usage(events, sid, model_calls)
+        responses.update(call["model"] for call in verified_calls)
     markers = {"auto", "auto:balance", "auto:intelligence"}
     models = responses | (selected - markers)
     if (len(models) != 1 or not responses or responses & markers or "deterministic" in models
@@ -341,16 +442,25 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         raise ValueError("copilot_auto_tier_conflict")
     if any(name.startswith("auto:") and auto_tiers - {name.split(":")[1]} for name in selected):
         raise ValueError("copilot_auto_tier_conflict")
-    measurements = shutdowns[0] if shutdowns else turns
+    # The verified per-call stream replaces other usage sources for dispatched VS Code turns.
+    measurements = ([call["usage"] for call in verified_calls] if verified_calls is not None
+                    else shutdowns[0] if shutdowns else turns)
     usage = dict.fromkeys(_USAGE_ALIASES)
     for key in _COPILOT_TOKENS:
         values = [measurement[key] for measurement in measurements]
-        usage[key] = _number(sum(values)) if values and all(value is not None for value in values) else None
-    return {"effective_model": model, "usage": usage,
-            "model_evidence": {"provider": provider, "session_id": sid, "events_path": str(path),
-                               "workspace_path": str(workspace),
-                               "selected_models": sorted(selected), "response_models": sorted(responses),
-                               "auto_tiers": sorted(auto_tiers)}}
+        total = sum(values) if values and all(value is not None for value in values) else None
+        if verified_calls is not None and total is not None and total > sys.maxsize:
+            raise ValueError("vscode_native_token_invalid")
+        usage[key] = _number(total)
+    evidence = {"provider": provider, "session_id": sid, "events_path": str(path),
+                "workspace_path": str(workspace), "selected_models": sorted(selected),
+                "response_models": sorted(responses), "auto_tiers": sorted(auto_tiers)}
+    if verified_calls is not None:
+        evidence["model_calls"] = verified_calls
+        if len(verified_calls) == 1:
+            evidence["api_call_id"] = verified_calls[0]["api_call_id"]
+            evidence["provider_call_id"] = verified_calls[0]["provider_call_id"]
+    return {"effective_model": model, "usage": usage, "model_evidence": evidence}
 
 
 def verify_vscode_session_telemetry(repo_root, session_id, *, expected_profile=None, copilot_state_root=None) -> dict:
@@ -531,6 +641,98 @@ def _npm_native_copilot(shim):
     return None
 
 
+def _vscode_node(cwd):
+    if os.name != "nt":
+        return shutil.which("node")
+    excluded = {os.path.normcase(os.path.realpath(os.getcwd())),
+                os.path.normcase(os.path.realpath(cwd))}
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry or not os.path.isabs(entry):
+            continue
+        directory = os.path.realpath(entry)
+        if os.path.normcase(directory) in excluded:
+            continue
+        candidate = os.path.join(directory, "node.exe")
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _vscode_executor(profile, task, cwd, state_root):
+    """Send one turn to an operator-selected local Agent Host and verify SDK evidence."""
+    endpoint = os.environ.get("MODEL_SELECT_VSCODE_ENDPOINT")
+    connection_token = os.environ.get("MODEL_SELECT_VSCODE_CONNECTION_TOKEN")
+    if not endpoint or not connection_token:
+        return {"rc": 1, "stderr": "vscode_host_configuration_required"}
+    node = _vscode_node(cwd)
+    if node is None or Path(node).suffix.casefold() in {".bat", ".cmd"}:
+        return {"rc": 1, "stderr": "vscode_native_node_required"}
+    workspace = Path(cwd).resolve()
+    request = {
+        "endpoint": endpoint, "connection_token": connection_token,
+        "github_token": os.environ.get("MODEL_SELECT_VSCODE_GITHUB_TOKEN"),
+        "workspace": str(workspace), "model": profile, "task": task,
+    }
+    excluded = {
+        "NODE_OPTIONS", "NODE_DEBUG", "NODE_DEBUG_NATIVE", "NODE_USE_ENV_PROXY",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    }
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() not in excluded and not key.upper().startswith("MODEL_SELECT_VSCODE_")}
+    adapter = Path(__file__).resolve().with_name("model_select_vscode_ahp.mjs")
+    start = time.perf_counter()
+    uncertain = {"rc": 1, "dispatch_uncertain": True, "telemetry_error": "vscode_host_result_unconfirmed"}
+    try:
+        completed = subprocess.run([node, str(adapter)], cwd=workspace, env=env, input=json.dumps(request),
+                                   encoding="utf-8", errors="strict", capture_output=True,
+                                   shell=False, timeout=135)
+        payload = json.loads(completed.stdout, object_pairs_hook=_unique_fields)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return uncertain
+    if completed.returncode or not isinstance(payload, dict):
+        return uncertain
+    status = payload.get("status")
+    if status != "completed":
+        reason = payload.get("reason")
+        if not isinstance(reason, str) or not re.fullmatch(r"[a-z_]{1,64}", reason):
+            return uncertain
+        if status == "failed":
+            return {"rc": 1, "stderr": reason}
+        return dict(uncertain, telemetry_error=f"vscode_host_result_unconfirmed: {reason}")
+
+    try:
+        calls = payload.get("model_calls")
+        if not isinstance(calls, list) or not calls or not isinstance(payload.get("stdout"), str):
+            raise ValueError("vscode_model_calls_invalid")
+        session_ids = set()
+        for call in calls:
+            if (not isinstance(call, dict) or type(call.get("schemaVersion")) is not int
+                    or call["schemaVersion"] != 1 or call.get("model") != profile
+                    or any(not isinstance(call.get(field), str) or not call[field].strip()
+                           for field in ("apiCallId", "providerCallId"))
+                    or any(type(call.get(field)) is not int or call[field] < 0
+                           for field in ("inputTokens", "outputTokens"))):
+                raise ValueError("vscode_model_call_invalid")
+            session_ids.add(_safe_session_id(call.get("sdkSessionId")))
+        if len(session_ids) != 1:
+            raise ValueError("vscode_model_call_session_mismatch")
+        session_id = next(iter(session_ids))
+        for field, scheme in (("session_uri", "ahp-session:/"), ("chat_uri", "ahp-chat:/"), ("turn_id", "")):
+            identifier = payload.get(field)
+            if not isinstance(identifier, str) or not identifier.startswith(scheme) or identifier == scheme:
+                raise ValueError("vscode_turn_binding_invalid")
+        telemetry = _copilot_telemetry(workspace, session_id, provider="github-copilot-vscode",
+                                       expected_profile=profile, state_root=state_root, model_calls=calls)
+    except Exception:
+        return dict(uncertain, telemetry_error="vscode_native_telemetry_unconfirmed")
+    telemetry["model_evidence"].update(
+        ahp_session=payload["session_uri"], ahp_chat=payload["chat_uri"], ahp_turn=payload["turn_id"],
+    )
+    telemetry["usage"]["duration_ms"] = round((time.perf_counter() - start) * 1000, 3)
+    return dict(telemetry, rc=0, stdout=payload["stdout"])
+
+
 def _live_executor(route, task_description, *, cwd, deterministic_cmd,
                    codex_sessions_root=None, copilot_state_root=None, antigravity_conversations_root=None):
     """Invoke only the selected adapter, without shell interpolation."""
@@ -540,6 +742,8 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         if not deterministic_cmd:
             raise ValueError("T0 requires deterministic_cmd (an argument sequence)")
         command, prompt = list(deterministic_cmd), None
+    elif route["platform"] == "vscode":
+        return _vscode_executor(profile, task_description, cwd, copilot_state_root)
     elif route["platform"] == "claude":
         command = [_cli("claude"), "-p", "--model", profile, "--output-format", "json"]
         if effort:
@@ -593,7 +797,7 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
                                encoding="utf-8", errors="replace", capture_output=True, shell=False)
     result = {"rc": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
     _, usage = _observations(result, parse_stdout=route["tier"] != "T0"
-                             and route["platform"] not in ("copilot", "antigravity"))
+                             and route["platform"] not in ("copilot", "antigravity", "vscode"))
     if route["tier"] == "T0":
         result["effective_model"] = "deterministic"
         usage = {key: 0 for key in _USAGE_ALIASES}
@@ -644,13 +848,15 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
         if not isinstance(stdout, str) or not isinstance(stderr, str):
             raise ValueError("executor stdout and stderr must be strings")
         model, usage = _observations(result, parse_stdout=route["tier"] != "T0"
-                                     and route["platform"] not in ("copilot", "antigravity"))
-        for key in ("model_evidence", "telemetry_error"):
+                                     and route["platform"] not in ("copilot", "antigravity", "vscode"))
+        for key in ("model_evidence", "telemetry_error", "dispatch_uncertain"):
             if key in result:
                 attempt[key] = copy.deepcopy(result[key])
     except Exception as exc:
         rc, stdout, stderr = 1, "", f"{type(exc).__name__}: {exc}"
         model, usage = None, dict.fromkeys(_USAGE_ALIASES)
+        if route["platform"] == "vscode" and route["tier"] != "T0":
+            attempt["dispatch_uncertain"] = True
     attempt.update(rc=rc, stdout=stdout, stderr=stderr, effective_model=model, usage=usage,
                    model_verified=not attempt.get("telemetry_error") and _model_matches(route["platform"], route["effective_profile"], model))
     accepted, reason = rc == 0, None if rc == 0 else f"executor_exit: {rc}"
@@ -705,12 +911,12 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   policy_path=DEFAULT_POLICY_PATH, executor=None, acceptance_check=None,
                   max_escalations=2, deterministic_cmd=None,
                   codex_sessions_root=None, copilot_state_root=None, account_mode="full",
-                  antigravity_conversations_root=None) -> dict:
+                  antigravity_conversations_root=None, vscode_profiles=None) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
     audited attempts. A T0 fallback to a model is held to guarantee zero LLM
-    calls. Built-in Codex/Copilot executors require bound native model evidence;
+    calls. Built-in Codex/Copilot/VS Code executors use bound native evidence;
     injected executors report unverified observations unless their acceptance
     check requires verification. A strict explicit profile requires model
     verification and holds after failure instead of executing a replacement.
@@ -718,6 +924,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     available_profiles inventory; no relative strength is inferred for them.
     Auto-only Copilot accounts hold unsupported strict requests before invoking
     any executor, and retain their capability restriction during escalation.
+    VS Code uses explicitly configured tier profiles and an Agent Host.
+    An unconfirmed turn stops further dispatch for that task.
     """
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
     if not isinstance(max_escalations, int) or isinstance(max_escalations, bool) or max_escalations < 0:
@@ -725,6 +933,10 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     for name, callback in (("executor", executor), ("acceptance_check", acceptance_check)):
         if callback is not None and not callable(callback):
             raise ValueError(f"{name} must be callable or None")
+    if platform == "vscode" and tier != "T0" and executor is not None:
+        raise ValueError("VS Code model dispatch requires the built-in native executor")
+    if isinstance(vscode_profiles, Mapping):
+        vscode_profiles = dict(vscode_profiles)
     if deterministic_cmd is not None and (
         not isinstance(deterministic_cmd, Sequence) or isinstance(deterministic_cmd, (str, bytes))
         or not deterministic_cmd or any(not isinstance(arg, str) or not arg for arg in deterministic_cmd)
@@ -738,7 +950,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
             raise ValueError("available_profiles must be an iterable of profile names") from exc
     route = select_route(platform, tier, requested_profile=requested_profile,
                          strict_profile=strict_profile, available_profiles=available_profiles,
-                         policy_path=policy_path, account_mode=account_mode)
+                         policy_path=policy_path, account_mode=account_mode, vscode_profiles=vscode_profiles)
     attempts, escalations = [], 0
     while True:
         hold_reason = route["hold_reason"]
@@ -754,12 +966,15 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         attempts.append(attempt)
         if attempt["accepted"]:
             return _audit("COMPLETED", tier, reason, route, attempts, escalations)
+        if platform == "vscode" and attempt.get("dispatch_uncertain") is True:
+            return _audit("HOLD", tier, reason, route, attempts, escalations, "vscode_dispatch_unconfirmed")
         if strict_profile and requested_profile is not None:
             return _audit("HOLD", tier, reason, route, attempts, escalations,
                           "strict_profile_escalation_blocked")
         if escalations >= max_escalations:
             return _audit("FAILED", tier, reason, route, attempts, escalations)
-        route = escalate_route(route, available_profiles=available_profiles, account_mode=account_mode)
+        route = escalate_route(route, available_profiles=available_profiles, account_mode=account_mode,
+                               vscode_profiles=vscode_profiles)
         if route["decision"] != "HOLD":
             escalations += 1
 
@@ -778,6 +993,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cwd", type=Path)
     parser.add_argument("--codex-sessions-root", type=Path)
     parser.add_argument("--copilot-state-root", type=Path)
+    parser.add_argument("--vscode-profile", dest="vscode_profiles", action="append", metavar="TIER=MODEL")
+    parser.add_argument("--require-output-text", help="VS Code acceptance requires this literal text in the verified reply")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--max-escalations", type=int, default=2)
@@ -786,21 +1003,31 @@ def main(argv: list[str] | None = None) -> int:
     args = vars(parser.parse_args(argv))
     dry_run, out = args.pop("dry_run"), args.pop("out")
     task = args.pop("task")
+    required_text = args.pop("require_output_text")
     try:
+        if required_text is not None and (not required_text or args["platform"] != "vscode"):
+            raise ValueError("--require-output-text requires platform vscode and non-empty text")
+        args["vscode_profiles"] = parse_vscode_profiles(args["vscode_profiles"])
         if dry_run:
             tier, reason = classify_task_tier(task, task_kind=args["task_kind"], risk_level=args["risk_level"])
             if args["max_escalations"] < 0:
                 raise ValueError("max_escalations must be a non-negative integer")
             route = select_route(args["platform"], tier, requested_profile=args["requested_profile"],
                                  strict_profile=args["strict_profile"], available_profiles=args["available_profiles"],
-                                 policy_path=args["policy_path"], account_mode=args["account_mode"])
+                                 policy_path=args["policy_path"], account_mode=args["account_mode"],
+                                 vscode_profiles=args["vscode_profiles"])
             hold = route["hold_reason"]
             if tier == "T0" and route["effective_profile"] not in (None, "deterministic"):
                 hold = "t0_requires_deterministic"
             status = "HOLD" if route["decision"] == "HOLD" or hold else "DRY_RUN"
             result = _audit(status, tier, reason, route, [], 0, hold)
         else:
-            result = dispatch_task(task, **args)
+            def accept_output(attempt):
+                if required_text is None or required_text in attempt["stdout"]:
+                    return True, None
+                return False, "required_output_text_missing"
+
+            result = dispatch_task(task, acceptance_check=accept_output if required_text is not None else None, **args)
         rendered = json.dumps(result, sort_keys=True, allow_nan=False) + "\n"
         if out:
             out.write_text(rendered, encoding="utf-8")
