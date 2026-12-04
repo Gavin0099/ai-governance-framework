@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from governance_tools import adoption_doctor, model_select_hooks
+from governance_tools import adoption_doctor, hook_infra_installer, model_select_hooks
 
 
 FRAMEWORK = Path(__file__).resolve().parents[1]
@@ -51,6 +51,37 @@ def test_installed_configuration_is_not_runtime_evidence(tmp_path):
         assert platform["reasons"] is not platform["hooks"][routing]["reasons"]
         assert all(platform[level] == "UNKNOWN" for level in ("triggered", "executed", "delivered", "effective"))
     assert isinstance(result["measured_elapsed_ms"], float)
+
+
+@pytest.mark.parametrize(
+    ("host_version", "keep_remover", "expected"),
+    [("2.1.72", True, "PASS"), ("2.1.72", False, "FAIL"), ("2.1.71", True, "FAIL"),
+     (None, True, "UNKNOWN")],
+)
+def test_claude_cleanup_reports_actual_installer_configuration(tmp_path, monkeypatch, host_version,
+                                                        keep_remover, expected):
+    path = tmp_path / ".claude/settings.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"hooks": {
+        "WorktreeRemove": [{"hooks": [{"type": "command", "command": "echo custom-remover"}]}],
+    }}), encoding="utf-8")
+    monkeypatch.setattr(hook_infra_installer, "probe_host",
+                        lambda *args, **kwargs: {"version": "2.1.72", "events": None})
+    result = hook_infra_installer.install(tmp_path, "claude", FRAMEWORK, enable_claude_worktree_cleanup=True)
+    assert result["status"] == "installed"
+    if not keep_remover:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        settings["hooks"]["WorktreeRemove"].pop(0)
+        path.write_text(json.dumps(settings), encoding="utf-8")
+
+    report = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK,
+                                           detected_versions={"claude": host_version})
+    hooks = report["platforms"]["claude_code"]["extended_hooks"]
+    for hook in ("WorktreeRemove", "PostToolUse:ExitWorktree"):
+        assert hooks[hook]["installed"] == expected
+        assert hooks[hook]["triggered"] == hooks[hook]["effective"] == "UNKNOWN"
+        assert hooks[hook]["adapter_observation_count"] is None
+    assert hooks["PostToolUse"]["installed"] == "FAIL"
 
 
 def test_cli_hooks_json(tmp_path):
