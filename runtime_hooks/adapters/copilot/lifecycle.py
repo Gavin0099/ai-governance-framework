@@ -388,7 +388,9 @@ def _agent_stop(normalized: dict[str, Any], framework_root: Path) -> dict[str, A
     return _protected_closeout(root, sid, normalized["transcript_path"], framework_root)
 
 
-def _prepared_session_end(normalized: dict[str, Any], framework_root: Path) -> dict[str, Any] | None:
+def _prepared_session_end(
+    normalized: dict[str, Any], framework_root: Path, *, surface: str,
+) -> dict[str, Any] | None:
     """Session end of a root-bound Copilot session that prepared an R2 candidate (review on #297).
 
     Root-bound Copilot CLI sessions can now prepare, so their sessionEnd must release R2
@@ -408,15 +410,18 @@ def _prepared_session_end(normalized: dict[str, Any], framework_root: Path) -> d
     envelope = read_session_envelope(sid, root) or {}
     if envelope.get("schema_version") != "1.1" or envelope.get("provider") not in COPILOT_PROVIDERS:
         return None
+    # The shared camel-case payload identifies a transport. The bound envelope
+    # identifies the provider for the automatic bridge's response.
+    attribution = {"provider": envelope["provider"]} if surface == "auto" else {}
     not_prepared = _prepared_owner(root, sid)
     if not_prepared is not None:
         # Nothing prepared: the existing path. R2 busy: fail closed rather than run a
         # closeout that cannot release while another closeout holds the lock.
-        return None if not_prepared["status"] == "no_prepared_candidate" else not_prepared
+        return None if not_prepared["status"] == "no_prepared_candidate" else {**not_prepared, **attribution}
     transcript = normalized["transcript_path"]
     if transcript is None:
         transcript = copilot_session_state.session_state_dir(sid) / "events.jsonl"
-    return _protected_closeout(root, sid, transcript, framework_root)
+    return {**_protected_closeout(root, sid, transcript, framework_root), **attribution}
 
 
 def _is_unprepared_vscode_end(normalized: dict[str, Any], *, surface: str) -> bool:
@@ -663,7 +668,7 @@ def run_lifecycle_event(
                 }
         return result
 
-    prepared = _prepared_session_end(normalized, framework_root)
+    prepared = _prepared_session_end(normalized, framework_root, surface=surface)
     if prepared is not None:
         return {**common, **prepared}
 
@@ -678,7 +683,12 @@ def run_lifecycle_event(
         }
 
     if _is_unprepared_vscode_end(normalized, surface=surface):
-        return {**common, "ok": True, "status": "no_prepared_candidate"}
+        return {
+            **common,
+            "provider": VSCODE_PROVIDER if surface == "auto" else common["provider"],
+            "ok": True,
+            "status": "no_prepared_candidate",
+        }
 
     result = _run_session_end(
         normalized["project_root"],
