@@ -5,12 +5,18 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import time
 
 SHELLS = {"bash", "powershell", "run_command", "run_in_terminal", "exec_command",
           "shell", "shell_command", "local_shell", "terminal"}
 SESSION = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+CODEX_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
+CODEX_ROLLOUT = re.compile(r"rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-(.+)\.jsonl\Z", re.ASCII)
+CODEX_HEADER_LIMIT = 128 * 1024
+CODEX_ROLLOUT_LIMIT = 2 * 1024 * 1024
+CODEX_COMPLETION_WINDOW_MS = 15_000
 PATTERNS = (
     r"\bgit\s+push\b[^\n;&|]*?(?:--force(?:\s|$|=)|-f(?:\s|$))",
     r"\bgit\s+reset\s+--hard(?:\s|$)",
@@ -41,7 +47,135 @@ def extract(data):
     return name if isinstance(name, str) else "", command if isinstance(command, str) else ""
 
 
-def exit_code(data, platform, name, event_type):
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return result
+
+
+def _local_absolute_path(path):
+    return path.is_absolute() and not path.drive.startswith("\\") and path.root != "//"
+
+
+def _codex_rollout_items(raw_path, session_id):
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    path = Path(raw_path)
+    root = home / "sessions"
+    if not _local_absolute_path(home) or not _local_absolute_path(path) or not path.is_relative_to(root):
+        raise ValueError("outside Codex sessions")
+    match = CODEX_ROLLOUT.fullmatch(path.name)
+    if (not match or match[7] != session_id
+            or path.relative_to(root).parts[:-1] != match.groups()[:3]
+            or path.resolve(strict=True) != path):
+        raise ValueError("invalid Codex session path")
+    datetime.datetime(*map(int, match.groups()[:6]))
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > CODEX_ROLLOUT_LIMIT:
+        raise ValueError("invalid Codex session file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if (not os.path.samestat(opened, info) or not stat.S_ISREG(opened.st_mode)
+                or opened.st_nlink != 1 or path.resolve(strict=True) != path):
+            raise ValueError("Codex session file changed")
+        header = stream.readline(CODEX_HEADER_LIMIT + 1)
+        if len(header) > CODEX_HEADER_LIMIT or not header.endswith(b"\n"):
+            raise ValueError("invalid Codex session header")
+        # Read the full bounded remainder, since an unseen duplicate could make a tail match ambiguous.
+        body = stream.read(CODEX_ROLLOUT_LIMIT + 1 - len(header))
+        after = os.fstat(stream.fileno())
+        if (len(header) + len(body) > CODEX_ROLLOUT_LIMIT or not body.endswith(b"\n")
+                or after.st_size != len(header) + len(body) or after.st_mtime_ns != opened.st_mtime_ns
+                or after.st_nlink != 1 or path.resolve(strict=True) != path or not os.path.samestat(after, path.stat())):
+            raise ValueError("unstable or incomplete Codex session file")
+    return json.loads(header, object_pairs_hook=_unique_object), body.splitlines()
+
+
+def _codex_completion_exit_code(payload, item, session_id, cwd, command):
+    from urllib.parse import urlsplit
+    from urllib.request import url2pathname
+
+    if (payload.get("thread_id") != session_id or item.get("source") != "unified_exec_startup"
+            or not isinstance(item.get("process_id"), str)
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", item["process_id"])):
+        return None
+    command_cwd = urlsplit(item["cwd"])
+    if (command_cwd.scheme != "file" or command_cwd.netloc or command_cwd.query or command_cwd.fragment
+            or not command_cwd.path.startswith("/")):
+        return None
+    local_cwd = Path(url2pathname(command_cwd.path))
+    if not _local_absolute_path(local_cwd) or local_cwd.resolve(strict=True) != cwd:
+        return None
+    argv = item.get("command")
+    if not isinstance(argv, list) or not argv or argv[-1] != command:
+        return None
+    completed_at = payload.get("completed_at_ms")
+    code = item.get("exit_code")
+    if (type(completed_at) is int and 0 <= time.time_ns() // 1_000_000 - completed_at <= CODEX_COMPLETION_WINDOW_MS
+            and type(code) is int and -(2**31) <= code < 2**31 and code != -1
+            and item.get("status") == ("completed" if code == 0 else "failed")):
+        return code
+    return None
+
+
+def _codex_rollout_exit_code(data, cwd):
+    args = data.get("tool_input")
+    session_id, turn_id, tool_id = (data.get(key) for key in ("session_id", "turn_id", "tool_use_id"))
+    if (data.get("hook_event_name") != "PostToolUse" or data.get("tool_name") != "Bash"
+            or not isinstance(data.get("tool_response"), str)
+            or type(args) is not dict or set(args) != {"command"} or not isinstance(args["command"], str)
+            or not args["command"] or not all(isinstance(i, str) and CODEX_ID.fullmatch(i) for i in (session_id, turn_id))
+            or not isinstance(tool_id, str) or not tool_id or len(tool_id) > 256):
+        return None
+    try:
+        hook_cwd = Path(data["cwd"])
+        if not _local_absolute_path(hook_cwd) or hook_cwd.resolve(strict=True) != cwd:
+            return None
+        header, lines = _codex_rollout_items(data["transcript_path"], session_id)
+        meta = header["payload"]
+        session_cwd = Path(meta["cwd"])
+        if (header["type"] != "session_meta" or meta["id"] != session_id or meta["session_id"] != session_id
+                or not _local_absolute_path(session_cwd) or session_cwd.resolve(strict=True) != cwd):
+            return None
+        active_turn = None
+        seen_turn = False
+        found_call = False
+        code = None
+        for line in lines:
+            row = json.loads(line, object_pairs_hook=_unique_object)
+            if row["type"] == "session_meta":
+                return None
+            payload = row["payload"]
+            kind = payload.get("type")
+            if row["type"] == "event_msg" and kind == "task_started":
+                active_turn = payload["turn_id"]
+                if found_call or (seen_turn and active_turn == turn_id):
+                    return None
+                seen_turn = seen_turn or active_turn == turn_id
+            elif row["type"] == "event_msg" and kind == "task_complete":
+                active_turn = None
+                if found_call:
+                    return None
+            elif row["type"] == "response_item" and payload.get("call_id") == tool_id:
+                if (kind != "function_call" or active_turn != turn_id or found_call or payload.get("name") != "exec_command"
+                        or json.loads(payload["arguments"], object_pairs_hook=_unique_object).get("cmd") != args["command"]):
+                    return None
+                found_call = True
+            elif row["type"] == "event_msg" and kind == "item_completed" and payload.get("item", {}).get("id") == tool_id:
+                item = payload["item"]
+                if (not found_call or code is not None or active_turn != turn_id or payload.get("turn_id") != turn_id
+                        or item.get("type") != "CommandExecution"):
+                    return None
+                code = _codex_completion_exit_code(payload, item, session_id, cwd, args["command"])
+                if code is None:
+                    return None
+        return code if active_turn == turn_id else None
+    except (AttributeError, KeyError, OSError, RecursionError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def exit_code(data, platform, name, event_type, cwd):
     # Exit status has meaning only for a shell tool, not file contents or
     # arbitrary API error codes from another tool.
     if not isinstance(name, str) or name.casefold() not in SHELLS:
@@ -55,6 +189,8 @@ def exit_code(data, platform, name, event_type):
                   result.get("exitCode")):
         if isinstance(value, int) and not isinstance(value, bool):
             return value
+    if platform == "codex" and event_type == "post_tool_use":
+        return _codex_rollout_exit_code(data, cwd)
     tool_result = data.get("toolResult")
     tool_result = tool_result if isinstance(tool_result, dict) else {}
     if platform == "copilot":
@@ -103,17 +239,15 @@ def record(data, platform, name, started, event_type):
         response = response if isinstance(response, dict) else {}
         tool_result = data.get("toolResult")
         tool_result = tool_result if isinstance(tool_result, dict) else {}
-        elapsed = round((time.monotonic() - started) * 1000, 3)
         event = {"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                 "platform": platform, "event": event_type, "tool_name": name,
-                 "handler_elapsed_ms": elapsed}
+                 "platform": platform, "event": event_type, "tool_name": name}
         if event_type.startswith("permission_"):
             event.update(session_id=sid, decision=data.get("decision"),
                          reason_preview=preview((data.get("reason"), data.get("message"),
                                                        data.get("error"))),
                          auto_approved=False)
         else:
-            code = exit_code(data, platform, name, event_type)
+            code = exit_code(data, platform, name, event_type, root)
             # A nonzero error code remains failure evidence even when it is
             # not trustworthy as a shell process exit status.
             reported_error_code = data.get("error_code")
@@ -129,6 +263,7 @@ def record(data, platform, name, started, event_type):
                 error_preview = text_result.strip()[:240]
             event.update(has_error=has_error, error_preview=error_preview,
                          exit_code=code, exit_code_available=code is not None)
+        event["handler_elapsed_ms"] = round((time.monotonic() - started) * 1000, 3)
         with target.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
         if event_type == "post_tool_use" and platform == "antigravity" and name.casefold() in {"invoke_subagent", "send_message"}:
