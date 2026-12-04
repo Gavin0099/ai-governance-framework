@@ -20,7 +20,9 @@ CORE = {e: 'runtime_hooks/adapters/antigravity/' + s + '.py' for e, s in [('Sess
 CLAUDE_CLEANUP = 'runtime_hooks/adapters/claude_worktree_cleanup.py'
 CLAUDE_CLEANUP_EVENTS = ('WorktreeRemove', 'PostToolUse:ExitWorktree')
 CLAUDE_CLEANUP_NOTE = ('WorktreeRemove requires an existing custom/hook-managed remover in project settings; '
-                       'cleanup only removes an empty directory non-recursively after Git deregistration.')
+                       'default cleanup removes an empty directory non-recursively after Git deregistration. '
+                       'An owner manifest with allow_git_worktree_remove=true also authorizes ordinary Git '
+                       'removal of the same clean linked worktree after ExitWorktree.')
 CODEX_OBSERVER = 'runtime_hooks/adapters/codex/session_observations.py'
 SCRIPTS = (TOOL, LIFE, ERROR, *CORE.values(), CODEX_OBSERVER, CLAUDE_CLEANUP)
 CODEX_OBSERVATIONS = {'codex_post_model_request': 'PostModelRequest', 'codex_session_end': 'SessionEnd'}
