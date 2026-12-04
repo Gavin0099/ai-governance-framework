@@ -54,6 +54,23 @@ def _unique_object(pairs):
     return result
 
 
+def _unique_identifier(*values):
+    identifiers = set()
+    for value in values:
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value or not value.isprintable() or value != value.strip():
+            return None
+        identifiers.add(value)
+    return next(iter(identifiers)) if len(identifiers) == 1 else None
+
+
+def _tool_call_id(data):
+    call = data.get("toolCall")
+    return _unique_identifier(data.get("tool_call_id"), data.get("toolCallId"),
+                              data.get("tool_use_id"), call.get("id") if isinstance(call, dict) else None)
+
+
 def _local_absolute_path(path):
     return path.is_absolute() and not path.drive.startswith("\\") and path.root != "//"
 
@@ -175,6 +192,15 @@ def _codex_rollout_exit_code(data, cwd):
         return None
 
 
+def _structured_exit_codes(data):
+    response = data.get("tool_response")
+    result = data.get("result")
+    sources = (data, response if isinstance(response, dict) else {},
+               result if isinstance(result, dict) else {})
+    return [source[key] for source in sources for key in ("exit_code", "exitCode")
+            if key in source and source[key] is not None]
+
+
 def exit_code(data, platform, name, event_type, cwd):
     # Exit status has meaning only for a shell tool, not file contents or
     # arbitrary API error codes from another tool.
@@ -184,11 +210,9 @@ def exit_code(data, platform, name, event_type, cwd):
     result = data.get("result")
     response = response if isinstance(response, dict) else {}
     result = result if isinstance(result, dict) else {}
-    for value in (data.get("exit_code"), data.get("exitCode"),
-                  response.get("exit_code"), response.get("exitCode"),
-                  result.get("exitCode")):
-        if isinstance(value, int) and not isinstance(value, bool):
-            return value
+    codes = _structured_exit_codes(data)
+    if codes:
+        return codes[0] if all(type(code) is int and code == codes[0] for code in codes) else None
     if platform == "codex" and event_type == "post_tool_use":
         return _codex_rollout_exit_code(data, cwd)
     tool_result = data.get("toolResult")
@@ -247,11 +271,14 @@ def record(data, platform, name, started, event_type):
                                                        data.get("error"))),
                          auto_approved=False)
         else:
+            codes = _structured_exit_codes(data) if name.casefold() in SHELLS else []
+            exit_conflict = bool(codes) and not all(
+                type(code) is int and code == codes[0] for code in codes)
             code = exit_code(data, platform, name, event_type, root)
             # A nonzero error code remains failure evidence even when it is
             # not trustworthy as a shell process exit status.
             reported_error_code = data.get("error_code")
-            has_error = (event_type == "post_tool_use_failure" or bool(error) or
+            has_error = (exit_conflict or event_type == "post_tool_use_failure" or bool(error) or
                          (code is not None and code != 0) or
                          (type(reported_error_code) is int and reported_error_code != 0) or
                          str(tool_result.get("resultType", "")).casefold() in {"failure", "error", "denied"})
@@ -263,6 +290,21 @@ def record(data, platform, name, started, event_type):
                 error_preview = text_result.strip()[:240]
             event.update(has_error=has_error, error_preview=error_preview,
                          exit_code=code, exit_code_available=code is not None)
+            if exit_conflict:
+                event["exit_code_conflict"] = True
+            tool_id = _tool_call_id(data)
+            if tool_id is not None:
+                event["tool_call_id"] = tool_id
+            if platform == "antigravity":
+                bound_session = _unique_identifier(data.get("session_id"), data.get("sessionId"),
+                                                   data.get("conversationId"))
+                if bound_session == sid and _local_absolute_path(Path(cwd)):
+                    event.update(session_id=sid, worktree=str(root))
+                for signal in ("canceled", "cancelled", "timeout", "timed_out", "timedOut"):
+                    if data.get(signal) is True:
+                        event[signal] = True
+                if data.get("status") in ("failed", "error", "canceled", "cancelled", "timeout", "timed_out"):
+                    event["status"] = data["status"]
         event["handler_elapsed_ms"] = round((time.monotonic() - started) * 1000, 3)
         with target.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -295,7 +337,9 @@ def main():
     options = parser.parse_args()
     allow = {"decision": "allow"} if options.platform == "antigravity" else {}
     try:
-        data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        reject_duplicate_fields = options.platform == "antigravity" and options.event == "post_tool_use"
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8"),
+                          object_pairs_hook=_unique_object if reject_duplicate_fields else None)
         if not isinstance(data, dict):
             raise ValueError("expected object")
         name, command = extract(data)
