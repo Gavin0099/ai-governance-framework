@@ -17,6 +17,7 @@ CODEX_ROLLOUT = re.compile(r"rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d
 CODEX_HEADER_LIMIT = 128 * 1024
 CODEX_ROLLOUT_LIMIT = 2 * 1024 * 1024
 CODEX_COMPLETION_WINDOW_MS = 15_000
+COMMAND_EXIT_FIELDS = ("command_exit_code", "inner_exit_code")
 PATTERNS = (
     r"\bgit\s+push\b[^\n;&|]*?(?:--force(?:\s|$|=)|-f(?:\s|$))",
     r"\bgit\s+reset\s+--hard(?:\s|$)",
@@ -300,6 +301,16 @@ def record(data, platform, name, started, event_type):
                                                    data.get("conversationId"))
                 if bound_session == sid and _local_absolute_path(Path(cwd)):
                     event.update(session_id=sid, worktree=str(root))
+                if event_type == "post_tool_use" and name.casefold() in SHELLS:
+                    result = data.get("result")
+                    sources = (data, response, result if isinstance(result, dict) else {})
+                    for field in COMMAND_EXIT_FIELDS:
+                        values = [source[field] for source in sources if field in source]
+                        if values:
+                            # Keep invalid evidence distinguishable from absence without logging its payload.
+                            event[field] = values[0] if all(
+                                type(value) is int and value == values[0] for value in values
+                            ) else "invalid_or_conflicting"
                 for signal in ("canceled", "cancelled", "timeout", "timed_out", "timedOut"):
                     if data.get(signal) is True:
                         event[signal] = True

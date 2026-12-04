@@ -217,6 +217,28 @@ def _run_cli(directory, capture, *options):
                           capture_output=True, text=True, check=False)
 
 
+@pytest.mark.parametrize(("fields", "outcome", "reason", "inner"), [
+    ({"command_exit_code": 7}, "failed", "nonzero_command_exit_code", 7),
+    ({"tool_response": {"inner_exit_code": 8}}, "failed", "nonzero_command_exit_code", 8),
+    ({"command_exit_code": 0, "inner_exit_code": 7}, "unknown", "conflicting_command_exit_codes", None),
+    ({"command_exit_code": 0, "result": {"command_exit_code": 7}}, "unknown", "invalid_exit_code", None),
+    ({"inner_exit_code": {"private": "invalid payload"}}, "unknown", "invalid_exit_code", None),
+    ({"inner_exit_code": None}, "unknown", "invalid_exit_code", None),
+])
+def test_hook_to_acp_keeps_structured_inner_exit_evidence(tmp_path, fields, outcome, reason, inner):
+    payload = {"conversationId": SESSION, "cwd": str(tmp_path),
+               "toolCall": {"name": "run_command", "id": CALL}, **fields}
+    subprocess.run([sys.executable, "-B", "-m", "runtime_hooks.adapters.shared_tool_hook",
+                    "--platform", "antigravity", "--event", "post_tool_use"], cwd=REPO,
+                   input=json.dumps(payload), text=True, capture_output=True, check=True)
+    observed = tmp_path / "artifacts/runtime/hook-observations" / SESSION / "tool-events.jsonl"
+    contents = observed.read_text(encoding="utf-8")
+    assert "invalid payload" not in contents
+    event = _notification(raw_output={"exit_code": 0}, cwd=str(tmp_path))
+    result, = reconcile([json.loads(contents)], [event])
+    assert (result["outcome"], result["reason"], result["command_exit_code"]) == (outcome, reason, inner)
+
+
 @pytest.mark.parametrize("file_format", ["jsonl", "json"])
 def test_cli_reconciles_real_hook_record_with_native_shape(tmp_path, file_format):
     payload = {"conversationId": SESSION, "cwd": str(tmp_path),
