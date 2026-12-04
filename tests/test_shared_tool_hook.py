@@ -77,6 +77,50 @@ def test_post_writes_bounded_event(tmp_path):
     assert event["timestamp"] and event["handler_elapsed_ms"] >= 0
 
 
+@pytest.mark.parametrize("identifiers,expected", [
+    ({"tool_call_id": "call-1"}, "call-1"),
+    ({"toolCallId": "call-1"}, "call-1"),
+    ({"tool_use_id": "call-1"}, "call-1"),
+    ({"toolCall": {"id": "call-1"}}, "call-1"),
+    ({"tool_call_id": "call-1", "toolCall": {"id": "call-1"}}, "call-1"),
+    ({"tool_call_id": "call-1", "toolCall": {"id": "other"}}, None),
+    ({"tool_call_id": True, "toolCall": {"id": "call-1"}}, None),
+    ({"tool_call_id": ""}, None),
+    ({}, None),
+])
+def test_post_persists_unambiguous_tool_call_id(tmp_path, identifiers, expected):
+    payload = {"conversationId": "native-session", "cwd": str(tmp_path), **identifiers}
+    payload.setdefault("toolCall", {})["name"] = "run_command"
+    payload["toolResult"] = {"textResultForLlm": "Command exited with code 0"}
+    assert run("antigravity", "post_tool_use", payload) == {}
+
+    runtime = tmp_path / "artifacts/runtime"
+    target = runtime / "hook-observations/native-session/tool-events.jsonl"
+    event = json.loads(target.read_text(encoding="utf-8"))
+    assert event.get("tool_call_id") == expected
+    assert event["session_id"] == "native-session"
+    assert event["worktree"] == str(tmp_path.resolve())
+    assert event["exit_code"] is None and event["exit_code_available"] is False
+    assert not (runtime / "sessions").exists()
+
+
+def test_antigravity_post_rejects_duplicate_json_tool_identity(tmp_path):
+    payload = {"conversationId": "native-session", "cwd": str(tmp_path), "tool_call_id": "first"}
+    raw = (json.dumps(payload)[:-1] + ', "tool_call_id": "second"}').encode()
+    assert run("antigravity", "post_tool_use", raw) == {}
+    assert not (tmp_path / "artifacts/runtime/hook-observations").exists()
+
+
+def test_antigravity_post_does_not_bind_conflicting_session_aliases(tmp_path):
+    payload = {"conversationId": "native-session", "session_id": "other", "cwd": str(tmp_path),
+               "toolCall": {"name": "run_command", "id": "call-1"}}
+    assert run("antigravity", "post_tool_use", payload) == {}
+    target = tmp_path / "artifacts/runtime/hook-observations/other/tool-events.jsonl"
+    event = json.loads(target.read_text(encoding="utf-8"))
+    assert "session_id" not in event
+    assert "worktree" not in event
+
+
 @pytest.mark.parametrize("platform", ["vscode", "codex"])
 def test_post_preserves_session_ownership(tmp_path, platform):
     session = tmp_path / "artifacts/runtime/sessions/safe"
@@ -346,6 +390,22 @@ def test_post_nonzero_exit_code_is_error(tmp_path):
     event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
     assert event["event"] == "post_tool_use" and event["has_error"] is True
     assert event["exit_code"] == 3 and event["exit_code_available"] is True
+
+
+@pytest.mark.parametrize("extra", [
+    {"exit_code": 0, "exitCode": 7},
+    {"exit_code": 0, "exitCode": "7"},
+    {"exit_code": 0, "tool_response": {"exitCode": True}},
+    {"result": {"exit_code": []}},
+    {"exit_code": 0, "tool_response": {"exitCode": 7}},
+    {"result": {"exit_code": 7, "exitCode": 0}},
+])
+def test_conflicting_structured_exit_codes_fail_closed(tmp_path, extra):
+    payload = {"cwd": str(tmp_path), "session_id": "safe", "tool_name": "run_command", **extra}
+    run("antigravity", "post_tool_use", payload)
+    event = json.loads((tmp_path / "artifacts/runtime/hook-observations/safe/tool-events.jsonl").read_text(encoding="utf-8"))
+    assert event["exit_code"] is None and event["exit_code_available"] is False
+    assert event["exit_code_conflict"] is True and event["has_error"] is True
 
 
 @pytest.mark.parametrize("code", [0, 7])

@@ -10,8 +10,8 @@ Claim boundaries:
   only "full" (agent+model+surface all signal-verified) maps to "verified";
   everything else maps to "unknown". Detected-tier model values are never
   silently merged into verified groups.
-- counts.verified means "closeout completed with exit 0 and no blocker
-  codes" — it is a receipt-state derivation, not proof of task correctness.
+- counts.verified reflects exit 0 and absence of receipt blockers, including
+  a blocked recovery gate. It does not establish task correctness.
 - maturity is capped at "provisional": the "established" rung additionally
   requires task diversity, which this tool cannot judge; promotion is a
   human decision recorded elsewhere.
@@ -49,6 +49,7 @@ _MATURITY_LADDER = (
 _AUTOMATED_MATURITY_CEILING = "provisional"
 
 _MODEL_BINDING_BY_DETECTION_STATUS = {"full": "verified"}
+_VSCODE_RECOVERY_ENTRYPOINT = re.compile(r"(?:^|[./\\])vscode_recovery_closeout(?:\.py)?$")
 
 
 def _parse_period(raw: str) -> int:
@@ -87,6 +88,13 @@ def _final_status(receipt: dict) -> str:
     """Receipt-state derivation, never agent self-assessment."""
     blockers = receipt.get("memory_workflow_blocker_codes") or []
     if blockers or receipt.get("output_mode_decision") == "block":
+        return "blocked"
+    outcome = receipt.get("hook_outcome")
+    if isinstance(outcome, dict) and outcome.get("gate_blocked") is True and (
+        receipt.get("closeout_mode") == "protected_recovery_after_session_end_timeout"
+        or _VSCODE_RECOVERY_ENTRYPOINT.search(str(receipt.get("entrypoint", "")))
+    ):
+        # Older recovery receipts could claim exit 0 despite a blocked gate.
         return "blocked"
     if receipt.get("exit_code") == 0:
         return "verified"
