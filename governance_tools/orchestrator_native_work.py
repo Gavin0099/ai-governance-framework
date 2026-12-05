@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping, Sequence
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 
@@ -204,9 +205,11 @@ def _dispatch(
         accepted.update(session_id=session_id, transport=transport, **{result_key: value})
         return True, None
 
+    codex_home = os.environ.get("CODEX_HOME")
     audit = dispatch_task(
         prompt, platform="codex", cwd=cwd, task_kind=task_kind, risk_level="L2" if tier == "T3" else None,
         requested_profile=profile, strict_profile=True, available_profiles=(profile,),
+        codex_sessions_root=(cwd / codex_home / "sessions") if codex_home else None,
         acceptance_check=acceptance_check, max_escalations=0, codex_timeout=_CODEX_TIMEOUT,
     )
     if audit["status"] == "COMPLETED" and accepted:
