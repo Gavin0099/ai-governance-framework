@@ -14,7 +14,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from runtime_hooks.core._bound_session_start import establish_bound_session, git_toplevel
+from runtime_hooks.core._bound_session_start import establish_bound_session, git_toplevel, has_memory_delivery_opt_in
 
 
 _root = git_toplevel
@@ -166,7 +166,8 @@ def main() -> int:
         return 1
     output = "{}"
     if not args.install and (args.enable_memory_delivery
-                             or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"):
+                             or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"
+                             or has_memory_delivery_opt_in(Path(result["project_root"]), "codex")):
         # Keep optional imports and failure handling after mandatory identity binding.
         try:
             from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope

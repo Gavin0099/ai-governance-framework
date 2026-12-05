@@ -1,0 +1,509 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+from threading import Barrier
+
+import pytest
+
+from governance_tools import orchestrator_delivery as delivery
+from governance_tools.orchestrator_packet import materialize_packet
+from runtime_hooks.core._bound_session_start import MEMORY_DELIVERY_OPT_IN, memory_delivery_opt_in_path
+from runtime_hooks.core._canonical_closeout import build_canonical_closeout, write_canonical_closeout, write_session_envelope
+
+
+def git(root, *args):
+    proc = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", check=True)
+    return proc.stdout.strip()
+
+
+@pytest.fixture
+def product(tmp_path):
+    root = tmp_path / "product"
+    root.mkdir()
+    git(root, "init")
+    git(root, "config", "core.autocrlf", "false")
+    (root / ".gitattributes").write_bytes(b"counter.txt text eol=lf\ntest_counter.py text eol=lf\n")
+    (root / "counter.txt").write_bytes(b"1\n")
+    (root / "fixed.txt").write_bytes(b"unchanged\n")
+    (root / "extra.txt").write_bytes(b"unrelated\n")
+    (root / "test_counter.py").write_text(
+        "from pathlib import Path\n\n"
+        "def test_counter_increases():\n"
+        "    value = int(Path('counter.txt').read_text())\n"
+        "    assert value != -2, '[Errno 13] Permission denied while reading fixture'\n"
+        "    assert value > 1\n", encoding="utf-8", newline="\n",
+    )
+    git(root, "add", "--", ".gitattributes", "counter.txt", "fixed.txt", "extra.txt", "test_counter.py")
+    git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "product")
+    head = git(root, "rev-parse", "HEAD")
+    candidate = tmp_path / "named engineering worktree"
+    git(root, "worktree", "add", "--detach", str(candidate), head)
+    (root / "memory").mkdir()
+    return root.resolve(), candidate.resolve(), head
+
+
+def route(stage, operation, role, paths, *dependencies, repair_for=None, repair_on_test_failure=False):
+    tier, profile, effort = ("T0", "deterministic", None) if operation == "test_candidate" else (
+        "T2", "gpt-6.1-terra", "medium",
+    )
+    data = {
+        "stage": stage, "operation": operation, "role": role, "tier": tier, "task": f"Deliver {stage}",
+        "provider": "openai", "write_paths": paths, "risk_level": "L1", "budget_remaining": 2,
+        "depends_on": [{"stage": parent, "role": parent_role} for parent, parent_role in dependencies],
+        "candidates": [{"id": profile, "provider": "openai", "model": profile, "effort": effort, "tier": tier,
+                        "allowed": True, "available": True, "estimated_cost": 1}],
+    }
+    if repair_for is not None:
+        data["repair_for"] = {"stage": repair_for, "role": "reviewer"}
+        if repair_on_test_failure:
+            data["repair_on_test_failure"] = True
+    return data
+
+
+def make_plan(product, repair=False, *, parallel=False, repair_on_test_failure=False, extra_path=None):
+    root, _, head = product
+    routes = [route("implement", "implement_patch", "implementer", ["counter.txt"])]
+    paths = ["counter.txt"]
+    if parallel:
+        routes.append(route("implement-other", "implement_patch", "implementer", ["fixed.txt"]))
+        paths.append("fixed.txt")
+    if extra_path:
+        paths.append(extra_path)
+    parents = [(item["stage"], item["role"]) for item in routes]
+    routes.extend([
+        route("test", "test_candidate", "tester", [], *parents),
+        route("review", "review_candidate", "reviewer", [], ("test", "tester")),
+    ])
+    if repair:
+        routes.extend([
+            route("correct", "implement_patch", "implementer", ["counter.txt"], ("review", "reviewer"),
+                  repair_for="review", repair_on_test_failure=repair_on_test_failure),
+            route("retest", "test_candidate", "tester", [], ("correct", "implementer"), repair_for="review", repair_on_test_failure=repair_on_test_failure),
+            route("rereview", "review_candidate", "reviewer", [], ("retest", "tester"), repair_for="review", repair_on_test_failure=repair_on_test_failure),
+        ])
+    return materialize_packet(
+        repo_root=root, output_dir=root / "memory" / "cfi-delivery", task_id="counter-improvement",
+        requirement="Increase the product counter.", done="A verified increase has an independent review.",
+        routes=routes, controller_thread_id="main-thread", controller_invocation_id="main-invocation",
+        allowed_paths=tuple(paths), allowed_profiles=("gpt-6.1-terra",), expected_head=head,
+    )
+
+
+def advance(product, packet, *, allow_repair=False, paths=("counter.txt",)):
+    root, candidate, head = product
+    return delivery.advance_delivery(
+        Path(packet["task_packet"]), repo_root=root, worktree=candidate, expected_head=head,
+        approved_packet_sha256=packet["packet_sha256"], approved_paths=paths,
+        approved_profiles=("gpt-6.1-terra",), test_files=("test_counter.py",), allow_repair=allow_repair,
+    )
+
+
+def patch(old, new, path="counter.txt"):
+    return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+            f"@@ -1 +1 @@\n-{old}\n+{new}\n")
+
+
+@pytest.mark.parametrize("case", ["accepted", "repair", "unsafe_path", "sandbox_block", "test_failure", "blocked_review"])
+def test_bounded_product_flow_with_real_git_and_t0_oracle(product, monkeypatch, case):
+    root, candidate, head = product
+    plan = make_plan(product, repair=case in {"repair", "accepted"})
+    launched = []
+    git_exe = shutil.which("git")
+
+    def sandbox(_cwd, _git_exe, command=None):
+        if command is not None:
+            return command
+        return [git_exe, "--version"] if case == "sandbox_block" else [git_exe, "rev-parse", "HEAD"]
+
+    monkeypatch.setattr(delivery, "_sandbox", sandbox)
+    if case == "accepted":
+        memory_delivery_opt_in_path(root, "codex").write_bytes(MEMORY_DELIVERY_OPT_IN)
+        session = "65fe0ce6-89a2-4f43-92a9-3b2750489610"
+        write_session_envelope(session, root, provider="codex", bound_consumer_root=root)
+        closeout = build_canonical_closeout(
+            session_id=session, closed_at=datetime.now(timezone.utc).isoformat(),
+            candidate_payload={"task_intent": "Inspect the current counter",
+                               "work_summary": "Confirmed its previously stored value",
+                               "tools_used": [], "artifacts_referenced": ["counter.txt"], "open_risks": []},
+            existing_artifacts=frozenset({"counter.txt"}), runtime_signals={},
+        )
+        assert closeout["closeout_status"] == "valid"
+        write_canonical_closeout(closeout, root)
+
+    def response(role):
+        launched.append(role)
+        session = f"{role}-{len(launched)}"
+        return {"status": "COMPLETED", "session_id": session, "reason": None,
+                "transport": {"thread_started": {"thread_id": session},
+                              "turn_completed": {"type": "turn.completed"}},
+                "audit": {"final_profile": "gpt-6.1-terra", "final_effort": "medium", "model_verified": True}}
+
+    def implement(*, allowed_paths, excluded_sessions, task, **kwargs):
+        assert allowed_paths == ("counter.txt",)
+        assert "main-thread" in excluded_sessions
+        assert ("[WORKING_STATE_DATA]" in task) == (case == "accepted")
+        assert "Confirmed its previously stored value" not in task
+        attempt = response("implementer")
+        if case == "unsafe_path":
+            diff = patch("unchanged", "forbidden", "fixed.txt")
+        elif case == "test_failure":
+            diff = patch(1, 0)
+        elif "previous verified review findings" in task:
+            assert "increase to 3" in task
+            diff = patch(2, 3)
+        else:
+            diff = patch(1, 2)
+        return {**attempt, "patch": diff}
+
+    def review(*, target, patch, evidence_refs, evidence_text, excluded_sessions, task_id, **kwargs):
+        assert all(name in excluded_sessions for name in ("main-thread", "implementer-1"))
+        assert json.loads(evidence_text[evidence_refs[0]])["summary"]["passed"] == 1
+        attempt = response("reviewer")
+        verdict = "ACCEPT"
+        if case == "repair" and "+2\n" in patch:
+            verdict = "CHANGES_REQUESTED"
+        if case == "blocked_review":
+            verdict = "BLOCKED"
+        return {**attempt, "review": {
+            "task_id": task_id, "target": target, "verdict": verdict, "reason": "Review outcome",
+            "inspected_evidence_refs": list(evidence_refs),
+            "findings": [{"severity": "P1", "file": "counter.txt", "issue": "increase to 3",
+                          "recommendation": "set the counter to 3"}] if verdict == "CHANGES_REQUESTED" else [],
+        }}
+
+    monkeypatch.setattr(delivery, "request_patch", implement)
+    monkeypatch.setattr(delivery, "review_patch", review)
+    allow_repair = case in {"repair", "accepted"}
+    result = advance(product, plan, allow_repair=allow_repair)
+    outcomes = {item["stage"]: item["status"] for item in result["advance"]["routes"]}
+    assert not result["commit_authorized"] and not result["push_authorized"]
+    assert (root / "counter.txt").read_text(encoding="utf-8").strip() == "1"
+    assert git(candidate, "diff", "--cached") == ""
+    if case in {"repair", "accepted"}:
+        assert result["review"]["candidate_for_commit"], json.dumps(result["advance"], indent=2)
+        assert outcomes["test"] == "COMPLETED"
+        assert outcomes["correct"] == ("COMPLETED" if case == "repair" else "SKIPPED")
+        assert outcomes["rereview"] == ("COMPLETED" if case == "repair" else "SKIPPED")
+        assert (candidate / "counter.txt").read_text(encoding="utf-8").strip() == ("3" if case == "repair" else "2")
+        assert len(launched) == (4 if case == "repair" else 2)
+        assert advance(product, plan, allow_repair=allow_repair) == result
+        assert len(launched) == (4 if case == "repair" else 2)
+        if case == "accepted":
+            for attempt in result["advance"]["attempts"]:
+                receipt = root / attempt["evidence_ref"]
+                original = receipt.read_bytes()
+                receipt.write_bytes(original + b" ")
+                with pytest.raises(ValueError, match="receipt bytes differ"):
+                    advance(product, plan, allow_repair=allow_repair)
+                receipt.write_bytes(original)
+            counter = candidate / "counter.txt"
+            canonical_patch, original_identity = delivery._bound_snapshot(candidate, head, {"counter.txt"})
+            assert counter.read_bytes() == b"2\n"
+            counter.write_bytes(b"2\r\n")
+            normalized_patch, changed_identity = delivery._bound_snapshot(candidate, head, {"counter.txt"})
+            assert normalized_patch == canonical_patch
+            assert changed_identity != original_identity
+            with pytest.raises(ValueError, match="bytes|last controller-applied candidate"):
+                advance(product, plan, allow_repair=allow_repair)
+            counter.write_bytes(b"2\n")
+            product_test = candidate / "test_counter.py"
+            prior_status = git(candidate, "status", "--porcelain")
+            product_test.write_bytes(product_test.read_bytes().replace(b"\n", b"\r\n"))
+            git(candidate, "add", "--", "test_counter.py")
+            assert git(candidate, "diff", "--cached") == ""
+            assert git(candidate, "status", "--porcelain") == prior_status
+            with pytest.raises(ValueError, match="product test bytes differ"):
+                advance(product, plan, allow_repair=allow_repair)
+            assert launched == ["implementer", "reviewer"]
+    else:
+        assert not result["review"]["candidate_for_commit"]
+        assert len(launched) == {"unsafe_path": 1, "sandbox_block": 0, "test_failure": 1, "blocked_review": 2}[case]
+        assert (candidate / "fixed.txt").read_text(encoding="utf-8").strip() == "unchanged"
+        assert outcomes["review"] in {"BLOCKED", "HOLD"}
+
+
+def native_completed(session, **payload):
+    return {
+        "status": "COMPLETED", "session_id": session, "reason": None,
+        "transport": {"thread_started": {"thread_id": session},
+                      "turn_completed": {"type": "turn.completed"}},
+        "audit": {"final_profile": "gpt-6.1-terra", "final_effort": "medium", "model_verified": True},
+        **payload,
+    }
+
+
+def accept_review(session, task_id, target, evidence_refs):
+    return native_completed(session, review={
+        "task_id": task_id, "target": target, "verdict": "ACCEPT", "reason": "Exact tested candidate reviewed",
+        "inspected_evidence_refs": list(evidence_refs), "findings": [],
+    })
+
+
+@pytest.mark.parametrize("case", ["combined", "one_held", "base_drift", "join_drift", "join_mode_drift"])
+def test_independent_implementations_overlap_and_join_at_product_test(product, monkeypatch, case):
+    root, candidate, head = product
+    if case == "join_mode_drift":
+        if os.name == "nt":
+            pytest.skip("Git executable-bit drift requires POSIX file modes")
+        git(candidate, "config", "core.filemode", "true")
+    extra_path = "extra.txt" if case in {"join_drift", "join_mode_drift"} else None
+    plan = make_plan(product, parallel=True, extra_path=extra_path)
+    overlap = Barrier(2, timeout=15)
+    proposals = []
+    reviews = []
+    test_commands = []
+
+    def sandbox(_cwd, git_exe, command=None):
+        if command is None:
+            return [git_exe, "rev-parse", "HEAD"]
+        test_commands.append(command)
+        return command
+
+    def implement(*, cwd, allowed_paths, **_kwargs):
+        (path,) = allowed_paths
+        assert cwd == candidate
+        assert git(candidate, "rev-parse", "HEAD") == head
+        assert (candidate / "counter.txt").read_bytes() == b"1\n"
+        assert (candidate / "fixed.txt").read_bytes() == b"unchanged\n"
+        proposals.append(path)
+        overlap.wait()
+        if path == "fixed.txt" and case == "one_held":
+            return {"status": "HOLD", "reason": "native worker unavailable"}
+        if path == "fixed.txt" and case == "base_drift":
+            (candidate / path).write_bytes(b"external edit\n")
+        diff = patch(1, 2) if path == "counter.txt" else patch("unchanged", "updated", path)
+        return native_completed(f"worker-{path}", patch=diff)
+
+    def review(*, task_id, target, patch, evidence_refs, excluded_sessions, **_kwargs):
+        reviews.append(target)
+        assert {f"worker-{path}" for path in proposals} <= set(excluded_sessions)
+        assert "+2\n" in patch and "+updated\n" in patch
+        return accept_review("independent-reviewer", task_id, target, evidence_refs)
+
+    monkeypatch.setattr(delivery, "_sandbox", sandbox)
+    monkeypatch.setattr(delivery, "request_patch", implement)
+    monkeypatch.setattr(delivery, "review_patch", review)
+    paths = ("counter.txt", "fixed.txt")
+    if extra_path:
+        original_apply = delivery._apply
+
+        def apply_with_external_drift(worktree, joined_patch, writable, *, check_only=False):
+            if not check_only:
+                if case == "join_mode_drift":
+                    (worktree / extra_path).chmod(0o755)
+                else:
+                    (worktree / extra_path).write_bytes(b"unexpected edit\n")
+            original_apply(worktree, joined_patch, writable, check_only=check_only)
+
+        monkeypatch.setattr(delivery, "_apply", apply_with_external_drift)
+        paths += (extra_path,)
+    result = advance(product, plan, paths=paths)
+    outcomes = {item["stage"]: item["status"] for item in result["advance"]["routes"]}
+    assert sorted(proposals) == ["counter.txt", "fixed.txt"]
+    assert git(candidate, "diff", "--cached") == ""
+    assert (root / "counter.txt").read_bytes() == b"1\n"
+    assert (root / "fixed.txt").read_bytes() == b"unchanged\n"
+    if case == "combined":
+        assert result["review"]["candidate_for_commit"], outcomes
+        receipts = {
+            item["stage"]: json.loads((root / item["evidence_ref"]).read_text(encoding="utf-8"))
+            for item in result["advance"]["attempts"]
+        }
+        first, second = receipts["implement"], receipts["implement-other"]
+        assert first["base_commit"] == second["base_commit"] == head
+        assert first["base_patch_sha256"] == second["base_patch_sha256"]
+        assert first["base_files_sha256"] == second["base_files_sha256"]
+        assert first["write_paths"] == ["counter.txt"] and second["write_paths"] == ["fixed.txt"]
+        assert len(receipts["test"]["integrated_proposals"]) == 2
+        assert receipts["test"]["candidate_sha256"] == reviews[0]
+        assert advance(product, plan, paths=paths) == result
+        assert len(proposals) == 2 and len(reviews) == len(test_commands) == 1
+    elif extra_path:
+        assert outcomes == {"implement": "COMPLETED", "implement-other": "COMPLETED",
+                            "test": "HOLD", "review": "BLOCKED"}
+        assert not reviews and not test_commands and not result["review"]["candidate_for_commit"]
+        held = next(item for item in result["advance"]["attempts"] if item["stage"] == "test")
+        assert "differs from the approved proposals" in held["reason"]
+        if case == "join_mode_drift":
+            assert "new mode 100755" in git(candidate, "diff", "--", extra_path)
+        else:
+            assert (candidate / extra_path).read_bytes() == b"unexpected edit\n"
+        with pytest.raises(ValueError, match="last controller-applied candidate"):
+            advance(product, plan, paths=paths)
+    else:
+        assert not reviews and not result["review"]["candidate_for_commit"]
+        assert outcomes["implement-other"] == "HOLD" and outcomes["test"] == "BLOCKED"
+        if case == "one_held":
+            assert outcomes["implement"] == "COMPLETED"
+        assert (candidate / "counter.txt").read_bytes() == b"1\n"
+        expected_fixed = b"external edit\n" if case == "base_drift" else b"unchanged\n"
+        assert (candidate / "fixed.txt").read_bytes() == expected_fixed
+
+
+@pytest.mark.parametrize("case", ["fixed", "still_failing", "environment", "runner_error", "ambiguous"])
+def test_product_assertions_repair_once_and_retest_before_independent_review(product, monkeypatch, case):
+    root, candidate, _ = product
+    plan = make_plan(product, repair=True, repair_on_test_failure=True)
+    launches = []
+    test_runs = []
+
+    def sandbox(_cwd, git_exe, command=None):
+        if command is None:
+            return [git_exe, "rev-parse", "HEAD"]
+        test_runs.append(command)
+        if case == "runner_error":
+            return [sys.executable, "-c", "raise PermissionError('unavailable test environment')"]
+        if case == "ambiguous":
+            return [sys.executable, "-c", "print('1 failed in 0.01s'); raise SystemExit(1)"]
+        return command
+
+    def implement(*, task, allowed_paths, **_kwargs):
+        assert allowed_paths == ("counter.txt",)
+        if "verified product test failures" in task:
+            assert "test_counter.py::test_counter_increases" in task
+            assert "assert 0 > 1" in task
+            assert (candidate / "counter.txt").read_bytes() == b"0\n"
+            launches.append("repair")
+            return native_completed("repairer", patch=patch(0, 2 if case == "fixed" else -1))
+        launches.append("implement")
+        return native_completed("implementer", patch=patch(1, -2 if case == "environment" else 0))
+
+    def review(*, target, patch, evidence_refs, evidence_text, excluded_sessions, task_id, **_kwargs):
+        assert case == "fixed"
+        assert len(test_runs) == 2 and "+2\n" in patch
+        assert {"implementer", "repairer"} <= set(excluded_sessions)
+        assert json.loads(evidence_text[evidence_refs[0]])["summary"]["passed"] == 1
+        launches.append("review")
+        return accept_review("independent-reviewer", task_id, target, evidence_refs)
+
+    monkeypatch.setattr(delivery, "_sandbox", sandbox)
+    monkeypatch.setattr(delivery, "request_patch", implement)
+    monkeypatch.setattr(delivery, "review_patch", review)
+    result = advance(product, plan, allow_repair=True)
+    outcomes = {item["stage"]: item["status"] for item in result["advance"]["routes"]}
+    assert outcomes["review"] == "BLOCKED"
+    if case in {"fixed", "still_failing"}:
+        assert outcomes["test"] == "FAILED" and outcomes["correct"] == "COMPLETED", outcomes
+        attempt = next(item for item in result["advance"]["attempts"] if item["stage"] == "test")
+        receipt = json.loads((root / attempt["evidence_ref"]).read_text(encoding="utf-8"))
+        assert attempt["failure_kind"] == "product_test_failure"
+        assert receipt["product_test_failure"]["failed_tests"] == ["test_counter.py::test_counter_increases"]
+        assert len(test_runs) == 2
+        if case == "fixed":
+            assert launches == ["implement", "repair", "review"]
+            assert (outcomes["retest"], outcomes["rereview"]) == ("COMPLETED", "COMPLETED")
+        else:
+            assert launches == ["implement", "repair"]
+            assert (outcomes["retest"], outcomes["rereview"]) == ("FAILED", "BLOCKED")
+    else:
+        assert outcomes["test"] == "HOLD"
+        assert outcomes["correct"] != "COMPLETED"
+        assert launches == ["implement"] and len(test_runs) == 1
+    assert result["review"]["candidate_for_commit"] == (case == "fixed")
+    assert advance(product, plan, allow_repair=True) == result
+
+
+def test_unowned_changes_and_unapproved_repair_fail_before_a_worker_starts(product):
+    _, candidate, _ = product
+    plan = make_plan(product, repair=True)
+    with pytest.raises(ValueError, match="repair lane requires"):
+        advance(product, plan)
+    (candidate / "fixed.txt").write_text("outside scope", encoding="utf-8")
+    with pytest.raises(ValueError, match="out-of-scope"):
+        advance(product, plan, allow_repair=True)
+
+
+
+def test_index_flags_cannot_hide_unapproved_tracked_changes(product):
+    _, candidate, _ = product
+    plan = make_plan(product, repair=False)
+    git(candidate, "update-index", "--assume-unchanged", "fixed.txt")
+    (candidate / "fixed.txt").write_bytes(b"hidden change\n")
+    assert git(candidate, "status", "--porcelain") == ""
+    with pytest.raises(ValueError, match="index flags"):
+        advance(product, plan)
+
+
+def test_terminal_summary_requires_a_real_positive_result():
+    assert delivery._product_summary("1 passed in 0.10s\n")["verified_run"]
+    assert delivery._product_summary("1 passed, 1 warning in 65.00s (0:01:05)\n")["verified_run"]
+    assert not delivery._product_summary("1 passed in 0.10s\n1 skipped in 0.09s\n")["verified_run"]
+    assert not delivery._product_summary("1 passed, 1 failed in 0.10s\n")["verified_run"]
+
+
+
+def test_added_scoped_file_is_part_of_the_exact_candidate(product):
+    _, candidate, head = product
+    git_patch = (
+        "diff --git a/widget.py b/widget.py\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/widget.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+VALUE = 3\n"
+    )
+    delivery._apply(candidate, git_patch, {"widget.py"})
+    snapshot = delivery._snapshot(candidate, head, {"widget.py"})
+    assert "diff --git a/widget.py b/widget.py" in snapshot
+    assert "+VALUE = 3" in snapshot
+    assert git(candidate, "diff", "--cached") == ""
+
+
+def passive_fixture_repo(tmp_path, attribute_target=None):
+    root = (tmp_path / "fixture").resolve()
+    root.mkdir()
+    git(root, "init")
+    git(root, "config", "core.autocrlf", "false")
+    (root / "tracked.txt").write_bytes(b"initial\n")
+    git(root, "add", "--", "tracked.txt")
+    if attribute_target is not None:
+        (root / ".gitattributes").write_bytes(f"{attribute_target} filter=cfi-fixture\n".encode())
+        git(root, "add", "--", ".gitattributes")
+    git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+    return root, git(root, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("attribute_target", ["tracked.txt", "approved.txt", "unused.txt"])
+def test_controller_git_calls_refuse_active_external_filters(tmp_path, attribute_target):
+    root, head = passive_fixture_repo(tmp_path, attribute_target)
+    marker = tmp_path / "filter-marker.txt"
+    script = tmp_path / "filter.py"
+    script.write_text(
+        "from pathlib import Path\nimport sys\n"
+        f"Path({str(marker)!r}).write_bytes(b'filter invoked')\n"
+        "sys.stdout.buffer.write(sys.stdin.buffer.read())\n", encoding="utf-8", newline="\n",
+    )
+    command = shlex.join([Path(sys.executable).as_posix(), script.as_posix()])
+    git(root, "config", "filter.cfi-fixture.clean", command)
+    git(root, "config", "filter.cfi-fixture.required", "true")
+    if attribute_target == "tracked.txt":
+        (root / "tracked.txt").write_bytes(b"changed outside the approved scope\n")
+
+    if attribute_target == "unused.txt":
+        assert delivery._snapshot(root, head, {"approved.txt"}) == ""
+    else:
+        with pytest.raises(ValueError, match="(?i)filter"):
+            delivery._snapshot(root, head, {"approved.txt"})
+    assert not marker.exists()
+
+
+def test_controller_git_calls_disable_configured_fsmonitor(tmp_path):
+    root, head = passive_fixture_repo(tmp_path)
+    marker = tmp_path / "fsmonitor-marker.txt"
+    monitor = tmp_path / "monitor.sh"
+    monitor.write_text(
+        f"#!/bin/sh\nprintf called > {shlex.quote(marker.as_posix())}\nexit 1\n",
+        encoding="utf-8", newline="\n",
+    )
+    monitor.chmod(0o700)
+    git(root, "config", "core.fsmonitor", monitor.as_posix())
+
+    assert delivery._snapshot(root, head, {"tracked.txt"}) == ""
+    assert not marker.exists()

@@ -11,7 +11,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from runtime_hooks.core._bound_session_start import establish_bound_session, git_toplevel
+from runtime_hooks.core._bound_session_start import establish_bound_session, git_toplevel, has_memory_delivery_opt_in
 
 
 def run(payload: dict, project_root: Path) -> dict:
@@ -51,7 +51,8 @@ def main() -> int:
         print(json.dumps({"systemMessage": f"Governance SessionStart failed: {exc}"}))
         return 1
     output = "{}"
-    if args.enable_memory_delivery or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1":
+    if (args.enable_memory_delivery or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"
+            or has_memory_delivery_opt_in(Path(result["project_root"]), "antigravity")):
         # Optional imports and delivery failures stay after mandatory identity binding.
         try:
             from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope

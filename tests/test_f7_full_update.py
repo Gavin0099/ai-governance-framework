@@ -1001,6 +1001,38 @@ def test_external_contract_apply_generates_required_f7_surfaces(tmp_path: Path) 
     assert "framework_update_status=updated" in rendered
 
 
+def test_external_f7_applies_opted_in_lifecycle_with_its_selected_framework(tmp_path, monkeypatch):
+    from governance_tools import hook_installer
+
+    repo = tmp_path / "repo"
+    framework = tmp_path / "framework"
+    _make_framework(framework)
+    _make_external_contract_repo(repo)
+    observed = []
+
+    def record_preflight(target, bound_framework):
+        observed.append(("verify", target, bound_framework))
+
+    def record_install(target, bound_framework):
+        observed.append(("install", target, bound_framework))
+        marker = target / ".codex" / "hooks.json"
+        return marker, False
+
+    monkeypatch.setattr(hook_installer, "_preflight_codex_lifecycle", record_preflight)
+    monkeypatch.setattr(hook_installer, "_install_codex_lifecycle", record_install)
+    run_f7_full_update(repo_root=repo, framework_root=framework, apply=False, codex_lifecycle=True)
+    assert observed == []
+
+    updated = run_f7_full_update(
+        repo_root=repo, framework_root=framework, apply=True, codex_lifecycle=True,
+    )
+    assert updated.f7_final_status == "completed", updated.errors
+    assert observed == [
+        ("verify", repo.resolve(), framework.resolve()),
+        ("install", repo.resolve(), framework.resolve()),
+    ]
+
+
 def test_external_contract_apply_refreshes_existing_f7_update_boundary_block(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"

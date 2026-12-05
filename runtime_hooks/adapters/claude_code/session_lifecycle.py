@@ -31,7 +31,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from runtime_hooks.core._bound_session_start import establish_bound_session, git_toplevel
+from runtime_hooks.core._bound_session_start import establish_bound_session, git_toplevel, has_memory_delivery_opt_in
 from runtime_hooks.core._canonical_closeout import is_valid_session_id, read_session_envelope
 
 PROVIDER = "claude"
@@ -439,7 +439,8 @@ def main(argv: list[str] | None = None) -> int:
             if (result.get("binding") != "UNKNOWN"
                     and result.get("identity_status") != "not_established"
                     and (args.enable_memory_delivery
-                         or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1")):
+                         or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"
+                         or has_memory_delivery_opt_in(args.project_root, "claude"))):
                 # Optional delivery must never precede or change mandatory identity binding.
                 try:
                     from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope

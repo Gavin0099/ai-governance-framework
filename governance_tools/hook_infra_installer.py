@@ -6,11 +6,15 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 from governance_tools.hook_host_probe import parse_version, probe_host, release_support
+from runtime_hooks.core._bound_session_start import (
+    MEMORY_DELIVERY_OPT_IN, memory_delivery_opt_in_path, read_memory_delivery_opt_in,
+)
 
 DEFAULT_FRAMEWORK_ROOT = Path(__file__).resolve().parents[1]
 TOOL = 'runtime_hooks/adapters/shared_tool_hook.py'
@@ -334,10 +338,7 @@ def _expected(repo, platform, framework, caps):
         for name, event in [('SubagentStart', 'subagent_start'), ('SubagentStop', 'subagent_stop')]:
             events.append((name, LIFE, ['--platform', platform, '--event', event]))
         if caps['pre_compact']:
-            args = ['--platform', platform, '--event', 'pre_compact']
-            if caps['memory_delivery']:
-                args.append('--enable-memory-delivery')
-            events.append(('PreCompact', LIFE, args))
+            events.append(('PreCompact', LIFE, ['--platform', platform, '--event', 'pre_compact']))
     if caps['failure_hooks']:
         if platform != 'codex':
             events.append(('PostToolUseFailure', TOOL, ['--platform', platform, '--event', 'post_tool_use_failure']))
@@ -350,10 +351,7 @@ def _expected(repo, platform, framework, caps):
         if platform == 'claude':
             events.append(('PermissionDenied', TOOL, ['--platform', platform, '--event', 'permission_denied']))
     if caps['post_compact']:
-        args = ['--platform', platform, '--event', 'post_compact']
-        if caps['memory_delivery']:
-            args.append('--enable-memory-delivery')
-        events.append(('PostCompact', LIFE, args))
+        events.append(('PostCompact', LIFE, ['--platform', platform, '--event', 'post_compact']))
     for capability, event in CODEX_OBSERVATIONS.items():
         if caps[capability]:
             events.append((event, CODEX_OBSERVER, []))
@@ -448,25 +446,108 @@ def _validate_caps(platform, caps):
         return 'destructive guard requires tool hooks'
     if caps['lifecycle_ext'] and platform == 'antigravity':
         return 'lifecycle extension is unavailable for antigravity'
-    if platform in ('copilot', 'vscode') and caps['pre_compact'] and caps['memory_delivery']:
-        return 'Copilot preCompact is notification-only and does not consume additionalContext; use sessionStart for context delivery'
     if caps['pre_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'copilot', 'codex', 'vscode')):
         return 'pre compact requires lifecycle extension on claude, copilot, codex, or vscode'
     if caps['failure_hooks'] and platform == 'antigravity':
         return 'antigravity encodes failures in PostToolUse and Stop'
     if caps['permission_hooks'] and platform == 'antigravity':
         return 'permission hooks are unavailable for antigravity'
-    if platform in ('claude', 'codex') and caps['memory_delivery'] and (caps['pre_compact'] or caps['post_compact']):
-        return 'Compact hooks do not consume the adapter additionalContext; use SessionStart (compact) for context delivery'
     if caps['post_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'codex')):
         return 'post compact requires lifecycle extension on claude or codex; unavailable on other platforms'
     if caps['extended_claude_events'] and platform != 'claude':
         return 'extended events are only available on claude'
     if platform != 'codex' and any(caps[capability] for capability in CODEX_OBSERVATIONS):
         return 'model request and session end observations are only available for codex'
-    if caps['memory_delivery'] and not (caps['pre_compact'] or caps['post_compact']):
-        return 'memory delivery requires pre compact or post compact'
     return None
+
+
+def _memory_start_binding(repo, platform, framework, *, antigravity_core=None):
+    """Verify one existing Framework SessionStart without taking ownership of it."""
+    root, framework = Path(repo).resolve(), Path(framework).resolve()
+
+    def supports_opt_in(script):
+        path = framework / script
+        return path.resolve() == path and path.is_file() and b'has_memory_delivery_opt_in' in path.read_bytes()
+
+    if not supports_opt_in('runtime_hooks/core/_bound_session_start.py'):
+        return False
+    if platform == 'codex':
+        from governance_tools.codex_session_start_wiring import (
+            ENTRY, INSTALLED_CORRECTLY, assess_session_start_hooks,
+        )
+
+        path = _path(root, platform)
+        if path.resolve() != path or not supports_opt_in(ENTRY):
+            return False
+        state, _ = assess_session_start_hooks(_load(path, platform).get('hooks', {}), root, framework)
+        return state == INSTALLED_CORRECTLY
+    if platform == 'claude':
+        from governance_tools.manage_agent_closeout import ClaudeAdapter
+
+        if not supports_opt_in(ClaudeAdapter.LIFECYCLE_SCRIPT):
+            return False
+        expected = ClaudeAdapter._expected_hooks(root, framework)['SessionStart']['command']
+        hooks = []
+        for path in (_path(root, platform), root / '.claude/settings.local.json', Path.home() / '.claude/settings.json'):
+            if path.is_relative_to(root) and path.resolve() != path:
+                return False
+            data = _load(path, platform)
+            if data.get('disableAllHooks') is True:
+                return False
+            for group in data.get('hooks', {}).get('SessionStart', []):
+                hooks.extend((group, handler) for handler in group['hooks']
+                             if ClaudeAdapter._is_governance_hook(handler))
+        return len(hooks) == 1 and all(
+            handler.get('command') == expected and not handler.get('async') and not handler.get('asyncRewake')
+            and not handler.get('if') and not group.get('matcher') for group, handler in hooks
+        )
+    if platform in ('copilot', 'vscode'):
+        from governance_tools.hook_installer import COPILOT_LIFECYCLE_FILES
+        from governance_tools.hook_install_validator import _managed_cli_hook_events, _references_copilot_bridge
+
+        source, bridge, _ = COPILOT_LIFECYCLE_FILES[0]
+        _, shared, _ = COPILOT_LIFECYCLE_FILES[2]
+        bridge, shared = root / bridge, root / shared
+        if (bridge.resolve() != bridge or shared.resolve() != shared
+                or not supports_opt_in(source) or not bridge.is_file()
+                or bridge.read_bytes() != (framework / source).read_bytes()):
+            return False
+        data = _load(shared, 'copilot')
+        if type(data.get('version')) is not int or data['version'] != 1:
+            return False
+        if not _managed_cli_hook_events(data, framework)['sessionStart']:
+            return False
+        for path in shared.parent.glob('*.json'):
+            if path == shared or path.name.startswith('.'):
+                continue
+            # Both VS Code and CLI may read additional repository hook files.
+            other = _load(path, 'copilot').get('hooks', {})
+            if any(event.casefold() == 'sessionstart' and any(_references_copilot_bridge(handler) for handler in handlers)
+                   for event, handlers in other.items()):
+                return False
+        return True
+    path = _path(root, platform)
+    if path.resolve() != path or not supports_opt_in(CORE['SessionStart']):
+        return False
+    data = _load(path, platform)
+    managed = data.get(ANTIGRAVITY_HOOK_NAME, {})
+    if managed.get('enabled') is False:
+        return False
+    expected = _expected(root, platform, framework, {**dict.fromkeys(CAPS, False), 'antigravity_core': True})['SessionStart']
+    candidates = [handler for name, hooks in data.items() if hooks.get('enabled') is not False
+                  and not (antigravity_core is not None and name == ANTIGRAVITY_HOOK_NAME)
+                  for handler in hooks.get('SessionStart', []) if _invokes_script(handler, (CORE['SessionStart'],))]
+    if antigravity_core is True:
+        candidates.append(expected)
+    return candidates == [expected]
+
+
+def _memory_start_compatibility(platform, host):
+    # VS Code uses the shared Copilot-format start, including when its optional
+    # infrastructure events are registered through the Local harness.
+    native = 'copilot' if platform == 'vscode' else platform
+    event = 'sessionStart' if native == 'copilot' else 'SessionStart'
+    return _event_block(native, event, host, vscode_copilot=platform == 'vscode')
 
 
 def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
@@ -494,8 +575,8 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
         names.add(event.lower())
         if '--enable-destructive-guard' in command:
             caps['destructive_guard'] = True
-        if '--enable-memory-delivery' in command:
-            caps['memory_delivery'] = True
+        if '--enable-memory-delivery' in command and event.casefold() in {'precompact', 'postcompact'}:
+            result['invalid_compact_memory_option'] = True
     caps['antigravity_core'] = bool(names & {'sessionstart', 'preinvocation', 'postinvocation', 'stop'})
     caps['tool_hooks'] = any(event.lower() in {'pretooluse', 'posttooluse'} and TOOL in str(handler) for _, event, _, handler in found)
     caps['claude_worktree_cleanup'] = any(CLAUDE_CLEANUP in str(handler) for _, _, _, handler in found)
@@ -549,9 +630,9 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     return result
 
 
-def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_memory_delivery=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, enable_codex_post_model_request=False, enable_codex_session_end=False, enable_claude_worktree_cleanup=False, allow_missing_scripts=False):
+def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, enable_codex_post_model_request=False, enable_codex_session_end=False, enable_claude_worktree_cleanup=False, allow_missing_scripts=False):
     path = _path(repo_root, platform)
-    caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, enable_memory_delivery, enable_failure_hooks, enable_permission_hooks, enable_post_compact, enable_extended_claude_events, enable_codex_post_model_request, enable_codex_session_end, enable_claude_worktree_cleanup)))
+    caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, False, enable_failure_hooks, enable_permission_hooks, enable_post_compact, enable_extended_claude_events, enable_codex_post_model_request, enable_codex_session_end, enable_claude_worktree_cleanup)))
     def outcome(**values):
         values['detected_version'] = host.get('version')
         if caps['claude_worktree_cleanup']:
@@ -677,15 +758,97 @@ def _decorate(result, repo, platform, effective):
     return result
 
 
+def _memory_option(repo, platform):
+    if not (Path(repo) / '.git').exists():
+        return None, False
+    path = memory_delivery_opt_in_path(Path(repo), platform)
+    return path, read_memory_delivery_opt_in(path)
+
+
+def _verify_with_memory(repo, platform, framework, host, effective):
+    vscode_copilot = platform == 'vscode' and effective == 'copilot'
+    result = _verify(repo, effective, framework, host, vscode_copilot=vscode_copilot)
+    if result['state'] == 'UNREADABLE':
+        return result
+    try:
+        path, enabled = _memory_option(repo, platform)
+        if not enabled:
+            return result
+        configured = _memory_start_binding(repo, platform, framework)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        result.update(state='UNREADABLE', installed=False, error=str(exc))
+        return result
+    result['capabilities']['memory_delivery'] = True
+    reason = _memory_start_compatibility(platform, host)
+    result['memory_delivery'] = {
+        'source': str(path), 'managed_worktree_opt_in': True,
+        'session_start_configured': configured, 'host_compatibility_note': reason,
+        'note': NOTE,
+    }
+    if not configured or (reason and not reason.startswith(UNVERIFIED)):
+        result.update(state='STALE_OR_DUPLICATE', installed=False)
+    elif reason:
+        result.update(state='HOST_COMPATIBILITY_UNVERIFIED', installed=False)
+    elif result['state'] == 'NOT_INSTALLED':
+        result.update(state='CORRECTLY_INSTALLED', installed=True)
+    return result
+
+
 def verify(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness=None):
     effective = _harness(repo_root, vscode_harness) if platform == 'vscode' else platform
     host = probe_host(platform, native_events=platform == 'codex')
-    result = _verify(repo_root, effective, framework_root, host, vscode_copilot=platform == 'vscode' and effective == 'copilot')
+    result = _verify_with_memory(repo_root, platform, framework_root, host, effective)
     return _decorate(result, repo_root, platform, effective)
 
 
 def _install_harness(repo_root, platform, framework_root, host, effective, options):
-    result = _install(repo_root, effective, framework_root, host, vscode_copilot=platform == 'vscode' and effective == 'copilot', **options)
+    def blocked(message):
+        return _decorate({'status': 'blocked', 'location': str(_path(repo_root, effective)), 'message': message},
+                         repo_root, platform, effective)
+
+    flags = dict(options)
+    memory = flags.pop('enable_memory_delivery', None)
+    if memory is not None and type(memory) is not bool:
+        return blocked('Memory delivery opt-in must be a boolean.')
+    vscode_copilot = platform == 'vscode' and effective == 'copilot'
+    antigravity_core = None
+    if platform == 'antigravity':
+        antigravity_core = flags.get('enable_antigravity_core')
+        if antigravity_core is None and any(flags.get('enable_' + name) for name in CAPS):
+            antigravity_core = False  # A replacement install would remove the managed start.
+    try:
+        path, enabled = (None, False)
+        if memory is not None or antigravity_core is not None:
+            path, enabled = _memory_option(repo_root, platform)
+        if memory is True or (memory is None and enabled):
+            if path is None or not _memory_start_binding(
+                repo_root, platform, framework_root, antigravity_core=antigravity_core,
+            ):
+                return blocked('Memory delivery requires exactly one compatible Framework SessionStart in this Git worktree. Existing settings were preserved.')
+            reason = _memory_start_compatibility(platform, host)
+            if reason:
+                return blocked(reason)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        return blocked(str(exc))
+    result = _install(repo_root, effective, framework_root, host, vscode_copilot=vscode_copilot, **flags)
+    if result['status'] in {'blocked', 'configuration_prepared', 'configuration_already_prepared'}:
+        return _decorate(result, repo_root, platform, effective)
+    try:
+        if memory is True and not enabled:
+            with path.open('xb') as stream:
+                stream.write(MEMORY_DELIVERY_OPT_IN)
+            result['status'] = 'installed'
+        elif memory is False and enabled:
+            path.unlink()
+            result['status'] = 'installed'
+        elif memory is True and result['status'] == 'noop':
+            result['status'] = 'already_installed'
+    except OSError as exc:
+        result.update(status='blocked', message=f'Memory delivery opt-in update failed: {exc}')
+    else:
+        if memory is not None:
+            result['memory_delivery'] = {'managed_worktree_opt_in': memory,
+                                         'source': str(path) if path is not None else None, 'note': NOTE}
     return _decorate(result, repo_root, platform, effective)
 
 
@@ -698,15 +861,20 @@ def install(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscod
 def upgrade(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness=None, **options):
     effective = _harness(repo_root, vscode_harness) if platform == 'vscode' else platform
     host = probe_host(platform, native_events=platform == 'codex')
-    previous = _verify(repo_root, effective, framework_root, host, vscode_copilot=platform == 'vscode' and effective == 'copilot')
+    previous = _verify_with_memory(repo_root, platform, framework_root, host, effective)
     if previous['state'] == 'UNREADABLE':
         return _decorate({'status': 'blocked', 'location': previous['location'], 'message': previous['error']}, repo_root, platform, effective)
-    if previous['state'] == 'NOT_INSTALLED':
+    if previous['state'] == 'NOT_INSTALLED' and options.get('enable_memory_delivery') is not True:
         return _decorate({'status': 'not_installed', 'location': previous['location']}, repo_root, platform, effective)
-    flags = {'enable_' + name: value for name, value in previous['capabilities'].items()}
+    if previous.get('invalid_compact_memory_option') and 'enable_memory_delivery' not in options:
+        return _decorate({'status': 'blocked', 'location': previous['location'],
+                          'message': 'An unsupported Compact memory flag exists. Decide whether to enable SessionStart delivery or disable the stale option.'},
+                         repo_root, platform, effective)
+    flags = {'enable_' + name: value for name, value in previous['capabilities'].items()
+             if name != 'memory_delivery' or value}
     flags.update(options)
     if not any(flags.get('enable_' + name) for name in CAPS):
-        result = _uninstall(repo_root, effective, framework_root)
+        result = uninstall(repo_root, platform, framework_root, vscode_harness=vscode_harness)
         result['status'] = 'upgraded' if result['status'] == 'uninstalled' else result['status']
         return _decorate(result, repo_root, platform, effective)
     result = _install_harness(repo_root, platform, framework_root, host, effective, flags)
@@ -716,7 +884,15 @@ def upgrade(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscod
 
 def uninstall(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT, *, vscode_harness=None):
     effective = _harness(repo_root, vscode_harness) if platform == 'vscode' else platform
-    return _decorate(_uninstall(repo_root, effective, framework_root), repo_root, platform, effective)
+    try:
+        path, enabled = _memory_option(repo_root, platform)
+        result = _uninstall(repo_root, effective, framework_root)
+        if enabled and result['status'] != 'blocked':
+            path.unlink()
+            result['status'] = 'uninstalled'
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        result = {'status': 'blocked', 'location': str(_path(repo_root, effective)), 'message': str(exc)}
+    return _decorate(result, repo_root, platform, effective)
 
 
 def main(argv=None):

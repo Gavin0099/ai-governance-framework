@@ -265,13 +265,19 @@ def test_main_default_off_does_not_import_optional_delivery(repo, monkeypatch, c
     assert "memory_delivery" not in json.loads(captured.err)
 
 
-@pytest.mark.parametrize("via_flag, env_value", [(True, "0"), (False, "1"), (True, "1")])
+@pytest.mark.parametrize("via_flag, env_value", [(True, "0"), (False, "1"), (True, "1"), (False, None)])
 @pytest.mark.parametrize("max_chars", [None, 450])
 def test_main_opt_in_delivers_exact_envelope_only_after_binding(
     repo, monkeypatch, capsys, delivery_hooks, via_flag, env_value, max_chars,
 ):
     build, formatter, delivery = delivery_hooks
-    monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", env_value)
+    if env_value is None:
+        from runtime_hooks.core._bound_session_start import MEMORY_DELIVERY_OPT_IN, memory_delivery_opt_in_path
+
+        monkeypatch.delenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", raising=False)
+        memory_delivery_opt_in_path(repo, "codex").write_bytes(MEMORY_DELIVERY_OPT_IN)
+    else:
+        monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", env_value)
 
     def after_binding(project_root, **kwargs):
         assert project_root == repo
