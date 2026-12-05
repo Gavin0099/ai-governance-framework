@@ -17,6 +17,7 @@ on:
       - 'tests/**'
       - 'examples/**'
       - 'requirements.txt'
+      - 'pytest.ini'
       - 'PLAN.md'
       - 'memory/**'
       - 'triage/**'
