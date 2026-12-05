@@ -20,6 +20,7 @@ from governance_tools.governance_maturity_summary import (
     format_human,
     summary_to_dict,
 )
+from governance_tools.governance_update_reporting import format_governance_maturity_stage
 
 
 def _write(path: Path, text: str = "") -> None:
@@ -308,7 +309,7 @@ def test_copy_based_summary_is_report_only_and_does_not_claim_runtime_governance
     assert "| 本 repo 規則（Repo governance instructions） | 未導入 |" in rendered
     assert "| runtime 治理能力（Runtime-capable governance） | 未驗證 |" in rendered
     assert "只有明確回報已可用時才算導入" in rendered
-    assert "Validator surface: 未導入" in rendered
+    assert "Validator surface: 未知" in rendered
 
 
 def test_partial_summary_leads_with_plain_missing_capability(tmp_path: Path) -> None:
@@ -326,7 +327,7 @@ def test_partial_summary_leads_with_plain_missing_capability(tmp_path: Path) -> 
     assert summary.human_readable_adoption_summary[4] == (
         "現在能不能用：可使用已導入的治理檔案；但不能說這個 repo 已完整導入。"
     )
-    assert "尚未宣告 repo 專屬自動檢查" in summary.human_readable_adoption_summary[5]
+    assert "repo 專屬自動檢查的適用性待確認" in summary.human_readable_adoption_summary[5]
 
 
 def test_framework_pin_freshness_surfaces_stale_local_tracking_without_fetch(tmp_path: Path) -> None:
@@ -603,7 +604,45 @@ def test_external_hook_root_is_reported_as_signal_conflict_not_blocker(tmp_path:
     assert "Some governance signals conflict" in " ".join(summary.user_facing_status.reasons)
 
 
-def test_full_candidate_status_is_visible_but_not_runtime_claim(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("declaration", "validator_value", "gap", "expected_reason"),
+    [
+        pytest.param(
+            "validators:\n  - validators/check_contract.py\n",
+            True, None, "all declared validator files are present", id="present",
+        ),
+        pytest.param(
+            "validators:\n  - validators/check_contract.py\n  - validators/missing.py\n",
+            False, "validator_surface", "missing.py", id="partial-list",
+        ),
+        pytest.param(
+            "validators:\n  - validators/missing.py\n",
+            False, "validator_surface", "missing.py", id="missing",
+        ),
+        pytest.param(
+            "validators:\n  - validators\n",
+            False, "validator_surface", "declared validator path is not a file:", id="directory",
+        ),
+        pytest.param(
+            "validators: []\n",
+            "unknown", "validator_applicability_unconfirmed", "contract declares an empty validator list",
+            id="explicit-empty",
+        ),
+        pytest.param(
+            "",
+            "unknown", "validator_applicability_unconfirmed", "contract omits the validators declaration",
+            id="omitted",
+        ),
+        pytest.param(
+            "validators: []\nvalidator_applicability: not_applicable\n",
+            "unknown", "validator_applicability_unconfirmed", "domain validator applicability is unconfirmed",
+            id="unrecognized-exemption",
+        ),
+    ],
+)
+def test_maturity_distinguishes_declared_validator_files_from_unknown_applicability(
+    tmp_path: Path, declaration: str, validator_value: bool | str, gap: str | None, expected_reason: str,
+) -> None:
     repo = _make_repo(tmp_path / "full_candidate")
     relpath = "additional/ai-governance-framework"
     framework = _make_git_framework_with_remote(repo / relpath, tmp_path / "framework-current.git", behind=False)
@@ -611,31 +650,36 @@ def test_full_candidate_status_is_visible_but_not_runtime_claim(tmp_path: Path) 
     _write_repo_specific_agents(repo)
     _write(repo / ".git" / "hooks" / "ai-governance-framework-root", str(framework.resolve()))
     _write(repo / "validators" / "check_contract.py", "print('ok')\n")
-    _write(
-        repo / "contract.yaml",
-        "\n".join(
-            [
-                "name: full-candidate-test",
-                "validators:",
-                "  - validators/check_contract.py",
-            ]
-        )
-        + "\n",
-    )
+    _write(repo / "contract.yaml", "name: full-candidate-test\n" + declaration)
 
     summary = build_governance_maturity_summary(repo, framework_root=framework)
     rendered = format_human(summary)
+    validator = summary.validator_surface_present
 
-    assert summary.user_facing_status.value == "full_candidate"
-    assert "runtime enforcement and semantic correctness are not proven" in " ".join(
-        summary.user_facing_status.reasons
-    )
+    assert validator.value == validator_value
+    assert expected_reason in " ".join(validator.reasons)
+    assert summary.missing_surfaces == ([gap] if gap else [])
     assert "runtime self-contained governance" in summary.cannot_claim
-    assert "user_facing_status       = full_candidate" in rendered
     assert "| 框架本體（Framework checkout） | 已可用 |" in rendered
     assert "| 本 repo 規則（Repo governance instructions） | 已可用 |" in rendered
     assert "| 本機 commit/push 檢查（Git hooks） | 已可用 |" in rendered
-    assert "AI Governance 在可見的靜態表面上看起來已齊備" in rendered
+
+    if gap:
+        assert summary.user_facing_status.value == "partial"
+        expected_label = "缺漏" if validator_value is False else "未知"
+        row = f"| 自動驗證層（Validator surface） | {expected_label} |"
+        assert row in rendered
+        f7_rows = format_governance_maturity_stage(summary.to_dict())
+        assert f"validator_surface={validator_value}" in f7_rows
+        assert f"missing_surfaces={summary.missing_surfaces}" in f7_rows
+        assert any(line.startswith(row) for line in f7_rows)
+    else:
+        assert summary.user_facing_status.value == "full_candidate"
+        assert "runtime enforcement and semantic correctness are not proven" in " ".join(
+            summary.user_facing_status.reasons
+        )
+        assert "user_facing_status       = full_candidate" in rendered
+        assert "AI Governance 在可見的靜態表面上看起來已齊備" in rendered
 
 
 def test_unknown_adoption_without_repo_rules_is_user_facing_not_governed(tmp_path: Path) -> None:
