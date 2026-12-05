@@ -245,12 +245,21 @@ def prior_closeout(repo, monkeypatch):
     return path
 
 
-@pytest.mark.parametrize("opt_in", ["flag", "environment"])
+@pytest.mark.parametrize("opt_in", ["flag", "environment", "worktree"])
 def test_cross_session_canonical_delivery_exact_envelope(
     repo, monkeypatch, capsys, prior_closeout, opt_in,
 ):
     if opt_in == "environment":
         monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", "1")
+    if opt_in == "worktree":
+        from governance_tools import hook_infra_installer
+
+        monkeypatch.setattr(hook_infra_installer, "probe_host", lambda *_args, **_kwargs: {
+            "version": "1.5.10", "events": None,
+        })
+        result = hook_infra_installer.install(repo, "antigravity", enable_antigravity_core=True,
+                                              enable_memory_delivery=True)
+        assert result["status"] == "installed", result
     args = ("--enable-memory-delivery",) if opt_in == "flag" else ()
     old_envelope = repo / "artifacts/runtime/sessions/session-a/session-envelope.json"
     before = {path: path.read_bytes() for path in (prior_closeout, old_envelope)}

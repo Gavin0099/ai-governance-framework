@@ -185,7 +185,7 @@ def test_default_off_preserves_complete_output_and_skips_imports(
 
 
 @pytest.mark.parametrize("kind", ["canonical", "r2"])
-@pytest.mark.parametrize("activation", ["flag", "env"])
+@pytest.mark.parametrize("activation", ["flag", "env", "worktree"])
 @pytest.mark.parametrize("selector", ["explicit", "auto"])
 def test_opt_in_delivers_previous_verified_source_preserving_existing_context(
     consumer, surface, monkeypatch, capsys, kind, activation, selector,
@@ -199,6 +199,10 @@ def test_opt_in_delivers_previous_verified_source_preserving_existing_context(
     args = ["--event-type", "session_start", "--surface", "auto" if selector == "auto" else surface]
     if activation == "env":
         monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", "1")
+    elif activation == "worktree":
+        from runtime_hooks.core._bound_session_start import MEMORY_DELIVERY_OPT_IN, memory_delivery_opt_in_path
+
+        memory_delivery_opt_in_path(consumer, surface).write_bytes(MEMORY_DELIVERY_OPT_IN)
     else:
         args.append("--enable-memory-delivery")
     code, result = _main(monkeypatch, capsys, payload, *args)

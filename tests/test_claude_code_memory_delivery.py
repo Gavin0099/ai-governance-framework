@@ -81,10 +81,15 @@ def delivery_clock(monkeypatch):
     return build
 
 
-@pytest.fixture(params=["flag", "env"])
-def opt_in(request, monkeypatch):
+@pytest.fixture(params=["flag", "env", "worktree"])
+def opt_in(request, monkeypatch, repo):
     if request.param == "env":
         monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", "1")
+        return []
+    if request.param == "worktree":
+        from runtime_hooks.core._bound_session_start import MEMORY_DELIVERY_OPT_IN, memory_delivery_opt_in_path
+
+        memory_delivery_opt_in_path(repo, "claude").write_bytes(MEMORY_DELIVERY_OPT_IN)
         return []
     return ["--enable-memory-delivery"]
 

@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from governance_tools import model_select_dispatch as dispatcher
+from governance_tools import orchestrator_native_work as native
+
+
+TASK = "fix-counter"
+SESSION = "fixture-native-worker"
+PATCH = """diff --git a/counter.py b/counter.py
+--- a/counter.py
++++ b/counter.py
+@@ -1 +1 @@
+-total = 0
++total = 1
+"""
+TARGET = hashlib.sha256(PATCH.encode("utf-8")).hexdigest()
+REFERENCES = ("results/unit.txt",)
+TEST_EVIDENCE = {REFERENCES[0]: "test_counter passed"}
+FINDING = {"severity": "P1", "file": "counter.py", "issue": "Missing boundary check",
+           "recommendation": "Preserve the lower bound when advancing the counter."}
+
+
+@pytest.fixture
+def worker(tmp_path, monkeypatch):
+    """Drive the built-in dispatcher with JSONL and a local native rollout fixture."""
+    calls = []
+    home = tmp_path / "home"
+    rollouts = home / ".codex" / "sessions" / "fixtures"
+    rollouts.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
+    monkeypatch.setenv("MODEL_SELECT_CODEX_BIN", "codex-worker-fixture")
+
+    def prepare(result=None, *, session=SESSION, model=None, alter=lambda events: events, timeout=False):
+        def run(command, prompt, cwd, deadline):
+            calls.append((command, prompt, cwd, deadline))
+            if timeout:
+                raise subprocess.TimeoutExpired(command, deadline)
+            observed_model = model if model is not None else command[command.index("-m") + 1]
+            events = [
+                {"type": "thread.started", "thread_id": session},
+                {"type": "turn.started"},
+                {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(result)}},
+                {"type": "turn.completed", "usage": {
+                    "input_tokens": 20, "cached_input_tokens": 5, "output_tokens": 10,
+                }},
+            ]
+            rollout = [
+                {"type": "session_meta", "payload": {"id": session}},
+                {"type": "turn_context", "payload": {"model": observed_model}},
+            ]
+            (rollouts / f"rollout-test-{session}.jsonl").write_text(
+                "\n".join(map(json.dumps, rollout)), encoding="utf-8",
+            )
+            output = "\n".join(line if isinstance(line, str) else json.dumps(line) for line in alter(events))
+            return subprocess.CompletedProcess(command, 0, output, "")
+
+        monkeypatch.setattr(dispatcher, "_run_bounded_codex", run)
+
+    # No test can fall through to an actual model launch.
+    prepare(timeout=True)
+    return prepare, calls
+
+
+def _request(cwd, **overrides):
+    inputs = {"cwd": cwd, "task_id": TASK, "task": "Set the initial counter", "tier": "T2",
+              "profile": "gpt-6.1-terra", "allowed_paths": ("counter.py",), "excluded_sessions": ("main",)}
+    return native.request_patch(**(inputs | overrides))
+
+
+def _review(cwd, **overrides):
+    inputs = {"cwd": cwd, "task_id": TASK, "task": "Review the counter change", "tier": "T3",
+              "profile": "gpt-6.2-sol", "target": TARGET, "patch": PATCH,
+              "evidence_refs": REFERENCES, "evidence_text": TEST_EVIDENCE,
+              "excluded_sessions": ("main", "implementation-worker")}
+    return native.review_patch(**(inputs | overrides))
+
+
+def _review_result(**overrides):
+    body = {"task_id": TASK, "target": TARGET, "verdict": "ACCEPT", "inspected_evidence_refs": list(REFERENCES),
+            "findings": [], "reason": ""}
+    return body | overrides
+
+
+def test_request_uses_native_read_only_turn_and_returns_provenance(tmp_path, worker):
+    prepare, calls = worker
+    prepare({"task_id": TASK, "patch": PATCH})
+    source = tmp_path / "counter.py"
+    source.write_text("total = 0\n", encoding="utf-8")
+
+    result = _request(tmp_path)
+
+    assert result["status"] == "COMPLETED"
+    assert result["patch"] == PATCH
+    assert result["session_id"] == SESSION
+    assert result["transport"]["thread_started"] == {"type": "thread.started", "thread_id": SESSION}
+    assert result["transport"]["turn_completed"]["usage"]["input_tokens"] == 20
+    assert result["audit"]["final_effective_model"] == "gpt-6.1-terra"
+    assert result["audit"]["final_effort"] == "medium"
+    assert result["audit"]["attempts"][0]["usage"]["cache_read_tokens"] == 5
+    assert len(calls) == 1
+    command, prompt, cwd, deadline = calls[0]
+    assert command[:4] == ["codex-worker-fixture", "exec", "-m", "gpt-6.1-terra"]
+    assert command[-4:] == ["-s", "read-only", "--json", "-"]
+    assert Path(cwd) == tmp_path.resolve()
+    assert deadline == 300
+    assert json.loads(prompt.split("\n", 1)[1]) == {
+        "task_id": TASK, "task": "Set the initial counter", "approved_paths": ["counter.py"],
+    }
+    assert source.read_text(encoding="utf-8") == "total = 0\n"
+
+
+def test_review_binds_exact_patch_evidence_and_high_tier_findings(tmp_path, worker):
+    prepare, calls = worker
+    report = _review_result(verdict="CHANGES_REQUESTED", findings=[FINDING])
+    prepare(report)
+
+    result = _review(tmp_path)
+
+    assert result["status"] == "COMPLETED"
+    assert result["review"] == report
+    assert result["audit"]["final_tier"] == "T3"
+    assert result["audit"]["final_effective_model"] == "gpt-6.2-sol"
+    command, prompt, _, _ = calls[0]
+    assert "-s" in command and "read-only" in command
+    data = json.loads(prompt.split("\n", 1)[1])
+    assert data["patch"] == PATCH and data["target"] == TARGET
+    assert data["evidence"] == [{
+        "ref": REFERENCES[0], "text": TEST_EVIDENCE[REFERENCES[0]],
+        "sha256": hashlib.sha256(TEST_EVIDENCE[REFERENCES[0]].encode("utf-8")).hexdigest(),
+    }]
+
+
+@pytest.mark.parametrize(("overrides", "label"), [
+    ({"target": "f" * 64}, "frozen UTF-8 patch"),
+    ({"excluded_sessions": ()}, "known controller and author"),
+    ({"evidence_text": {"unknown/result.txt": "irrelevant"}}, "exactly the required"),
+    ({"evidence_text": None, "evidence_refs": ("../external.txt",)}, "unsafe relative path"),
+])
+def test_review_refuses_unapproved_inputs_before_dispatch(tmp_path, worker, overrides, label):
+    _, calls = worker
+    with pytest.raises(ValueError, match=label):
+        _review(tmp_path, **overrides)
+    assert calls == []
+
+
+@pytest.mark.parametrize("report", [
+    _review_result(verdict="ACCEPT_FOR_COMMIT"),
+    _review_result(verdict="ACCEPT", findings=[FINDING]),
+    _review_result(verdict="CHANGES_REQUESTED"),
+    _review_result(verdict="BLOCKED"),
+    _review_result(target="f" * 64),
+    _review_result(inspected_evidence_refs=[]),
+    _review_result(inspected_evidence_refs=[*REFERENCES, "unapproved"]),
+    _review_result(inspected_evidence_refs=[*REFERENCES, *REFERENCES]),
+])
+def test_review_refuses_unverified_or_contradictory_verdict(tmp_path, worker, report):
+    prepare, calls = worker
+    prepare(report)
+
+    result = _review(tmp_path)
+
+    assert result["status"] == "HOLD"
+    assert result["reason"]
+    assert result["review"] is None
+    assert result["session_id"] is None
+    assert result["audit"]["model_verified"] is True
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("session", ["main", "Implementation-Worker"])
+def test_review_rejects_author_or_controller_native_session(tmp_path, worker, session):
+    prepare, calls = worker
+    prepare(_review_result(), session=session)
+
+    result = _review(tmp_path)
+
+    assert result["status"] == "HOLD"
+    assert "not distinct" in result["reason"]
+    assert result["review"] is None
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("transform", [
+    lambda events: events[:-1],
+    lambda events: [*events, events[-1]],
+    lambda events: [events[0], events[2], events[1], events[3]],
+    lambda events: [*events[:2], {"type": "error", "message": "hook failed"}, *events[2:]],
+    lambda events: [*events[:2], {"type": "item.completed", "item": {"type": "file_change"}}, *events[2:]],
+    lambda events: [*events[:2], "{malformed-native-record", *events[2:]],
+    lambda events: [*events[:2], events[2], *events[2:]],
+])
+def test_carrier_requires_one_complete_fresh_read_only_turn(tmp_path, worker, transform):
+    prepare, calls = worker
+    prepare({"task_id": TASK, "patch": PATCH}, alter=transform)
+
+    result = _request(tmp_path)
+
+    assert result["status"] == "HOLD"
+    assert result["patch"] is None
+    assert result["transport"] is None
+    assert result["reason"]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("proposal", [
+    {"task_id": TASK, "patch": PATCH.replace("counter.py", "unauthorized.py")},
+    {"task_id": TASK, "patch": PATCH + PATCH},
+    {"task_id": "other", "patch": PATCH},
+    {"task_id": TASK, "patch": PATCH + "a" * (96 * 1024)},
+])
+def test_request_refuses_unbound_or_oversized_patch(tmp_path, worker, proposal):
+    prepare, calls = worker
+    prepare(proposal)
+
+    result = _request(tmp_path)
+
+    assert result["status"] == "HOLD"
+    assert result["patch"] is None
+    assert len(calls) == 1
+
+
+def test_model_mismatch_and_timeout_hold_without_replacement(tmp_path, worker):
+    prepare, calls = worker
+    prepare({"task_id": TASK, "patch": PATCH}, model="gpt-6.2-sol")
+    mismatch = _request(tmp_path)
+    assert mismatch["status"] == "HOLD" and mismatch["session_id"] is None
+    assert "telemetry_verification_failed" in mismatch["reason"]
+    assert len(calls) == 1
+
+    prepare(timeout=True)
+    timed_out = _request(tmp_path)
+    assert timed_out["status"] == "HOLD" and timed_out["patch"] is None
+    assert timed_out["audit"]["hold_reason"] == "codex_dispatch_unconfirmed"
+    assert len(calls) == 2
+
+
+def test_out_of_tier_profile_cannot_launch(tmp_path, worker):
+    _, calls = worker
+    result = _request(tmp_path, profile="gpt-6-luna")
+    assert result["status"] == "HOLD"
+    assert not result["audit"]["executed"]
+    assert calls == []

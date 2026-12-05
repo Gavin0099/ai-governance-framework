@@ -342,6 +342,19 @@ def test_memory_delivery_detected_in_hook_config(tmp_path, monkeypatch):
     assert result['memory_delivery_sources'] == [str(path)]
 
 
+def test_memory_delivery_detected_as_local_opt_in_without_runtime_claim(tmp_path, monkeypatch):
+    from runtime_hooks.core._bound_session_start import MEMORY_DELIVERY_OPT_IN, memory_delivery_opt_in_path
+
+    monkeypatch.delenv('AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY', raising=False)
+    subprocess.run(['git', '-C', str(tmp_path), 'init'], check=True, capture_output=True)
+    switch = memory_delivery_opt_in_path(tmp_path, 'codex')
+    switch.write_bytes(MEMORY_DELIVERY_OPT_IN)
+    result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)
+    assert result['memory_delivery_enabled'] is True
+    assert result['memory_delivery_sources'] == [str(switch)]
+    assert result['platforms']['codex']['hooks']['SessionStart']['delivered'] == 'UNKNOWN'
+
+
 @pytest.mark.parametrize('config', ['.claude/settings.local.json', '.gemini/settings.json'])
 def test_memory_delivery_additional_config(tmp_path, monkeypatch, config):
     monkeypatch.delenv('AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY', raising=False)

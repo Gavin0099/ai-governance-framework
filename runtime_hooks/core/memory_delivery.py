@@ -16,7 +16,7 @@ import hashlib
 import json
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
@@ -41,6 +41,7 @@ from runtime_hooks.core._canonical_closeout import (
 # Bound metadata work before invoking readers that enumerate these directories.
 # Exceeding these reader limits falls back; it never samples an older record.
 MAX_SOURCE_FILES = 16
+_MAX_TASK_PATHS = 16
 MAX_SOURCE_BYTES = claude.MAX_TRUST_JSON_BYTES
 _REJECTED_STATES = r0.NON_RESOLVED_STATES | r1.NON_RESOLVED_STATES | {
     "checkpoint_mismatch", "inconsistent", "authority_conflict",
@@ -178,11 +179,12 @@ def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> 
     exited_at = _parse_aware_utc(checkpoint["exited_at"])
     if exited_at < _parse_aware_utc(envelope["started_at"]):
         raise _Reject("session_mismatch")
+    references = _references(candidate)
     return {"source": "r2_checkpoint", "source_sha256": identity["sha256"],
             "state": "checkpointed", "summary": f"Checkpoint recorded at {exited_at.isoformat()}.",
             "citation": path if _OPAQUE_SESSION.fullmatch(target) else None,
-            "paths": [path.relative_to(root).as_posix(), identity["relative_path"],
-                      *_references(candidate)], "pressure": "NOT_ASSESSED"}
+            "paths": [path.relative_to(root).as_posix(), identity["relative_path"], *references],
+            "artifact_refs": references, "pressure": "NOT_ASSESSED"}
 
 
 def _canonical_source(root: Path, sid: str | None, now: datetime, age: int) -> dict | None:
@@ -218,10 +220,11 @@ def _canonical_source(root: Path, sid: str | None, now: datetime, age: int) -> d
     evidence = data.get("evidence_summary")
     if not isinstance(evidence, dict):
         raise _Reject("invalid_source")
+    references = _references(evidence)
     return {"source": "canonical_closeout", "source_sha256": hashlib.sha256(raw).hexdigest(),
             "state": "valid", "summary": f"Session closed at {closed_at.isoformat()}.",
             "pressure": "NOT_ASSESSED", "citation": path if _OPAQUE_SESSION.fullmatch(target) else None,
-            "paths": [path.relative_to(root).as_posix(), *_references(evidence)]}
+            "paths": [path.relative_to(root).as_posix(), *references], "artifact_refs": references}
 
 
 def _references(data: dict) -> list[str]:
@@ -287,10 +290,50 @@ def _existing_path(root: Path, value: str) -> Path | None:
     return None
 
 
-def _project(root: Path, source: dict, max_chars: int) -> str:
-    # Evidence paths can verify a count without exposing their text to a model.
-    existing = {path for item in source["paths"] if (path := _existing_path(root, item)) is not None}
+def _exact_relative_path(value: object) -> str | None:
+    if (not isinstance(value, str) or not 0 < len(value) <= 1024 or not value.isprintable()
+            or any(char in value for char in '<>:"|?*')):
+        return None
+    normalized = value.replace("\\", "/")
+    if any(part in {"", ".", ".."} or part.casefold() == ".git" or part.endswith((" ", "."))
+           for part in normalized.split("/")):
+        return None
+    return normalized
+
+
+def _task_paths(paths: Sequence[str]) -> set[str]:
+    if not isinstance(paths, Sequence) or isinstance(paths, (str, bytes, bytearray)) or len(paths) > _MAX_TASK_PATHS:
+        raise _Reject("invalid_task_paths")
+    approved = set()
+    for value in paths:
+        path = _exact_relative_path(value)
+        if path is None:
+            raise _Reject("invalid_task_paths")
+        approved.add(path)
+    if not approved:
+        raise _Reject("no_relevant_source")
+    return approved
+
+
+def _project(root: Path, source: dict, max_chars: int, task_paths: set[str] | None) -> str:
+    # Match only real artifact references. Closeout metadata and the active-task
+    # pointer establish source identity but cannot demonstrate task relevance.
     citation = source["citation"]
+    if task_paths is None:
+        candidates = source["paths"]
+    else:
+        candidates = task_paths.intersection(_exact_relative_path(item) for item in source.get("artifact_refs", []))
+    existing = {path for item in candidates if (path := _existing_path(root, item)) is not None}
+    if task_paths is not None:
+        if not existing:
+            raise _Reject("no_relevant_source")
+        if citation is not None:
+            relative_citation = _existing_path(root, citation.relative_to(root).as_posix())
+            if relative_citation is not None:
+                existing.add(relative_citation)
+
+    # Even matching artifacts can have prose for filenames. Keep rendering
+    # restricted to the same opaque runtime-owned citation as legacy delivery.
     paths = []
     if citation is not None and citation.relative_to(root) in existing:
         paths.append(citation.relative_to(root).as_posix())
@@ -312,14 +355,17 @@ def _project(root: Path, source: dict, max_chars: int) -> str:
 def build_memory_delivery(
     project_root: Path, *, workspace_root: Path | None = None, session_id: str | None = None,
     active_task: Mapping | None = None, max_chars: int = 600, max_age_days: int = 30,
-    now: datetime | None = None,
+    now: datetime | None = None, task_paths: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Resolve one bounded verified source; any failure uses original_read_flow.
 
     ``files_read_count`` counts source-file read attempts, including delegated
     reads (Git's internal object/config access and directory/stat probes excluded).
-    Callers may supply an aware ``now`` for deterministic freshness tests. This
-    function neither invokes SessionStart gates nor changes their outcomes.
+    Callers may supply an aware ``now`` for deterministic freshness tests.
+    A task may pass up to 16 approved relative paths. The existing selected
+    source is still authoritative and is omitted if it cites no live exact
+    match. An empty list requests no delivery. This function does not change
+    SessionStart gate outcomes.
     """
     started = perf_counter()
     reads = [0]
@@ -353,11 +399,12 @@ def build_memory_delivery(
                 reads[0] += 1
                 return super().open(mode, *args, **kwargs)
 
+        approved_paths = _task_paths(task_paths) if task_paths is not None else None
         bound_root = ReadPath(root)
         source = (_checkpoint_source(bound_root, session_id, current_time, max_age_days)
                   or _canonical_source(bound_root, session_id, current_time, max_age_days)
                   or _active_source(bound_root, active_task, session_id, current_time, max_age_days, reads))
-        payload = _project(bound_root, source, max_chars)
+        payload = _project(bound_root, source, max_chars, approved_paths)
         reason = "verified"
     except _Reject as exc:
         reason = str(exc)

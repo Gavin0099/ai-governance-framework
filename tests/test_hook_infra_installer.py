@@ -7,6 +7,9 @@ from pathlib import Path
 import pytest
 
 from governance_tools import hook_infra_installer as h
+from runtime_hooks.core._bound_session_start import (
+    has_memory_delivery_opt_in, memory_delivery_opt_in_path,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -14,7 +17,7 @@ def installed_hosts(monkeypatch):
     versions = {'claude': '2.1.55', 'copilot': '1.0.105', 'vscode': '1.146.0',
                 'antigravity': '1.5.10', 'codex': '0.171.0-alpha.13'}
     events = {'PreToolUse', 'PostToolUse', 'SubagentStart', 'SubagentStop', 'PreCompact',
-              'PostCompact', 'Interrupt', 'PermissionRequest'}
+              'PostCompact', 'Interrupt', 'PermissionRequest', 'SessionStart'}
     monkeypatch.setattr(h, 'probe_host', lambda name, **_: {'version': versions[name], 'events': events if name == 'codex' else None})
     return versions
 
@@ -27,7 +30,13 @@ def roots(tmp_path):
     for script in h.SCRIPTS:
         path = framework / script
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('', encoding='utf-8')
+        if script == h.CORE['SessionStart']:
+            path.write_bytes((h.DEFAULT_FRAMEWORK_ROOT / script).read_bytes())
+        else:
+            path.write_text('', encoding='utf-8')
+    core = framework / 'runtime_hooks/core/_bound_session_start.py'
+    core.parent.mkdir(parents=True)
+    core.write_bytes((h.DEFAULT_FRAMEWORK_ROOT / core.relative_to(framework)).read_bytes())
     return repo, framework
 
 
@@ -40,10 +49,9 @@ def test_noop(roots, platform):
 
 @pytest.mark.parametrize('platform,flags,reason', [
     ('claude', {'enable_destructive_guard': True}, 'requires tool hooks'),
-    ('vscode', {'enable_lifecycle_ext': True, 'enable_pre_compact': True, 'enable_memory_delivery': True}, 'does not consume additionalContext'),
     ('claude', {'enable_antigravity_core': True}, 'only valid'),
     ('codex', {'enable_antigravity_core': True}, 'only valid'),
-    ('claude', {'enable_memory_delivery': True}, 'requires pre compact'),
+    ('claude', {'enable_memory_delivery': True}, 'requires exactly one compatible Framework SessionStart'),
     ('copilot', {'enable_pre_compact': True}, 'requires lifecycle'),
     ('antigravity', {'enable_lifecycle_ext': True}, 'unavailable'),
 ])
@@ -224,7 +232,6 @@ def test_antigravity_disabled_wrong_location_and_cleanup(roots):
 
 
 @pytest.mark.parametrize('platform,caps', [
-    ('vscode', {'lifecycle_ext': True, 'pre_compact': True, 'memory_delivery': True}),
     ('antigravity', {'lifecycle_ext': True}),
     ('claude', {'antigravity_core': True}),
 ])
@@ -542,7 +549,7 @@ def test_copilot_precompact_memory_delivery_is_blocked(roots):
     result = h.install(repo, 'copilot', framework, enable_lifecycle_ext=True,
                        enable_pre_compact=True, enable_memory_delivery=True)
     assert result['status'] == 'blocked'
-    assert result['message'] == 'Copilot preCompact is notification-only and does not consume additionalContext; use sessionStart for context delivery'
+    assert 'requires exactly one compatible Framework SessionStart' in result['message']
     assert list(repo.iterdir()) == []
     assert h.install(repo, 'copilot', framework, enable_lifecycle_ext=True,
                      enable_pre_compact=True)['status'] == 'installed'
@@ -550,6 +557,126 @@ def test_copilot_precompact_memory_delivery_is_blocked(roots):
     assert 'preCompact' in config['hooks']
     assert '--enable-memory-delivery' not in json.dumps(config['hooks']['preCompact'])
     assert h.verify(repo, 'copilot', framework)['installed']
+
+
+@pytest.mark.parametrize('platform,harness', [
+    ('codex', None), ('claude', None), ('copilot', None), ('vscode', 'copilot'),
+    ('vscode', 'local'), ('antigravity', None),
+])
+def test_memory_opt_in_preserves_session_start_and_is_worktree_scoped(roots, platform, harness, monkeypatch):
+    from governance_tools.hook_installer import COPILOT_LIFECYCLE_FILES
+    from governance_tools.manage_agent_closeout import ClaudeAdapter
+    from runtime_hooks.adapters.codex.session_start import SESSION_START_MATCHER, hook_payload
+
+    repo, framework = roots
+    git = ['git', '-C', str(repo)]
+    subprocess.run([*git, 'init'], capture_output=True, check=True)
+    # No process-wide or user-level Claude settings belong to this fixture.
+    monkeypatch.setattr(Path, 'home', lambda: repo.parent / 'test-home')
+    flags = {}
+    if platform == 'codex':
+        path = repo / h.LOCATIONS[platform]
+        identity = 'runtime_hooks/adapters/codex/session_start.py'
+        group = {'matcher': SESSION_START_MATCHER, 'hooks': [hook_payload(repo, framework)]}
+        config = {'hooks': {'SessionStart': [group], 'Stop': [{'hooks': [{'type': 'command', 'command': 'echo user-owned'}]}]}}
+    elif platform == 'claude':
+        path = repo / h.LOCATIONS[platform]
+        identity = ClaudeAdapter.LIFECYCLE_SCRIPT
+        config = {'hooks': {'SessionStart': [{'hooks': [ClaudeAdapter._expected_hooks(repo, framework)['SessionStart']]}]}}
+    elif platform in ('copilot', 'vscode'):
+        identity, bridge, _ = COPILOT_LIFECYCLE_FILES[0]
+        template, registration, _ = COPILOT_LIFECYCLE_FILES[2]
+        path = repo / registration
+        config = json.loads((h.DEFAULT_FRAMEWORK_ROOT / template).read_text(encoding='utf-8'))
+        (framework / template).parent.mkdir(parents=True, exist_ok=True)
+        (framework / template).write_text(json.dumps(config), encoding='utf-8')
+        (repo / bridge).parent.mkdir(parents=True, exist_ok=True)
+        (repo / bridge).write_bytes((h.DEFAULT_FRAMEWORK_ROOT / identity).read_bytes())
+    else:
+        assert h.install(repo, platform, framework, enable_antigravity_core=True)['status'] == 'installed'
+        path = repo / h.LOCATIONS[platform]
+        flags['enable_antigravity_core'] = True
+    if platform != 'antigravity':
+        (framework / identity).parent.mkdir(parents=True, exist_ok=True)
+        if platform in ('copilot', 'vscode'):
+            (framework / identity).write_bytes((repo / bridge).read_bytes())
+        else:
+            (framework / identity).write_bytes((h.DEFAULT_FRAMEWORK_ROOT / identity).read_bytes())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config), encoding='utf-8')
+    native_before = path.read_bytes()
+    assert not has_memory_delivery_opt_in(repo, platform)
+    result = h.install(repo, platform, framework, vscode_harness=harness, enable_memory_delivery=True, **flags)
+    assert result['status'] == 'installed', result
+    assert has_memory_delivery_opt_in(repo, platform)
+    assert path.read_bytes() == native_before
+    sibling_host = 'vscode' if platform == 'copilot' else 'copilot'
+    assert not has_memory_delivery_opt_in(repo, sibling_host)
+    verified = h.verify(repo, platform, framework, vscode_harness=harness)
+    assert verified['installed'] and verified['capabilities']['memory_delivery'], verified
+    assert verified['memory_delivery']['session_start_configured']
+    assert h.upgrade(repo, platform, framework, vscode_harness=harness)['status'] == 'already_current'
+    assert path.read_bytes() == native_before
+    if platform == 'copilot':
+        combined = h.install(repo, platform, framework, enable_lifecycle_ext=True,
+                             enable_pre_compact=True, enable_memory_delivery=True)
+        assert combined['status'] == 'installed', combined
+        infra = (repo / h.LOCATIONS['copilot']).read_text(encoding='utf-8')
+        assert '--enable-memory-delivery' not in infra
+    assert h.upgrade(repo, platform, framework, vscode_harness=harness,
+                     enable_memory_delivery=False)['status'] == 'upgraded'
+    assert not has_memory_delivery_opt_in(repo, platform)
+    assert path.read_bytes() == native_before
+    if platform == 'codex':
+        config['hooks']['SessionStart'].append(group)
+        path.write_text(json.dumps(config), encoding='utf-8')
+        conflicting = path.read_bytes()
+        assert h.install(repo, platform, framework, enable_memory_delivery=True)['status'] == 'blocked'
+        assert path.read_bytes() == conflicting
+
+
+def test_antigravity_core_and_memory_can_install_together(roots):
+    repo, framework = roots
+    subprocess.run(['git', '-C', str(repo), 'init'], capture_output=True, check=True)
+    result = h.install(repo, 'antigravity', framework, enable_antigravity_core=True, enable_memory_delivery=True)
+    assert result['status'] == 'installed', result
+    assert has_memory_delivery_opt_in(repo, 'antigravity')
+    path = repo / h.LOCATIONS['antigravity']
+    config = path.read_bytes()
+    assert h.upgrade(repo, 'antigravity', framework, enable_antigravity_core=False)['status'] == 'blocked'
+    assert h.install(repo, 'antigravity', framework, enable_tool_hooks=True)['status'] == 'blocked'
+    assert path.read_bytes() == config
+    assert h.uninstall(repo, 'antigravity', framework)['status'] == 'uninstalled'
+    assert not has_memory_delivery_opt_in(repo, 'antigravity')
+
+
+def test_old_framework_does_not_claim_memory_delivery_opt_in(roots):
+    repo, framework = roots
+    subprocess.run(['git', '-C', str(repo), 'init'], capture_output=True, check=True)
+    (framework / 'runtime_hooks/core/_bound_session_start.py').write_text('# older interface', encoding='utf-8')
+    result = h.install(repo, 'antigravity', framework, enable_antigravity_core=True, enable_memory_delivery=True)
+    assert result['status'] == 'blocked'
+    assert not has_memory_delivery_opt_in(repo, 'antigravity')
+    assert not (repo / h.LOCATIONS['antigravity']).exists()
+
+
+def test_managed_opt_in_does_not_cross_linked_worktrees_or_replace_unknown_file(roots):
+    repo, framework = roots
+    git = ['git', '-C', str(repo)]
+    subprocess.run([*git, 'init'], capture_output=True, check=True)
+    subprocess.run([*git, '-c', 'user.name=Tester', '-c', 'user.email=test@example.org',
+                    'commit', '--allow-empty', '-m', 'Fixture'], capture_output=True, check=True)
+    sibling = repo.parent / 'linked-worktree'
+    subprocess.run([*git, 'worktree', 'add', '--detach', str(sibling)], capture_output=True, check=True)
+    assert h.install(sibling, 'antigravity', framework, enable_antigravity_core=True,
+                     enable_memory_delivery=True)['status'] == 'installed'
+    assert has_memory_delivery_opt_in(sibling, 'antigravity')
+    assert not has_memory_delivery_opt_in(repo, 'antigravity')
+    switch = memory_delivery_opt_in_path(sibling, 'antigravity')
+    switch.write_bytes(b'user data')
+    assert not has_memory_delivery_opt_in(sibling, 'antigravity')
+    assert h.uninstall(sibling, 'antigravity', framework)['status'] == 'blocked'
+    assert switch.read_bytes() == b'user data'
 
 
 @pytest.mark.parametrize('harness,event', [('copilot', 'preCompact'), ('local', 'PreCompact')])

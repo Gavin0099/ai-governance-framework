@@ -28,6 +28,7 @@ from governance_tools.hook_infra_installer import (
     CLAUDE_CLEANUP_EVENTS, CLAUDE_CLEANUP_NOTE, CODEX_OBSERVATIONS, CODEX_OBSERVER,
     codex_observer_handler, verify_claude_worktree_cleanup,
 )
+from runtime_hooks.core._bound_session_start import configured_memory_delivery_opt_ins
 
 
 REPORT_VERSION = "0.1"
@@ -1403,6 +1404,7 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
     delivery_sources = []
     if os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1":
         delivery_sources.append("environment:AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY")
+    delivery_sources.extend(str(path) for path in configured_memory_delivery_opt_ins(repo).values())
     config_paths = [repo / ".claude/settings.json", repo / ".claude/settings.local.json",
                     repo / ".gemini/settings.json", repo / ".codex/hooks.json", repo / ".agents/hooks.json"]
     config_paths.extend(sorted((repo / ".github/hooks").glob("*.json")))

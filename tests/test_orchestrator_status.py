@@ -1,11 +1,16 @@
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
 
 import pytest
+
+from governance_tools.orchestrator_status import advance, repair_trigger
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -336,3 +341,375 @@ def test_approved_copilot_subagent_requires_native_agent_and_reports_present_eff
     rejected = status(invoke, events=[capture], approve=True)["dispatches"][0]
     assert rejected["effective_model"] == "UNKNOWN"
     assert rejected["effective_effort"] == "UNKNOWN"
+
+
+def advance_route(stage, *parents, writes=(), role="worker"):
+    return {
+        "stage": stage, "role": role, "tier": "T2", "provider": "openai", "budget_remaining": 8,
+        "write_paths": list(writes), "depends_on": [{"stage": parent, "role": "worker"} for parent in parents],
+        "candidates": [profile("primary", 4)],
+    }
+
+
+@pytest.fixture
+def advance_flow(tmp_path):
+    packet_path = tmp_path / "task.md"
+    state_path = tmp_path / "run-state.md"
+    fence = "```"
+
+    def create(routes, state=None):
+        routing = {"run_state": state_path.name, "routes": routes,
+                   "review": {"target": TARGET, "evidence_refs": ["exact-diff", "test-receipt"]}}
+        packet = f"## identity\n\n- task_id: task\n\n## routing\n\n{fence}json\n{json.dumps(routing)}\n{fence}\n"
+        packet_path.write_bytes(packet.replace("\n", "\r\n").encode())
+        if state is None:
+            state = {"task_id": "task", "as_of": NOW, "main": {
+                "thread_id": "main", "invocation_id": "main-turn", "started_at": START,
+            }, "dispatches": []}
+        text = f"前言\n\n## routing observations\n\n{fence}json\n{json.dumps(state)}\n{fence}\n\n## appendix\n\n保留\n"
+        state_path.write_bytes(text.replace("\n", "\r\n").encode())
+        return hashlib.sha256(packet_path.read_bytes()).hexdigest()
+
+    def execute(dispatch, digest, authorize=lambda *_: True, *, authority_binding=None):
+        return advance(packet_path, approved_packet_sha256=digest, authorize=authorize, dispatch=dispatch,
+                       authority_binding=authority_binding)
+
+    return create, execute, state_path
+
+
+def advance_statuses(result):
+    return {item["stage"]: item["status"] for item in result["advance"]["routes"]}
+
+
+def test_advance_runs_newly_eligible_route_while_an_independent_worker_is_active(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first"), advance_route("independent"), advance_route("next", "first")])
+    independent_started = Event()
+    next_started = Event()
+    calls = []
+
+    def dispatcher(task_id, route, selected, attempt_id):
+        stage = route["stage"]
+        calls.append((stage, attempt_id))
+        assert task_id == "task" and selected["id"] == "primary"
+        if stage == "independent":
+            independent_started.set()
+            assert next_started.wait(4), "a ready dependent was delayed until the unrelated worker finished"
+        elif stage == "first":
+            assert independent_started.wait(4)
+        else:
+            next_started.set()
+        return {"status": "COMPLETED", "evidence_ref": f"fixture:{stage}"}
+
+    result = execute(dispatcher, approved)
+    assert set(advance_statuses(result).values()) == {"COMPLETED"}
+    assert len({attempt for _, attempt in calls}) == 3
+    assert result["dispatches"] == []  # Deterministic adapter evidence cannot fabricate a native observation.
+    assert result["commit_authorized"] is result["push_authorized"] is False
+    before = state_path.read_bytes()
+    assert before.startswith("前言\r\n".encode()) and before.endswith("保留\r\n".encode())
+    assert execute(dispatcher, approved) == result
+    assert len(calls) == 3 and before == state_path.read_bytes()
+
+
+def test_advance_holds_unqualified_or_unauthorized_work_and_releases_independent_branches(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create([
+        advance_route("bad"), advance_route("incomplete"), advance_route("denied"),
+        advance_route("blocked", "bad"), advance_route("later", "blocked"), advance_route("standalone"),
+    ])
+
+    def dispatcher(_, route, *_unused):
+        match route["stage"]:
+            case "bad":
+                return {"status": "FAILED", "evidence_ref": "fixture:failed"}
+            case "incomplete":
+                return {"status": "COMPLETED"}
+            case "standalone":
+                return {"status": "COMPLETED", "evidence_ref": "fixture:standalone"}
+        pytest.fail("blocked or denied route reached the adapter")
+
+    result = execute(dispatcher, approved, lambda _, route, _profile: route["stage"] != "denied")
+    assert advance_statuses(result) == {
+        "bad": "FAILED", "incomplete": "HOLD", "denied": "HOLD", "blocked": "BLOCKED",
+        "later": "BLOCKED", "standalone": "COMPLETED",
+    }
+    assert {item["stage"] for item in result["advance"]["attempts"]} == {"bad", "incomplete", "standalone"}
+    assert b"fixture:failed" in state_path.read_bytes()
+
+
+def test_advance_reserves_before_dispatch_and_concurrent_caller_does_not_replay(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first"), advance_route("second"), advance_route("third")])
+    entered, release = Event(), Event()
+    calls = []
+
+    def dispatcher(_task_id, _route, _profile, attempt_id):
+        calls.append(attempt_id)
+        if len(calls) == 2:
+            entered.set()
+        assert release.wait(4)
+        return {"status": "COMPLETED", "evidence_ref": "fixture:done"}
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(execute, dispatcher, approved)
+        try:
+            assert entered.wait(4)
+            assert state_path.read_bytes().count(b'"status": "RESERVED"') == 2
+            result = execute(dispatcher, approved)
+            assert advance_statuses(result) == {"first": "HOLD", "second": "HOLD", "third": "HOLD"}
+            assert result["advance"]["routes"][2]["reason"] == "Run State capacity is occupied by reserved attempts"
+        finally:
+            release.set()
+        assert set(advance_statuses(worker.result(timeout=4)).values()) == {"COMPLETED"}
+    assert len(set(calls)) == len(calls) == 3
+
+
+def test_advance_interrupted_attempt_stays_reserved_and_is_not_automatically_replayed(advance_flow):
+    create, execute, _ = advance_flow
+    approved = create([advance_route("first"), advance_route("after", "first")])
+
+    def interrupted(*_):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        execute(interrupted, approved)
+    result = execute(lambda *_: pytest.fail("an interrupted attempt was replayed"), approved)
+    assert advance_statuses(result) == {"first": "HOLD", "after": "BLOCKED"}
+    assert result["advance"]["attempts"][0]["status"] == "RESERVED"
+
+
+@pytest.mark.parametrize("routes, problem", [
+    ([advance_route("first", "missing")], "undeclared dependency"),
+    ([advance_route("first", "second"), advance_route("second", "first")], "cycle"),
+    ([advance_route("first", writes=["src/owned"]), advance_route("second", writes=["SRC/owned/file"])], "overlapping"),
+    ([advance_route("first", writes=["src/../outside"])], "unsafe relative path"),
+    ([advance_route("first", writes=["src/NUL.txt"])], "unsafe relative path"),
+])
+def test_advance_rejects_invalid_graph_before_side_effects(advance_flow, routes, problem):
+    create, execute, state_path = advance_flow
+    approved = create(routes)
+    before = state_path.read_bytes()
+    with pytest.raises(ValueError, match=problem):
+        execute(lambda *_: pytest.fail("invalid graph reached adapter"), approved)
+    assert state_path.read_bytes() == before
+
+
+def test_advance_freezes_packet_and_run_state_binding(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first")])
+    reject_dispatch = lambda *_: pytest.fail("invalid approval reached adapter")
+    with pytest.raises(ValueError, match="approved bytes"):
+        execute(reject_dispatch, "ab" * 32)
+    execute(lambda *_: {"status": "COMPLETED", "evidence_ref": "fixture:done"}, approved)
+    state_path.write_bytes(state_path.read_bytes().replace(b'"invocation_id": "main-turn"',
+                                                          b'"invocation_id": "other"', 1))
+    with pytest.raises(ValueError, match="different approved packet or invocation"):
+        execute(reject_dispatch, approved)
+
+
+@pytest.mark.parametrize("change", [None, {"expected_head": "c" * 40}, {"approved_profiles": []},
+                                    {"worktree": "other-worktree"}])
+def test_advance_cannot_reuse_terminal_state_under_changed_authority(advance_flow, change):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first")])
+    authority = {"expected_head": TARGET, "worktree": "fixture-worktree", "approved_profiles": ["primary"]}
+    original = execute(lambda *_: {"status": "COMPLETED", "evidence_ref": "fixture:done"}, approved,
+                       authority_binding=authority)
+    reject_dispatch = lambda *_: pytest.fail("changed dispatch authority reached adapter")
+    before = state_path.read_bytes()
+    with pytest.raises(ValueError, match="different dispatch authority"):
+        execute(reject_dispatch, approved, authority_binding=None if change is None else {**authority, **change})
+    assert state_path.read_bytes() == before
+    assert execute(reject_dispatch, approved, authority_binding=authority) == original
+
+
+def test_advance_rejects_noncanonical_attempt_identity(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first")])
+    result = execute(lambda *_: {"status": "HOLD"}, approved)
+    attempt = result["advance"]["attempts"][0]
+    assert "reason" in attempt
+    state_path.write_bytes(state_path.read_bytes().replace(attempt["attempt_id"].encode(), b"../other"))
+    with pytest.raises(ValueError, match="invalid|malformed"):
+        execute(lambda *_: pytest.fail("forged attempt identifier reached adapter"), approved)
+
+
+@pytest.mark.parametrize("issue", [None, "wrong-parent", "wrong-target", "missing", "held"])
+def test_advance_review_requires_accepted_native_observation(advance_flow, issue):
+    create, execute, _ = advance_flow
+    approved = create([advance_route("review", role="reviewer")])
+
+    def dispatcher(*_):
+        stamp = datetime.now(timezone.utc).isoformat()
+        binding = {"dispatch_id": "native-dispatch", "parent_id": "main"}
+        target = "e" * 40 if issue == "wrong-target" else TARGET
+        observation = {**binding, "stage": "review", "role": "reviewer", "thread_id": "review-child",
+                       "started_at": stamp, "fresh_context": True, "target": target,
+                       "ack": {**binding, "thread_id": "review-child", "observed_at": stamp,
+                               "evidence_ref": "fixture:native-ack"},
+                       "result": {**binding, "source_thread_id": "review-child", "target": target,
+                                  "observed_at": stamp, "evidence_ref": "fixture:native-result",
+                                  "verdict": "pass", "inspected_evidence_refs": ["exact-diff", "test-receipt"]}}
+        if issue == "wrong-parent":
+            observation["ack"]["parent_id"] = "someone-else"
+        return {"status": "HOLD" if issue == "held" else "COMPLETED", "evidence_ref": "fixture:verified-review",
+                "observation": None if issue == "missing" else observation}
+
+    result = execute(dispatcher, approved)
+    assert advance_statuses(result)["review"] == ("COMPLETED" if issue is None else "HOLD")
+    assert result["review"]["candidate_for_commit"] is (issue is None)
+    assert result["commit_authorized"] is False
+
+
+def _carrier_result(route, attempt_id, thread, *, target=None, refs=(), verdict=None):
+    t = datetime.now(timezone.utc).isoformat()
+    binding = {"dispatch_id": attempt_id, "parent_id": "main"}
+    ref = f"fixture:{route['stage']}"
+    observation = {
+        **binding, "stage": route["stage"], "role": route["role"], "thread_id": thread,
+        "started_at": t, "fresh_context": True, "target": target,
+        "ack": {**binding, "thread_id": thread, "observed_at": t, "evidence_ref": ref + "#ack"},
+        "result": {**binding, "source_thread_id": thread, "observed_at": t, "evidence_ref": ref + "#result",
+                   "target": target, "verdict": verdict, "inspected_evidence_refs": list(refs)},
+    }
+    return {"status": "COMPLETED", "evidence_ref": ref, "observation": observation}
+
+
+def test_advance_rejects_two_concurrent_authors_reusing_one_carrier_thread(advance_flow):
+    create, execute, _ = advance_flow
+    approved = create([advance_route("first"), advance_route("second")])
+
+    def dispatch(_, route, _profile, attempt_id):
+        return _carrier_result(route, attempt_id, "same-thread")
+
+    result = execute(dispatch, approved)
+    assert sorted(advance_statuses(result).values()) == ["COMPLETED", "HOLD"]
+    assert len(result["dispatches"]) == 1
+    assert result["dispatches"][0]["thread_id"] == "same-thread"
+    assert execute(lambda *_: pytest.fail("reserved native author was replayed"), approved) == result
+
+
+def _test_repair_routes():
+    def ref(stage, role):
+        return {"stage": stage, "role": role}
+
+    def route(stage, role, operation, *parents, **extras):
+        return {**advance_route(stage, role=role), "operation": operation,
+                "depends_on": [ref(*parent) for parent in parents], **extras}
+
+    guard = {"repair_for": ref("review", "reviewer"), "repair_on_test_failure": True}
+    return [
+        route("implement", "implementer", "implement_patch"),
+        route("test", "tester", "test_candidate", ("implement", "implementer"), tier="T0"),
+        route("review", "reviewer", "review_candidate", ("test", "tester"), freeze_from=ref("test", "tester")),
+        route("correct", "implementer", "implement_patch", ("review", "reviewer"), **guard),
+        route("retest", "tester", "test_candidate", ("correct", "implementer"), tier="T0", **guard),
+        route("rereview", "reviewer", "review_candidate", ("retest", "tester"),
+              freeze_from=ref("retest", "tester"), **guard),
+    ]
+
+
+@pytest.mark.parametrize(("initial", "retry", "expected_review", "expected_correction"), [
+    ("assertion", "pass", "BLOCKED", ["correct", "retest", "rereview"]),
+    ("assertion", "assertion", "BLOCKED", ["correct", "retest"]),
+    ("unauthorized-correction", "pass", "BLOCKED", []),
+    ("host-hold", "pass", "BLOCKED", []),
+    ("unknown-failure", "pass", "BLOCKED", []),
+    ("invalid-digest", "pass", "BLOCKED", []),
+    ("legacy", "pass", "BLOCKED", []),
+    ("request-changes", "pass", "COMPLETED", ["correct", "retest", "rereview"]),
+    ("accept", "pass", "COMPLETED", []),
+])
+def test_advance_routes_only_evidenced_failures_through_one_correction(
+        advance_flow, initial, retry, expected_review, expected_correction):
+    create, execute, _ = advance_flow
+    routes = _test_repair_routes()
+    if initial == "legacy":
+        for route in routes:
+            route.pop("repair_on_test_failure", None)
+    approved = create(routes)
+    calls = []
+    digest = "b" * 64
+
+    def dispatch(_, route, _profile, attempt_id):
+        stage = route["stage"]
+        calls.append(stage)
+        ref = f"fixture:{stage}"
+        if stage == "test" and initial == "host-hold":
+            return {"status": "HOLD", "reason": "pytest did not start"}
+        if (stage == "test" and initial not in {"request-changes", "accept"}) or (
+                stage == "retest" and retry == "assertion"):
+            result = {"status": "FAILED", "evidence_ref": ref}
+            if initial != "unknown-failure":
+                result.update(failure_kind="product_test_failure", receipt_sha256=(
+                    "invalid" if initial == "invalid-digest" else digest))
+            return result
+        if stage in {"test", "retest"}:
+            return {"status": "COMPLETED", "evidence_ref": ref,
+                    "review_candidate": {"target": digest, "evidence_refs": [ref]}}
+        if stage in {"review", "rereview"}:
+            verdict = "changes requested" if stage == "review" and initial == "request-changes" else "pass"
+            source = route["freeze_from"]["stage"]
+            return _carrier_result(route, attempt_id, stage + "-child", target=digest,
+                                   refs=(f"fixture:{source}",), verdict=verdict)
+        return {"status": "COMPLETED", "evidence_ref": ref}
+
+    result = execute(dispatch, approved, lambda _, route, _profile: (
+        route["stage"] != "correct" or initial != "unauthorized-correction"))
+    statuses = advance_statuses(result)
+    assert statuses["review"] == expected_review
+    assert [stage for stage in calls if stage in {"correct", "retest", "rereview"}] == expected_correction
+    assert result["review"]["candidate_for_commit"] is ("rereview" in expected_correction or initial == "accept")
+    attempts = {(item["stage"], item["role"]): item for item in result["advance"]["attempts"]}
+    trigger = repair_trigger({"routes": routes}, routes[3], attempts)
+    if initial in {"assertion", "unauthorized-correction"}:
+        assert trigger == ("product_test_failure", ("test", "tester"))
+        assert attempts[("test", "tester")]["receipt_sha256"] == digest
+    elif initial == "request-changes":
+        assert trigger == ("review_changes_requested", ("review", "reviewer"))
+    else:
+        assert trigger is None
+    if initial == "invalid-digest":
+        assert statuses["test"] == "HOLD"
+        assert "failure_kind" not in attempts[("test", "tester")]
+    if retry == "assertion":
+        assert statuses["retest"] == "FAILED" and statuses["rereview"] == "BLOCKED"
+
+
+@pytest.mark.parametrize(("index", "changes", "error"), [
+    (0, {"repair_on_test_failure": False}, "boolean on a guarded repair route"),
+    (3, {"repair_on_test_failure": "true"}, "boolean on a guarded repair route"),
+    (3, {"repair_on_test_failure": False}, "opt-in across one correction lane"),
+    (2, {"freeze_from": None}, "original direct T0 test dependency"),
+    (1, {"tier": "T2"}, "original direct T0 test dependency"),
+    (3, {"depends_on": [{"stage": "review", "role": "reviewer"}, {"stage": "test", "role": "tester"}]},
+     "single reviewer, correction, retest, rereview chain"),
+])
+def test_advance_rejects_unbound_test_repair_before_dispatch(advance_flow, index, changes, error):
+    create, execute, state_path = advance_flow
+    routes = _test_repair_routes()
+    routes[index].update(changes)
+    approved = create(routes)
+    before = state_path.read_bytes()
+    with pytest.raises(ValueError, match=error):
+        execute(lambda *_: pytest.fail("unbound repair reached the adapter"), approved)
+    assert state_path.read_bytes() == before
+
+
+def test_advance_rejects_malformed_saved_test_failure_before_dispatch(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create(_test_repair_routes())
+    receipt_digest = "a" * 64
+
+    def dispatch(_, route, *_unused):
+        if route["stage"] == "implement":
+            return {"status": "COMPLETED", "evidence_ref": "fixture:patch"}
+        assert route["stage"] == "test"
+        return {"status": "FAILED", "failure_kind": "product_test_failure",
+                "evidence_ref": "fixture:test", "receipt_sha256": receipt_digest}
+
+    execute(dispatch, approved, lambda _, route, _profile: route["stage"] != "correct")
+    state_path.write_bytes(state_path.read_bytes().replace(receipt_digest.encode(), b"malformed"))
+    with pytest.raises(ValueError, match="unqualified product test failure"):
+        execute(lambda *_: pytest.fail("malformed receipt reached the adapter"), approved)
