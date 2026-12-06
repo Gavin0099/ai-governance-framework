@@ -54,6 +54,17 @@ def governance_hooks(data, event):
     return found
 
 
+@pytest.mark.parametrize("payload", [b'{"value":' + b'[' * 128 + b'0' + b']' * 128 + b'}', b'{invalid'])
+def test_uninstall_unsafe_settings_blocks_without_writes(adapter, tmp_path, payload):
+    path = tmp_path / ".gemini/settings.json"
+    path.parent.mkdir()
+    path.write_bytes(payload)
+    result = adapter.uninstall(tmp_path)
+    assert result["status"] == "blocked"
+    assert result["location"] == str(path)
+    assert path.read_bytes() == payload
+
+
 @pytest.mark.parametrize("hooks_already_installed", [False, True])
 def test_gemini_only_install_projects_formal_closeout_guidance(
     adapter, tmp_path, monkeypatch, capsys, hooks_already_installed

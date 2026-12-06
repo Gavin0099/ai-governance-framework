@@ -305,6 +305,67 @@ def test_all_install_preflights_gemini_before_any_writes(tmp_path, monkeypatch, 
     assert manage_agent_closeout.GeminiAdapter().verify(tmp_path, FRAMEWORK)["status"] == "blocked"
 
 
+def test_all_install_copilot_disabled_blocks_all_writes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
+    path = tmp_path / ".github/hooks/session-end.json"
+    path.parent.mkdir(parents=True)
+    original = b'{"disableAllHooks": true}'
+    path.write_bytes(original)
+    monkeypatch.setattr(sys, "argv", ["manage_agent_closeout", "--project-root", str(tmp_path),
+                                    "--format", "json", "install", "--agent", "all"])
+    assert manage_agent_closeout.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["agent"] == "copilot"
+    assert result["status"] in {"blocked", "error"}
+    assert path.read_bytes() == original
+    assert [p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()] == [
+        ".github/hooks/session-end.json"]
+
+
+def test_all_install_gemini_conflict_blocks_all_writes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
+    path = tmp_path / "home/.gemini/settings.json"
+    path.parent.mkdir(parents=True)
+    original = json.dumps({"hooks": {"SessionEnd": [{"hooks": [
+        {"type": "command", "command": LEGACY_SHELL}]}]}}).encode()
+    path.write_bytes(original)
+    monkeypatch.setattr(sys, "argv", ["manage_agent_closeout", "--project-root", str(tmp_path),
+                                    "--format", "json", "install", "--agent", "all"])
+    assert manage_agent_closeout.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["agent"] == "gemini" and result["status"] == "blocked"
+    assert path.read_bytes() == original
+    assert [p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()] == [
+        "home/.gemini/settings.json"]
+
+
+def test_all_install_invalid_gemini_instructions_blocks_all_writes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
+    path = tmp_path / "GEMINI.md"
+    path.write_bytes(b"\xff")
+    monkeypatch.setattr(sys, "argv", ["manage_agent_closeout", "--project-root", str(tmp_path),
+                                    "--format", "json", "install", "--agent", "all"])
+    assert manage_agent_closeout.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["agent"] == "gemini" and result["status"] == "blocked"
+    assert path.read_bytes() == b"\xff"
+    assert [p.name for p in tmp_path.iterdir()] == ["GEMINI.md"]
+
+
+@pytest.mark.parametrize("payload", [b'{"value":' + b'[' * 128 + b'0' + b']' * 128 + b'}', b'{invalid'])
+def test_uninstall_unsafe_settings_blocks_without_writes(adapter, tmp_path, payload):
+    path = tmp_path / ".claude/settings.json"
+    path.parent.mkdir()
+    path.write_bytes(payload)
+    result = adapter.uninstall(tmp_path)
+    assert result["status"] == "blocked"
+    assert result["location"] == str(path)
+    assert path.read_bytes() == payload
+
+
 def test_correct_binding_is_idempotent(adapter, tmp_path):
     assert adapter.install(tmp_path, tmp_path / "fw")["status"] == "installed"
     path = tmp_path / ".claude/settings.json"

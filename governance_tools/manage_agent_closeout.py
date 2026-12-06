@@ -591,7 +591,7 @@ class ClaudeAdapter(AgentAdapter):
             changed = changed or event_changed
         return changed
 
-    def install(self, project_root: Path, framework_root: Path) -> dict[str, Any]:
+    def install(self, project_root: Path, framework_root: Path, *, preflight: bool = False) -> dict[str, Any]:
         from governance_tools.hook_installer import install_claude_instructions
 
         settings_path = project_root / ".claude/settings.json"
@@ -616,6 +616,8 @@ class ClaudeAdapter(AgentAdapter):
                                                           for h in group.get("hooks", [])):
                             return {"status": "blocked", "location": str(path),
                                     "message": "Conflicting Governance hook outside scoped settings.json; not modified."}
+        if preflight:
+            return {"status": "ready"}
         instructions = install_claude_instructions(project_root, framework_root)
         if not instructions.ok:
             return {"status": "blocked", "location": str(settings_path),
@@ -654,7 +656,11 @@ class ClaudeAdapter(AgentAdapter):
 
     def uninstall(self, project_root: Path) -> dict[str, Any]:
         settings_path = project_root / ".claude" / "settings.json"
-        data = _read_json(settings_path)
+        try:
+            data = _read_settings_json(settings_path)
+        except (OSError, ValueError, RecursionError) as exc:
+            return {"agent": self.agent_id, "status": "blocked", "location": str(settings_path),
+                    "message": f"Unable to safely read Claude settings; not modified: {exc}"}
         hooks = data.get("hooks", {})
         if isinstance(hooks, dict) and self._remove_governance_hooks(hooks):
             _write_json(settings_path, data)
@@ -848,7 +854,7 @@ class CopilotAdapter(AgentAdapter):
             return "CORRECTLY_INSTALLED"
         return "STALE_OR_WRONG_BINDING"
 
-    def install(self, project_root: Path, framework_root: Path) -> dict[str, Any]:
+    def install(self, project_root: Path, framework_root: Path, *, preflight: bool = False) -> dict[str, Any]:
         hook_path = self._hook_path(project_root)
         blockers = self._configuration_blockers(project_root)
         if blockers:
@@ -868,6 +874,8 @@ class CopilotAdapter(AgentAdapter):
         except (OSError, ValueError, UnicodeError) as exc:
             return {"status": "error", "location": str(hook_path),
                     "message": f"Cannot safely repair Copilot hook configuration: {exc}"}
+        if preflight:
+            return {"status": "ready"}
         data["version"] = 1
         data.setdefault("hooks", {})["sessionEnd"] = [
             h for h in hooks if not self._is_governance_hook(h)
@@ -1251,7 +1259,7 @@ class GeminiAdapter(AgentAdapter):
             changed = changed or event_changed
         return changed
 
-    def install(self, project_root: Path, framework_root: Path) -> dict[str, Any]:
+    def install(self, project_root: Path, framework_root: Path, *, preflight: bool = False) -> dict[str, Any]:
         from governance_tools.hook_installer import install_gemini_instructions
 
         settings_path = self._settings_path(project_root)
@@ -1283,6 +1291,8 @@ class GeminiAdapter(AgentAdapter):
                     ):
                         return {"status": "blocked", "location": str(user_path),
                                 "message": "Conflicting Governance hook outside scoped settings.json; not modified."}
+        if preflight:
+            return {"status": "ready"}
         instructions = install_gemini_instructions(project_root, framework_root)
         if not instructions.ok:
             return {"status": "blocked", "location": str(settings_path),
@@ -1330,7 +1340,11 @@ class GeminiAdapter(AgentAdapter):
 
     def uninstall(self, project_root: Path) -> dict[str, Any]:
         settings_path = self._settings_path(project_root)
-        data = _read_json(settings_path)
+        try:
+            data = _read_settings_json(settings_path)
+        except (OSError, ValueError, RecursionError) as exc:
+            return {"agent": self.agent_id, "status": "blocked", "location": str(settings_path),
+                    "message": f"Unable to safely read Gemini settings; not modified: {exc}"}
         hooks = data.get("hooks", {})
         if isinstance(hooks, dict) and self._remove_governance_hooks(hooks):
             _write_json(settings_path, data)
@@ -1916,7 +1930,7 @@ class CodexCLIAdapter(AgentAdapter):
     def _find_current_hook(self, project_root: Path, framework_root: Path) -> bool:
         return self.verify(project_root, framework_root)["installed"]
 
-    def install(self, project_root: Path, framework_root: Path) -> dict[str, Any]:
+    def install(self, project_root: Path, framework_root: Path, *, preflight: bool = False) -> dict[str, Any]:
         hook_path = self._hook_path(project_root)
         source, data, assessment = self._configuration(project_root, framework_root)
         state = assessment["configuration_state"]
@@ -1961,6 +1975,8 @@ class CodexCLIAdapter(AgentAdapter):
                     "hook trust and formal closeout are not verified."
                 ),
             }
+        if preflight:
+            return {"status": "ready"}
         # Preflight both events before writing either. A declared Stop adapter
         # stays intact when its missing SessionStart identity hook is added.
         if state not in {"standard", "project_adapter_verified"}:
@@ -2327,7 +2343,7 @@ def _fmt_op_human(result: dict[str, Any], operation: str) -> str:
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
 
-def _preflight_all_settings(project_root: Path) -> dict[str, Any] | None:
+def _preflight_all_settings(project_root: Path, framework_root: Path) -> dict[str, Any] | None:
     """Check every managed JSON input before a multi-agent install writes."""
     claude = ClaudeAdapter()
     gemini = GeminiAdapter()
@@ -2348,6 +2364,27 @@ def _preflight_all_settings(project_root: Path) -> dict[str, Any] | None:
         except (OSError, ValueError, RecursionError) as exc:
             return {"agent": agent, "status": "blocked", "location": str(path),
                     "message": f"Unable to safely read settings; not modified: {exc}"}
+    for adapter in (claude, copilot, gemini, CodexCLIAdapter()):
+        result = adapter.install(project_root, framework_root, preflight=True)
+        if result.get("status") in {"blocked", "error"}:
+            return {"agent": adapter.agent_id, **result}
+    from governance_tools import hook_installer
+    source = framework_root / hook_installer.AGENT_CONTRACT_TEMPLATE_REL
+    if source.is_file():
+        path = source
+        agent = "claude"
+        try:
+            block = hook_installer._extract_managed_block(
+                hook_installer._read_text(source), hook_installer.AGENT_CONTRACT_BLOCK_BEGIN,
+                hook_installer.AGENT_CONTRACT_BLOCK_END)
+            for agent, filename in (("claude", "CLAUDE.md"), ("claude", "AGENTS.md"),
+                                    ("gemini", "GEMINI.md")):
+                path = project_root / filename
+                existing = path.read_bytes().decode("utf-8") if path.is_file() else None
+                hook_installer._splice_agent_contract(existing, block)
+        except (OSError, ValueError) as exc:
+            return {"agent": agent, "status": "blocked",
+                    "location": str(path), "message": f"Unable to project instructions; not modified: {exc}"}
     return None
 
 
@@ -2438,7 +2475,7 @@ def main() -> int:
     agents = KNOWN_AGENTS if args.agent == "all" else [args.agent]
     results = []
     if args.operation == "install" and args.agent == "all":
-        blocked = _preflight_all_settings(project_root)
+        blocked = _preflight_all_settings(project_root, framework_root)
         if blocked:
             results.append(blocked)
     for agent_id in agents if not results else []:
