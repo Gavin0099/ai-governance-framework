@@ -293,6 +293,81 @@ def test_same_tick_closeout_requires_session_evidence(tmp_path: Path, bound: boo
         assert result["promoted"] is False
 
 
+_MANUAL_CLOSEOUT = (
+    "TASK_INTENT: manual closeout\nWORK_COMPLETED: updated item.txt\n"
+    "FILES_TOUCHED: item.txt\nCHECKS_RUN: NONE\nOPEN_RISKS: NONE\n"
+    "NOT_DONE: NONE\nRECOMMENDED_MEMORY_UPDATE: NO_UPDATE\n"
+)
+
+
+@pytest.mark.parametrize("write_order", ["created", "rewritten", "stale"])
+def test_documented_manual_closeout_in_same_tick(tmp_path: Path, write_order: str) -> None:
+    session_id = "manual-coarse-clock"
+    (tmp_path / "item.txt").write_text("item", encoding="utf-8")
+    closeout = tmp_path / "artifacts" / "session-closeout.txt"
+    closeout.parent.mkdir()
+    if write_order == "stale":
+        closeout.write_text(_MANUAL_CLOSEOUT, encoding="utf-8")
+    elif write_order == "rewritten":
+        closeout.write_text(_MANUAL_CLOSEOUT.replace("manual closeout", "prior task"), encoding="utf-8")
+
+    envelope = write_session_envelope(session_id, tmp_path, provider="test")
+    if write_order != "stale":
+        # The documented manual input is written as plain text, with the seven
+        # required fields and a separate candidate for the active session.
+        closeout.write_text(_MANUAL_CLOSEOUT, encoding="utf-8")
+    _write_bound_candidate(tmp_path, session_id, task_intent="manual closeout",
+                           work_summary="updated item.txt", artifacts_referenced=["item.txt"])
+    coarse = 1_750_000_000
+    envelope_path = Path(envelope["artifact_path"])
+    os.utime(envelope_path, (coarse, coarse))
+    os.utime(closeout, (coarse, coarse))
+    assert envelope_path.stat().st_mtime_ns == closeout.stat().st_mtime_ns
+
+    result = run_session_end_hook(tmp_path, ledger_write_allowed=False)
+    completion = tmp_path / "artifacts" / "runtime" / "closeout-completions" / f"{session_id}.json"
+    if write_order == "stale":
+        assert result["closeout_status"] == "stale_or_mismatched"
+        assert result["closeout_pre_binding_status"] == "closeout_same_tick_unbound"
+        assert result["promoted"] is False
+        assert not completion.exists()
+    else:
+        assert result["closeout_status"] == "valid"
+        assert result["closeout_pre_binding_status"] == "eligible"
+        assert completion.is_file()
+
+
+def test_unbound_same_tick_closeout_allows_corrected_retry(tmp_path: Path) -> None:
+    session_id = "manual-coarse-clock-retry"
+    (tmp_path / "item.txt").write_text("item", encoding="utf-8")
+    closeout = tmp_path / "artifacts" / "session-closeout.txt"
+    closeout.parent.mkdir()
+    closeout.write_text(_MANUAL_CLOSEOUT, encoding="utf-8")
+    envelope = write_session_envelope(session_id, tmp_path, provider="test")
+    _write_bound_candidate(tmp_path, session_id, task_intent="manual closeout",
+                           work_summary="updated item.txt", artifacts_referenced=["item.txt"])
+    coarse = 1_750_000_000
+    os.utime(envelope["artifact_path"], (coarse, coarse))
+    os.utime(closeout, (coarse, coarse))
+
+    rejected = run_session_end_hook(tmp_path, hook_session_id=session_id, ledger_write_allowed=False)
+    assert rejected["closeout_pre_binding_status"] == "closeout_same_tick_unbound"
+    completion = tmp_path / "artifacts" / "runtime" / "closeout-completions" / f"{session_id}.json"
+    assert not completion.exists()
+
+    os.utime(closeout, (coarse - 1, coarse - 1))
+    still_stale = run_session_end_hook(tmp_path, hook_session_id=session_id, ledger_write_allowed=False)
+    assert still_stale["closeout_pre_binding_status"] == "closeout_before_session_start"
+    assert not completion.exists()
+
+    closeout.write_text(_MANUAL_CLOSEOUT, encoding="utf-8")
+    _mark_closeout_after_envelope(closeout, envelope)
+    corrected = run_session_end_hook(tmp_path, hook_session_id=session_id, ledger_write_allowed=False)
+    assert corrected["session_binding"]["status"] == "valid"
+    assert corrected["closeout_status"] == "valid"
+    assert completion.is_file()
+
+
 def test_stale_closeout_with_matching_candidate_still_fails_closed(tmp_path: Path) -> None:
     session_id = "stale-matching-session"
     envelope = write_session_envelope(session_id, tmp_path, provider="test")

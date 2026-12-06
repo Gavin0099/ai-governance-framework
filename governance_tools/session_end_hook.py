@@ -2078,7 +2078,21 @@ def _has_same_tick_closeout_binding(
     try:
         if claimed_digests:
             return claimed_digests == [ownership._digest(Path(envelope["artifact_path"]))]
-        if envelope["schema_version"] != "1.1" or candidate is None:
+        if candidate is None:
+            return False
+        if envelope["schema_version"] == "1.0":
+            initial_digest = envelope.get("legacy_closeout_at_start_sha256", "")
+            closeout_path = project_root / CLOSEOUT_FILE
+            if closeout_path.resolve() != project_root.resolve() / CLOSEOUT_FILE:
+                return False
+            # Candidate identity, generation time and content were checked by
+            # the caller. The startup observation supplies the missing order.
+            return initial_digest is None or (
+                isinstance(initial_digest, str)
+                and re.fullmatch(r"[0-9a-f]{64}", initial_digest) is not None
+                and hashlib.sha256(closeout_text.encode("utf-8")).hexdigest() != initial_digest
+            )
+        if envelope["schema_version"] != "1.1":
             return False
 
         # Protected preparation already records both payload digests in R2.
@@ -2202,17 +2216,12 @@ def run_session_end_hook(
 
     clf = classify_closeout(closeout_path, project_root)
     session_envelope = read_session_envelope(session_id, project_root)
-    canonical_closeout_path = (
-        project_root / "artifacts" / "runtime" / "closeouts" / f"{session_id}.json"
-    )
     pre_binding_status = "eligible"
     pre_binding_detail: dict[str, Any] = {}
     same_tick = False
     if closeout_path.is_file():
-        has_canonical = canonical_closeout_path.is_file()
         if session_envelope is None:
-            if not has_canonical:
-                pre_binding_status = "session_envelope_missing"
+            pre_binding_status = "session_envelope_missing"
         else:
             try:
                 envelope_stat = Path(session_envelope["artifact_path"]).stat()
@@ -2221,20 +2230,20 @@ def run_session_end_hook(
                 same_tick = same_device and closeout_stat.st_mtime_ns == envelope_stat.st_mtime_ns
                 # Compare filesystem timestamps only within the same filesystem;
                 # wall-clock started_at can lead the kernel's coarse timestamp.
-                if not has_canonical:
-                    if not same_device:
-                        pre_binding_status = "session_envelope_invalid"
-                    elif closeout_stat.st_mtime_ns < envelope_stat.st_mtime_ns:
-                        pre_binding_status = "closeout_before_session_start"
-                        pre_binding_detail = {
-                            "session_started_at": session_envelope["started_at"],
-                            "closeout_mtime": datetime.fromtimestamp(
-                                closeout_stat.st_mtime, timezone.utc,
-                            ).isoformat(),
-                        }
-            except (OSError, TypeError, ValueError):
-                if not has_canonical:
+                # An earlier attempt can leave a canonical file without ever
+                # completing. Replay is decided by the runtime's marker guard.
+                if not same_device:
                     pre_binding_status = "session_envelope_invalid"
+                elif closeout_stat.st_mtime_ns < envelope_stat.st_mtime_ns:
+                    pre_binding_status = "closeout_before_session_start"
+                    pre_binding_detail = {
+                        "session_started_at": session_envelope["started_at"],
+                        "closeout_mtime": datetime.fromtimestamp(
+                            closeout_stat.st_mtime, timezone.utc,
+                        ).isoformat(),
+                    }
+            except (OSError, TypeError, ValueError):
+                pre_binding_status = "session_envelope_invalid"
     session_candidate: dict[str, Any] | None = None
     if (
         pre_binding_status == "eligible"
