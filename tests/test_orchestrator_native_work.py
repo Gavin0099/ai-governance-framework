@@ -37,7 +37,8 @@ def worker(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
     monkeypatch.setenv("MODEL_SELECT_CODEX_BIN", "codex-worker-fixture")
 
-    def prepare(result=None, *, session=SESSION, model=None, alter=lambda events: events, timeout=False):
+    def prepare(result=None, *, session=SESSION, model=None, alter=lambda events: events,
+                alter_rollout=lambda events: events, timeout=False):
         def run(command, prompt, cwd, deadline):
             calls.append((command, prompt, cwd, deadline))
             if timeout:
@@ -56,7 +57,7 @@ def worker(tmp_path, monkeypatch):
                 {"type": "turn_context", "payload": {"model": observed_model}},
             ]
             (rollouts / f"rollout-test-{session}.jsonl").write_text(
-                "\n".join(map(json.dumps, rollout)), encoding="utf-8",
+                "\n".join(map(json.dumps, alter_rollout(rollout))), encoding="utf-8",
             )
             output = "\n".join(line if isinstance(line, str) else json.dumps(line) for line in alter(events))
             return subprocess.CompletedProcess(command, 0, output, "")
@@ -206,6 +207,49 @@ def test_carrier_requires_one_complete_fresh_read_only_turn(tmp_path, worker, tr
     assert result["patch"] is None
     assert result["transport"] is None
     assert result["reason"]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(("rollout_case", "expected_status"), [
+    ("matching", "COMPLETED"),
+    ("no_phases", "HOLD"),
+    ("two_finals", "HOLD"),
+    ("missing_final", "HOLD"),
+    ("changed_final", "HOLD"),
+    ("missing_identity", "HOLD"),
+    ("changed_order", "HOLD"),
+    ("error_in_stdout", "HOLD"),
+])
+def test_carrier_binds_commentary_and_unique_final_to_native_rollout(tmp_path, worker, rollout_case, expected_status):
+    prepare, calls = worker
+    result_text = json.dumps({"task_id": TASK, "patch": PATCH})
+    commentary = "I'm checking the approved file."
+
+    def assistant(phase, text):
+        return {"type": "response_item", "payload": {
+            "type": "message", "role": "assistant", "phase": phase,
+            "content": [{"type": "output_text", "text": text}],
+        }}
+
+    def stdout(events):
+        message = {"type": "item.completed", "item": {"type": "agent_message", "text": commentary}}
+        extra = [{"type": "error"}] if rollout_case == "error_in_stdout" else []
+        return [*events[:2], message, *extra, *events[2:]]
+
+    def rollout(events):
+        if rollout_case == "no_phases":
+            return events
+        first = assistant("final_answer" if rollout_case == "two_finals" else "commentary", commentary)
+        last = assistant("commentary" if rollout_case == "missing_final" else "final_answer",
+                         result_text + " " if rollout_case == "changed_final" else result_text)
+        if rollout_case == "missing_identity":
+            events = events[1:]
+        return [*events, *([last, first] if rollout_case == "changed_order" else [first, last])]
+
+    prepare({"task_id": TASK, "patch": PATCH}, alter=stdout, alter_rollout=rollout)
+    result = _request(tmp_path)
+    assert result["status"] == expected_status
+    assert result["patch"] == (PATCH if expected_status == "COMPLETED" else None)
     assert len(calls) == 1
 
 

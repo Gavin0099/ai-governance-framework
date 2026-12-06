@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import math
 import os
@@ -167,6 +168,33 @@ def _unique_fields(pairs):
     return result
 
 
+def _codex_assistant_phases(events, session_id):
+    """Capture ordered message identities from the rollout already read for model evidence."""
+    session_ids = []
+    messages = []
+    for event in events:
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        if event.get("type") == "session_meta":
+            session_ids.append(payload.get("id"))
+        if (event.get("type") == "response_item" and payload.get("type") == "message"
+                and payload.get("role") == "assistant"):
+            messages.append(payload)
+    if not any(message.get("phase") is not None for message in messages):
+        return None
+    if session_ids != [session_id]:
+        return []
+    phases = []
+    for message in messages:
+        content = message.get("content")
+        if (not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict)
+                or content[0].get("type") != "output_text" or not isinstance(content[0].get("text"), str)):
+            return []
+        phases.append([message.get("phase"), hashlib.sha256(content[0]["text"].encode("utf-8")).hexdigest()])
+    return phases
+
+
 def _codex_model_evidence(stdout, sessions_root):
     started = [event for event in _json_events(stdout) if event.get("type") == "thread.started"]
     if len(started) != 1:
@@ -201,6 +229,7 @@ def _codex_model_evidence(stdout, sessions_root):
     if not paths:
         raise ValueError("codex_rollout_missing")
     models = set()
+    assistant_phases = None
     for path in paths:
         if not path.resolve().is_relative_to(root):
             raise ValueError("codex_rollout_path_mismatch")
@@ -214,8 +243,14 @@ def _codex_model_evidence(stdout, sessions_root):
                     and "id" in payload and payload["id"] != sid):
                 raise ValueError("codex_rollout_session_mismatch")
         models.update(_models(events))
-    return {"provider": "codex", "session_id": sid, "paths": [str(path) for path in paths],
-            "observed_models": sorted(models), "stdout_models": sorted(_models(_json_events(stdout)))}
+        phases = _codex_assistant_phases(events, sid)
+        if phases is not None:
+            assistant_phases = phases if len(paths) == 1 else []
+    evidence = {"provider": "codex", "session_id": sid, "paths": [str(path) for path in paths],
+                "observed_models": sorted(models), "stdout_models": sorted(_models(_json_events(stdout)))}
+    if assistant_phases is not None:
+        evidence["assistant_phases"] = assistant_phases
+    return evidence
 
 
 _COPILOT_TOKENS = {

@@ -162,12 +162,24 @@ def _native_result(
             raise ValueError("native Codex reported a file change or error in a read-only task")
         if event.get("type") == "item.completed" and item.get("type") == "agent_message":
             completed_items.append((index, item))
-    if (len(started) != 1 or len(turns) != 1 or len(finished) != 1 or len(completed_items) != 1
-            or not started[0][0] < turns[0] < completed_items[0][0] < finished[0][0]
+    if (len(started) != 1 or len(turns) != 1 or len(finished) != 1 or not completed_items
+            or not started[0][0] < turns[0] < completed_items[0][0] <= completed_items[-1][0] < finished[0][0]
             or started[0][1].get("thread_id") != session_id):
         raise ValueError("native Codex output is not bound to one completed fresh turn")
 
-    text = _bounded_text(completed_items[0][1].get("text"), "native agent response", output_limit)
+    messages = [item.get("text") for _, item in completed_items]
+    if "assistant_phases" in evidence:
+        if not all(isinstance(text, str) for text in messages):
+            raise ValueError("native Codex returned invalid assistant message text")
+        phases = ["commentary"] * (len(messages) - 1) + ["final_answer"]
+        expected = [[phase, hashlib.sha256(text.encode("utf-8")).hexdigest()]
+                    for phase, text in zip(phases, messages)]
+        if evidence["assistant_phases"] != expected:
+            raise ValueError("native Codex final answer could not be bound to the isolated rollout")
+    elif len(messages) != 1:
+        raise ValueError("native Codex output is not bound to one completed fresh turn")
+
+    text = _bounded_text(messages[-1], "native agent response", output_limit)
     try:
         payload = json.loads(text, object_pairs_hook=_unique_fields)
     except ValueError as error:
