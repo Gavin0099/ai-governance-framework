@@ -1,0 +1,65 @@
+# Model Select scoped dispatch
+
+Model Select routes a task before execution. The selected profile does not grant
+workspace access, execution permission, or access to a provider account.
+
+| Entry | Permission boundary |
+| --- | --- |
+| `dispatch_task(...)` or the operator CLI without a grant | Historical operator transport. Native provider tools and credentials remain under operator control. The audit records `legacy_operator` and no grant. |
+| Operator API with an explicit `tool_grant` | Scoped operator dispatch. A read request can use the configured text-only inference service for its selected profile. |
+| `dispatch_agent_task(...)` or `python -m governance_tools.model_select_agent` | Scoped agent dispatch. The default grant is read, and the entrypoint reserves operator commands, callbacks, filesystem overrides, and CLI file output. |
+
+## Configure scoped read
+
+Scoped read works on text supplied by the caller. On a model tier it sends one
+non-streaming request to an operator-provisioned inference-only service at
+`127.0.0.1:<port>/v1/chat/completions`. The service must be separately provisioned
+without workspace mounts, tools, or ambient agent credentials. Treat it as part
+of the trusted execution environment. The dispatcher controls what crosses its
+boundary. The operator controls the service and the permissions of its process.
+
+Set one operator-owned environment variable for a platform, for example
+`MODEL_SELECT_SCOPED_READ_CODEX`. The value is a JSON object containing the local
+port and the exact routed profile names authorized to use that service. For
+example, with an inference service already serving `gpt-6-luna` on port 8080:
+
+```powershell
+$env:MODEL_SELECT_SCOPED_READ_CODEX = '{"port":8080,"profiles":["gpt-6-luna"]}'
+python -m governance_tools.model_select_agent --platform codex --task-kind summary --task "Summarize the supplied result: two checks passed."
+```
+
+The dispatcher sends the selected model, its configured reasoning effort when
+present, and the supplied task text. It supplies no tool definitions, attachments,
+auth headers, workspace paths, provider session data, or inherited agent
+configuration. It does not follow redirects or use proxy settings. The reply
+must contain a completed assistant text choice and a matching model identity.
+Token counts come from the inference reply, and duration is measured locally.
+Provider cost remains unknown. The service's reported model is evidence for this transport
+and does not constitute native provider-session evidence.
+
+Keep endpoint configuration and process environment owner-controlled. A
+model-facing wrapper must pin the dedicated entrypoint (or the general CLI's
+`--agent` flag), use an argv list, and expose only task and routing inputs.
+Withhold the operator CLI, general shell, Python, environment configuration,
+and direct access to the inference service from the model-facing tool surface.
+The CLI recognizes grant flags only in agent mode. The entrypoint does not authenticate the caller or provision process isolation.
+
+## When dispatch stops
+
+- A missing or invalid scoped service configuration, or a selected profile
+  outside its allowlist, returns `HOLD` before any inference request.
+- Requests for `verify`, `write`, or code execution return `HOLD`. Command
+  prefixes are execution capabilities. Malformed grant arguments are rejected.
+- The scoped transport stops and discards the reply if it contains a tool or
+  function call. An unavailable service, redirect, incomplete reply, or model
+  mismatch also stops the task without another inference request.
+- Scoped T0 cannot run commands. The trusted operator can use the separate
+  T0 path with exact, already authorized argv and no scoped grant.
+- `--dry-run` checks scoped eligibility without contacting the service. The CLI
+  exits with 2 for `HOLD`, 1 for invalid arguments or failed dispatch, and 0 for
+  completed dispatch or an eligible dry run.
+
+Scoped dispatch never falls back to a native adapter. Operator dispatch retains
+the existing model routing, acceptance, and native telemetry paths when it
+omits a scoped grant. The `tool_grant` audit field records the requested
+capability.

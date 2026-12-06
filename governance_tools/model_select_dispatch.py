@@ -10,6 +10,10 @@ Unknown usage stays None, including totals containing unknown measurements.
 Escalation count counts successful route replacements, not refused requests.
 The final tier is the last routing tier; final model/profile describe the last
 execution (or the selected profile when no execution occurred).
+
+Agent dispatch always selects a scoped grant. Scoped read sends only supplied
+text to an operator-configured loopback inference service. Scoped requests never
+fall back to native CLI execution, operator callbacks or commands.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -841,6 +846,94 @@ def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
 
 
 DEFAULT_TIMEOUT_SECONDS = 1800
+TOOL_GRANTS = ("read", "verify", "write")
+_COMMAND_PREFIX = re.compile(r"[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*")
+_AGENT_FILESYSTEM_INPUTS = ("cwd", "policy_path", "codex_sessions_root", "copilot_state_root",
+                            "antigravity_conversations_root")
+_SCOPED_REPLY_LIMIT = 1024 * 1024
+
+
+def _execution_request(tool_grant, allowed_commands, allow_code_execution, invocation_source):
+    if invocation_source not in ("operator", "agent"):
+        raise ValueError("invocation_source must be operator or agent")
+    if invocation_source == "agent" and tool_grant is None:
+        tool_grant = "read"
+    if tool_grant is not None and tool_grant not in TOOL_GRANTS:
+        raise ValueError(f"tool_grant must be one of {', '.join(TOOL_GRANTS)} or None")
+    if not isinstance(allowed_commands, Sequence) or isinstance(allowed_commands, (str, bytes)):
+        raise ValueError("allowed_commands must be a sequence of command prefixes")
+    commands = tuple(allowed_commands)
+    if any(not isinstance(cmd, str) or not _COMMAND_PREFIX.fullmatch(cmd) for cmd in commands):
+        raise ValueError("allowed_commands entries must be plain command prefixes")
+    if not isinstance(allow_code_execution, bool):
+        raise ValueError("allow_code_execution must be a bool")
+    if tool_grant is None and (commands or allow_code_execution):
+        raise ValueError("execution requests require an explicit tool_grant")
+    if tool_grant == "read" and commands:
+        raise ValueError("allowed_commands require tool_grant verify or write")
+    if tool_grant == "verify" and not commands:
+        raise ValueError("tool_grant verify requires allowed_commands")
+    mode = f"scoped_{invocation_source}" if tool_grant is not None else "legacy_operator"
+    return tool_grant, commands, mode
+
+
+def _scoped_read_config(platform):
+    """Read the operator's loopback endpoint and exact profile allowlist."""
+    try:
+        config = json.loads(os.environ.get(f"MODEL_SELECT_SCOPED_READ_{platform.upper()}", "null"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(config, dict) or config.keys() != {"port", "profiles"}:
+        return None
+    port, profiles = config["port"], config["profiles"]
+    if (type(port) is not int or not 1 <= port <= 65535 or not isinstance(profiles, list)
+            or not profiles or any(not isinstance(profile, str) or not profile.strip() for profile in profiles)):
+        return None
+    return port, frozenset(profiles)
+
+
+def _scoped_read_executor(route, task_description, *, port, timeout_seconds, cwd, deterministic_cmd):
+    """Send one text-only inference request and never execute response content."""
+    payload = {"model": route["effective_profile"], "stream": False,
+               "messages": [{"role": "user", "content": task_description}]}
+    if route.get("effective_effort"):
+        payload["reasoning_effort"] = route["effective_effort"]
+    # The numeric loopback address and HTTPConnection exclude proxies, redirects,
+    # credentials, workspace files and native CLI tools from this transport.
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout_seconds)
+    start = time.perf_counter()
+    unconfirmed = {"rc": 1, "scoped_hold": "scoped_inference_unconfirmed"}
+    try:
+        connection.request("POST", "/v1/chat/completions", json.dumps(payload),
+                           {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        if response.status != 200:
+            return unconfirmed
+        body = response.read(_SCOPED_REPLY_LIMIT + 1)
+        if len(body) > _SCOPED_REPLY_LIMIT:
+            return unconfirmed
+        reply = json.loads(body)
+        choice, = reply["choices"]
+        message = choice["message"]
+        if (message.get("tool_calls") not in (None, []) or message.get("function_call") is not None
+                or choice.get("finish_reason") in ("tool_calls", "function_call")):
+            return {"rc": 1, "scoped_hold": "scoped_operation_disallowed"}
+        content, model = message.get("content"), reply.get("model")
+        if (choice.get("finish_reason") != "stop" or message.get("role") != "assistant"
+                or not isinstance(content, str) or not content.strip()):
+            return unconfirmed
+        if not _model_matches(route["platform"], route["effective_profile"], model):
+            return {"rc": 1, "scoped_hold": "scoped_model_unverified"}
+    except (OSError, http.client.HTTPException, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return unconfirmed
+    finally:
+        connection.close()
+    usage = reply.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    return {"rc": 0, "stdout": content, "effective_model": model,
+            "usage": {"input_tokens": usage.get("prompt_tokens"),
+                      "output_tokens": usage.get("completion_tokens"),
+                      "duration_ms": round((time.perf_counter() - start) * 1000, 3)}}
 
 
 def _text(value):
@@ -1024,7 +1117,8 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     return result
 
 
-def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptance_check, *, require_model=False):
+def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptance_check, *,
+             require_model=False, scoped_read=False):
     attempt = {"route": dict(route)}
     try:
         result = executor(dict(route), task_description, cwd=cwd, deterministic_cmd=deterministic_cmd)
@@ -1038,8 +1132,10 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
         stdout, stderr = result.get("stdout", ""), result.get("stderr", "")
         if not isinstance(stdout, str) or not isinstance(stderr, str):
             raise ValueError("executor stdout and stderr must be strings")
-        model, usage = _observations(result, parse_stdout=route["tier"] != "T0"
+        model, usage = _observations(result, parse_stdout=not scoped_read and route["tier"] != "T0"
                                      and route["platform"] not in ("copilot", "antigravity", "vscode"))
+        if scoped_read and "scoped_hold" in result:
+            attempt["scoped_hold"] = result["scoped_hold"]
         for key in ("model_evidence", "telemetry_error", "dispatch_uncertain", "timed_out"):
             if key in result:
                 attempt[key] = copy.deepcopy(result[key])
@@ -1071,7 +1167,8 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
     return attempt
 
 
-def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count, hold_reason=None):
+def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count, hold_reason=None, *,
+           tool_grant=None, allowed_commands=(), execution_mode="legacy_operator"):
     last = attempts[-1] if attempts else None
 
     def total(key):
@@ -1095,6 +1192,9 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
         "capability_limit": route["capability_limit"],
         "total_cost_usd": total("cost_usd"),
         "total_duration_ms": total("duration_ms"),
+        "execution_mode": execution_mode,
+        "tool_grant": tool_grant,
+        "allowed_commands": list(allowed_commands),
         "attempts": attempts,
     }
 
@@ -1105,7 +1205,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   max_escalations=2, deterministic_cmd=None,
                   codex_sessions_root=None, copilot_state_root=None, account_mode="full",
                   antigravity_conversations_root=None, vscode_profiles=None, codex_timeout=None,
-                  timeout_seconds=DEFAULT_TIMEOUT_SECONDS) -> dict:
+                  timeout_seconds=DEFAULT_TIMEOUT_SECONDS, tool_grant=None, allowed_commands=(),
+                  allow_code_execution=False, invocation_source="operator", dry_run=False) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -1119,8 +1220,18 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     Auto-only Copilot accounts hold unsupported strict requests before invoking
     any executor, and retain their capability restriction during escalation.
     VS Code uses explicitly configured tier profiles and an Agent Host.
-    An unconfirmed turn stops further dispatch for that task.
+    An unconfirmed turn stops further dispatch for that task. Scoped read
+    only processes supplied text, even when a native operator executor exists.
     """
+    tool_grant, allowed_commands, execution_mode = _execution_request(
+        tool_grant, allowed_commands, allow_code_execution, invocation_source)
+    scoped_read = tool_grant == "read"
+    filesystem_overrides = (cwd, codex_sessions_root, copilot_state_root, antigravity_conversations_root)
+    operator_inputs = (executor, acceptance_check, deterministic_cmd, codex_timeout, *filesystem_overrides)
+    if invocation_source == "agent" and (
+        policy_path != DEFAULT_POLICY_PATH or any(value is not None for value in operator_inputs)
+    ):
+        raise ValueError("agent dispatch reserves operator commands, callbacks and filesystem arguments")
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
     if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
             or not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
@@ -1136,7 +1247,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     for name, callback in (("executor", executor), ("acceptance_check", acceptance_check)):
         if callback is not None and not callable(callback):
             raise ValueError(f"{name} must be callable or None")
-    if platform == "vscode" and tier != "T0" and executor is not None:
+    if tool_grant is None and platform == "vscode" and tier != "T0" and executor is not None:
         raise ValueError("VS Code model dispatch requires the built-in native executor")
     if isinstance(vscode_profiles, Mapping):
         vscode_profiles = dict(vscode_profiles)
@@ -1154,35 +1265,68 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     route = select_route(platform, tier, requested_profile=requested_profile,
                          strict_profile=strict_profile, available_profiles=available_profiles,
                          policy_path=policy_path, account_mode=account_mode, vscode_profiles=vscode_profiles)
+    audit = partial(_audit, tool_grant=tool_grant, allowed_commands=allowed_commands,
+                    execution_mode=execution_mode)
     attempts, escalations = [], 0
     while True:
         hold_reason = route["hold_reason"]
         if route["decision"] == "HOLD" or (tier == "T0" and route["effective_profile"] != "deterministic"):
-            return _audit("HOLD", tier, reason, route, attempts, escalations,
-                          hold_reason or "t0_requires_deterministic")
-        attempt = _attempt(route, task_description, str(Path.cwd() if cwd is None else cwd),
-                           deterministic_cmd, partial(_live_executor, codex_sessions_root=codex_sessions_root,
-                                                      copilot_state_root=copilot_state_root,
-                                                      antigravity_conversations_root=antigravity_conversations_root,
-                                                      **executor_limits)
-                           if executor is None else executor, acceptance_check,
-                           require_model=strict_profile and requested_profile is not None)
+            return audit("HOLD", tier, reason, route, attempts, escalations,
+                         hold_reason or "t0_requires_deterministic")
+        if tool_grant is not None:
+            if not scoped_read or allow_code_execution:
+                return audit("HOLD", tier, reason, route, attempts, escalations, "tool_grant_isolation_unavailable")
+            if tier == "T0":
+                hold_reason = ("agent_execution_requires_operator" if invocation_source == "agent"
+                               else "scoped_t0_requires_operator")
+                return audit("HOLD", tier, reason, route, attempts, escalations, hold_reason)
+            if any(value is not None for value in operator_inputs):
+                return audit("HOLD", tier, reason, route, attempts, escalations, "scoped_operator_inputs_disallowed")
+            scoped_config = _scoped_read_config(platform)
+            if scoped_config is None or route["effective_profile"] not in scoped_config[1]:
+                return audit("HOLD", tier, reason, route, attempts, escalations, "native_isolation_unavailable")
+        if dry_run:
+            return audit("DRY_RUN", tier, reason, route, attempts, escalations)
+
+        if scoped_read:
+            execute = partial(_scoped_read_executor, port=scoped_config[0], timeout_seconds=timeout_seconds)
+            execution_cwd = None
+        else:
+            execute = executor if executor is not None else partial(
+                _live_executor, codex_sessions_root=codex_sessions_root, copilot_state_root=copilot_state_root,
+                antigravity_conversations_root=antigravity_conversations_root, **executor_limits)
+            execution_cwd = str(Path.cwd() if cwd is None else cwd)
+        attempt = _attempt(route, task_description, execution_cwd, deterministic_cmd, execute, acceptance_check,
+                           require_model=scoped_read or (strict_profile and requested_profile is not None),
+                           scoped_read=scoped_read)
         attempts.append(attempt)
+        if scoped_read and not attempt["accepted"]:
+            return audit("HOLD", tier, reason, route, attempts, escalations,
+                         attempt.get("scoped_hold", "scoped_inference_unconfirmed"))
         if str(attempt.get("telemetry_error", "")).endswith("copilot_model_unattributed"):
-            return _audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
+            return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
         if attempt["accepted"]:
-            return _audit("COMPLETED", tier, reason, route, attempts, escalations)
+            return audit("COMPLETED", tier, reason, route, attempts, escalations)
         if attempt.get("dispatch_uncertain") is True:
-            return _audit("HOLD", tier, reason, route, attempts, escalations, f"{platform}_dispatch_unconfirmed")
+            return audit("HOLD", tier, reason, route, attempts, escalations, f"{platform}_dispatch_unconfirmed")
         if strict_profile and requested_profile is not None:
-            return _audit("HOLD", tier, reason, route, attempts, escalations,
-                          "strict_profile_escalation_blocked")
+            return audit("HOLD", tier, reason, route, attempts, escalations, "strict_profile_escalation_blocked")
         if escalations >= max_escalations:
-            return _audit("FAILED", tier, reason, route, attempts, escalations)
+            return audit("FAILED", tier, reason, route, attempts, escalations)
         route = escalate_route(route, available_profiles=available_profiles, account_mode=account_mode,
                                vscode_profiles=vscode_profiles)
         if route["decision"] != "HOLD":
             escalations += 1
+
+
+def dispatch_agent_task(task_description, *, tool_grant="read", **kwargs) -> dict:
+    """Select the scoped agent route without exposing operator configuration."""
+    if tool_grant is None:
+        raise ValueError("agent dispatch requires an explicit tool_grant")
+    for name in ("invocation_source", *_AGENT_FILESYSTEM_INPUTS):
+        if name in kwargs:
+            raise ValueError(f"agent dispatch reserves {name}")
+    return dispatch_task(task_description, tool_grant=tool_grant, invocation_source="agent", **kwargs)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1195,7 +1339,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--requested-profile")
     parser.add_argument("--strict-profile", action="store_true")
     parser.add_argument("--account-mode", choices=ACCOUNT_MODES, default="full")
-    parser.add_argument("--policy-path", type=Path, default=DEFAULT_POLICY_PATH)
+    parser.add_argument("--policy-path", type=Path)
+    parser.add_argument("--agent", action="store_const", const="agent",
+                        dest="invocation_source", default="operator")
+    parser.add_argument("--tool-grant", choices=TOOL_GRANTS)
+    parser.add_argument("--allow-command", dest="allowed_commands", action="append", default=[])
+    parser.add_argument("--allow-code-execution", action="store_true")
     parser.add_argument("--cwd", type=Path)
     parser.add_argument("--codex-sessions-root", type=Path)
     parser.add_argument("--copilot-state-root", type=Path)
@@ -1210,17 +1359,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--deterministic-cmd", nargs=argparse.REMAINDER,
                         help="T0 command argv; must be the last option")
     args = vars(parser.parse_args(argv))
+    if args["invocation_source"] == "operator":
+        scoped_flags = [flag for flag, requested in (
+            ("--tool-grant", args["tool_grant"]), ("--allow-command", args["allowed_commands"]),
+            ("--allow-code-execution", args["allow_code_execution"]),
+        ) if requested]
+        if scoped_flags:
+            parser.error(f"unrecognized arguments: {' '.join(scoped_flags)}")
     dry_run, out = args.pop("dry_run"), args.pop("out")
     task = args.pop("task")
     required_text = args.pop("require_output_text")
     patterns, accept_cmd = args.pop("accept_pattern"), args.pop("accept_cmd_json")
     try:
+        if args["invocation_source"] == "agent" and (
+            out is not None or patterns or accept_cmd is not None or required_text is not None
+            or args["deterministic_cmd"] is not None
+            or any(args.get(name) is not None for name in _AGENT_FILESYSTEM_INPUTS)
+        ):
+            raise ValueError("agent dispatch reserves operator commands, acceptance and filesystem arguments")
+        if args["policy_path"] is None:
+            args["policy_path"] = DEFAULT_POLICY_PATH
         command = json.loads(accept_cmd) if accept_cmd is not None else None
         cli_check = cli_acceptance_check(patterns, command, cwd=args["cwd"], timeout_seconds=args["timeout_seconds"])
         if required_text is not None and (not required_text or args["platform"] != "vscode"):
             raise ValueError("--require-output-text requires platform vscode and non-empty text")
         args["vscode_profiles"] = parse_vscode_profiles(args["vscode_profiles"])
-        if dry_run:
+
+        if dry_run and args["invocation_source"] == "operator":
             tier, reason = classify_task_tier(task, task_kind=args["task_kind"], risk_level=args["risk_level"])
             if args["max_escalations"] < 0:
                 raise ValueError("max_escalations must be a non-negative integer")
@@ -1239,7 +1404,11 @@ def main(argv: list[str] | None = None) -> int:
                     return False, "required_output_text_missing"
                 return cli_check(attempt) if cli_check is not None else (True, None)
 
-            result = dispatch_task(task, acceptance_check=accept_output if required_text is not None or cli_check is not None else None, **args)
+            result = dispatch_task(
+                task, dry_run=dry_run,
+                acceptance_check=accept_output if required_text is not None or cli_check is not None else None,
+                **args,
+            )
         rendered = json.dumps(result, sort_keys=True, allow_nan=False) + "\n"
         if out:
             out.write_text(rendered, encoding="utf-8")
@@ -1248,6 +1417,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(rendered, end="")
     return {"COMPLETED": 0, "DRY_RUN": 0, "HOLD": 2, "FAILED": 1}[result["status"]]
+
+
+def agent_main(argv: list[str] | None = None) -> int:
+    return main(["--agent", *(sys.argv[1:] if argv is None else argv)])
 
 
 if __name__ == "__main__":
