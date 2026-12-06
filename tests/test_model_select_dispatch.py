@@ -1646,6 +1646,8 @@ def test_classify_zh_tw_task_wording(text, tier):
 
 @pytest.mark.parametrize("mismatch", [
     None, "call_id", "client", "second_usage", "wrong_model", "wrong_tokens", "subagent_missing_agent_metrics",
+    "subagent_empty_agent_metrics", "subagent_list_agent_metrics", "subagent_string_agent_metrics",
+    "subagent_invalid_agent_entry",
 ])
 def test_vscode_builtin_turn_verifies_matching_native_call_or_holds(policy, tmp_path, monkeypatch, mismatch):
     repo, state = tmp_path / "repo", tmp_path / "state"
@@ -1670,8 +1672,12 @@ def test_vscode_builtin_turn_verifies_matching_native_call_or_holds(policy, tmp_
         call["model"] = "different-model"
     if mismatch == "wrong_tokens":
         native_usage["inputTokens"] = 40
-    if mismatch == "subagent_missing_agent_metrics":
+    if mismatch and mismatch.startswith("subagent_"):
         events.insert(2, {"type": "subagent.started", "data": {"agentName": "reviewer"}})
+        if mismatch != "subagent_missing_agent_metrics":
+            metrics = {"subagent_empty_agent_metrics": {}, "subagent_list_agent_metrics": [],
+                       "subagent_string_agent_metrics": "bad", "subagent_invalid_agent_entry": {"main": {}}}
+            events.append({"type": "session.shutdown", "data": {"agentMetrics": metrics[mismatch]}})
     copilot_state(state, repo, client="github/cli" if mismatch == "client" else "vscode-agent-host", events=events)
     payload = {"status": "completed", "stdout": '{"model":"prompt-content-not-evidence"}',
                "session_uri": "ahp-session:/session-one", "chat_uri": "ahp-chat:/chat-one",
@@ -1727,10 +1733,13 @@ def test_vscode_verified_two_call_ledger_with_agent_metrics_only_keeps_435_usage
             }}},
             {"type": "assistant.turn_end", "data": {"turnId": str(index)}},
         ])
+    events.insert(1, {"type": "subagent.started", "data": {"agentName": "reviewer"}})
     events.append({"type": "session.shutdown", "data": {
         "usageAccountingWatermarks": {COPILOT_SID: 2},
         "agentMetrics": {"main": {"modelMetrics": {
-            model: {"usage": {"inputTokens": 30, "outputTokens": 3}},
+            model: {"usage": {"inputTokens": 10, "outputTokens": 1}},
+        }}, "reviewer": {"agentName": "reviewer", "modelMetrics": {
+            model: {"usage": {"inputTokens": 20, "outputTokens": 2}},
         }}},
     }})
     state = tmp_path / "state"

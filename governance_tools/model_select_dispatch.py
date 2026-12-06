@@ -272,7 +272,7 @@ def _copilot_is_subagent(event, data):
             or data.get("initiator") == "sub-agent")
 
 
-def _copilot_agents(agent_metrics, model_metrics):
+def _copilot_agents(agent_metrics, model_metrics, *, allow_missing_model_metrics=False):
     """Attribute every billed model and its usage to the agent that called it.
 
     Shutdown ``agentMetrics`` split the session ``modelMetrics`` into ``main``
@@ -280,7 +280,8 @@ def _copilot_agents(agent_metrics, model_metrics):
     for exactly the billed models and for all of their measured usage; any
     remainder is unattributed, never assigned to the main agent.
     """
-    if (not isinstance(agent_metrics, dict) or not isinstance(model_metrics, dict)
+    if (not isinstance(agent_metrics, dict)
+            or (not isinstance(model_metrics, dict) and not (allow_missing_model_metrics and model_metrics is None))
             or not isinstance(agent_metrics.get("main"), dict)):
         raise ValueError("copilot_model_unattributed")
     agents, totals = {}, {}
@@ -299,6 +300,8 @@ def _copilot_agents(agent_metrics, model_metrics):
                            "nano_aiu": _number(metric.get("totalNanoAiu"))}
             totals.setdefault(model, []).append(rows[model])
         agents[agent_id] = {"agent_name": name, "models": rows}
+    if model_metrics is None:
+        return agents
     if set(totals) != set(model_metrics):
         raise ValueError("copilot_model_unattributed")
     for model, parts in totals.items():
@@ -539,10 +542,10 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     agents = None
     # Verified VS Code calls supply accounting when shutdown omits session model totals.
     has_reconcilable_agents = agent_metrics is not None and (verified_calls is None or model_metrics is not None)
-    if len(models) > 1 or has_reconcilable_agents:
+    if len(models) > 1 or has_reconcilable_agents or (subagent_observed and verified_calls is not None):
         # Auto may legitimately run subagents on other models; each one must be
         # attributable. The main agent's single model is the effective model.
-        agents = _copilot_agents(agent_metrics, model_metrics)
+        agents = _copilot_agents(agent_metrics, model_metrics, allow_missing_model_metrics=verified_calls is not None)
         attributed = {name for agent in agents.values() for name in agent["models"]}
         main = set(agents["main"]["models"])
         if models - attributed or len(main) != 1:
