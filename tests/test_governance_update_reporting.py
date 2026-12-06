@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from governance_tools.governance_update_reporting import (
     build_ai_governance_update_result,
     build_final_report_requirement,
@@ -97,6 +99,36 @@ def test_operator_report_for_partial_payload_surfaces_missing_items() -> None:
     rendered = "\n".join(format_ai_governance_update_result(payload))
     assert "blocking_or_attention_items:" in rendered
     assert "- validator_surface" in rendered
+
+
+@pytest.mark.parametrize(
+    ("missing", "expected_action"),
+    [
+        (
+            ["validator_applicability_unconfirmed"],
+            "Confirm with the repository owner whether a domain validator is required before adding one.",
+        ),
+        (
+            ["validator_applicability_unconfirmed", "domain_contract"],
+            "Fix the highest-impact missing surface, or record why it is intentionally out of scope.",
+        ),
+    ],
+)
+def test_operator_report_distinguishes_validator_applicability_from_known_gaps(
+    missing: list[str], expected_action: str,
+) -> None:
+    maturity = _maturity_summary(status="partial", missing=missing)
+    payload = build_ai_governance_update_result(
+        framework_update_status="updated",
+        framework_update_source="f7_full_update",
+        governance_maturity_summary=maturity,
+        final_report_requirement=build_final_report_requirement(maturity),
+    )
+
+    report = payload["operator_facing_report"]
+    assert report["blocking_or_attention_items"] == missing
+    assert report["next_action"] == expected_action
+    assert f"next_action={expected_action}" in format_ai_governance_update_result(payload)
 
 
 def test_operator_report_for_manual_update_inconsistent_payload_downgrades_claim() -> None:
