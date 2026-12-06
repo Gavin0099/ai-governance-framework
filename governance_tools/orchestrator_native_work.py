@@ -168,16 +168,13 @@ def _native_result(
         raise ValueError("native Codex output is not bound to one completed fresh turn")
 
     messages = [item.get("text") for _, item in completed_items]
-    if "assistant_phases" in evidence:
-        if not all(isinstance(text, str) for text in messages):
-            raise ValueError("native Codex returned invalid assistant message text")
-        phases = ["commentary"] * (len(messages) - 1) + ["final_answer"]
-        expected = [[phase, hashlib.sha256(text.encode("utf-8")).hexdigest()]
-                    for phase, text in zip(phases, messages)]
-        if evidence["assistant_phases"] != expected:
-            raise ValueError("native Codex final answer could not be bound to the isolated rollout")
-    elif len(messages) != 1:
-        raise ValueError("native Codex output is not bound to one completed fresh turn")
+    if not all(isinstance(text, str) for text in messages):
+        raise ValueError("native Codex returned invalid assistant message text")
+    phases = ["commentary"] * (len(messages) - 1) + ["final_answer"]
+    expected = [[phase, hashlib.sha256(text.encode("utf-8")).hexdigest()]
+                for phase, text in zip(phases, messages)]
+    if evidence.get("assistant_phases") != expected:
+        raise ValueError("native Codex final answer could not be bound to the isolated rollout")
 
     text = _bounded_text(messages[-1], "native agent response", output_limit)
     try:

@@ -38,7 +38,7 @@ def worker(tmp_path, monkeypatch):
     monkeypatch.setenv("MODEL_SELECT_CODEX_BIN", "codex-worker-fixture")
 
     def prepare(result=None, *, session=SESSION, model=None, alter=lambda events: events,
-                alter_rollout=lambda events: events, timeout=False):
+                alter_rollout=None, timeout=False):
         def run(command, prompt, cwd, deadline):
             calls.append((command, prompt, cwd, deadline))
             if timeout:
@@ -56,8 +56,15 @@ def worker(tmp_path, monkeypatch):
                 {"type": "session_meta", "payload": {"id": session}},
                 {"type": "turn_context", "payload": {"model": observed_model}},
             ]
+            if alter_rollout is None:
+                rollout.append({"type": "response_item", "payload": {
+                    "type": "message", "role": "assistant", "phase": "final_answer",
+                    "content": [{"type": "output_text", "text": json.dumps(result)}],
+                }})
+            else:
+                rollout = alter_rollout(rollout)
             (rollouts / f"rollout-test-{session}.jsonl").write_text(
-                "\n".join(map(json.dumps, alter_rollout(rollout))), encoding="utf-8",
+                "\n".join(map(json.dumps, rollout)), encoding="utf-8",
             )
             output = "\n".join(line if isinstance(line, str) else json.dumps(line) for line in alter(events))
             return subprocess.CompletedProcess(command, 0, output, "")
@@ -250,6 +257,27 @@ def test_carrier_binds_commentary_and_unique_final_to_native_rollout(tmp_path, w
     result = _request(tmp_path)
     assert result["status"] == expected_status
     assert result["patch"] == (PATCH if expected_status == "COMPLETED" else None)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("phase", [None, "commentary"])
+def test_single_message_still_requires_a_bound_final_answer(tmp_path, worker, phase):
+    prepare, calls = worker
+    payload = {"task_id": TASK, "patch": PATCH}
+
+    def rollout(events):
+        if phase is None:
+            return events
+        return [*events, {"type": "response_item", "payload": {
+            "type": "message", "role": "assistant", "phase": phase,
+            "content": [{"type": "output_text", "text": json.dumps(payload)}],
+        }}]
+
+    prepare(payload, alter_rollout=rollout)
+    result = _request(tmp_path)
+    assert result["status"] == "HOLD"
+    assert result["patch"] is None
+    assert "could not be bound" in result["reason"]
     assert len(calls) == 1
 
 
