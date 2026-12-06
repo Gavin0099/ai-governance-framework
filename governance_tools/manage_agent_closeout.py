@@ -208,6 +208,33 @@ class AgentAdapter(abc.ABC):
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
 
+_MAX_SETTINGS_JSON_DEPTH = 128
+
+
+def _loads_settings(content: str) -> Any:
+    """Reject excessive structural nesting before invoking the JSON decoder."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in content:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_SETTINGS_JSON_DEPTH:
+                raise ValueError(f"settings JSON nesting exceeds {_MAX_SETTINGS_JSON_DEPTH} levels")
+        elif char in "]}":
+            depth -= 1
+    return json.loads(content)
+
+
 def _resolve_framework_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
@@ -235,6 +262,17 @@ def _read_json(path: Path) -> dict[str, Any]:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return {}
+
+
+def _read_settings_json(path: Path) -> dict[str, Any]:
+    try:
+        content = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    data = _loads_settings(content)
+    if not isinstance(data, dict):
+        raise ValueError("settings must contain a JSON object")
+    return data
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
@@ -473,7 +511,7 @@ class ClaudeAdapter(AgentAdapter):
         for path in (project_root / ".claude/settings.json",
                      project_root / ".claude/settings.local.json",
                      Path.home() / ".claude/settings.json"):
-            hooks = _read_json(path).get("hooks", {})
+            hooks = _read_settings_json(path).get("hooks", {})
             if not isinstance(hooks, dict):
                 continue
             for event in self.MANAGED_EVENTS:
@@ -510,7 +548,7 @@ class ClaudeAdapter(AgentAdapter):
             content = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
-        data = json.loads(content)
+        data = _loads_settings(content)
         if not isinstance(data, dict):
             raise ValueError("settings must contain a JSON object")
         hooks = data.get("hooks", {})
@@ -557,16 +595,20 @@ class ClaudeAdapter(AgentAdapter):
         from governance_tools.hook_installer import install_claude_instructions
 
         settings_path = project_root / ".claude/settings.json"
+        path = settings_path
         try:
             data = self._read_settings_for_install(settings_path)
+            for path in (project_root / ".claude/settings.local.json",
+                         Path.home() / ".claude/settings.json"):
+                _read_settings_json(path)
         except (OSError, ValueError, RecursionError) as exc:
-            return {"status": "blocked", "location": str(settings_path),
+            return {"status": "blocked", "location": str(path),
                     "message": f"Unable to safely read Claude settings; not modified: {exc}"}
         state, loc = self._binding_state(project_root, framework_root)
         if state != "CORRECTLY_INSTALLED":
             for path in (project_root / ".claude/settings.local.json",
                          Path.home() / ".claude/settings.json"):
-                hooks = _read_json(path).get("hooks", {})
+                hooks = _read_settings_json(path).get("hooks", {})
                 for event in self.MANAGED_EVENTS:
                     groups = hooks.get(event, []) if isinstance(hooks, dict) else []
                     for group in groups if isinstance(groups, list) else []:
@@ -597,7 +639,11 @@ class ClaudeAdapter(AgentAdapter):
                             + guidance + _readiness_note(readiness))}
 
     def verify(self, project_root: Path, framework_root: Path) -> dict[str, Any]:
-        state, loc = self._binding_state(project_root, framework_root)
+        try:
+            state, loc = self._binding_state(project_root, framework_root)
+        except (OSError, ValueError, RecursionError) as exc:
+            return {"installed": False, "manual_only": False, "status": "blocked",
+                    "location": None, "note": f"Unable to safely read Claude settings: {exc}"}
         readiness = closeout_execution_readiness(project_root, framework_root)
         return {"installed": state == "CORRECTLY_INSTALLED", "manual_only": False,
                 "binding_state": state, "location": loc, "closeout_readiness": readiness,
@@ -1047,7 +1093,7 @@ class GeminiAdapter(AgentAdapter):
             content = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
-        data = json.loads(cls._strip_jsonc_comments(content))
+        data = _loads_settings(cls._strip_jsonc_comments(content))
         if not isinstance(data, dict):
             raise ValueError("user settings must contain a JSON object")
         hooks = data.get("hooks", {})
@@ -1105,7 +1151,10 @@ class GeminiAdapter(AgentAdapter):
             return "STALE_OR_WRONG_BINDING", str(user_path)
 
         project_path = project_root / self.CONFIG_PATH
-        project_data = _read_json(project_path)
+        try:
+            project_data = _read_settings_json(project_path)
+        except (OSError, ValueError, RecursionError):
+            return "STALE_OR_WRONG_BINDING", str(project_path)
         for path, data in ((project_path, project_data), (user_path, user_data)):
             hooks = data.get("hooks", {}) if isinstance(data, dict) else {}
             if not isinstance(hooks, dict):
@@ -1150,7 +1199,7 @@ class GeminiAdapter(AgentAdapter):
             content = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
-        data = json.loads(content)
+        data = _loads_settings(content)
         if not isinstance(data, dict):
             raise ValueError("settings must contain a JSON object")
         hooks = data.get("hooks", {})
@@ -1257,6 +1306,13 @@ class GeminiAdapter(AgentAdapter):
                             + guidance + _readiness_note(readiness))}
 
     def verify(self, project_root: Path, framework_root: Path) -> dict[str, Any]:
+        for path, reader in ((self._settings_path(project_root), self._read_settings_for_install),
+                             (self._user_settings_path(), self._read_user_settings)):
+            try:
+                reader(path)
+            except (OSError, ValueError, RecursionError) as exc:
+                return {"installed": False, "manual_only": False, "status": "blocked",
+                        "location": str(path), "note": f"Unable to safely read Gemini settings: {exc}"}
         state, loc = self._binding_state(project_root, framework_root)
         readiness = closeout_execution_readiness(project_root, framework_root)
         disabled_note = (
@@ -2269,6 +2325,30 @@ def _fmt_op_human(result: dict[str, Any], operation: str) -> str:
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
 
+def _preflight_all_settings(project_root: Path) -> dict[str, Any] | None:
+    """Check every managed JSON input before a multi-agent install writes."""
+    claude = ClaudeAdapter()
+    gemini = GeminiAdapter()
+    copilot = CopilotAdapter()
+    checks = [
+        ("claude", project_root / ".claude/settings.json", claude._read_settings_for_install),
+        ("claude", project_root / ".claude/settings.local.json", _read_settings_json),
+        ("claude", Path.home() / ".claude/settings.json", _read_settings_json),
+        ("gemini", gemini._settings_path(project_root), gemini._read_settings_for_install),
+        ("gemini", gemini._user_settings_path(), gemini._read_user_settings),
+        ("codex", project_root / ".codex/hooks.json", _read_settings_json),
+    ]
+    checks.extend(("copilot", path, _read_settings_json)
+                  for path in sorted(copilot._hook_path(project_root).parent.glob("*.json")))
+    for agent, path, reader in checks:
+        try:
+            reader(path)
+        except (OSError, ValueError, RecursionError) as exc:
+            return {"agent": agent, "status": "blocked", "location": str(path),
+                    "message": f"Unable to safely read settings; not modified: {exc}"}
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -2355,7 +2435,11 @@ def main() -> int:
     # install / verify / repair / uninstall
     agents = KNOWN_AGENTS if args.agent == "all" else [args.agent]
     results = []
-    for agent_id in agents:
+    if args.operation == "install" and args.agent == "all":
+        blocked = _preflight_all_settings(project_root)
+        if blocked:
+            results.append(blocked)
+    for agent_id in agents if not results else []:
         adapter = get_adapter(agent_id)
         if not adapter:
             results.append({"agent": agent_id, "status": "unknown_agent"})
