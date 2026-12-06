@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, 'feature/**']
     paths:
+      - '.agent/**'
       - '.github/workflows/governance.yml'
       - '.governance/**'
       - 'AGENTS.md'
