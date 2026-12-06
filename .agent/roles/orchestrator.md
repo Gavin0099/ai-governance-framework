@@ -57,14 +57,22 @@ Codex Desktop procedure in the routing guide gives the native call and the
 fallback conditions. Keep the task packet's scope, tests, approval conditions,
 and evidence requirements in each handoff.
 
-For the candidate status workflow, use the existing Task Packet's routing
-block and its linked Run State. Run
+For an approved Packet supported by the foreground dispatcher below, invoke
+it once. It checks route eligibility, waits for work started by that
+invocation, and advances ready dependencies; an existing reservation requires
+reconciliation before relaunch. Use its returned outcome and linked Run State
+to read the final route, attempt, and review status, including any HOLD or
+blocker.
+
+For manual dispatch, run
 `python -m governance_tools.orchestrator_status --task-packet <packet.md>`
-before dispatch and again after controller-observed acknowledgements and results
-are written to the same Run State. The command evaluates the packet, recommends
-the next routing action and reports the review decision candidate. Use the native
-dispatch/poll controls for the actual handoff. A report conveys no execution or
-Git authority.
+before handoff and again after controller-observed acknowledgements and results
+are written to the linked Run State. Use the platform's native dispatch and poll
+controls for manual handoffs. For interrupted runs, inspect the linked Run
+State's attempt ledger and recorded HOLD reasons during reconciliation, and use
+the status command to evaluate recorded observations or independently captured
+native evidence. The applicable owner decision governs execution and Git
+authorization.
 
 For an authorized bounded Codex workstream, declare `depends_on` with
 `{stage, role}` pairs and a `write_paths` list in each existing routing
