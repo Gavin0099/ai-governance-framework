@@ -381,6 +381,32 @@ def test_commented_jsonc_and_malformed_user_settings_block_install(adapter, tmp_
     assert "user Gemini settings" in blocked_malformed["message"]
 
 
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("payload", [b'{ malformed json', b'{"value":' + b'[' * 128 + b'0' + b']' * 128 + b'}'])
+def test_invalid_settings_verify_contract_and_install_leave_files_untouched(adapter, tmp_path, monkeypatch, scope, payload):
+    monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    path = (repo if scope == "project" else Path.home()) / ".gemini/settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(payload)
+
+    result = adapter.verify(repo, tmp_path / "fw")
+    assert result["installed"] is False
+    assert result["manual_only"] is False
+    assert result["status"] == "blocked"
+    assert result["binding_state"] == "STALE_OR_WRONG_BINDING"
+    assert result["location"] == str(path)
+    assert result["closeout_readiness"] == manage_agent_closeout.closeout_execution_readiness(repo, tmp_path / "fw")
+    assert "Unable to safely read Gemini settings" in result["note"]
+
+    blocked = adapter.install(repo, tmp_path / "fw")
+    assert blocked["status"] == "blocked"
+    assert blocked["location"] == str(path)
+    assert path.read_bytes() == payload
+    assert sorted(p for p in tmp_path.rglob("*") if p.is_file()) == [path]
+
+
 def test_print_manual_quotes_framework_path_with_spaces_and_single_quotes(adapter, tmp_path):
     fw = tmp_path / "Author's Framework"
     manual = adapter.print_manual(fw)

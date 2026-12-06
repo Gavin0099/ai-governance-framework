@@ -1312,7 +1312,9 @@ class GeminiAdapter(AgentAdapter):
                 reader(path)
             except (OSError, ValueError, RecursionError) as exc:
                 return {"installed": False, "manual_only": False, "status": "blocked",
-                        "location": str(path), "note": f"Unable to safely read Gemini settings: {exc}"}
+                        "binding_state": "STALE_OR_WRONG_BINDING", "location": str(path),
+                        "closeout_readiness": closeout_execution_readiness(project_root, framework_root),
+                        "note": f"Unable to safely read Gemini settings: {exc}"}
         state, loc = self._binding_state(project_root, framework_root)
         readiness = closeout_execution_readiness(project_root, framework_root)
         disabled_note = (
