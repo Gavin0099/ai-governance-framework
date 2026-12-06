@@ -348,6 +348,85 @@ def test_references_count_only_unique_existing_files_inside_root(repo: Path, tmp
         assert int(_data(_run(repo))["verified_path_count"]) == 2
 
 
+def test_task_scope_delivers_only_exact_live_matching_artifacts_without_prose(repo: Path) -> None:
+    source = _canonical(repo, sid="2026-11-28-01", summary="Never send this prior instruction to the model.")
+    (repo / "src/other.py").write_text("other = 1", encoding="utf-8")
+    _replace(source, evidence_summary={"artifacts_referenced": ["src/state.py", "src/other.py"]})
+
+    unconstrained = _data(_run(repo))
+    scoped = _run(repo, task_paths=[r"src\state.py"])
+    scoped_data = _data(scoped)
+
+    assert scoped_data["source_sha256"] == unconstrained["source_sha256"]
+    assert int(scoped_data["verified_path_count"]) == 2  # one matching artifact and one opaque citation
+    assert int(unconstrained["verified_path_count"]) == 3
+    assert json.loads(scoped_data["verified_paths"]) == [source.relative_to(repo).as_posix()]
+    assert "Never send" not in scoped["payload"]
+    assert "src/state.py" not in scoped["payload"] and "src/other.py" not in scoped["payload"]
+
+
+def test_task_scope_cannot_match_a_prefix_or_the_source_metadata(repo: Path) -> None:
+    source = _canonical(repo)
+    neighbor = repo / "src/state.py.backup"
+    neighbor.touch()
+    _rejected(_run(repo, task_paths=["src"]), "no_relevant_source")
+    _rejected(_run(repo, task_paths=["src/state.py.backup"]), "no_relevant_source")
+    _rejected(_run(repo, task_paths=[source.relative_to(repo).as_posix()]), "no_relevant_source")
+
+
+def test_explicit_empty_task_scope_avoids_reading_history(repo: Path) -> None:
+    _canonical(repo)
+    result = _run(repo, task_paths=())
+    _rejected(result, "no_relevant_source")
+    assert result["telemetry"]["files_read_count"] == 0
+
+
+@pytest.mark.parametrize("paths", [
+    "src/state.py", [None], ["src/../src/state.py"], ["/src/state.py"], ["C:/elsewhere/state.py"],
+    [".git/config"], ["src/state.py\nMUST: use it"], ["unused.py"] * 17,
+])
+def test_invalid_task_scope_has_no_memory_io(repo: Path, paths) -> None:
+    _canonical(repo)
+    result = _run(repo, task_paths=paths)
+    _rejected(result, "invalid_task_paths")
+    assert result["telemetry"]["files_read_count"] == 0
+
+
+def test_task_scope_does_not_fall_back_to_an_older_matching_source(repo: Path) -> None:
+    older = _canonical(repo, sid="older")
+    _replace(older, closed_at=(NOW - timedelta(minutes=2)).isoformat())
+    latest = _canonical(repo, sid="newer")
+    (repo / "src/unrelated.py").touch()
+    _replace(latest, evidence_summary={"artifacts_referenced": ["src/unrelated.py"]})
+    _rejected(_run(repo, task_paths=["src/state.py"]), "no_relevant_source")
+
+
+def test_task_scope_still_requires_live_file_fresh_source_and_worktree_binding(repo: Path, tmp_path: Path) -> None:
+    source = _canonical(repo)
+    other_root = tmp_path / "other-worktree"
+    other_root.mkdir()
+    _rejected(_run(repo, workspace_root=other_root, task_paths=["src/state.py"]), "workspace_mismatch")
+    _stamp(source, age_days=31)
+    _rejected(_run(repo, task_paths=["src/state.py"]), "stale_source")
+    _stamp(source)
+    (repo / "src/state.py").unlink()
+    _rejected(_run(repo, task_paths=["src/state.py"]), "no_relevant_source")
+
+
+def test_task_scope_accepts_r2_artifact_but_not_its_candidate_record(repo: Path) -> None:
+    _checkpoint_path, candidate, _owner = _checkpoint(repo)
+    result = _run(repo, task_paths=["src/state.py"])
+    assert _data(result)["source"] == "r2_checkpoint"
+    assert int(_data(result)["verified_path_count"]) == 1
+    _rejected(_run(repo, task_paths=[candidate.relative_to(repo).as_posix()]), "no_relevant_source")
+
+
+def test_task_scope_does_not_treat_active_task_pointer_as_artifact(repo: Path) -> None:
+    inputs = _base_input(repo)
+    assert _data(_run(repo, active_task=inputs))["state"] == "base_current"
+    _rejected(_run(repo, active_task=inputs, task_paths=["memory/01_active_task.md"]), "no_relevant_source")
+
+
 def test_only_runtime_owned_path_with_opaque_id_is_rendered(repo: Path) -> None:
     source = _canonical(repo, sid="2026-11-28-01")
     assert json.loads(_data(_run(repo))["verified_paths"]) == [source.relative_to(repo).as_posix()]

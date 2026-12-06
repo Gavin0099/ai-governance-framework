@@ -19,6 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOKS_SRC="$SCRIPT_DIR/hooks"
 TARGET_REPO="$SCRIPT_DIR/.."
 DRY_RUN=false
+CODEX_LIFECYCLE=false
 VERIFY_AFTER_INSTALL=true
 # Any managed surface that could not be installed sets this. A partial install
 # must not report success — the caller has to be able to tell from the exit code.
@@ -37,6 +38,10 @@ while [[ $# -gt 0 ]]; do
             DRY_RUN=true
             shift
             ;;
+        --codex-lifecycle)
+            CODEX_LIFECYCLE=true
+            shift
+            ;;
         --no-verify)
             VERIFY_AFTER_INSTALL=false
             shift
@@ -47,7 +52,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         *)
-            echo "用法: bash scripts/install-hooks.sh [--target /path/to/repo] [--repository-id owner/repo] [--dry-run] [--no-verify]"
+            echo "用法: bash scripts/install-hooks.sh [--target /path/to/repo] [--repository-id owner/repo] [--dry-run] [--no-verify] [--codex-lifecycle]"
             exit 1
             ;;
     esac
@@ -97,6 +102,9 @@ HOOK_ARGS=(
 )
 if [ "$DRY_RUN" = true ]; then
     HOOK_ARGS+=(--dry-run)
+fi
+if [ "$CODEX_LIFECYCLE" = true ]; then
+    HOOK_ARGS+=(--codex-lifecycle)
 fi
 if [ "$REPOSITORY_ID_COUNT" -gt 0 ]; then
     for repository_id in "${REPOSITORY_IDS[@]}"; do

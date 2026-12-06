@@ -17,6 +17,7 @@ DRY_RUN=false
 NO_HOOK_VERIFY=false
 OUTPUT_FORMAT="human"
 NO_SMOKE=false
+CODEX_LIFECYCLE=false
 REPORT_FILE=""
 
 while [[ $# -gt 0 ]]; do
@@ -31,6 +32,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --dry-run)
             DRY_RUN=true
+            shift
+            ;;
+        --codex-lifecycle)
+            CODEX_LIFECYCLE=true
             shift
             ;;
         --no-hook-verify)
@@ -50,7 +55,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         *)
-            echo "Usage: bash scripts/onboard-external-repo.sh --target /path/to/repo [--contract /path/to/contract.yaml] [--dry-run] [--no-hook-verify] [--no-smoke] [--format human|json] [--report-file /path/to/report.json]"
+            echo "Usage: bash scripts/onboard-external-repo.sh --target /path/to/repo [--contract /path/to/contract.yaml] [--dry-run] [--codex-lifecycle] [--no-hook-verify] [--no-smoke] [--format human|json] [--report-file /path/to/report.json]"
             exit 1
             ;;
     esac
@@ -88,6 +93,9 @@ fi
 echo ""
 
 INSTALL_ARGS=(--target "$TARGET_REPO")
+if [ "$CODEX_LIFECYCLE" = true ]; then
+    INSTALL_ARGS+=(--codex-lifecycle)
+fi
 if [ "$DRY_RUN" = true ]; then
     INSTALL_ARGS+=(--dry-run)
 fi

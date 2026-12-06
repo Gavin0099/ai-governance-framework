@@ -144,6 +144,31 @@ python -B <framework>/governance_tools/prepare_closeout_candidate.py --consumer-
 
 Details: `AGENTS.base.md`, Session Closeout Obligation.
 
+## Delegation and Model Routing (MANDATORY)
+
+Route each stage before you delegate it or run it on a model. A delegated stage
+never inherits the session model by default.
+Treat a user request as one stage unless it has separable parts. Do a stage
+yourself only when your session model is its routed `final_profile` or it is
+`T0`; otherwise delegate it to that profile, also when your session model is
+stronger.
+
+- Classify it with `python <framework>/governance_tools/model_select_dispatch.py --dry-run --platform <codex|claude|copilot|antigravity> --task "<stage>"`, where `<framework>` is the `ai-governance-framework` submodule in a consumer and `.` in the framework. Run it as a plain `python` command with no environment-variable prefix.
+- `T0` (SHA, status or diff retrieval, CI query, test run, arithmetic): run the command yourself, with no model and no subagent.
+- `T1`-`T3`: execute the returned `final_profile` at `final_effort` when it is set. The same command without `--dry-run` runs it and records the effective model; Copilot `auto:*` profiles require that path. Use a native subagent only when its tool takes the profile as an explicit model.
+- Change the profile only through the command's bounded escalation after a failed acceptance check, and honor `HOLD`.
+- Report each delegated stage's tier and reason, requested and effective model, and usage. Write `UNKNOWN` for anything not observed.
+
+Details: `AGENTS.base.md` (Delegation and Model Routing) and the framework's `.agent/roles/orchestrator.md`.
+
+## Bounded Common Flow
+
+For an authorized bounded Codex workstream with dependencies, derive the
+measurable outcome and routing entries from the product request. Use the
+packet compiler and foreground dispatch in the framework's
+`.agent/roles/orchestrator.md`. Keep a simple, directly executable task in the
+existing lite loop. Bind the existing authorization before launching a worker.
+
 ## Delivery Convergence (MANDATORY)
 
 1. **Product slice first.** Finish the approved, usable product slice before adding governance surface, unless an observed failure requires it (unsafe behavior, irreversible failure, false positive/negative, authority escalation, replay inconsistency, production ambiguity).

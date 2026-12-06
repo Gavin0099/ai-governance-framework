@@ -16,24 +16,35 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 import uuid
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryFile
 
-from .model_select_router import (
+# Runnable as `python <framework>/governance_tools/model_select_dispatch.py`
+# without PYTHONPATH: an env-prefixed command did not match a consumer's
+# `python ...` allow rule and was denied in Antigravity headless mode (D11).
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from governance_tools.model_select_router import (
     ACCOUNT_MODES,
     DEFAULT_POLICY_PATH,
     PROFILE_REGISTRY,
     escalate_route,
+    parse_vscode_profiles,
     select_route,
 )
 
@@ -49,6 +60,11 @@ _PATTERNS = (
     ("T2", r"\b(?:implement(?:ation)?|bugfix|fix(?:ing)?|refactor(?:ing)?|review|test[-_ ]author|write tests?|author tests?)\b"),
     ("T1", r"\b(?:summary|summarize|list|format|lookup|look up)\b"),
     ("T0", r"\b(?:git\s+(?:sha|status|diff|rev-parse)|commit\s+sha|ci\s+(?:status|query)|query\s+ci|check\s+ci|test[-_ ]run|run\s+(?:the\s+)?tests?|pytest|arithmetic)\b"),
+    # Chinese task wording (the owner writes zh-TW); \b does not apply to CJK.
+    ("T3", r"安全(?:審查|性|漏洞|風險)|資安|架構|資料完整性|治理權限|根本原因|根因"),
+    ("T2", r"實作|修正|修好|修復|修改|重構|審查|檢閱|除錯|寫測試|補測試"),
+    ("T1", r"摘要|總結|列出|清單|格式化|查詢|查找"),
+    ("T0", r"跑測試|執行測試|提交\s*sha"),
 )
 _USAGE_ALIASES = {
     "input_tokens": ("input_tokens",),
@@ -152,6 +168,33 @@ def _unique_fields(pairs):
     return result
 
 
+def _codex_assistant_phases(events, session_id):
+    """Capture ordered message identities from the rollout already read for model evidence."""
+    session_ids = []
+    messages = []
+    for event in events:
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        if event.get("type") == "session_meta":
+            session_ids.append(payload.get("id"))
+        if (event.get("type") == "response_item" and payload.get("type") == "message"
+                and payload.get("role") == "assistant"):
+            messages.append(payload)
+    if not any(message.get("phase") is not None for message in messages):
+        return None
+    if session_ids != [session_id]:
+        return []
+    phases = []
+    for message in messages:
+        content = message.get("content")
+        if (not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict)
+                or content[0].get("type") != "output_text" or not isinstance(content[0].get("text"), str)):
+            return []
+        phases.append([message.get("phase"), hashlib.sha256(content[0]["text"].encode("utf-8")).hexdigest()])
+    return phases
+
+
 def _codex_model_evidence(stdout, sessions_root):
     started = [event for event in _json_events(stdout) if event.get("type") == "thread.started"]
     if len(started) != 1:
@@ -186,6 +229,7 @@ def _codex_model_evidence(stdout, sessions_root):
     if not paths:
         raise ValueError("codex_rollout_missing")
     models = set()
+    assistant_phases = None
     for path in paths:
         if not path.resolve().is_relative_to(root):
             raise ValueError("codex_rollout_path_mismatch")
@@ -199,8 +243,14 @@ def _codex_model_evidence(stdout, sessions_root):
                     and "id" in payload and payload["id"] != sid):
                 raise ValueError("codex_rollout_session_mismatch")
         models.update(_models(events))
-    return {"provider": "codex", "session_id": sid, "paths": [str(path) for path in paths],
-            "observed_models": sorted(models), "stdout_models": sorted(_models(_json_events(stdout)))}
+        phases = _codex_assistant_phases(events, sid)
+        if phases is not None:
+            assistant_phases = phases if len(paths) == 1 else []
+    evidence = {"provider": "codex", "session_id": sid, "paths": [str(path) for path in paths],
+                "observed_models": sorted(models), "stdout_models": sorted(_models(_json_events(stdout)))}
+    if assistant_phases is not None:
+        evidence["assistant_phases"] = assistant_phases
+    return evidence
 
 
 _COPILOT_TOKENS = {
@@ -215,7 +265,99 @@ def _copilot_root(state_root):
             else copilot_home() / "session-state").resolve()
 
 
-def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, state_root):
+def _match_vscode_dispatch_usage(events, session_id, model_calls):
+    """Match the AHP turn's calls to the complete accounting stream of its fresh SDK session."""
+    pending = {call["apiCallId"]: call for call in model_calls}
+    if len(pending) != len(model_calls) or len({call["providerCallId"] for call in model_calls}) != len(model_calls):
+        raise ValueError("vscode_model_call_duplicate")
+
+    verified = []
+    completed = False
+    watermark = None
+    active_turn = None
+    seen_turns = set()
+    turn_has_usage = False
+    shutdown = False
+    for event in events:
+        kind, data = event.get("type"), event["data"]
+        if shutdown:
+            raise ValueError("vscode_event_after_shutdown")
+        if kind == "assistant.turn_start":
+            if active_turn is not None and not completed:
+                raise ValueError("vscode_native_turn_mismatch")
+            active_turn = data.get("turnId")
+            if not isinstance(active_turn, str) or not active_turn or active_turn in seen_turns:
+                raise ValueError("vscode_native_turn_invalid")
+            seen_turns.add(active_turn)
+            completed = False
+            turn_has_usage = False
+        elif kind == "assistant.turn_end":
+            if active_turn is None or data.get("turnId") != active_turn or completed or not turn_has_usage:
+                raise ValueError("vscode_native_turn_mismatch")
+            completed = True
+        elif kind == "session.shutdown":
+            shutdown = True
+            if "usageAccountingWatermarks" in data:
+                marks = data["usageAccountingWatermarks"]
+                if not isinstance(marks, dict) or marks.keys() != {session_id} or type(marks[session_id]) is not int:
+                    raise ValueError("vscode_native_usage_watermark_invalid")
+                watermark = marks[session_id]
+        elif kind == "session.usage_record":
+            usage = data.get("usage")
+            accounting = usage.get("accounting") if isinstance(usage, dict) else None
+            api_call_id = accounting.get("usageId") if isinstance(accounting, dict) else None
+            call = pending.pop(api_call_id, None) if isinstance(api_call_id, str) else None
+            sequence = len(verified) + 1
+            if (active_turn is None or completed or call is None or accounting.get("sourceSessionId") != session_id
+                    or type(accounting.get("sequence")) is not int or accounting["sequence"] != sequence
+                    or usage.get("providerCallId") != call["providerCallId"]
+                    or any(type(usage.get(field)) is not int for field in ("inputTokens", "outputTokens"))
+                    or any(usage.get(field) != call[field] for field in ("model", "inputTokens", "outputTokens"))):
+                raise ValueError("vscode_native_call_mismatch")
+            for field, value in usage.items():
+                if field.endswith("Tokens") and value is not None and (
+                        type(value) is not int or value < 0 or value > sys.maxsize):
+                    raise ValueError("vscode_native_token_invalid")
+            verified.append({
+                "api_call_id": api_call_id,
+                "provider_call_id": call["providerCallId"],
+                "sequence": sequence,
+                "model": call["model"],
+                "usage": {key: _number(usage.get(alias)) for key, alias in
+                          {**_COPILOT_TOKENS, "cache_write_tokens": "cacheWriteTokens"}.items()},
+            })
+            turn_has_usage = True
+            completed = False
+
+    if pending or not verified or not completed or (watermark is not None and watermark != len(verified)):
+        raise ValueError("vscode_native_usage_missing_or_ambiguous")
+    if shutdown:
+        totals = {key: sum(call["usage"][key] for call in verified)
+                  if all(call["usage"][key] is not None for call in verified) else None
+                  for key in (*_COPILOT_TOKENS, "cache_write_tokens")}
+        holders = [data]
+        if "usage" in data:
+            if not isinstance(data["usage"], dict):
+                raise ValueError("vscode_shutdown_usage_invalid")
+            holders.append(data["usage"])
+        metrics = data.get("modelMetrics", {})
+        if not isinstance(metrics, dict):
+            raise ValueError("vscode_shutdown_usage_invalid")
+        for metric in metrics.values():
+            if not isinstance(metric, dict) or not isinstance(metric.get("usage", {}), dict):
+                raise ValueError("vscode_shutdown_usage_invalid")
+            holders.extend((metric, metric.get("usage", {})))
+        for holder in holders:
+            for key, alias in {**_COPILOT_TOKENS, "cache_write_tokens": "cacheWriteTokens"}.items():
+                for field in (alias, "total" + alias[0].upper() + alias[1:], key):
+                    if field in holder and holder[field] is not None:
+                        value = holder[field]
+                        if type(value) is not int or value < 0 or value > sys.maxsize or totals[key] != value:
+                            raise ValueError("vscode_shutdown_usage_mismatch")
+    return verified
+
+
+def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, state_root, model_calls=None):
     """Read only the named native session, never the newest session or stdout.
 
     workspace.yaml distinguishes CLI from VS Code in their shared runtime.
@@ -278,8 +420,12 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         if event.get("type") not in {"session.start", "session.resume", "session.model_change",
                                      "assistant.message", "assistant.usage", "session.shutdown"}:
             continue
+        concrete_change = (model_calls is not None and event["type"] == "session.model_change"
+                           and data.get("newModel") == expected_profile and data.get("autoTier") is None)
+        if concrete_change:
+            selected.add(data["newModel"])
         for key, target in (("selectedModel", selected), ("responseModel", responses), ("autoTier", auto_tiers)):
-            if key in data:
+            if key in data and not (concrete_change and key == "autoTier"):
                 if not isinstance(data[key], str) or not data[key].strip():
                     raise ValueError("copilot_model_metadata_malformed")
                 target.add(data[key])
@@ -305,6 +451,10 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 shutdowns.append(measurements)
             elif any(alias in data for alias in _COPILOT_TOKENS.values()):
                 shutdowns.append([{key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()}])
+    verified_calls = None
+    if model_calls is not None:
+        verified_calls = _match_vscode_dispatch_usage(events, sid, model_calls)
+        responses.update(call["model"] for call in verified_calls)
     markers = {"auto", "auto:balance", "auto:intelligence"}
     models = responses | (selected - markers)
     if (len(models) != 1 or not responses or responses & markers or "deterministic" in models
@@ -328,16 +478,25 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         raise ValueError("copilot_auto_tier_conflict")
     if any(name.startswith("auto:") and auto_tiers - {name.split(":")[1]} for name in selected):
         raise ValueError("copilot_auto_tier_conflict")
-    measurements = shutdowns[0] if shutdowns else turns
+    # The verified per-call stream replaces other usage sources for dispatched VS Code turns.
+    measurements = ([call["usage"] for call in verified_calls] if verified_calls is not None
+                    else shutdowns[0] if shutdowns else turns)
     usage = dict.fromkeys(_USAGE_ALIASES)
     for key in _COPILOT_TOKENS:
         values = [measurement[key] for measurement in measurements]
-        usage[key] = _number(sum(values)) if values and all(value is not None for value in values) else None
-    return {"effective_model": model, "usage": usage,
-            "model_evidence": {"provider": provider, "session_id": sid, "events_path": str(path),
-                               "workspace_path": str(workspace),
-                               "selected_models": sorted(selected), "response_models": sorted(responses),
-                               "auto_tiers": sorted(auto_tiers)}}
+        total = sum(values) if values and all(value is not None for value in values) else None
+        if verified_calls is not None and total is not None and total > sys.maxsize:
+            raise ValueError("vscode_native_token_invalid")
+        usage[key] = _number(total)
+    evidence = {"provider": provider, "session_id": sid, "events_path": str(path),
+                "workspace_path": str(workspace), "selected_models": sorted(selected),
+                "response_models": sorted(responses), "auto_tiers": sorted(auto_tiers)}
+    if verified_calls is not None:
+        evidence["model_calls"] = verified_calls
+        if len(verified_calls) == 1:
+            evidence["api_call_id"] = verified_calls[0]["api_call_id"]
+            evidence["provider_call_id"] = verified_calls[0]["provider_call_id"]
+    return {"effective_model": model, "usage": usage, "model_evidence": evidence}
 
 
 def verify_vscode_session_telemetry(repo_root, session_id, *, expected_profile=None, copilot_state_root=None) -> dict:
@@ -423,32 +582,239 @@ def _observations(result, *, parse_stdout=True):
 def _model_matches(platform, profile, model):
     if not isinstance(model, str):
         return False
-    if platform == "claude" and profile in ("haiku", "sonnet"):
+    if platform == "claude" and profile in ("haiku", "sonnet", "opus"):
         return model.startswith(f"claude-{profile}-") and len(model) > len(f"claude-{profile}-")
     if platform == "copilot" and profile in ("auto:balance", "auto:intelligence"):
         return bool(model.strip()) and model not in ("auto", "auto:balance", "auto:intelligence", "deterministic")
     return model == profile
 
 
+_AGY_MODEL_RE = re.compile(rb"gemini-[0-9.]+-[a-z]+(?:-[a-z]+)*|claude-[a-z]+-5-5(?:-[a-z]+)*")
+# agy 1.5.10 conversation records: each generation row names only the base
+# model it called; one large row holds the session's configuration, including
+# the configured model id (base + effort). Observed, not a documented format.
+_AGY_GENERATION_ROW_MAX = 20000
+
+
+def _antigravity_evidence(stdout, conversations_root, profile):
+    """Bind the run to its conversation record and verify the called model."""
+    lines = [line for line in stdout.splitlines() if line.strip().startswith("{")]
+    try:
+        payload = json.loads(lines[-1])
+    except (ValueError, IndexError) as exc:
+        raise ValueError("antigravity_result_missing") from exc
+    if not isinstance(payload, dict) or payload.get("status") != "SUCCESS":
+        raise ValueError("antigravity_result_not_success")
+    cid = _safe_session_id(payload.get("conversation_id"))
+    root = (Path(conversations_root).expanduser() if conversations_root is not None
+            else Path.home() / ".gemini" / "antigravity-cli" / "conversations").resolve()
+    path = root / f"{cid}.db"
+    if path.resolve() != path or not path.is_file():
+        raise ValueError("antigravity_conversation_missing")
+    import sqlite3
+    db = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    try:
+        blobs = [row[0] for row in db.execute("select data from gen_metadata")]
+    except sqlite3.Error as exc:
+        raise ValueError("antigravity_conversation_unreadable") from exc
+    finally:
+        db.close()
+    generations, configured = [], set()
+    for blob in blobs:
+        blob = blob if isinstance(blob, bytes) else str(blob).encode()
+        names = {m.decode() for m in _AGY_MODEL_RE.findall(blob)}
+        if len(blob) < _AGY_GENERATION_ROW_MAX:
+            generations.append(names)
+        else:
+            configured |= names
+    base = re.sub(r"-(?:low|medium|high|xhigh)$", "", profile)
+    called = set().union(*generations) if generations else set()
+    if not generations or not called or called - {base, profile} or profile not in configured:
+        raise ValueError("antigravity_profile_mismatch")
+    tokens = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+    usage = dict.fromkeys(_USAGE_ALIASES)
+    for key, alias in (("input_tokens", "input_tokens"), ("output_tokens", "output_tokens"),
+                       ("cache_read_tokens", "cache_read_tokens"), ("reasoning_tokens", "thinking_tokens")):
+        usage[key] = _number(tokens.get(alias))
+    return profile, usage, {"provider": "antigravity", "session_id": cid, "path": str(path),
+                            "generations": len(generations), "called_models": sorted(called),
+                            "configured_model": profile}
+
+
+def _cli(name):
+    """Resolve a model CLI: MODEL_SELECT_<NAME>_BIN, else PATH (.cmd shim first).
+
+    The prompt goes to these CLIs on stdin, never argv, so a .cmd shim cannot
+    reinterpret task text.
+    """
+    found = (os.environ.get(f"MODEL_SELECT_{name.upper()}_BIN") or shutil.which(f"{name}.cmd")
+             or shutil.which(name))
+    if not found:
+        raise ValueError(f"{name}_executable_required")
+    return found
+
+
+_NPM_COPILOT_ARCH = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
+
+
+def _npm_native_copilot(shim):
+    """Return the native binary an npm ``copilot.cmd`` shim would launch.
+
+    npm installs only batch/PowerShell shims on PATH; the shim runs
+    ``npm-loader.js``, which spawns ``@github/copilot-win32-<arch>/copilot.exe``.
+    The candidates are fixed paths next to the shim, never derived from task
+    text, and the shim itself is never executed.
+    """
+    arch = _NPM_COPILOT_ARCH.get(platform.machine().casefold())
+    if shim is None or arch is None:
+        return None
+    modules = Path(shim).resolve().parent / "node_modules" / "@github"
+    package = f"copilot-win32-{arch}"
+    for candidate in (modules / "copilot" / "node_modules" / "@github" / package / "copilot.exe",
+                      modules / package / "copilot.exe"):
+        if not candidate.is_symlink() and candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _vscode_node(cwd):
+    if os.name != "nt":
+        return shutil.which("node")
+    excluded = {os.path.normcase(os.path.realpath(os.getcwd())),
+                os.path.normcase(os.path.realpath(cwd))}
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry or not os.path.isabs(entry):
+            continue
+        directory = os.path.realpath(entry)
+        if os.path.normcase(directory) in excluded:
+            continue
+        candidate = os.path.join(directory, "node.exe")
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _vscode_executor(profile, task, cwd, state_root):
+    """Send one turn to an operator-selected local Agent Host and verify SDK evidence."""
+    endpoint = os.environ.get("MODEL_SELECT_VSCODE_ENDPOINT")
+    connection_token = os.environ.get("MODEL_SELECT_VSCODE_CONNECTION_TOKEN")
+    if not endpoint or not connection_token:
+        return {"rc": 1, "stderr": "vscode_host_configuration_required"}
+    node = _vscode_node(cwd)
+    if node is None or Path(node).suffix.casefold() in {".bat", ".cmd"}:
+        return {"rc": 1, "stderr": "vscode_native_node_required"}
+    workspace = Path(cwd).resolve()
+    request = {
+        "endpoint": endpoint, "connection_token": connection_token,
+        "github_token": os.environ.get("MODEL_SELECT_VSCODE_GITHUB_TOKEN"),
+        "workspace": str(workspace), "model": profile, "task": task,
+    }
+    excluded = {
+        "NODE_OPTIONS", "NODE_DEBUG", "NODE_DEBUG_NATIVE", "NODE_USE_ENV_PROXY",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    }
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() not in excluded and not key.upper().startswith("MODEL_SELECT_VSCODE_")}
+    adapter = Path(__file__).resolve().with_name("model_select_vscode_ahp.mjs")
+    start = time.perf_counter()
+    uncertain = {"rc": 1, "dispatch_uncertain": True, "telemetry_error": "vscode_host_result_unconfirmed"}
+    try:
+        completed = subprocess.run([node, str(adapter)], cwd=workspace, env=env, input=json.dumps(request),
+                                   encoding="utf-8", errors="strict", capture_output=True,
+                                   shell=False, timeout=135)
+        payload = json.loads(completed.stdout, object_pairs_hook=_unique_fields)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return uncertain
+    if completed.returncode or not isinstance(payload, dict):
+        return uncertain
+    status = payload.get("status")
+    if status != "completed":
+        reason = payload.get("reason")
+        if not isinstance(reason, str) or not re.fullmatch(r"[a-z_]{1,64}", reason):
+            return uncertain
+        if status == "failed":
+            return {"rc": 1, "stderr": reason}
+        return dict(uncertain, telemetry_error=f"vscode_host_result_unconfirmed: {reason}")
+
+    try:
+        calls = payload.get("model_calls")
+        if not isinstance(calls, list) or not calls or not isinstance(payload.get("stdout"), str):
+            raise ValueError("vscode_model_calls_invalid")
+        session_ids = set()
+        for call in calls:
+            if (not isinstance(call, dict) or type(call.get("schemaVersion")) is not int
+                    or call["schemaVersion"] != 1 or call.get("model") != profile
+                    or any(not isinstance(call.get(field), str) or not call[field].strip()
+                           for field in ("apiCallId", "providerCallId"))
+                    or any(type(call.get(field)) is not int or call[field] < 0
+                           for field in ("inputTokens", "outputTokens"))):
+                raise ValueError("vscode_model_call_invalid")
+            session_ids.add(_safe_session_id(call.get("sdkSessionId")))
+        if len(session_ids) != 1:
+            raise ValueError("vscode_model_call_session_mismatch")
+        session_id = next(iter(session_ids))
+        for field, scheme in (("session_uri", "ahp-session:/"), ("chat_uri", "ahp-chat:/"), ("turn_id", "")):
+            identifier = payload.get(field)
+            if not isinstance(identifier, str) or not identifier.startswith(scheme) or identifier == scheme:
+                raise ValueError("vscode_turn_binding_invalid")
+        telemetry = _copilot_telemetry(workspace, session_id, provider="github-copilot-vscode",
+                                       expected_profile=profile, state_root=state_root, model_calls=calls)
+    except Exception:
+        return dict(uncertain, telemetry_error="vscode_native_telemetry_unconfirmed")
+    telemetry["model_evidence"].update(
+        ahp_session=payload["session_uri"], ahp_chat=payload["chat_uri"], ahp_turn=payload["turn_id"],
+    )
+    telemetry["usage"]["duration_ms"] = round((time.perf_counter() - start) * 1000, 3)
+    return dict(telemetry, rc=0, stdout=payload["stdout"])
+
+
+def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
+    # On Windows a descendant may hold inherited output pipes open even
+    # after the parent has been killed. Files avoid an unbounded pipe drain.
+    with TemporaryFile() as stdin, TemporaryFile() as stdout, TemporaryFile() as stderr:
+        stdin.write(prompt.encode("utf-8"))
+        stdin.seek(0)
+        proc = subprocess.run(command, stdin=stdin, stdout=stdout, stderr=stderr,
+                              cwd=cwd, timeout=timeout, shell=False, env=env)
+        stdout.seek(0)
+        stderr.seek(0)
+        return subprocess.CompletedProcess(
+            proc.args, proc.returncode, stdout.read().decode("utf-8", errors="replace"),
+            stderr.read().decode("utf-8", errors="replace"),
+        )
+
+
 def _live_executor(route, task_description, *, cwd, deterministic_cmd,
-                   codex_sessions_root=None, copilot_state_root=None):
+                   codex_sessions_root=None, copilot_state_root=None, antigravity_conversations_root=None, timeout=None):
     """Invoke only the selected adapter, without shell interpolation."""
     profile = route["effective_profile"]
+    effort = route.get("effective_effort")
     if route["tier"] == "T0":
         if not deterministic_cmd:
             raise ValueError("T0 requires deterministic_cmd (an argument sequence)")
         command, prompt = list(deterministic_cmd), None
+    elif route["platform"] == "vscode":
+        return _vscode_executor(profile, task_description, cwd, copilot_state_root)
     elif route["platform"] == "claude":
-        command = ["claude.cmd", "-p", "--model", profile, "--output-format", "json"]
+        command = [_cli("claude"), "-p", "--model", profile, "--output-format", "json"]
+        if effort:
+            command += ["--effort", effort]
         prompt = task_description
     elif route["platform"] == "codex":
-        command = ["codex.cmd", "exec", "-m", profile, "-C", cwd, "-s", "read-only", "--json", "-"]
+        command = [_cli("codex"), "exec", "-m", profile]
+        if effort:
+            command += ["-c", f"model_reasoning_effort={effort}"]
+        command += ["-C", cwd, "-s", "read-only", "--json", "-"]
         prompt = task_description
     elif route["platform"] == "copilot":
         sid = str(uuid.uuid4())
         if (_copilot_root(copilot_state_root) / sid).exists():
             raise ValueError("copilot_session_already_exists")
-        executable = shutil.which("copilot.exe" if os.name == "nt" else "copilot")
+        executable = (os.environ.get("MODEL_SELECT_COPILOT_BIN")
+                      or shutil.which("copilot.exe" if os.name == "nt" else "copilot"))
+        if executable is None and os.name == "nt":
+            executable = _npm_native_copilot(shutil.which("copilot.cmd"))
         if executable is None:
             raise ValueError("copilot_native_executable_required")
         executable = Path(executable).resolve()
@@ -461,19 +827,44 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
             command += ["--model", "auto", "--auto-tier", profile.split(":")[1]]
         elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", profile) and profile not in ("auto", "deterministic"):
             command += ["--model", profile]
+            if effort:
+                command += ["--reasoning-effort", effort]
         else:
             raise ValueError("unsupported_copilot_profile")
+        prompt = None
+    elif route["platform"] == "antigravity":
+        # agy takes the prompt in argv; only a native executable may receive it.
+        executable = os.environ.get("MODEL_SELECT_AGY_BIN") or shutil.which("agy.exe" if os.name == "nt" else "agy")
+        if executable is None or Path(executable).suffix.casefold() in {".cmd", ".bat"}:
+            raise ValueError("antigravity_native_executable_required")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", profile):
+            raise ValueError("unsupported_antigravity_profile")
+        command = [str(executable), "-p", task_description, "--model", profile,
+                   "--output-format", "json", "--print-timeout", "1800s"]
         prompt = None
     else:
         raise ValueError(f"No built-in executor for {route['platform']}")
     start = time.perf_counter()
-    completed = subprocess.run(command, input=prompt, cwd=cwd, text=True,
-                               encoding="utf-8", errors="replace", capture_output=True, shell=False)
+    if timeout is None:
+        completed = subprocess.run(command, input=prompt, cwd=cwd, text=True,
+                                   encoding="utf-8", errors="replace", capture_output=True, shell=False)
+    else:
+        try:
+            completed = _run_bounded_codex(command, prompt, cwd, timeout)
+        except subprocess.TimeoutExpired:
+            return {"rc": 1, "stderr": "native dispatch timed out", "dispatch_uncertain": True}
     result = {"rc": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
-    _, usage = _observations(result, parse_stdout=route["tier"] != "T0" and route["platform"] != "copilot")
+    _, usage = _observations(result, parse_stdout=route["tier"] != "T0"
+                             and route["platform"] not in ("copilot", "antigravity", "vscode"))
     if route["tier"] == "T0":
         result["effective_model"] = "deterministic"
         usage = {key: 0 for key in _USAGE_ALIASES}
+    elif route["platform"] == "antigravity":
+        try:
+            model, usage, evidence = _antigravity_evidence(completed.stdout, antigravity_conversations_root, profile)
+            result.update(effective_model=model, model_evidence=evidence)
+        except (OSError, ValueError, TypeError) as exc:
+            result["telemetry_error"] = f"{type(exc).__name__}: {exc}"
     elif route["platform"] in ("codex", "copilot"):
         # Keep accounting and process output even when identity verification
         # fails; an unverified call may already have consumed provider usage.
@@ -514,13 +905,16 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
         stdout, stderr = result.get("stdout", ""), result.get("stderr", "")
         if not isinstance(stdout, str) or not isinstance(stderr, str):
             raise ValueError("executor stdout and stderr must be strings")
-        model, usage = _observations(result, parse_stdout=route["tier"] != "T0" and route["platform"] != "copilot")
-        for key in ("model_evidence", "telemetry_error"):
+        model, usage = _observations(result, parse_stdout=route["tier"] != "T0"
+                                     and route["platform"] not in ("copilot", "antigravity", "vscode"))
+        for key in ("model_evidence", "telemetry_error", "dispatch_uncertain"):
             if key in result:
                 attempt[key] = copy.deepcopy(result[key])
     except Exception as exc:
         rc, stdout, stderr = 1, "", f"{type(exc).__name__}: {exc}"
         model, usage = None, dict.fromkeys(_USAGE_ALIASES)
+        if route["platform"] == "vscode" and route["tier"] != "T0":
+            attempt["dispatch_uncertain"] = True
     attempt.update(rc=rc, stdout=stdout, stderr=stderr, effective_model=model, usage=usage,
                    model_verified=not attempt.get("telemetry_error") and _model_matches(route["platform"], route["effective_profile"], model))
     accepted, reason = rc == 0, None if rc == 0 else f"executor_exit: {rc}"
@@ -558,6 +952,8 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
         "escalated": escalation_count > 0,
         "escalation_count": escalation_count,
         "final_profile": last["route"]["effective_profile"] if last else route["effective_profile"],
+        # The registered effort to apply; None when the profile sets none.
+        "final_effort": (last["route"] if last else route).get("effective_effort"),
         "final_effective_model": last["effective_model"] if last else None,
         "model_verified": last["model_verified"] if last else False,
         "hold_reason": hold_reason,
@@ -572,12 +968,13 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   requested_profile=None, strict_profile=False, available_profiles=None,
                   policy_path=DEFAULT_POLICY_PATH, executor=None, acceptance_check=None,
                   max_escalations=2, deterministic_cmd=None,
-                  codex_sessions_root=None, copilot_state_root=None, account_mode="full") -> dict:
+                  codex_sessions_root=None, copilot_state_root=None, account_mode="full",
+                  antigravity_conversations_root=None, vscode_profiles=None, codex_timeout=None) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
     audited attempts. A T0 fallback to a model is held to guarantee zero LLM
-    calls. Built-in Codex/Copilot executors require bound native model evidence;
+    calls. Built-in Codex/Copilot/VS Code executors use bound native evidence;
     injected executors report unverified observations unless their acceptance
     check requires verification. A strict explicit profile requires model
     verification and holds after failure instead of executing a replacement.
@@ -585,13 +982,23 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     available_profiles inventory; no relative strength is inferred for them.
     Auto-only Copilot accounts hold unsupported strict requests before invoking
     any executor, and retain their capability restriction during escalation.
+    VS Code uses explicitly configured tier profiles and an Agent Host.
+    An unconfirmed turn stops further dispatch for that task.
     """
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
     if not isinstance(max_escalations, int) or isinstance(max_escalations, bool) or max_escalations < 0:
         raise ValueError("max_escalations must be a non-negative integer")
+    if codex_timeout is not None and (platform != "codex" or tier == "T0" or executor is not None
+                                      or type(codex_timeout) is not int or codex_timeout < 1):
+        raise ValueError("codex_timeout requires a positive integer and the built-in Codex model executor")
+    executor_limits = {"timeout": codex_timeout} if codex_timeout is not None else {}
     for name, callback in (("executor", executor), ("acceptance_check", acceptance_check)):
         if callback is not None and not callable(callback):
             raise ValueError(f"{name} must be callable or None")
+    if platform == "vscode" and tier != "T0" and executor is not None:
+        raise ValueError("VS Code model dispatch requires the built-in native executor")
+    if isinstance(vscode_profiles, Mapping):
+        vscode_profiles = dict(vscode_profiles)
     if deterministic_cmd is not None and (
         not isinstance(deterministic_cmd, Sequence) or isinstance(deterministic_cmd, (str, bytes))
         or not deterministic_cmd or any(not isinstance(arg, str) or not arg for arg in deterministic_cmd)
@@ -605,7 +1012,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
             raise ValueError("available_profiles must be an iterable of profile names") from exc
     route = select_route(platform, tier, requested_profile=requested_profile,
                          strict_profile=strict_profile, available_profiles=available_profiles,
-                         policy_path=policy_path, account_mode=account_mode)
+                         policy_path=policy_path, account_mode=account_mode, vscode_profiles=vscode_profiles)
     attempts, escalations = [], 0
     while True:
         hold_reason = route["hold_reason"]
@@ -614,18 +1021,23 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                           hold_reason or "t0_requires_deterministic")
         attempt = _attempt(route, task_description, str(Path.cwd() if cwd is None else cwd),
                            deterministic_cmd, partial(_live_executor, codex_sessions_root=codex_sessions_root,
-                                                      copilot_state_root=copilot_state_root)
+                                                      copilot_state_root=copilot_state_root,
+                                                      antigravity_conversations_root=antigravity_conversations_root,
+                                                      **executor_limits)
                            if executor is None else executor, acceptance_check,
                            require_model=strict_profile and requested_profile is not None)
         attempts.append(attempt)
         if attempt["accepted"]:
             return _audit("COMPLETED", tier, reason, route, attempts, escalations)
+        if attempt.get("dispatch_uncertain") is True:
+            return _audit("HOLD", tier, reason, route, attempts, escalations, f"{platform}_dispatch_unconfirmed")
         if strict_profile and requested_profile is not None:
             return _audit("HOLD", tier, reason, route, attempts, escalations,
                           "strict_profile_escalation_blocked")
         if escalations >= max_escalations:
             return _audit("FAILED", tier, reason, route, attempts, escalations)
-        route = escalate_route(route, available_profiles=available_profiles, account_mode=account_mode)
+        route = escalate_route(route, available_profiles=available_profiles, account_mode=account_mode,
+                               vscode_profiles=vscode_profiles)
         if route["decision"] != "HOLD":
             escalations += 1
 
@@ -644,6 +1056,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cwd", type=Path)
     parser.add_argument("--codex-sessions-root", type=Path)
     parser.add_argument("--copilot-state-root", type=Path)
+    parser.add_argument("--vscode-profile", dest="vscode_profiles", action="append", metavar="TIER=MODEL")
+    parser.add_argument("--require-output-text", help="VS Code acceptance requires this literal text in the verified reply")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--max-escalations", type=int, default=2)
@@ -652,21 +1066,31 @@ def main(argv: list[str] | None = None) -> int:
     args = vars(parser.parse_args(argv))
     dry_run, out = args.pop("dry_run"), args.pop("out")
     task = args.pop("task")
+    required_text = args.pop("require_output_text")
     try:
+        if required_text is not None and (not required_text or args["platform"] != "vscode"):
+            raise ValueError("--require-output-text requires platform vscode and non-empty text")
+        args["vscode_profiles"] = parse_vscode_profiles(args["vscode_profiles"])
         if dry_run:
             tier, reason = classify_task_tier(task, task_kind=args["task_kind"], risk_level=args["risk_level"])
             if args["max_escalations"] < 0:
                 raise ValueError("max_escalations must be a non-negative integer")
             route = select_route(args["platform"], tier, requested_profile=args["requested_profile"],
                                  strict_profile=args["strict_profile"], available_profiles=args["available_profiles"],
-                                 policy_path=args["policy_path"], account_mode=args["account_mode"])
+                                 policy_path=args["policy_path"], account_mode=args["account_mode"],
+                                 vscode_profiles=args["vscode_profiles"])
             hold = route["hold_reason"]
             if tier == "T0" and route["effective_profile"] not in (None, "deterministic"):
                 hold = "t0_requires_deterministic"
             status = "HOLD" if route["decision"] == "HOLD" or hold else "DRY_RUN"
             result = _audit(status, tier, reason, route, [], 0, hold)
         else:
-            result = dispatch_task(task, **args)
+            def accept_output(attempt):
+                if required_text is None or required_text in attempt["stdout"]:
+                    return True, None
+                return False, "required_output_text_missing"
+
+            result = dispatch_task(task, acceptance_check=accept_output if required_text is not None else None, **args)
         rendered = json.dumps(result, sort_keys=True, allow_nan=False) + "\n"
         if out:
             out.write_text(rendered, encoding="utf-8")

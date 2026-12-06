@@ -37,7 +37,8 @@ def framework_source(tmp_path_factory):
     ).stdout
     with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
         bundle.extractall(root)
-    shutil.copyfile(FRAMEWORK / LIFECYCLE, root / LIFECYCLE)
+    for source in (LIFECYCLE, 'runtime_hooks/core/_bound_session_start.py'):
+        shutil.copyfile(FRAMEWORK / source, root / source)
     git(root, "init", "--quiet")
     git(root, "add", ".")
     git(root, "commit", "-qm", "synthetic checkpoint handoff framework")

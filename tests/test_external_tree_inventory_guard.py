@@ -752,14 +752,118 @@ def test_malformed_nul_rev_list_output_fails_closed(
         _candidates(repo, old, tip)
 
 
-def test_compat_path_refuses_more_commits_than_its_limit(
-    awkward_paths, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("limit", "diagnostic"), [
+    ("_COMPAT_MAX_TREE_PATHS", "tree-path budget"),
+    ("_COMPAT_MAX_TREE_BYTES", "tree-data budget"),
+])
+def test_compat_path_refuses_to_scan_part_of_a_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, diagnostic: str,
 ) -> None:
-    repo, old, new, _blobs = awkward_paths
+    repo = _repository(tmp_path)
+    old = _git(repo, "rev-parse", "HEAD")
+    tip = _commit_bytes(repo, "deep/file.json", b"{}", "new tree")
     _force_git_version(monkeypatch, (2, 43, 0))
-    monkeypatch.setattr(f"{GUARD}._COMPAT_MAX_COMMITS", 1)
-    with pytest.raises(PrePushScanError, match="refusing a partial scan"):
-        _candidates(repo, old, new)
+    monkeypatch.setattr(f"{GUARD}.{limit}", 1)
+    with pytest.raises(PrePushScanError, match=diagnostic + ".*refusing a partial scan"):
+        _candidates(repo, old, tip)
+
+
+def test_compat_path_keeps_root_merge_and_subtree_alias_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from governance_tools import external_tree_inventory_guard as guard
+
+    repo = _repository(tmp_path)
+    root_blob = _blob(repo, b'{"root": true}')
+    shared_blob = _blob(repo, b'{"shared": true}')
+    side_blob = _blob(repo, b'{"side": true}')
+    merge_blob = _blob(repo, b'{"merged": true}')
+    directory_blob = _blob(repo, b"directory entry")
+    root = _git(repo, "commit-tree", _mktree(repo, {
+        b"root-only.json": root_blob, b"a/shared.JsOn": shared_blob,
+    }), "-m", "independent root")
+    left = _git(repo, "commit-tree", _mktree(repo, {
+        b"a/shared.JsOn": shared_blob, b"plain.txt": root_blob,
+    }), "-p", root, "-m", "left")
+    right = _git(repo, "commit-tree", _mktree(repo, {
+        b"a/shared.JsOn": shared_blob, b"side-only.json": side_blob,
+    }), "-p", root, "-m", "right")
+    merge = _git(repo, "commit-tree", _mktree(repo, {
+        b"a/shared.JsOn": shared_blob,
+        b"alias\twith space/shared.JsOn": shared_blob,
+        b"merge\nonly.json": merge_blob,
+        b"directory.json/entry": directory_blob,
+    }), "-p", left, "-p", right, "-m", "merge-only entries")
+
+    shared_tree = _git(repo, "rev-parse", f"{root}:a")
+    assert _git(repo, "rev-parse", f"{merge}:a") == shared_tree
+    directory_tree = _git(repo, "rev-parse", f"{merge}:directory.json")
+    reads = []
+    read_tree = guard._read_compat_tree
+
+    def record_tree(stdin, stdout, oid, bytes_left, remote_ref):
+        reads.append(oid)
+        return read_tree(stdin, stdout, oid, bytes_left, remote_ref)
+
+    _force_git_version(monkeypatch, (2, 43, 0))
+    monkeypatch.setattr(guard, "_read_compat_tree", record_tree)
+    found = _candidates(repo, ZERO_OID, merge)
+    assert found == {
+        root_blob: {"root-only.json"},
+        shared_blob: {"a/shared.JsOn", "alias\twith space/shared.JsOn"},
+        side_blob: {"side-only.json"},
+        merge_blob: {"merge\nonly.json"},
+        directory_tree: {"directory.json"},
+    }
+    # The same subtree is present at a/ throughout history and once at a
+    # different prefix. Attribution must read it exactly once at each prefix.
+    assert reads.count(shared_tree) == 2
+    assert _candidates(repo, root, merge) == {
+        side_blob: {"side-only.json"},
+        merge_blob: {"merge\nonly.json"},
+        directory_tree: {"directory.json"},
+    }
+
+
+@pytest.mark.parametrize(("record", "diagnostic"), [
+    (b"a" * 40 + b" missing\n", "could not verify tree"),
+    (b"a" * 40 + b" blob 0\n\n", "could not verify tree"),
+    (b"a" * 40 + b" tree 5\nabc", "returned a truncated tree"),
+])
+def test_compat_batch_refuses_missing_wrong_type_and_truncated_trees(
+    record: bytes, diagnostic: str,
+) -> None:
+    from io import BytesIO
+
+    from governance_tools.external_tree_inventory_guard import _read_compat_tree
+
+    with pytest.raises(PrePushScanError, match=diagnostic):
+        _read_compat_tree(BytesIO(), BytesIO(record), "a" * 40, 1024, "refs/heads/new")
+
+
+def test_compat_path_scans_many_commits_that_share_one_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from governance_tools import external_tree_inventory_guard as guard
+
+    repo = _repository(tmp_path)
+    old = _git(repo, "rev-parse", "HEAD")
+    update_count = 5001
+    commits = []
+    identity = "Guard Fixture <guard@example.invalid> 1700000000 +0000"
+    for number in range(1, update_count + 1):
+        parent = old if number == 1 else f":{number - 1}"
+        change = "M 100644 inline new.json\ndata 2\n{}\n" if number == 1 else ""
+        commits.append(
+            f"commit refs/heads/large-history\nmark :{number}\ncommitter {identity}\n"
+            f"data 1\nx\nfrom {parent}\n{change}\n")
+    _git(repo, "fast-import", "--quiet", input_bytes=("".join(commits) + "done\n").encode("ascii"))
+    tip = _git(repo, "rev-parse", "refs/heads/large-history")
+    assert int(_git(repo, "rev-list", "--count", f"{old}..{tip}")) == update_count
+    oid = _git(repo, "rev-parse", f"{tip}:new.json")
+    _force_git_version(monkeypatch, (2, 43, 0))
+    monkeypatch.setattr(guard, "_COMPAT_MAX_TREE_PATHS", 1)
+    assert _candidates(repo, old, tip) == {oid: {"new.json"}}
 
 
 def test_compat_path_fails_closed_when_a_new_blob_has_no_path(
@@ -847,7 +951,7 @@ def test_installed_git_finds_newline_named_json_without_forcing_a_version(
     version = _git_version()
     with capsys.disabled():
         print(f"\n[guard] git {'.'.join(map(str, version))} -> "
-              f"{'rev-list -z' if version >= _MIN_REV_LIST_Z else 'compat ls-tree'} path")
+              f"{'rev-list -z' if version >= _MIN_REV_LIST_Z else 'compat tree traversal'} path")
     found = _candidates(repo, old, new)
     assert found[blobs[NEWLINE_JSON]] == {NEWLINE_JSON}
     assert found[blobs["a/b.json"]] == {"a/b.json"}

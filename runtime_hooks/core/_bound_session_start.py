@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import stat
 import subprocess
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from runtime_hooks.core._canonical_closeout import (
 
 _SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _RESERVED_DEVICE = re.compile(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", re.IGNORECASE)
+MEMORY_DELIVERY_OPT_IN = b"enabled\n"
+MEMORY_DELIVERY_PLATFORMS = ("codex", "claude", "copilot", "vscode", "antigravity")
 
 
 def git_toplevel(value: str) -> Path:
@@ -25,6 +28,79 @@ def git_toplevel(value: str) -> Path:
                             capture_output=True, text=True, encoding="utf-8", check=True, timeout=5,
                             env=isolated_git_environment())
     return Path(result.stdout.strip()).resolve()
+
+
+def _worktree_git_dir(project_root: Path) -> Path:
+    root = project_root.resolve(strict=True)
+    direct = root / ".git"
+    if direct.is_symlink() or direct.resolve() != direct:
+        raise ValueError("Git worktree metadata path is redirected")
+    if direct.is_dir() and (direct / "HEAD").is_file():
+        return direct
+    if not direct.is_file():
+        raise ValueError("Memory delivery requires the exact Git worktree root")
+    environment = isolated_git_environment()
+    result = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        capture_output=True, text=True, encoding="utf-8", check=True, timeout=5, env=environment,
+    )
+    lines = result.stdout.splitlines()
+    if len(lines) != 2 or Path(lines[0]).resolve() != root:
+        raise ValueError("Memory delivery requires the exact Git worktree root")
+    git_dir = Path(lines[1])
+    if not git_dir.is_absolute() or not git_dir.is_dir() or git_dir.resolve() != git_dir:
+        raise ValueError("Git worktree metadata path is redirected or unavailable")
+    return git_dir
+
+
+def _memory_delivery_file(git_dir: Path, platform: str) -> Path:
+    if platform not in MEMORY_DELIVERY_PLATFORMS:
+        raise ValueError("Unsupported SessionStart memory delivery platform")
+    path = git_dir / f"ai-governance-memory-delivery-{platform}"
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError("Memory delivery opt-in path is redirected or unavailable")
+    return path
+
+
+def memory_delivery_opt_in_path(project_root: Path, platform: str) -> Path:
+    """Resolve the local switch under this worktree's own Git metadata."""
+    return _memory_delivery_file(_worktree_git_dir(project_root), platform)
+
+
+def read_memory_delivery_opt_in(path: Path) -> bool:
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("Memory delivery opt-in must be a plain local file")
+        with path.open("rb") as stream:
+            if stream.read(len(MEMORY_DELIVERY_OPT_IN) + 1) != MEMORY_DELIVERY_OPT_IN:
+                raise ValueError("Unrecognized memory delivery opt-in file; preserve it for manual resolution")
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def has_memory_delivery_opt_in(project_root: Path, platform: str) -> bool:
+    """Optional context stays off when local configuration cannot be proven."""
+    try:
+        return read_memory_delivery_opt_in(memory_delivery_opt_in_path(project_root, platform))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
+def configured_memory_delivery_opt_ins(project_root: Path) -> dict[str, Path]:
+    try:
+        git_dir = _worktree_git_dir(project_root)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return {}
+    configured = {}
+    for platform in MEMORY_DELIVERY_PLATFORMS:
+        try:
+            path = _memory_delivery_file(git_dir, platform)
+            if read_memory_delivery_opt_in(path):
+                configured[platform] = path
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return configured
 
 
 def establish_bound_session(

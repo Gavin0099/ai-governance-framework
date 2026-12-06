@@ -388,7 +388,9 @@ def _agent_stop(normalized: dict[str, Any], framework_root: Path) -> dict[str, A
     return _protected_closeout(root, sid, normalized["transcript_path"], framework_root)
 
 
-def _prepared_session_end(normalized: dict[str, Any], framework_root: Path) -> dict[str, Any] | None:
+def _prepared_session_end(
+    normalized: dict[str, Any], framework_root: Path, *, surface: str,
+) -> dict[str, Any] | None:
     """Session end of a root-bound Copilot session that prepared an R2 candidate (review on #297).
 
     Root-bound Copilot CLI sessions can now prepare, so their sessionEnd must release R2
@@ -408,15 +410,18 @@ def _prepared_session_end(normalized: dict[str, Any], framework_root: Path) -> d
     envelope = read_session_envelope(sid, root) or {}
     if envelope.get("schema_version") != "1.1" or envelope.get("provider") not in COPILOT_PROVIDERS:
         return None
+    # The shared camel-case payload identifies a transport. The bound envelope
+    # identifies the provider for the automatic bridge's response.
+    attribution = {"provider": envelope["provider"]} if surface == "auto" else {}
     not_prepared = _prepared_owner(root, sid)
     if not_prepared is not None:
         # Nothing prepared: the existing path. R2 busy: fail closed rather than run a
         # closeout that cannot release while another closeout holds the lock.
-        return None if not_prepared["status"] == "no_prepared_candidate" else not_prepared
+        return None if not_prepared["status"] == "no_prepared_candidate" else {**not_prepared, **attribution}
     transcript = normalized["transcript_path"]
     if transcript is None:
         transcript = copilot_session_state.session_state_dir(sid) / "events.jsonl"
-    return _protected_closeout(root, sid, transcript, framework_root)
+    return {**_protected_closeout(root, sid, transcript, framework_root), **attribution}
 
 
 def _is_unprepared_vscode_end(normalized: dict[str, Any], *, surface: str) -> bool:
@@ -561,6 +566,21 @@ def _run_session_end(
     )
 
 
+def _resume_plan_context(project_root: Path, max_chars: int) -> str:
+    heading = "Current PLAN.md excerpt:\n"
+    if type(max_chars) is not int or max_chars <= len(heading):
+        return ""
+    plan = project_root / "PLAN.md"
+    try:
+        if not plan.is_file() or plan.resolve(strict=True) != plan:
+            return ""
+        with plan.open(encoding="utf-8-sig") as stream:
+            excerpt = stream.read(min(max_chars, 600) - len(heading)).strip()
+    except (OSError, ValueError, RuntimeError):
+        return ""
+    return heading + excerpt if excerpt else ""
+
+
 def run_lifecycle_event(
     payload: dict[str, Any],
     *,
@@ -627,7 +647,23 @@ def run_lifecycle_event(
                if envelope.get("binding_reason") else {}),
         }
         result.update(_session_id_context(result, verified_provider=envelope.get("verified_provider")))
+        if not enable_memory_delivery and result["session_envelope_binding"] == "root_bound":
+            # A copied bridge can also run against an older framework checkout.
+            from runtime_hooks.core import _bound_session_start
+
+            opt_in = getattr(_bound_session_start, "has_memory_delivery_opt_in", None)
+            if opt_in is not None:
+                platform = "vscode" if result["provider"] == PROVIDER_BY_SURFACE["vscode"] else "copilot"
+                enable_memory_delivery = opt_in(normalized["project_root"], platform)
         if enable_memory_delivery and result.get("ok"):
+            if (result["provider"] == PROVIDER_BY_SURFACE["vscode"]
+                    and result["session_envelope_binding"] == "root_bound"
+                    and result["status"] == "session_envelope_preserved" and payload.get("source") == "resume"):
+                plan_context = _resume_plan_context(normalized["project_root"], memory_delivery_max_chars)
+                if plan_context:
+                    result["additionalContext"] = "\n\n".join(
+                        part for part in (result.get("additionalContext"), plan_context) if part
+                    )
             # Optional delivery never runs before mandatory identity binding succeeds.
             try:
                 from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope
@@ -663,7 +699,7 @@ def run_lifecycle_event(
                 }
         return result
 
-    prepared = _prepared_session_end(normalized, framework_root)
+    prepared = _prepared_session_end(normalized, framework_root, surface=surface)
     if prepared is not None:
         return {**common, **prepared}
 
@@ -678,7 +714,12 @@ def run_lifecycle_event(
         }
 
     if _is_unprepared_vscode_end(normalized, surface=surface):
-        return {**common, "ok": True, "status": "no_prepared_candidate"}
+        return {
+            **common,
+            "provider": VSCODE_PROVIDER if surface == "auto" else common["provider"],
+            "ok": True,
+            "status": "no_prepared_candidate",
+        }
 
     result = _run_session_end(
         normalized["project_root"],
@@ -785,7 +826,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         reconfigure_stdout = getattr(sys.stdout, "reconfigure", None)
         if callable(reconfigure_stdout):
             reconfigure_stdout(encoding="utf-8")
-    print(json.dumps(result, ensure_ascii=False))
+    # Escaped Unicode keeps opt-in PLAN text portable across VS Code hook shells.
+    ascii_output = result.get("provider") == PROVIDER_BY_SURFACE["vscode"] and bool(result.get("memory_delivery"))
+    print(json.dumps(result, ensure_ascii=ascii_output))
     return 0 if result.get("ok") else 1
 
 

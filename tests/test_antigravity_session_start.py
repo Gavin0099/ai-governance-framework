@@ -93,6 +93,42 @@ def test_native_start_to_manual_handoff(repo):
     assert run_handoff(1)["status"] == "blocked"
 
 
+def test_bound_conversation_only_runs_in_its_own_worktree(repo, tmp_path):
+    sid = "session-b"
+    session_start.run({"conversationId": sid, "cwd": str(repo)}, repo)
+    source = repo / "artifacts/runtime/sessions" / sid / "session-envelope.json"
+    prior_identity = source.read_bytes()
+    other = tmp_path / "other worktree"
+    nested = repo / "nested"
+    for git_root in (other, nested):
+        subprocess.run(["git", "init", str(git_root)], check=True, capture_output=True)
+    adapter = Path(session_start.__file__).with_name("pre_invocation.py")
+    payload = {"conversationId": sid, "cwd": str(repo), "invocationNum": 0,
+               "lastUserInput": "Summarize this document"}
+
+    def invoke_pre(workspaces, session=sid):
+        completed = subprocess.run(
+            [sys.executable, str(adapter)], check=True, capture_output=True,
+            input=json.dumps({**payload, "conversationId": session, "workspacePaths": workspaces}).encode(),
+        )
+        return json.loads(completed.stdout)
+
+    assert "systemMessage" in invoke_pre([str(repo)])["injectSteps"][0]
+    for target in (other, nested):
+        output = invoke_pre([str(repo), str(target)])
+        assert output["terminationBehavior"] == "terminate"
+        assert "errorMessage" in output["injectSteps"][0]
+    fresh = "fresh-multi-root"
+    with pytest.raises(ValueError, match="workspacePaths"):
+        session_start.run({"hookEventName": "SessionStart", "conversationId": fresh, "cwd": str(repo),
+                           "workspacePaths": [str(repo), str(other)]}, repo)
+    assert read_session_envelope(fresh, repo) is None
+    assert "terminationBehavior" not in invoke_pre([str(repo), str(other)], fresh)
+    assert source.read_bytes() == prior_identity
+    assert not (other / "artifacts").exists()
+    assert not (repo / "artifacts/runtime/closeouts").exists()
+
+
 @pytest.mark.parametrize("key", ["session_id", "conversation_id", "conversationId"])
 def test_identity_aliases_and_default_off(repo, monkeypatch, capsys, key):
     build = Mock(side_effect=AssertionError("Delivery must stay off"))
@@ -209,12 +245,21 @@ def prior_closeout(repo, monkeypatch):
     return path
 
 
-@pytest.mark.parametrize("opt_in", ["flag", "environment"])
+@pytest.mark.parametrize("opt_in", ["flag", "environment", "worktree"])
 def test_cross_session_canonical_delivery_exact_envelope(
     repo, monkeypatch, capsys, prior_closeout, opt_in,
 ):
     if opt_in == "environment":
         monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", "1")
+    if opt_in == "worktree":
+        from governance_tools import hook_infra_installer
+
+        monkeypatch.setattr(hook_infra_installer, "probe_host", lambda *_args, **_kwargs: {
+            "version": "1.5.10", "events": None,
+        })
+        result = hook_infra_installer.install(repo, "antigravity", enable_antigravity_core=True,
+                                              enable_memory_delivery=True)
+        assert result["status"] == "installed", result
     args = ("--enable-memory-delivery",) if opt_in == "flag" else ()
     old_envelope = repo / "artifacts/runtime/sessions/session-a/session-envelope.json"
     before = {path: path.read_bytes() for path in (prior_closeout, old_envelope)}

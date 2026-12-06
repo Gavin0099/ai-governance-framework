@@ -96,6 +96,23 @@ implementation is reviewable, the controller freezes the exact commit or
 patch SHA-256 in `review.target`, and names what the reviewer must inspect
 in `review.evidence_refs` before dispatch.
 
+For a controller-generated Packet, record the work `operation`, exact
+`write_paths`, and `depends_on` stage/role pairs in each routing entry. The
+optional `task` is the controller's instruction for that stage. The
+`orchestrator_packet` compiler accepts the controller's decomposed plan and
+checks it against separately supplied file and profile allowlists. A
+`review_candidate` directly depends on one `test_candidate` that will freeze
+the patch and test evidence. Independent primary `implement_patch` routes
+declare disjoint exact write paths, and their shared `test_candidate` directly
+depends on each of them. A single bounded correction may reference the primary
+reviewer through `repair_for` in its implement, test, and review stages. To let
+the same correction handle an evidenced product assertion failure, set
+`repair_on_test_failure: true` on all three correction routes and link them
+in order with one direct dependency per stage, beginning at the primary
+reviewer. The primary candidate test must directly depend on every primary
+implementation. The generated digest binds candidate bytes. Actual dispatch
+authority still comes from the controller's independent approval of those bytes.
+
 ## non_goals
 
 -

@@ -57,14 +57,39 @@ Codex Desktop procedure in the routing guide gives the native call and the
 fallback conditions. Keep the task packet's scope, tests, approval conditions,
 and evidence requirements in each handoff.
 
-For the candidate status workflow, use the existing Task Packet's routing
-block and its linked Run State. Run
+For an approved Packet supported by the foreground dispatcher below, invoke
+it once. It checks route eligibility, waits for work started by that
+invocation, and advances ready dependencies; an existing reservation requires
+reconciliation before relaunch. Use its returned outcome and linked Run State
+to read the final route, attempt, and review status, including any HOLD or
+blocker.
+
+For manual dispatch, run
 `python -m governance_tools.orchestrator_status --task-packet <packet.md>`
-before dispatch and again after controller-observed acknowledgements and results
-are written to the same Run State. The command evaluates the packet, recommends
-the next routing action and reports the review decision candidate. Use the native
-dispatch/poll controls for the actual handoff. A report conveys no execution or
-Git authority.
+before handoff and again after controller-observed acknowledgements and results
+are written to the linked Run State. Use the platform's native dispatch and poll
+controls for manual handoffs. For interrupted runs, inspect the linked Run
+State's attempt ledger and recorded HOLD reasons during reconciliation, and use
+the status command to evaluate recorded observations or independently captured
+native evidence. The applicable owner decision governs execution and Git
+authorization.
+
+For an authorized bounded Codex workstream, declare `depends_on` with
+`{stage, role}` pairs and a `write_paths` list in each existing routing
+entry. The foreground read-only adapter supports `verify_git_head` (T0) and
+`read_git_head` (native lookup with a separate exact-SHA check). Invoke it only
+with the already approved packet and worktree HEAD:
+
+```text
+python <framework>/governance_tools/orchestrator_dispatch.py --task-packet <packet.md> --repo-root <repo> --approved-packet-sha256 <sha256> --expected-head <commit>
+```
+
+Give each explicitly authorized model profile with `--approved-profile`.
+Without this option the adapter may only run T0. A digest binds bytes.
+Authorization still comes from the applicable owner decision. The native read-only sandbox must verify HEAD before a model is started. The adapter
+leaves a receipt per dispatch. Verify any separate reviewer evidence through
+the existing status command. Preserve HOLD and existing handoff controls when
+the carrier or operation is unsupported.
 
 Record a requested model and effort when explicitly provided. Use `UNKNOWN` for
 unobserved values, including an inherited or default profile whose actual
@@ -95,6 +120,43 @@ fixed target and evidence to an independent reviewer in a fresh context.
 Use the same routing step when advancing a pending reviewer handoff. If a
 route is held, record the blocker in the existing run state and preserve the
 required review.
+
+## Bounded product delivery
+
+Use the product request to write the DONE line and a plan containing the
+existing routing entries. Apply only the rules selected by the existing
+SessionStart context loader for that task. Use one `implement_patch` route for
+a bounded patch. Where work is independent, declare parallel implementations
+with disjoint exact file scopes. Workers propose diffs in read-only sessions
+using the same verified clean checkout. One `test_candidate` directly depends
+on every primary implementation. The controller verifies all proposal bindings
+and applies the combined diff in the authorized linked worktree. A held route
+keeps its dependent work waiting and leaves independent work eligible. The T0
+test runs in the native read-only sandbox and uses unchanged tracked tests
+supplied outside the worker plan. The independent reviewer receives the tested
+diff, its SHA-256, and named test evidence. This gives an engineering candidate
+when the review accepts.
+
+Compile the task with
+`python <framework>/governance_tools/orchestrator_packet.py`
+using the exact controller and invocation IDs, requirement and plan files,
+approved base, profiles and writable paths. Retain the Packet under the
+controller's own memory. Advance that approved Packet with the foreground
+dispatch command above and add `--delivery-worktree <path>`, one
+`--allow-path <file>` per approved writable file, and one
+`--test-file <path>` per approved independent test. A known sandbox failure
+holds the relevant route before launching a model.
+
+Include `repair_for` on each route of one optional correction lane when the
+existing authorization permits it. Use `--allow-repair` only for that bounded
+plan. A verified changes-requested result can advance a correction, fresh
+test, and new reviewer. Set `repair_on_test_failure: true` on all three
+correction routes to let a qualified assertion failure from the primary T0
+test use that same single correction. The repair directly depends on the
+primary reviewer, the retest depends on the repair, and the new reviewer
+depends on the retest. Host or permission failures put the affected route on
+hold. Acceptance skips an unused correction lane.
+Keep adoption evidence and Git publication authority separate.
 
 ## Mandatory model dispatch integration
 

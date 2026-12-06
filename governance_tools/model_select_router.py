@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,39 +30,252 @@ _REQUIRED_SECTIONS = ("Task Routing Table", "Replacement and hold")
 class AuthorizedProfile:
     name: str
     cost_rank: int
+    # Reasoning effort the executor requests; None leaves the platform default.
+    # A requested effort is not an observed one: executors verify it separately.
+    effort: str | None = None
 
 
-# Each tier has an authorized default. A repeated name does not establish a
-# stronger profile for escalation. Delegation likewise provides no such proof.
-PROFILE_REGISTRY = MappingProxyType({
-    platform: MappingProxyType(dict(zip(TIERS, profiles)))
-    for platform, profiles in {
-        "codex": (
-            AuthorizedProfile("deterministic", 0),
-            AuthorizedProfile("gpt-6-luna", 1),
-            AuthorizedProfile("gpt-6.1-sol", 2),
-            AuthorizedProfile("gpt-6.1-sol", 2),
-        ),
-        "claude": (
-            AuthorizedProfile("deterministic", 0),
-            AuthorizedProfile("haiku", 1),
-            AuthorizedProfile("sonnet", 2),
-            AuthorizedProfile("sonnet", 2),
-        ),
-        "copilot": (
-            AuthorizedProfile("deterministic", 0),
-            AuthorizedProfile("auto:balance", 1),
-            AuthorizedProfile("auto:intelligence", 2),
-            AuthorizedProfile("auto:intelligence", 2),
-        ),
-        "antigravity": (
-            AuthorizedProfile("deterministic", 0),
-            AuthorizedProfile("flash_lite", 1),
-            AuthorizedProfile("flash", 2),
-            AuthorizedProfile("pro", 3),
-        ),
-    }.items()
+def _registry(table):
+    return MappingProxyType({
+        platform: MappingProxyType(dict(zip(TIERS, profiles))) for platform, profiles in table.items()
+    })
+
+
+# Each tier has an authorized default (owner adoption 2026-12-02, MS-D03c, from
+# the live qualification evidence in PROFILE_CANDIDATES). A repeated name does
+# not establish a stronger profile for escalation; delegation provides no such
+# proof either.
+PROFILE_REGISTRY = _registry({
+    "codex": (
+        AuthorizedProfile("deterministic", 0),
+        AuthorizedProfile("gpt-6-luna", 1, "low"),
+        AuthorizedProfile("gpt-6.1-terra", 2, "medium"),
+        AuthorizedProfile("gpt-6.2-sol", 3, "xhigh"),
+    ),
+    "claude": (
+        AuthorizedProfile("deterministic", 0),
+        AuthorizedProfile("haiku", 1),
+        AuthorizedProfile("sonnet", 2),
+        AuthorizedProfile("opus", 3),
+    ),
+    "copilot": (
+        AuthorizedProfile("deterministic", 0),
+        AuthorizedProfile("claude-haiku-5.5", 1, "medium"),
+        AuthorizedProfile("gemini-4-hydrogen", 2, "medium"),
+        AuthorizedProfile("gemini-4-neon", 3, "high"),
+    ),
+    "vscode": (AuthorizedProfile("deterministic", 0),),
+    # Main-session model ids (effort is part of the id). Native subagent
+    # aliases cannot carry T2/T3 work: in agy 1.5.10 a subagent cannot execute
+    # commands (sandbox configuration error; bypass denied by a pre-tool hook).
+    "antigravity": (
+        AuthorizedProfile("deterministic", 0),
+        AuthorizedProfile("gemini-4-hydrogen-low", 1),
+        AuthorizedProfile("gemini-4-hydrogen-medium", 2),
+        AuthorizedProfile("gemini-4-hydrogen-xhigh", 3),
+    ),
 })
+
+# Copilot accounts limited to Auto cannot name a model; they keep Auto tiers.
+COPILOT_AUTO_REGISTRY = _registry({
+    "copilot": (
+        AuthorizedProfile("deterministic", 0),
+        AuthorizedProfile("auto:balance", 1),
+        AuthorizedProfile("auto:intelligence", 2),
+        AuthorizedProfile("auto:intelligence", 2),
+    ),
+})["copilot"]
+
+
+def _table(platform: str, account_mode: str = "full", vscode_profiles=None):
+    if vscode_profiles is not None and platform != "vscode":
+        raise ValueError("vscode_profiles requires platform vscode")
+    if platform == "copilot" and account_mode == "auto_only":
+        return COPILOT_AUTO_REGISTRY
+    if vscode_profiles is None:
+        return PROFILE_REGISTRY[platform]
+    if not isinstance(vscode_profiles, Mapping):
+        raise ValueError("vscode_profiles must map T1, T2 or T3 to native models")
+    profiles = dict(PROFILE_REGISTRY["vscode"])
+    names = set()
+    for tier, name in vscode_profiles.items():
+        if (tier not in TIERS[1:] or not _native_copilot_profile(name)
+                or name.strip().lower() == "auto" or name.casefold() in names):
+            raise ValueError("vscode_profiles must use distinct concrete native models at T1, T2 or T3")
+        names.add(name.casefold())
+        profiles[tier] = AuthorizedProfile(name, TIERS.index(tier))
+    return profiles
+
+
+def parse_vscode_profiles(entries):
+    """Parse repeatable TIER=MODEL arguments without silently overriding a tier."""
+    if entries is None:
+        return None
+    profiles = {}
+    for entry in entries:
+        tier, sep, model = entry.partition("=")
+        if not sep or not model or tier in profiles:
+            raise ValueError("use one --vscode-profile TIER=MODEL per tier")
+        profiles[tier] = model
+    return profiles
+
+
+@dataclass(frozen=True)
+class ProfileRecord:
+    """One candidate model profile with its evidence; never selectable by itself.
+
+    ``status`` stays ``candidate`` until a live qualification task on that
+    platform passes acceptance with the actual model verified; it is then
+    ``qualified``, which is still not an authorized default.
+    ``availability`` is what was observed locally, not a plan claim.
+    """
+    platform: str
+    model_id: str
+    tier: str
+    effort: str
+    roles: tuple[str, ...]
+    availability: str
+    cost: str
+    fallback: str
+    evidence: str
+    last_verified: str
+    status: str = "candidate"
+
+
+_R = ProfileRecord
+_OFFICIAL = "official model docs and pricing as of 2026-12-02"
+_CODEX_CLI = "Codex CLI 0.167 (plugin app-server build); the 0.171 sandbox build lacks code-mode-host"
+_QUAL = "D03b live qualification 2026-12-02 n=1: "
+_LIGHT = ("inventory", "summary", "simple_edit")
+_MAIN = ("implement", "debug", "unit_test", "code_review")
+_DEEP = ("architecture", "complex_bug", "security_review", "cross_module")
+# Tiering weighs coding, reasoning, tool use, cost and platform availability.
+# Inclusion grants nothing: PROFILE_REGISTRY above remains the authorized
+# default until a record is qualified live and the owner adopts it.
+PROFILE_CANDIDATES: tuple[ProfileRecord, ...] = (
+    _R("codex", "gpt-6-luna", "T1", "low", _LIGHT, _CODEX_CLI,
+       "USD 0.10/0.50 per 1M in/out", "gpt-6.1-terra",
+       _QUAL + "K2 inventory accepted; rollout turn_context gpt-6-luna/low", "2026-12-02", "qualified"),
+    _R("codex", "gpt-6.1-terra", "T2", "medium", _MAIN, _CODEX_CLI,
+       "unknown (official price not checked)", "gpt-6.2-sol medium",
+       _QUAL + "Q2 debug fix accepted (patch applied, tests pass); rollout turn_context gpt-6.1-terra/medium",
+       "2026-12-02", "qualified"),
+    _R("codex", "gpt-6.2-sol", "T2", "medium", _MAIN, _CODEX_CLI,
+       "USD 2/10 per 1M in/out", "gpt-6.2-sol xhigh", _OFFICIAL, "2026-12-02"),
+    _R("codex", "gpt-6.2-sol", "T3", "xhigh", _DEEP, _CODEX_CLI,
+       "USD 2/10 per 1M in/out", "gpt-6.2-astra high",
+       _QUAL + "K3 accepted by rubric (python run, turn_context gpt-6.2-sol/xhigh) but independent review "
+       "by gpt-6.2-astra/high FAIL: claimed bypass not reproduced", "2026-12-02"),
+    _R("codex", "gpt-6.2-astra", "T3", "high", _DEEP, _CODEX_CLI,
+       "USD 8/40 per 1M in/out", "hold",
+       "D03b used as reviewer; turn_context gpt-6.2-astra/high", "2026-12-02"),
+    _R("claude", "claude-haiku-5-5", "T1", "default", _LIGHT,
+       "Claude Code native subagent model haiku; claude CLI not on PATH",
+       "from USD 0.10/0.50 per 1M in/out", "claude-sonnet-5-5",
+       _QUAL + "K2 inventory accepted; transcript model claude-haiku-5-5; effort not recorded",
+       "2026-12-02", "qualified"),
+    _R("claude", "claude-sonnet-5-5", "T2", "default", _MAIN,
+       "Claude Code native subagent model sonnet; claude CLI not on PATH",
+       "USD 2/10 per 1M in/out", "claude-opus-5-5",
+       _QUAL + "Q2 debug fix accepted (patch applied, 4 tests pass); transcript model claude-sonnet-5-5",
+       "2026-12-02", "qualified"),
+    _R("claude", "claude-opus-5-5", "T3", "default", _DEEP,
+       "Claude Code native subagent model opus; claude CLI not on PATH",
+       "USD 4/20 per 1M in/out", "claude-fable-5-2",
+       _QUAL + "K3 security review with python reproduction accepted; independent review by claude-sonnet-5-5 PASS",
+       "2026-12-02", "qualified"),
+    _R("claude", "claude-fable-5-2", "T3", "high", _DEEP,
+       "Claude Code native subagent alias fable; claude CLI not on PATH",
+       "USD 8/40 per 1M in/out", "hold", _OFFICIAL, "2026-12-02"),
+    _R("copilot", "claude-haiku-5.5", "T1", "medium", _LIGHT,
+       "Copilot CLI 1.0.105 billed; effort medium in usage_record",
+       "USD 0.10/0.50 per 1M in/out up to 100K; K2 0.74 AIU", "gpt-6-luna",
+       _QUAL + "K2 inventory accepted; usage_record claude-haiku-5.5/medium", "2026-12-02", "qualified"),
+    _R("copilot", "gpt-6-luna", "T1", "low", _LIGHT, "Copilot CLI 1.0.105 billed",
+       "USD 0.10/0.50 per 1M in/out", "mai-code-2-flash",
+       "S45 billed usage; " + _OFFICIAL, "2026-12-02"),
+    _R("copilot", "mai-code-2-flash", "T1", "default", ("inventory", "summary"),
+       "Copilot CLI auto availableModels", "unknown", "claude-haiku-5.5",
+       "auto-routed T1 audit 5/5 in the cross-platform pilot", "2026-12-02"),
+    _R("copilot", "claude-sonnet-5.5", "T2", "medium", _MAIN, "Copilot CLI 1.0.105 billed",
+       "unknown", "gpt-6.2-sol", "S54 billed usage", "2026-12-02"),
+    _R("copilot", "gpt-6.2-sol", "T2", "medium", _MAIN, "Copilot CLI 1.0.105 billed",
+       "USD 2/10 per 1M in/out", "gemini-4-hydrogen",
+       "S54 billed usage; " + _OFFICIAL, "2026-12-02"),
+    _R("copilot", "gemini-4-hydrogen", "T2", "medium", ("implement", "debug", "unit_test"),
+       "Copilot CLI 1.0.105 billed; effort medium in usage_record",
+       "USD 1.50/7.50 per 1M in/out; Q2 7.19 + rework 7.72 AIU", "claude-sonnet-5.5",
+       _QUAL + "Q2 first attempt cited a wrong line, accepted after one rework; usage_record gemini-4-hydrogen/medium",
+       "2026-12-02", "qualified"),
+    _R("copilot", "gemini-4-neon", "T3", "high", _DEEP,
+       "Copilot CLI 1.0.105 billed; effort high in usage_record",
+       "USD 3/15 per 1M in/out; K3 25.15 AIU, review 17.72 AIU", "gemini-4-carbon",
+       _QUAL + "K3 with python reproduction accepted; independent review by claude-sonnet-5.5/high PASS",
+       "2026-12-02", "qualified"),
+    _R("copilot", "gemini-4-carbon", "T3", "high", _DEEP, "Copilot CLI 1.0.105 billed",
+       "USD 4/20 per 1M in/out after the promotion ended 2026-12-01; S54 233.3 AIU", "hold",
+       "S54 T3 security review passed acceptance, n=1", "2026-12-02"),
+    _R("copilot", "gpt-6.2-astra", "T3", "high", ("architecture", "security_review"),
+       "rejected by Copilot CLI 1.0.105 --model for this account", "USD 8/40 per 1M in/out",
+       "gemini-4-neon", "local probe rejection", "2026-12-02", "unavailable"),
+    _R("copilot", "claude-opus-5.5", "T3", "high", ("architecture", "security_review"),
+       "listed by CLI config help but rejected by --model for this account",
+       "USD 4/20 per 1M in/out", "gemini-4-neon", "local probe rejection", "2026-12-02",
+       "unavailable"),
+    _R("antigravity", "gemini-4-hydrogen-low", "T1", "low", _LIGHT,
+       "agy 1.5.10 models; main model recorded in conversation gen_metadata",
+       "plan quota; per-task cost unknown", "gemini-4-hydrogen-medium",
+       _QUAL + "K2 inventory accepted; gen_metadata gemini-4-hydrogen per generation", "2026-12-02",
+       "qualified"),
+    _R("antigravity", "gemini-4-hydrogen-medium", "T2", "medium", _MAIN, "agy 1.5.10 models",
+       "plan quota; per-task cost unknown", "gemini-4-hydrogen-high",
+       _QUAL + "Q2 debug fix accepted (patch applied, 4 tests pass); gen_metadata gemini-4-hydrogen",
+       "2026-12-02", "qualified"),
+    _R("antigravity", "gemini-4-neon-high", "T3", "high", _DEEP,
+       "agy 1.5.10 models; neon main model recorded in conversation gen_metadata",
+       "plan quota; per-task cost unknown", "gemini-pro-orchestrator",
+       _QUAL + "K3 with python reproduction accepted; independent review by claude-sonnet-5-5-high PASS",
+       "2026-12-02", "qualified"),
+    _R("antigravity", "gemini-4-hydrogen-xhigh", "T3", "xhigh", _DEEP,
+       "agy 1.5.10 main session; commands ran only after the standard sandbox failed and the agent chose BypassSandbox",
+       "plan quota; per-task cost unknown", "gemini-4-neon-high",
+       _QUAL + "K3 with python reproduction accepted; independent review PASS; gen_metadata gemini-4-hydrogen",
+       "2026-12-02", "qualified"),
+    _R("antigravity", "gemini-3.5-flash-lite", "T1", "default", ("inventory", "summary"),
+       "native subagent alias flash_lite; subagents cannot execute commands",
+       "plan quota; per-task cost unknown", "gemini-4-hydrogen-low",
+       _QUAL + "subagent K2 inventory accepted; child conversation gen_metadata gemini-3.5-flash-lite",
+       "2026-12-02", "qualified"),
+    _R("antigravity", "gemini-4-hydrogen-tiered-high", "T2", "high", ("code_review",),
+       "native subagent alias flash; command execution denied by pre-tool hook",
+       "plan quota; per-task cost unknown", "gemini-4-hydrogen-medium",
+       _QUAL + "subagent Q2 accepted statically only; tests could not run", "2026-12-02"),
+    _R("antigravity", "gemini-4-hydrogen-tiered-xhigh", "T3", "xhigh", ("architecture",),
+       "native subagent alias pro; not Neon; command execution denied", "plan quota; per-task cost unknown",
+       "gemini-4-hydrogen-xhigh",
+       _QUAL + "subagent K3 rejected: no reproduction possible without command execution", "2026-12-02",
+       "unavailable"),
+    _R("antigravity", "claude-opus-5-5-high", "T3", "high", ("architecture", "security_review"),
+       "agy 1.5.10 models", "plan quota; per-task cost unknown", "gemini-4-neon-xhigh",
+       "agy models listing", "2026-12-02"),
+)
+
+# Antigravity subagent frontmatter aliases resolve to fixed models (agy 1.5.10,
+# identical under Hydrogen and Neon main sessions). ``pro`` is Hydrogen at
+# xhigh effort, not Neon or Carbon, so no alias satisfies a T3 profile.
+ANTIGRAVITY_SUBAGENT_ALIASES = MappingProxyType({
+    "flash_lite": "gemini-3.5-flash-lite",
+    "flash": "gemini-4-hydrogen-tiered-high",
+    "pro": "gemini-4-hydrogen-tiered-xhigh",
+})
+
+
+def profile_records(platform: str | None = None) -> list[dict]:
+    """Return candidate records as plain dicts, optionally for one platform."""
+    if platform is not None and platform not in PROFILE_REGISTRY:
+        raise ValueError(f"Unknown platform: {platform!r}")
+    return [{**r.__dict__, "roles": list(r.roles)}
+            for r in PROFILE_CANDIDATES if platform is None or r.platform == platform]
 
 
 def _validate_route(platform: str, tier: str) -> None:
@@ -127,24 +341,29 @@ def _policy_error(policy_path: Path) -> str | None:
     return None
 
 
-def _candidates(platform: str, tier: str) -> list[AuthorizedProfile]:
-    profiles = PROFILE_REGISTRY[platform]
-    unique = {profiles[t].name: profiles[t] for t in TIERS[TIERS.index(tier):]}
+def _candidates(profiles: Mapping, tier: str) -> list[AuthorizedProfile]:
+    unique = {profiles[t].name: profiles[t] for t in TIERS[TIERS.index(tier):] if t in profiles}
     return sorted(unique.values(), key=lambda p: (p.cost_rank, p.name))
 
 
-def _strength(platform: str, name: str) -> int:
-    return max(i for i, tier in enumerate(TIERS) if PROFILE_REGISTRY[platform][tier].name == name)
+def _strength(platform: str, name: str, profiles: Mapping) -> int:
+    # A route selected under the full table and escalated under an Auto-only
+    # restriction is ranked by its full-table tier; Auto tiers above it remain.
+    for table in (profiles, PROFILE_REGISTRY[platform]):
+        ranks = [i for i, tier in enumerate(TIERS) if tier in table and table[tier].name == name]
+        if ranks:
+            return max(ranks)
+    raise ValueError(f"Unregistered profile: {name!r}")
 
 
 def _native_copilot_profile(name):
     # Short aliases from other platforms are not Copilot native model IDs.
     return (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) is not None
-            and name not in {"auto", "deterministic", "haiku", "sonnet", "delegated", "flash_lite", "flash", "pro"})
+            and name not in {"auto", "deterministic", "haiku", "sonnet", "opus", "delegated", "flash_lite", "flash", "pro"})
 
 
 def _result(platform, tier, requested_profile, policy_path, *, decision="HOLD",
-            effective_profile=None, fallback_used=False, hold_reason=None,
+            effective_profile=None, fallback_used=False, hold_reason=None, effective_effort=None,
             account_mode="full", capability_limit=None):
     return {
         "decision": decision,
@@ -152,6 +371,7 @@ def _result(platform, tier, requested_profile, policy_path, *, decision="HOLD",
         "tier": tier,
         "requested_profile": requested_profile,
         "effective_profile": effective_profile,
+        "effective_effort": effective_effort,
         "fallback_used": fallback_used,
         "escalated": decision == "ESCALATED",
         "hold_reason": hold_reason,
@@ -162,9 +382,10 @@ def _result(platform, tier, requested_profile, policy_path, *, decision="HOLD",
 
 
 def _select(platform, tier, requested_profile, strict_profile, available_profiles,
-            escalation_from, policy_path, previous_profile=None, account_mode="full"):
+            escalation_from, policy_path, previous_profile=None, account_mode="full", vscode_profiles=None):
     _validate_route(platform, tier)
     _validate_account_mode(account_mode)
+    profiles = _table(platform, account_mode, vscode_profiles)
     if requested_profile is not None and (
         not isinstance(requested_profile, str) or not requested_profile.strip()
     ):
@@ -176,7 +397,11 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
         if (escalation_from, tier) not in (("T1", "T2"), ("T2", "T3")):
             raise ValueError("Escalation must be T1 -> T2 or T2 -> T3")
         if previous_profile is None:
-            previous_profile = PROFILE_REGISTRY[platform][escalation_from].name
+            prior = profiles.get(escalation_from)
+            if prior is None:
+                return _result(platform, tier, requested_profile, policy_path,
+                               hold_reason="no_stronger_profile_available", account_mode=account_mode)
+            previous_profile = prior.name
     available = _inventory(available_profiles)
     policy_path = Path(policy_path)
     auto_only = platform == "copilot" and account_mode == "auto_only"
@@ -188,26 +413,30 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
         return _result(platform, tier, requested_profile, policy_path, hold_reason=reason,
                        account_mode=account_mode, capability_limit=capability_limit)
 
+    if platform == "vscode" and account_mode == "auto_only" and tier != "T0":
+        return hold("vscode_auto_only_unsupported")
     if unsupported_request and strict_profile:
         return hold(f"account_auto_only_explicit_model_unsupported: {requested_profile}")
     error = _policy_error(policy_path)
     if error:
         return hold(error)
-    candidates = _candidates(platform, tier)
+    candidates = _candidates(profiles, tier)
     if auto_only and (tier != "T0" or unsupported_request):
         candidates = [p for p in candidates if p.name in _COPILOT_AUTO_PROFILES]
     if previous_profile is not None:
-        candidates = [p for p in candidates if _strength(platform, p.name) > _strength(platform, previous_profile)]
+        previous_rank = _strength(platform, previous_profile, profiles)
+        candidates = [p for p in candidates if _strength(platform, p.name, profiles) > previous_rank]
     available_candidates = [p for p in candidates if available is None or p.name in available]
-    wanted = requested_profile if requested_profile is not None else PROFILE_REGISTRY[platform][tier].name
+    default = profiles.get(tier)
+    wanted = requested_profile if requested_profile is not None else (default.name if default else None)
     selected = next((p for p in available_candidates if p.name == wanted), None)
     # Native Copilot model names are opt-in: both an explicit request and an
     # explicit inventory are required. Availability alone never changes defaults
     # or establishes an unregistered model's relative strength.
-    if (platform == "copilot" and not auto_only and requested_profile is not None
+    if (selected is None and platform == "copilot" and not auto_only and requested_profile is not None
             and available is not None and wanted in available
             and _native_copilot_profile(wanted) and previous_profile is None and tier != "T0"):
-        selected = AuthorizedProfile(wanted, PROFILE_REGISTRY[platform][tier].cost_rank)
+        selected = AuthorizedProfile(wanted, profiles[tier].cost_rank)
     if selected is None:
         if strict_profile:
             return hold(f"required_profile_unavailable: {wanted}")
@@ -219,7 +448,7 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
         platform, tier, requested_profile, policy_path,
         decision=("FALLBACK" if unsupported_request else "ESCALATED" if escalation_from
                   else "FALLBACK" if fallback else "SELECTED"),
-        effective_profile=selected.name, fallback_used=fallback,
+        effective_profile=selected.name, fallback_used=fallback, effective_effort=selected.effort,
         account_mode=account_mode,
         capability_limit="account_auto_only_fallback" if unsupported_request else capability_limit,
     )
@@ -229,7 +458,8 @@ def select_route(platform: str, tier: str, requested_profile: str | None = None,
                  strict_profile: bool = False, available_profiles: Iterable[str] | None = None,
                  escalation_from: str | None = None,
                  policy_path: str | Path = DEFAULT_POLICY_PATH,
-                 account_mode: str = "full") -> dict:
+                 account_mode: str = "full",
+                 vscode_profiles: Mapping[str, str] | None = None) -> dict:
     """Select the requested authorized profile or the cheapest eligible fallback.
 
     Invalid platform/tier or malformed arguments raise ValueError. Policy or
@@ -238,14 +468,15 @@ def select_route(platform: str, tier: str, requested_profile: str | None = None,
     ``escalation_from`` names the preceding task tier and compares against that
     tier's default. Use ``escalate_route`` to compare an actual prior selection.
     Copilot ``auto_only`` accounts cannot request explicit models; flexible
-    requests may fall back only to authorized Auto profiles. T0 remains local.
+    requests may fall back only to authorized Auto profiles. VS Code model
+    tiers require explicit platform profiles. T0 remains local.
     """
     return _select(platform, tier, requested_profile, strict_profile, available_profiles,
-                   escalation_from, policy_path, account_mode=account_mode)
+                   escalation_from, policy_path, account_mode=account_mode, vscode_profiles=vscode_profiles)
 
 
 def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] | None = None,
-                   account_mode: str = "full") -> dict:
+                   account_mode: str = "full", *, vscode_profiles: Mapping[str, str] | None = None) -> dict:
     """Attempt one tier increase using the prior effective profile and policy.
 
     No stronger registered profile, T0, T3, or a previous HOLD produces HOLD.
@@ -262,6 +493,7 @@ def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] |
     _validate_route(platform, tier)
     previous_mode = previous_result.get("account_mode", "full")
     _validate_account_mode(previous_mode)
+    previous_profiles = _table(platform, previous_mode, vscode_profiles)
     if previous_mode == "auto_only":
         account_mode = "auto_only"
     capability_limit = "account_auto_only" if platform == "copilot" and account_mode == "auto_only" else None
@@ -283,7 +515,7 @@ def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] |
         return _result(platform, tier, None, source,
                        hold_reason=_policy_error(Path(source)) or "no_stronger_profile_available",
                        account_mode=account_mode, capability_limit=capability_limit)
-    elif not isinstance(effective, str) or effective not in {p.name for p in _candidates(platform, tier)}:
+    elif not isinstance(effective, str) or effective not in {p.name for p in _candidates(previous_profiles, tier)}:
         raise ValueError("previous_result has an unauthorized effective_profile")
     error = _policy_error(Path(source))
     reason = error or ("previous_route_on_hold" if decision == "HOLD" else
@@ -293,10 +525,18 @@ def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] |
                        account_mode=account_mode, capability_limit=capability_limit)
     next_tier = TIERS[TIERS.index(tier) + 1]
     return _select(platform, next_tier, None, False, available, tier, source, effective,
-                   account_mode=account_mode)
+                   account_mode=account_mode, vscode_profiles=vscode_profiles)
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if "--list-profiles" in argv:
+        listing = argparse.ArgumentParser(description="List candidate profile records.")
+        listing.add_argument("--list-profiles", action="store_true", required=True)
+        listing.add_argument("--platform", choices=tuple(PROFILE_REGISTRY))
+        options = listing.parse_args(argv)
+        print(json.dumps(profile_records(options.platform), ensure_ascii=False, sort_keys=True))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", required=True, choices=tuple(PROFILE_REGISTRY))
     parser.add_argument("--tier", required=True, choices=TIERS)
@@ -305,9 +545,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--account-mode", choices=ACCOUNT_MODES, default="full")
     parser.add_argument("--available-profiles", nargs="*", default=None)
     parser.add_argument("--escalation-from", choices=TIERS)
+    parser.add_argument("--vscode-profile", dest="vscode_profiles", action="append", metavar="TIER=MODEL")
     parser.add_argument("--policy-path", default=DEFAULT_POLICY_PATH, type=Path)
     args = parser.parse_args(argv)
     try:
+        args.vscode_profiles = parse_vscode_profiles(args.vscode_profiles)
         result = select_route(**vars(args))
     except ValueError as exc:
         parser.error(str(exc))

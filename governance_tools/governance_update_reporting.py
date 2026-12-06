@@ -347,6 +347,8 @@ def _next_action(
         return "Reconcile framework lock versus checked-out framework HEAD before claiming the update is current."
     if human_value != "reported":
         return "Relay the human_readable_adoption_summary table rows in the final operator-facing report."
+    if attention_items == ["validator_applicability_unconfirmed"]:
+        return "Confirm with the repository owner whether a domain validator is required before adding one."
     if attention_items:
         return "Fix the highest-impact missing surface, or record why it is intentionally out of scope."
     return "Proceed with normal governed work within the listed non-claims."
