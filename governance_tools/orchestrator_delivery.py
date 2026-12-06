@@ -17,7 +17,7 @@ from governance_tools.composed_hook import _git_environment
 from governance_tools.model_select_dispatch import _run_bounded_codex, dispatch_task
 from governance_tools.model_select_router import select_route
 from governance_tools.orchestrator_dispatch import _codex_sandbox_command, _git_root
-from governance_tools.orchestrator_native_work import request_patch, review_patch
+from governance_tools.orchestrator_native_work import _MAX_EVIDENCE_BYTES, request_patch, review_patch
 from governance_tools.orchestrator_status import (
     TARGET, _dependencies, _json_block, _packet, _relative_parts, _route_key, _section, _section_match, _state_lock,
     advance, repair_trigger,
@@ -252,6 +252,87 @@ def _product_summary(stdout: str) -> dict:
         terminal.strip(),
     )
     return {**result, "verified_run": bool(terminal_match and counts["passed"] > 0 and not counts["failed"])}
+
+
+def _review_join_provenance(test_route: dict, items: dict, evidence: dict, bound_receipt) -> list[dict]:
+    proposals = []
+    scopes = set()
+    sessions = set()
+    for key in sorted(_route_key(parent) for parent in test_route["depends_on"]):
+        attempt = items[key]
+        proposal = bound_receipt(attempt, "implement_patch")
+        names = proposal["write_paths"]
+        session = proposal["native"]["session_id"]
+        if scopes.intersection(names) or session.casefold() in sessions:
+            raise ValueError("reviewed integration does not bind distinct proposal scopes and sessions")
+        scopes.update(names)
+        sessions.add(session.casefold())
+        proposals.append({
+            "ref": attempt["evidence_ref"], "receipt_sha256": attempt["receipt_sha256"],
+            "stage": proposal["stage"], "base_commit": proposal["base_commit"],
+            "write_paths": names, "session_id": session,
+            "patch_sha256": _digest(proposal["native"]["patch"]),
+        })
+    if not proposals or [item["ref"] for item in proposals] != evidence["integrated_proposals"]:
+        raise ValueError("reviewed integration proposals do not match the tested receipt")
+    return proposals
+
+
+def _review_test_evidence(
+    worktree: Path, evidence: dict, scope: set[str], test_files: tuple[str, ...], files_digest: str,
+    proposals: list[dict],
+) -> str:
+    """Add bounded oracle source and exact output bytes to the existing review evidence."""
+    files = _scoped_files(worktree, scope.union(test_files))
+    if _files_digest(files) != files_digest:
+        raise ValueError("review evidence files no longer match the tested snapshot")
+    checks = evidence["checks"]
+    summary = {
+        "candidate_sha256": evidence["candidate_sha256"],
+        "test_files": test_files,
+        "status": checks["status"],
+        "exit_codes": [item["rc"] for item in checks["attempts"]],
+        "summary": _product_summary(checks["attempts"][-1]["stdout"])["summary"],
+        "bound_files_sha256": files_digest,
+        "integrated_proposals": proposals,
+        "oracle_sources": {},
+        "candidate_outputs": {},
+        "omitted_file_metadata": False,
+    }
+
+    def render() -> str:
+        return json.dumps(summary, separators=(",", ":"))
+
+    if len(render()) > _MAX_EVIDENCE_BYTES:
+        summary["integrated_proposals"] = {"status": "omitted_size", "count": len(proposals)}
+
+    for section, names in (("oracle_sources", test_files), ("candidate_outputs", sorted(scope))):
+        for name in names:
+            identity = files[name]
+            if identity is None:
+                detail = {"status": "absent"}
+            else:
+                with _safe_path(worktree, name).open("rb") as stream:
+                    raw = stream.read(_MAX_EVIDENCE_BYTES + 1)
+                detail = {"sha256": identity[0], "status": "omitted_size"}
+                if len(raw) <= _MAX_EVIDENCE_BYTES:
+                    if hashlib.sha256(raw).hexdigest() != identity[0]:
+                        raise ValueError("review evidence file changed while it was read")
+                    if section == "oracle_sources":
+                        try:
+                            detail.update(status="included", utf8=raw.decode("utf-8"))
+                        except UnicodeDecodeError:
+                            detail["status"] = "omitted_encoding"
+                    else:
+                        detail.update(status="included", hex=raw.hex())
+            entries = summary[section]
+            entries[name] = detail
+            if len(render()) > _MAX_EVIDENCE_BYTES and detail["status"] == "included":
+                entries[name] = {"sha256": detail["sha256"], "status": "omitted_size"}
+            if len(render()) > _MAX_EVIDENCE_BYTES:
+                del entries[name]
+                summary["omitted_file_metadata"] = True
+    return render()
 
 
 def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str | None = None) -> dict:
@@ -559,12 +640,8 @@ def advance_delivery(
                             or evidence.get("test_files") != list(test_files)
                             or evidence["checks"]["status"] != "COMPLETED"):
                         raise ValueError("test receipt does not bind this candidate")
-                    summary = json.dumps({"candidate_sha256": frozen["target"],
-                                          "test_files": test_files, "status": evidence["checks"]["status"],
-                                          "exit_codes": [item["rc"] for item in evidence["checks"]["attempts"]],
-                                          "summary": _product_summary(
-                                              evidence["checks"]["attempts"][-1]["stdout"]
-                                          )["summary"]})
+                    proposals = _review_join_provenance(routes[_route_key(test)], items, evidence, bound_receipt)
+                    summary = _review_test_evidence(worktree, evidence, scope, test_files, file_digest, proposals)
                     outcome = review_patch(**common, target=frozen["target"], patch=patch,
                                            evidence_refs=tuple(frozen["evidence_refs"]),
                                            evidence_text={frozen["evidence_refs"][0]: summary})
