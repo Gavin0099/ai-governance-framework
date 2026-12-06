@@ -28,6 +28,8 @@ import os
 import platform
 import re
 import shutil
+import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -264,6 +266,12 @@ _COPILOT_TOKENS = {
 }
 
 
+def _copilot_is_subagent(event, data):
+    return (event.get("agentId") not in (None, "main")
+            or data.get("parentToolCallId") is not None
+            or data.get("initiator") == "sub-agent")
+
+
 def _copilot_agents(agent_metrics, model_metrics):
     """Attribute every billed model and its usage to the agent that called it.
 
@@ -444,6 +452,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     if sum(event.get("type") == "session.shutdown" for event in events) > 1:
         raise ValueError("copilot_shutdown_ambiguous")
     turns, shutdowns, agent_metrics, model_metrics = [], [], None, None
+    subagent_observed = False
     for event in events:
         data = event.get("data")
         if not isinstance(data, dict):
@@ -463,8 +472,11 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                     if key in holder and (not isinstance(holder[key], str) or not holder[key].strip()
                                           or Path(holder[key]).resolve() != root):
                         raise ValueError("copilot_event_repository_mismatch")
+        kind = event.get("type")
+        if isinstance(kind, str) and (kind.startswith("subagent.") or _copilot_is_subagent(event, data)):
+            subagent_observed = True
         # Message content and tool output cannot supply model/usage evidence.
-        if event.get("type") not in {"session.start", "session.resume", "session.model_change",
+        if kind not in {"session.start", "session.resume", "session.model_change",
                                      "assistant.message", "assistant.usage", "session.shutdown"}:
             continue
         concrete_change = (model_calls is not None and event["type"] == "session.model_change"
@@ -483,13 +495,13 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 responses.add(data["model"])
             turns.append({key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()})
         if event["type"] == "session.shutdown":
-            metrics, model_metrics = data.get("modelMetrics"), data.get("modelMetrics")
+            model_metrics = data.get("modelMetrics")
             agent_metrics = data.get("agentMetrics")
-            if metrics is not None:
-                if not isinstance(metrics, dict) or not metrics:
+            if model_metrics is not None:
+                if not isinstance(model_metrics, dict) or not model_metrics:
                     raise ValueError("copilot_model_metrics_malformed")
                 measurements = []
-                for model, metric in metrics.items():
+                for model, metric in model_metrics.items():
                     if not isinstance(model, str) or not model.strip() or not isinstance(metric, dict):
                         raise ValueError("copilot_model_metrics_malformed")
                     responses.add(model)
@@ -503,6 +515,8 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     if model_calls is not None:
         verified_calls = _match_vscode_dispatch_usage(events, sid, model_calls)
         responses.update(call["model"] for call in verified_calls)
+    if provider == "github-copilot" and subagent_observed and agent_metrics is None:
+        raise ValueError("copilot_model_unattributed")
     markers = {"auto", "auto:balance", "auto:intelligence"}
     models = responses | (selected - markers)
     if (not models or not responses or responses & markers or "deterministic" in models
@@ -523,7 +537,9 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
             # A fixed model is a restriction on every agent, subagents included.
             raise ValueError("copilot_profile_mismatch")
     agents = None
-    if len(models) > 1 or agent_metrics is not None:
+    # Verified VS Code calls supply accounting when shutdown omits session model totals.
+    has_reconcilable_agents = agent_metrics is not None and (verified_calls is None or model_metrics is not None)
+    if len(models) > 1 or has_reconcilable_agents:
         # Auto may legitimately run subagents on other models; each one must be
         # attributable. The main agent's single model is the effective model.
         agents = _copilot_agents(agent_metrics, model_metrics)
@@ -845,12 +861,60 @@ def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
         )
 
 
+def _stop_native_process_tree(process):
+    if os.name == "nt":
+        taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+        try:
+            subprocess.run([str(taskkill), "/T", "/F", "/PID", str(process.pid)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           shell=False, timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        process.kill()
+        process.wait(timeout=0.5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _run_native_command(command, *, input, cwd, timeout):
+    # Temporary files let us collect available output even when a descendant
+    # inherits stdout or stderr and keeps its handles open.
+    with TemporaryFile() as stdin, TemporaryFile() as stdout, TemporaryFile() as stderr:
+        if input is not None:
+            stdin.write(input.encode("utf-8"))
+            stdin.seek(0)
+        process = subprocess.Popen(command, cwd=cwd, stdin=stdin if input is not None else None,
+                                   stdout=stdout, stderr=stderr, shell=False, start_new_session=os.name != "nt")
+        timed_out = False
+        try:
+            rc = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _stop_native_process_tree(process)
+            timed_out = True
+            rc = 124
+        output = []
+        for stream in (stdout, stderr):
+            size = os.fstat(stream.fileno()).st_size
+            stream.seek(0)
+            output.append(stream.read(size).decode("utf-8", errors="replace"))
+        if timed_out:
+            raise subprocess.TimeoutExpired(command, timeout, output=output[0], stderr=output[1])
+        return subprocess.CompletedProcess(command, rc, *output)
+
+
 DEFAULT_TIMEOUT_SECONDS = 1800
 TOOL_GRANTS = ("read", "verify", "write")
 _COMMAND_PREFIX = re.compile(r"[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*")
 _AGENT_FILESYSTEM_INPUTS = ("cwd", "policy_path", "codex_sessions_root", "copilot_state_root",
                             "antigravity_conversations_root")
 _SCOPED_REPLY_LIMIT = 1024 * 1024
+_SCOPED_CONFINEMENT = "inference_only_no_workspace_tools_or_ambient_credentials"
 
 
 def _execution_request(tool_grant, allowed_commands, allow_code_execution, invocation_source):
@@ -878,9 +942,11 @@ def _execution_request(tool_grant, allowed_commands, allow_code_execution, invoc
 
 
 def _scoped_read_config(platform):
-    """Read the operator's loopback endpoint and exact profile allowlist."""
+    """Load the operator's independent confinement attestation for this endpoint."""
+    setting = f"MODEL_SELECT_SCOPED_READ_{platform.upper()}"
     try:
-        config = json.loads(os.environ.get(f"MODEL_SELECT_SCOPED_READ_{platform.upper()}", "null"))
+        config = json.loads(os.environ.get(setting, "null"), object_pairs_hook=_unique_fields)
+        proof = json.loads(os.environ.get(f"{setting}_ATTESTATION", "null"), object_pairs_hook=_unique_fields)
     except (ValueError, RecursionError):
         return None
     if not isinstance(config, dict) or config.keys() != {"port", "profiles"}:
@@ -889,21 +955,41 @@ def _scoped_read_config(platform):
     if (type(port) is not int or not 1 <= port <= 65535 or not isinstance(profiles, list)
             or not profiles or any(not isinstance(profile, str) or not profile.strip() for profile in profiles)):
         return None
-    return port, frozenset(profiles)
+    if (not isinstance(proof, dict)
+            or proof.keys() != {"port", "profiles", "confinement", "evidence_ref", "certificate_sha256"}
+            or type(proof["port"]) is not int or proof["port"] != port or proof["profiles"] != profiles
+            or proof["confinement"] != _SCOPED_CONFINEMENT
+            or not isinstance(proof["evidence_ref"], str) or not proof["evidence_ref"].strip()
+            or not isinstance(proof["certificate_sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", proof["certificate_sha256"])):
+        return None
+    return proof
 
 
-def _scoped_read_executor(route, task_description, *, port, timeout_seconds, cwd, deterministic_cmd):
+def _scoped_read_executor(route, task_description, *, proof, timeout_seconds, cwd, deterministic_cmd):
     """Send one text-only inference request and never execute response content."""
     payload = {"model": route["effective_profile"], "stream": False,
                "messages": [{"role": "user", "content": task_description}]}
     if route.get("effective_effort"):
         payload["reasoning_effort"] = route["effective_effort"]
-    # The numeric loopback address and HTTPConnection exclude proxies, redirects,
-    # credentials, workspace files and native CLI tools from this transport.
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout_seconds)
+    # The operator pins the attested endpoint's leaf certificate. Authenticate
+    # the peer before sending task data and forbid implicit reconnection.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    connection = http.client.HTTPSConnection("127.0.0.1", proof["port"], timeout=timeout_seconds, context=context)
+    connection.auto_open = False
     start = time.perf_counter()
     unconfirmed = {"rc": 1, "scoped_hold": "scoped_inference_unconfirmed"}
     try:
+        isolation_unavailable = {"rc": 1, "scoped_hold": "native_isolation_unavailable"}
+        try:
+            connection.connect()
+            certificate = connection.sock.getpeercert(binary_form=True)
+        except OSError:
+            return isolation_unavailable
+        if not certificate or hashlib.sha256(certificate).hexdigest() != proof["certificate_sha256"]:
+            return isolation_unavailable
         connection.request("POST", "/v1/chat/completions", json.dumps(payload),
                            {"Content-Type": "application/json"})
         response = connection.getresponse()
@@ -931,6 +1017,7 @@ def _scoped_read_executor(route, task_description, *, port, timeout_seconds, cwd
     usage = reply.get("usage")
     usage = usage if isinstance(usage, dict) else {}
     return {"rc": 0, "stdout": content, "effective_model": model,
+            "isolation_evidence": dict(proof),
             "usage": {"input_tokens": usage.get("prompt_tokens"),
                       "output_tokens": usage.get("completion_tokens"),
                       "duration_ms": round((time.perf_counter() - start) * 1000, 3)}}
@@ -940,6 +1027,19 @@ def _text(value):
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value if isinstance(value, str) else ""
+
+
+def _copilot_subagent_only(stdout):
+    saw_subagent = False
+    for event in _json_events(stdout):
+        data = event.get("data")
+        if event.get("type") != "assistant.message" or not isinstance(data, dict):
+            continue
+        if _copilot_is_subagent(event, data):
+            saw_subagent = True
+        elif isinstance(data.get("content"), str) and data["content"].strip():
+            return False
+    return saw_subagent
 
 
 def answer_text(attempt) -> str:
@@ -957,7 +1057,7 @@ def answer_text(attempt) -> str:
         if event.get("type") == "assistant.message":
             saw_assistant_message = True
         if (event.get("type") == "assistant.message" and isinstance(data.get("content"), str)
-                and data["content"].strip() and not data.get("parentToolCallId")):
+                and data["content"].strip() and not _copilot_is_subagent(event, data)):
             answer = data["content"]
         elif event.get("type") == "result" and isinstance(event.get("result"), str):
             answer = event["result"]
@@ -1065,9 +1165,7 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     timed_out = False
     if timeout is None:
         try:
-            completed = subprocess.run(command, input=prompt, cwd=cwd, text=True,
-                                       encoding="utf-8", errors="replace", capture_output=True, shell=False,
-                                       timeout=timeout_seconds)
+            completed = _run_native_command(command, input=prompt, cwd=cwd, timeout=timeout_seconds)
         except subprocess.TimeoutExpired as exc:
             timed_out = True
             completed = subprocess.CompletedProcess(command, 124, _text(exc.stdout), _text(exc.stderr))
@@ -1134,8 +1232,10 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
             raise ValueError("executor stdout and stderr must be strings")
         model, usage = _observations(result, parse_stdout=not scoped_read and route["tier"] != "T0"
                                      and route["platform"] not in ("copilot", "antigravity", "vscode"))
-        if scoped_read and "scoped_hold" in result:
-            attempt["scoped_hold"] = result["scoped_hold"]
+        if scoped_read:
+            for key in ("scoped_hold", "isolation_evidence"):
+                if key in result:
+                    attempt[key] = copy.deepcopy(result[key])
         for key in ("model_evidence", "telemetry_error", "dispatch_uncertain", "timed_out"):
             if key in result:
                 attempt[key] = copy.deepcopy(result[key])
@@ -1147,7 +1247,10 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
     attempt.update(rc=rc, stdout=stdout, stderr=stderr, effective_model=model, usage=usage,
                    model_verified=not attempt.get("telemetry_error") and _model_matches(route["platform"], route["effective_profile"], model))
     accepted, reason = rc == 0, None if rc == 0 else f"executor_exit: {rc}"
-    if attempt.get("timed_out") is True:
+    if (not scoped_read and route["platform"] == "copilot" and route["tier"] != "T0"
+            and _copilot_subagent_only(stdout)):
+        accepted, reason = False, "copilot_subagent_only_output"
+    elif attempt.get("timed_out") is True:
         accepted, reason = False, "executor_timeout"
     if accepted and attempt.get("telemetry_error"):
         accepted, reason = False, f"telemetry_verification_failed: {attempt['telemetry_error']}"
@@ -1283,13 +1386,13 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
             if any(value is not None for value in operator_inputs):
                 return audit("HOLD", tier, reason, route, attempts, escalations, "scoped_operator_inputs_disallowed")
             scoped_config = _scoped_read_config(platform)
-            if scoped_config is None or route["effective_profile"] not in scoped_config[1]:
+            if scoped_config is None or route["effective_profile"] not in scoped_config["profiles"]:
                 return audit("HOLD", tier, reason, route, attempts, escalations, "native_isolation_unavailable")
         if dry_run:
             return audit("DRY_RUN", tier, reason, route, attempts, escalations)
 
         if scoped_read:
-            execute = partial(_scoped_read_executor, port=scoped_config[0], timeout_seconds=timeout_seconds)
+            execute = partial(_scoped_read_executor, proof=scoped_config, timeout_seconds=timeout_seconds)
             execution_cwd = None
         else:
             execute = executor if executor is not None else partial(
@@ -1303,6 +1406,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         if scoped_read and not attempt["accepted"]:
             return audit("HOLD", tier, reason, route, attempts, escalations,
                          attempt.get("scoped_hold", "scoped_inference_unconfirmed"))
+        if route["platform"] == "copilot" and attempt["acceptance_reason"] == "copilot_subagent_only_output":
+            return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_subagent_only_output")
         if str(attempt.get("telemetry_error", "")).endswith("copilot_model_unattributed"):
             return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
         if attempt["accepted"]:

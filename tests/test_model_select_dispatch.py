@@ -5,13 +5,17 @@ intentionally tested separately from measured zero usage.
 """
 
 import copy
+import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
+import ssl
 import stat
 import subprocess
 import sys
+import time
 from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -583,12 +587,11 @@ def test_live_model_executor_uses_selected_profile_safe_argv_and_stdin(policy, t
     if platform == "codex":
         write_jsonl(sessions / "2026/12/02/rollout-fixed-fixed.jsonl",
                     [{"type": "turn_context", "payload": {"model": "gpt-6-luna"}}])
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess(command, 0, stdout, "")) as run:
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess(command, 0, stdout, "")) as run:
         with patch.object(dispatch.time, "perf_counter", side_effect=[10, 10.125]):
             result = dispatch.dispatch_task("summary; $(not shell text)", platform=platform, cwd=ROOT,
                                             task_kind=kind, policy_path=policy, codex_sessions_root=sessions)
-    run.assert_called_once_with(command, input="summary; $(not shell text)", cwd=str(ROOT), text=True,
-                                encoding="utf-8", errors="replace", capture_output=True, shell=False,
+    run.assert_called_once_with(command, input="summary; $(not shell text)", cwd=str(ROOT),
                                 timeout=dispatch.DEFAULT_TIMEOUT_SECONDS)
     assert result["status"] == "COMPLETED" and result["model_verified"] is True
     assert result["total_duration_ms"] == (1234 if platform == "claude" else 125)
@@ -597,7 +600,7 @@ def test_live_model_executor_uses_selected_profile_safe_argv_and_stdin(policy, t
 def test_t0_builtin_runs_only_exact_deterministic_command_and_treats_output_as_data(policy):
     command = ["git", "rev-parse", "HEAD"]
     stdout = '{"model":"untrusted-output","usage":{"cost_usd":999}}'
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess(command, 0, stdout, "")) as run:
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess(command, 0, stdout, "")) as run:
         with patch.object(dispatch.time, "perf_counter", side_effect=[1, 1.025]):
             result = dispatch.dispatch_task("git SHA", platform="claude", risk_level="L2", policy_path=policy,
                                             deterministic_cmd=command)
@@ -623,14 +626,14 @@ def test_t0_real_subprocess_integration_uses_cwd_without_any_model(policy, tmp_p
 def test_missing_deterministic_command_or_unsupported_executor_fails_without_process(policy, platform, kind, monkeypatch):
     monkeypatch.delenv("MODEL_SELECT_AGY_BIN", raising=False)
     monkeypatch.setattr(dispatch.shutil, "which", lambda name: None)
-    with patch.object(dispatch.subprocess, "run") as run:
+    with patch.object(dispatch, "_run_native_command") as run:
         result = dispatch.dispatch_task("operation", task_kind=kind, platform=platform, policy_path=policy, max_escalations=0)
     assert result["status"] == "FAILED" and result["attempts"][0]["rc"] == 1
     run.assert_not_called()
 
 
 def test_native_spawn_failure_is_audited_and_capped(policy):
-    with patch.object(dispatch.subprocess, "run", side_effect=FileNotFoundError("missing CLI")) as run:
+    with patch.object(dispatch, "_run_native_command", side_effect=FileNotFoundError("missing CLI")) as run:
         result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, max_escalations=0)
     assert result["status"] == "FAILED" and run.call_count == 1
     assert "FileNotFoundError: missing CLI" in result["attempts"][0]["stderr"]
@@ -705,7 +708,7 @@ def test_cli_failed_execution_exits_one(policy):
 
 
 def test_cli_missing_policy_exits_two_without_spawn(tmp_path, capsys):
-    with patch.object(dispatch.subprocess, "run") as run:
+    with patch.object(dispatch, "_run_native_command") as run:
         rc = dispatch.main(["--task", "summary", "--platform", "codex", "--policy-path", str(tmp_path / "absent")])
     assert rc == 2 and json.loads(capsys.readouterr().out)["hold_reason"] == "policy_unreadable"
     run.assert_not_called()
@@ -720,7 +723,7 @@ def codex_stdout(sid="thread-1", model=None):
 
 def live_codex(policy, sessions, stdout=None, **kwargs):
     stdout = codex_stdout() if stdout is None else stdout
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout, "")) as run:
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess([], 0, stdout, "")) as run:
         result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
                                         codex_sessions_root=sessions, max_escalations=0, **kwargs)
     assert run.call_count == 1
@@ -912,7 +915,7 @@ def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(
     task = "summary&ver|echo pwned %PATH%"
     def run(command, **kwargs):
         assert command[:5] == [str(native_copilot), "--session-id", COPILOT_SID, "--output-format", "json"]
-        assert command[5:7] == ["-p", task] and kwargs["input"] is None and kwargs["shell"] is False
+        assert command[5:7] == ["-p", task] and kwargs["input"] is None
         assert kwargs["cwd"] == str(tmp_path)
         assert command[7:] == (["--model", "auto", "--auto-tier", tier] if tier else
                                ["--model", model] + (["--reasoning-effort", effort] if effort else []))
@@ -922,7 +925,7 @@ def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(
         return subprocess.CompletedProcess(command, 0, json.dumps({"model": "untrusted", "usage": {"cost_usd": 99}}), "")
     with patch.object(dispatch, "os", SimpleNamespace(name=host, environ={})), \
             patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), \
-            patch.object(dispatch.subprocess, "run", side_effect=run):
+            patch.object(dispatch, "_run_native_command", side_effect=run):
         result = dispatch.dispatch_task(task, platform="copilot", cwd=tmp_path, task_kind="summary", policy_path=policy,
                                         requested_profile=profile, available_profiles=[profile], strict_profile=True,
                                         copilot_state_root=state, account_mode="auto_only" if tier else "full")
@@ -947,7 +950,7 @@ def test_copilot_cmd_metacharacters_never_reach_batch_wrapper_argv(
         return str(wrapper) if name == "copilot" or lookup_returns_wrapper else None
     with patch.object(dispatch, "os", SimpleNamespace(name="nt", environ={})), \
             patch.object(dispatch.shutil, "which", side_effect=which) as lookup, \
-            patch.object(dispatch.subprocess, "run") as run:
+            patch.object(dispatch, "_run_native_command") as run:
         result = dispatch.dispatch_task("summary&ver|echo pwned %PATH%", platform="copilot",
                                         task_kind="summary", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=tmp_path / "state", max_escalations=0)
@@ -979,7 +982,7 @@ def _run_npm_copilot(policy, tmp_path, shim, machine):
     with patch.object(dispatch, "os", SimpleNamespace(name="nt", environ={})), \
             patch.object(dispatch.platform, "machine", return_value=machine), \
             patch.object(dispatch.shutil, "which", side_effect=which), \
-            patch.object(dispatch.subprocess, "run", return_value=failed) as run:
+            patch.object(dispatch, "_run_native_command", return_value=failed) as run:
         result = dispatch.dispatch_task("summary&ver|echo pwned %PATH%", platform="copilot",
                                         task_kind="summary", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=tmp_path / "state", max_escalations=0)
@@ -994,7 +997,7 @@ def test_npm_shim_runs_the_packaged_native_binary_never_the_shim(policy, tmp_pat
     run.assert_called_once()
     command = run.call_args.args[0]
     assert command[0] == str(native) and command[0].endswith("copilot.exe")
-    assert str(shim) not in command and run.call_args.kwargs["shell"] is False
+    assert str(shim) not in command
     assert command[5:7] == ["-p", "summary&ver|echo pwned %PATH%"]
     assert result["status"] == "FAILED" and result["attempts"][0]["rc"] == 1
 
@@ -1022,7 +1025,7 @@ def test_npm_shim_lookup_is_windows_only(policy, tmp_path):
         return str(shim) if name == "copilot.cmd" else None
     with patch.object(dispatch, "os", SimpleNamespace(name="posix", environ={})), \
             patch.object(dispatch.shutil, "which", side_effect=which), \
-            patch.object(dispatch.subprocess, "run") as run:
+            patch.object(dispatch, "_run_native_command") as run:
         result = dispatch.dispatch_task("summary", platform="copilot", task_kind="summary", cwd=tmp_path,
                                         policy_path=policy, copilot_state_root=tmp_path / "state",
                                         max_escalations=0)
@@ -1033,7 +1036,7 @@ def test_npm_shim_lookup_is_windows_only(policy, tmp_path):
 
 def test_builtin_copilot_never_resumes_an_existing_generated_id(policy, tmp_path):
     copilot_state(tmp_path, tmp_path)
-    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch.subprocess, "run") as run:
+    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch, "_run_native_command") as run:
         result = dispatch.dispatch_task("summary", platform="copilot", policy_path=policy,
                                         copilot_state_root=tmp_path, max_escalations=0)
     assert result["status"] == "FAILED" and "already_exists" in result["attempts"][0]["stderr"]
@@ -1047,7 +1050,7 @@ def test_builtin_copilot_rejects_wrong_surface_or_missing_native_session(policy,
             copilot_state(tmp_path / "state", tmp_path, client=client)
         return subprocess.CompletedProcess(command, 0, "answer", "")
     acceptance = Mock(return_value=(True, "cannot override binding"))
-    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch.subprocess, "run", side_effect=run):
+    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch, "_run_native_command", side_effect=run):
         result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=tmp_path / "state", max_escalations=0, acceptance_check=acceptance)
     assert result["status"] == "FAILED" and not result["model_verified"]
@@ -1220,7 +1223,7 @@ def test_antigravity_invalid_or_unavailable_strict_profile_never_executes(policy
 
 
 def test_antigravity_t0_never_falls_back_to_model_or_interprets_stdout(policy):
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"model":"gemini-4-hydrogen-xhigh"}', "")) as run:
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess([], 0, '{"model":"gemini-4-hydrogen-xhigh"}', "")) as run:
         result = dispatch.dispatch_task("status", platform="antigravity", policy_path=policy, deterministic_cmd=["git", "status"])
     assert result["model_verified"] is True and result["final_effective_model"] == "deterministic"
     assert result["total_cost_usd"] == 0 and run.call_args.args[0] == ["git", "status"]
@@ -1322,7 +1325,7 @@ def test_copilot_native_escalation_keeps_each_sessions_identity_and_usage(policy
         model = COPILOT_MODEL if first else "gpt-6-luna"
         copilot_state(state, tmp_path, sid=sid, events=copilot_events(tmp_path, sid, response=model, tier=tier))
         return subprocess.CompletedProcess(command, 7 if first else 0, "answer", "failed" if first else "")
-    with patch.object(dispatch.uuid, "uuid4", side_effect=sids), patch.object(dispatch.subprocess, "run", side_effect=run) as execute:
+    with patch.object(dispatch.uuid, "uuid4", side_effect=sids), patch.object(dispatch, "_run_native_command", side_effect=run) as execute:
         result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=state, account_mode="auto_only")
     assert result["status"] == "COMPLETED" and result["model_verified"] is True and execute.call_count == 2
@@ -1369,7 +1372,7 @@ def test_auto_only_strict_explicit_request_holds_with_zero_executor_or_api_calls
     executor, acceptance = Mock(), Mock()
     with (patch.object(dispatch, "_live_executor") as live,
           patch.object(dispatch, "_attempt") as attempt,
-          patch.object(dispatch.subprocess, "run") as run):
+          patch.object(dispatch, "_run_native_command") as run):
         audit = dispatch.dispatch_task(
             "summary", platform="copilot", account_mode="auto_only", requested_profile=profile,
             strict_profile=True, available_profiles=inventory, policy_path=policy,
@@ -1491,7 +1494,7 @@ def test_dispatch_full_is_backward_compatible_default_with_explicit_copilot_mode
 def test_cli_auto_only_strict_hold_has_zero_executor_calls(policy, capsys, dry_run):
     with (patch.object(dispatch, "_live_executor") as live,
           patch.object(dispatch, "_attempt") as attempt,
-          patch.object(dispatch.subprocess, "run") as run):
+          patch.object(dispatch, "_run_native_command") as run):
         rc = dispatch.main([
             "--task", "summary", "--platform", "copilot", "--account-mode", "auto_only",
             "--policy-path", str(policy), "--requested-profile", "gpt-6-luna", "--strict-profile",
@@ -1571,7 +1574,7 @@ def test_antigravity_evidence_requires_conversation_record(tmp_path):
 def test_antigravity_live_executor_passes_model_and_verifies(tmp_path, monkeypatch):
     agy_conversation(tmp_path / "conv", configured="gemini-4-hydrogen-medium")
     monkeypatch.setenv("MODEL_SELECT_AGY_BIN", str(tmp_path / "agy.exe"))
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, agy_stdout(), "")) as run:
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess([], 0, agy_stdout(), "")) as run:
         result = dispatch._live_executor({"tier": "T2", "platform": "antigravity", "effective_profile": "gemini-4-hydrogen-medium"},
                                          "fix the bug", cwd=str(tmp_path), deterministic_cmd=None,
                                          antigravity_conversations_root=tmp_path / "conv")
@@ -1583,7 +1586,7 @@ def test_antigravity_live_executor_passes_model_and_verifies(tmp_path, monkeypat
 @pytest.mark.parametrize("name", ["agy.cmd", "agy.bat"])
 def test_antigravity_live_executor_refuses_shell_shims(tmp_path, monkeypatch, name):
     monkeypatch.setenv("MODEL_SELECT_AGY_BIN", str(tmp_path / name))
-    with patch.object(dispatch.subprocess, "run") as run, pytest.raises(ValueError, match="antigravity_native_executable_required"):
+    with patch.object(dispatch, "_run_native_command") as run, pytest.raises(ValueError, match="antigravity_native_executable_required"):
         dispatch._live_executor({"tier": "T1", "platform": "antigravity", "effective_profile": "gemini-4-hydrogen-low"},
                                 "task", cwd=str(tmp_path), deterministic_cmd=None)
     run.assert_not_called()
@@ -1604,7 +1607,7 @@ def test_copilot_bin_override_still_refuses_shell_shims(tmp_path, monkeypatch, n
     shim = tmp_path / name
     shim.write_text("@echo off\n", encoding="utf-8")
     monkeypatch.setenv("MODEL_SELECT_COPILOT_BIN", str(shim))
-    with patch.object(dispatch.subprocess, "run") as run, pytest.raises(ValueError, match="copilot_native_executable_required"):
+    with patch.object(dispatch, "_run_native_command") as run, pytest.raises(ValueError, match="copilot_native_executable_required"):
         dispatch._live_executor({"tier": "T1", "platform": "copilot", "effective_profile": "claude-haiku-5.5",
                                  "effective_effort": "medium"}, "task", cwd=str(tmp_path), deterministic_cmd=None,
                                 copilot_state_root=tmp_path / "state")
@@ -1683,6 +1686,40 @@ def test_vscode_builtin_turn_verifies_matching_native_call_or_holds(policy, tmp_
     else:
         assert result["status"] == "HOLD" and not result["model_verified"]
         assert result["hold_reason"] == "vscode_dispatch_unconfirmed"
+
+
+
+def test_vscode_verified_two_call_ledger_with_agent_metrics_only_keeps_435_usage(tmp_path):
+    workspace, model = tmp_path, "synthetic-model"
+    events = [{"type": "session.start", "data": {"sessionId": COPILOT_SID, "selectedModel": model,
+                                                "context": {"cwd": str(workspace)}}}]
+    calls = []
+    for index, input_tokens, output_tokens in [(1, 10, 1), (2, 20, 2)]:
+        api_id, provider_id = f"response-{index}", f"request-{index}"
+        calls.append({"apiCallId": api_id, "providerCallId": provider_id, "model": model,
+                      "inputTokens": input_tokens, "outputTokens": output_tokens})
+        events.extend([
+            {"type": "assistant.turn_start", "data": {"turnId": str(index)}},
+            {"type": "session.usage_record", "data": {"usage": {
+                "model": model, "inputTokens": input_tokens, "outputTokens": output_tokens,
+                "providerCallId": provider_id, "accounting": {
+                    "sourceSessionId": COPILOT_SID, "usageId": api_id, "sequence": index},
+            }}},
+            {"type": "assistant.turn_end", "data": {"turnId": str(index)}},
+        ])
+    events.append({"type": "session.shutdown", "data": {
+        "usageAccountingWatermarks": {COPILOT_SID: 2},
+        "agentMetrics": {"main": {"modelMetrics": {
+            model: {"usage": {"inputTokens": 30, "outputTokens": 3}},
+        }}},
+    }})
+    state = tmp_path / "state"
+    copilot_state(state, workspace, client="vscode-agent-host", events=events)
+    evidence = dispatch._copilot_telemetry(workspace, COPILOT_SID, provider="github-copilot-vscode",
+                                           expected_profile=model, state_root=state, model_calls=calls)
+    assert evidence["effective_model"] == model
+    assert evidence["usage"]["input_tokens"] == 30 and evidence["usage"]["output_tokens"] == 3
+    assert [call["sequence"] for call in evidence["model_evidence"]["model_calls"]] == [1, 2]
 
 
 def test_vscode_cli_requires_configured_profiles_and_can_preview_explicit_route(capsys):
@@ -1775,7 +1812,7 @@ def run_copilot(policy, tmp_path, events, **kwargs):
         copilot_state(state, tmp_path, events=events)
         return subprocess.CompletedProcess(command, 0, "answer", "")
     with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), \
-            patch.object(dispatch.subprocess, "run", side_effect=run) as mocked:
+            patch.object(dispatch, "_run_native_command", side_effect=run) as mocked:
         result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=state, **kwargs)
     return result, mocked
@@ -1827,6 +1864,47 @@ def test_unattributable_model_holds_without_escalating(policy, tmp_path, native_
     assert not result["model_verified"]
 
 
+
+@pytest.mark.parametrize("marker", ["lifecycle", "parent", "initiator", "agent_id"])
+def test_single_model_with_observed_subagent_and_no_agent_metrics_holds(policy, tmp_path, native_copilot, marker):
+    events = copilot_events(tmp_path)
+    if marker == "lifecycle":
+        events.insert(1, {"type": "subagent.started", "data": {"agentName": "reviewer"}})
+    elif marker == "agent_id":
+        events[2]["agentId"] = "reviewer"
+    elif marker == "initiator":
+        events[2]["data"]["initiator"] = "sub-agent"
+    else:
+        events[1]["data"]["parentToolCallId"] = "call_1"
+    result, run = run_copilot(policy, tmp_path, events, task_kind="summary", max_escalations=2)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "copilot_model_unattributed"
+    assert not result["model_verified"] and result["final_effective_model"] is None
+    assert result["escalation_count"] == 0 and not result["attempts"][0]["accepted"]
+    run.assert_called_once()
+
+
+@pytest.mark.parametrize("patterns", [(), ("approved",)])
+def test_copilot_subagent_only_output_holds_before_acceptance_or_escalation(policy, patterns):
+    stdout = "\n".join(map(json.dumps, [
+        {"type": "assistant.message", "data": {"content": " "}},
+        {"type": "assistant.message", "agentId": "reviewer", "data": {
+            "content": "approved", "parentToolCallId": "call_1"}},
+        {"type": "result", "exitCode": 0},
+    ]))
+    executor = scripted({"rc": 0, "stdout": stdout, "effective_model": COPILOT_MODEL})
+    check = dispatch.cli_acceptance_check(patterns)
+    acceptance = Mock(wraps=check) if check is not None else None
+    audit = dispatch.dispatch_task("summary", platform="copilot", policy_path=policy,
+                                   executor=executor, acceptance_check=acceptance, max_escalations=2)
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "copilot_subagent_only_output"
+    assert audit["escalation_count"] == 0
+    attempt, = audit["attempts"]
+    assert not attempt["accepted"] and attempt["acceptance_reason"] == "copilot_subagent_only_output"
+    executor.assert_called_once()
+    if acceptance is not None:
+        acceptance.assert_not_called()
+
+
 def test_single_model_session_with_agent_metrics_is_still_verified(policy, tmp_path, native_copilot):
     events = copilot_events(tmp_path)
     events[-1]["data"]["agentMetrics"] = {"main": {"modelMetrics": {COPILOT_MODEL: {"usage": COPILOT_USAGE}}}}
@@ -1845,7 +1923,7 @@ def test_executor_timeout_is_rejected_and_escalates_with_partial_output(policy, 
             raise subprocess.TimeoutExpired(command, kwargs["timeout"], output="partial", stderr=b"stuck")
         return subprocess.CompletedProcess(
             command, 0, '{"type":"result","result":"done","model":"claude-sonnet-5-5"}', "")
-    with patch.object(dispatch.subprocess, "run", side_effect=run):
+    with patch.object(dispatch, "_run_native_command", side_effect=run):
         result = dispatch.dispatch_task("summary", platform="claude", task_kind="summary", cwd=tmp_path,
                                         policy_path=policy, timeout_seconds=7, max_escalations=1)
     first = result["attempts"][0]
@@ -1854,6 +1932,43 @@ def test_executor_timeout_is_rejected_and_escalates_with_partial_output(policy, 
     assert first["stdout"] == "partial" and "stuck" in first["stderr"]
     assert "executor_timeout" in first["stderr"]
     assert result["escalation_count"] == 1 and result["status"] == "COMPLETED"
+
+
+
+@pytest.mark.parametrize("kill_tree", [True, False])
+def test_native_timeout_is_bounded_with_descendant_holding_output(policy, tmp_path, monkeypatch, kill_tree):
+    # The child holds both inherited output handles until released by the test
+    # or until its own deadline, even after the native parent has been killed.
+    release = tmp_path / "release-child"
+    child = ("import pathlib, sys, time\n"
+             "deadline = time.monotonic() + 8\n"
+             "while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < deadline:\n"
+             "    time.sleep(0.025)\n")
+    parent = ("import subprocess, sys, time\n"
+              "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])\n"
+              "print('partial output', flush=True)\n"
+              "print('partial error', file=sys.stderr, flush=True)\n"
+              "time.sleep(15)\n")
+    if not kill_tree:
+        # Simulate platform tree cleanup failing while killing the direct child succeeds.
+        def kill_parent_only(process):
+            process.kill()
+            process.wait(timeout=1)
+        monkeypatch.setattr(dispatch, "_stop_native_process_tree", kill_parent_only)
+
+    start = time.monotonic()
+    try:
+        audit = dispatch.dispatch_task("status", platform="codex", policy_path=policy, cwd=tmp_path,
+                                       deterministic_cmd=[sys.executable, "-c", parent, child, str(release)],
+                                       timeout_seconds=1.5)
+        elapsed = time.monotonic() - start
+    finally:
+        release.touch()
+    assert elapsed < 5
+    attempt, = audit["attempts"]
+    assert not attempt["accepted"] and attempt["acceptance_reason"] == "executor_timeout"
+    assert attempt["timed_out"] and attempt["rc"] == 124
+    assert attempt["stdout"].strip() == "partial output" and "partial error" in attempt["stderr"]
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, float("nan"), float("inf"), "60"])
@@ -1927,7 +2042,7 @@ def test_copilot_t2_failure_cannot_escalate_to_an_identical_t3_profile(policy):
 def test_withdrawn_permission_flags_are_rejected_before_dispatch(option, dry_run, capsys):
     with (patch.object(dispatch, "dispatch_task") as execute,
           patch.object(dispatch, "select_route") as select,
-          patch.object(dispatch.subprocess, "run") as spawn,
+          patch.object(dispatch, "_run_native_command") as spawn,
           pytest.raises(SystemExit) as exc):
         dispatch.main(["--task", "summary", "--platform", "copilot",
                        *(["--dry-run"] if dry_run else []), *option])
@@ -1938,8 +2053,40 @@ def test_withdrawn_permission_flags_are_rejected_before_dispatch(option, dry_run
     spawn.assert_not_called()
 
 
+
+@pytest.fixture(scope="module")
+def scoped_tls_identity(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("scoped-tls")
+    cert, key = directory / "cert.pem", directory / "key.pem"
+    openssl = shutil.which("openssl")
+    if openssl is None and os.name == "nt":
+        git = shutil.which("git")
+        if git:
+            bundled = Path(git).resolve().parents[1] / "usr" / "bin" / "openssl.exe"
+            if bundled.is_file():
+                openssl = str(bundled)
+    if openssl is None:
+        pytest.skip("OpenSSL is required to generate the ephemeral loopback test identity")
+    subprocess.run([openssl, "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=scoped-read-test", "-keyout", str(key), "-out", str(cert)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))).hexdigest()
+    return context, digest
+
+
+_SCOPED_CODEX = "MODEL_SELECT_SCOPED_READ_CODEX"
+_SCOPED_CODEX_ATTESTATION = f"{_SCOPED_CODEX}_ATTESTATION"
+
+
+def scoped_fixture_proof(config, digest):
+    return {**config, "confinement": "inference_only_no_workspace_tools_or_ambient_credentials",
+            "evidence_ref": "local loopback fixture confinement record", "certificate_sha256": digest}
+
+
 @pytest.fixture
-def scoped_loopback(monkeypatch):
+def scoped_loopback(request, monkeypatch):
     requests = []
     reply = {
         "model": "gpt-6-luna",
@@ -1967,7 +2114,12 @@ def scoped_loopback(monkeypatch):
 
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         config = {"port": server.server_port, "profiles": ["gpt-6-luna"]}
-        monkeypatch.setenv("MODEL_SELECT_SCOPED_READ_CODEX", json.dumps(config))
+        monkeypatch.setenv(_SCOPED_CODEX, json.dumps(config))
+        monkeypatch.delenv(_SCOPED_CODEX_ATTESTATION, raising=False)
+        if getattr(request, "param", True):
+            context, digest = request.getfixturevalue("scoped_tls_identity")
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            monkeypatch.setenv(_SCOPED_CODEX_ATTESTATION, json.dumps(scoped_fixture_proof(config, digest)))
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         try:
@@ -1975,6 +2127,35 @@ def scoped_loopback(monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+
+@pytest.mark.parametrize("scoped_loopback", [False], indirect=True)
+def test_bare_loopback_stub_holds_before_connecting(scoped_loopback):
+    requests, _, _ = scoped_loopback
+    with patch.object(dispatch, "_scoped_read_executor") as execute:
+        audit = dispatch.dispatch_agent_task("summary", platform="codex")
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
+    assert audit["attempts"] == [] and audit["escalation_count"] == 0 and requests == []
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize("attested", [True, False])
+def test_scoped_dispatch_requires_attested_peer_before_sending_task(scoped_loopback, monkeypatch, attested):
+    requests, _, _ = scoped_loopback
+    proof = json.loads(os.environ[_SCOPED_CODEX_ATTESTATION])
+    if not attested:
+        proof["certificate_sha256"] = "0" * 64
+        monkeypatch.setenv(_SCOPED_CODEX_ATTESTATION, json.dumps(proof))
+    audit = dispatch.dispatch_agent_task("supplied text", platform="codex", task_kind="summary")
+    attempt, = audit["attempts"]
+    assert audit["escalation_count"] == 0
+    if attested:
+        assert audit["status"] == "COMPLETED" and attempt["accepted"]
+        assert attempt["isolation_evidence"] == proof and len(requests) == 1
+    else:
+        assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
+        assert not attempt["accepted"] and "isolation_evidence" not in attempt and requests == []
 
 
 @pytest.mark.parametrize("entry", ["agent_api", "agent_source", "operator_api", "agent_cli"])
@@ -2017,7 +2198,7 @@ def test_scoped_read_completes_with_text_only_loopback_inference(scoped_loopback
 def test_scoped_read_with_no_isolation_stops_before_client_or_native_dispatch(monkeypatch, platform):
     monkeypatch.delenv(f"MODEL_SELECT_SCOPED_READ_{platform.upper()}", raising=False)
     options = {"vscode_profiles": {"T1": "selected-model"}} if platform == "vscode" else {}
-    with patch.object(dispatch.http.client, "HTTPConnection") as connect, patch.object(dispatch, "_live_executor") as native:
+    with patch.object(dispatch.http.client, "HTTPSConnection") as connect, patch.object(dispatch, "_live_executor") as native:
         audit = dispatch.dispatch_agent_task("summary", platform=platform, **options)
     assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
     assert audit["attempts"] == [] and audit["total_cost_usd"] == 0
@@ -2032,8 +2213,11 @@ def test_scoped_read_with_no_isolation_stops_before_client_or_native_dispatch(mo
     '{"port":8080,"profiles":["gpt-6-luna"],"host":"invalid.example"}',
 ])
 def test_scoped_read_holds_on_invalid_configuration_or_unapproved_profile(monkeypatch, config):
-    monkeypatch.setenv("MODEL_SELECT_SCOPED_READ_CODEX", config)
-    with patch.object(dispatch.http.client, "HTTPConnection") as connect:
+    monkeypatch.setenv(_SCOPED_CODEX, config)
+    profiles = ["gpt-6.1-terra"] if "gpt-6.1-terra" in config else ["gpt-6-luna"]
+    proof = scoped_fixture_proof({"port": 8080, "profiles": profiles}, "a" * 64)
+    monkeypatch.setenv(_SCOPED_CODEX_ATTESTATION, json.dumps(proof))
+    with patch.object(dispatch.http.client, "HTTPSConnection") as connect:
         audit = dispatch.dispatch_agent_task("summary", platform="codex")
     assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
     assert audit["attempts"] == []
