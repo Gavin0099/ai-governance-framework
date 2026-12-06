@@ -161,6 +161,14 @@ stronger.
 
 Details: `AGENTS.base.md` (Delegation and Model Routing) and the framework's `.agent/roles/orchestrator.md`.
 
+## Bounded Common Flow
+
+For an authorized bounded Codex workstream with dependencies, derive the
+measurable outcome and routing entries from the product request. Use the
+packet compiler and foreground dispatch in the framework's
+`.agent/roles/orchestrator.md`. Keep a simple, directly executable task in the
+existing lite loop. Bind the existing authorization before launching a worker.
+
 ## Delivery Convergence (MANDATORY)
 
 1. **Product slice first.** Finish the approved, usable product slice before adding governance surface, unless an observed failure requires it (unsafe behavior, irreversible failure, false positive/negative, authority escalation, replay inconsistency, production ambiguity).

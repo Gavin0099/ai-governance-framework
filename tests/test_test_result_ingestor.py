@@ -1,9 +1,12 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from governance_tools.test_result_ingestor import (
+    classify_product_test_failure,
     ingest_msbuild_warning_text,
     ingest_junit_xml,
     ingest_pytest_text,
@@ -50,6 +53,74 @@ PytestCacheWarning: cache write skipped
     assert len(payload["warnings"]) >= 2
     assert payload["failure_test_validation"]["ok"] is False
     assert any("failure_path" in e for e in payload["errors"])
+
+
+ASSERTION_OUTPUT = (
+    "F. [100%]\n"
+    "=========================== short test summary info ===========================\n"
+    "FAILED tests/test_demo.py::test_refactor_guard - AssertionError: behavior changed\n"
+    "1 failed, 1 passed in 0.50s\n"
+)
+
+
+def failed_test_audit(**attempt_changes):
+    return {
+        "status": "FAILED", "executed": True, "initial_tier": "T0", "final_tier": "T0",
+        "final_profile": "deterministic",
+        "attempts": [{"rc": 1, "stdout": ASSERTION_OUTPUT, "stderr": "", "accepted": False, **attempt_changes}],
+    }
+
+
+def test_classify_product_failure_reports_only_approved_assertions_with_bounded_diagnostics():
+    output = ASSERTION_OUTPUT.replace("behavior changed", "x" * 3000)
+    report = classify_product_test_failure(failed_test_audit(stdout=output), [r"tests\test_demo.py"])
+    assert report["failed_tests"] == ["tests/test_demo.py::test_refactor_guard"]
+    assert report["summary"] == "1 failed, 1 passed in 0.50s"
+    diagnostic, = report["diagnostics"]
+    assert diagnostic.startswith("FAILED tests/test_demo.py::test_refactor_guard - AssertionError: ")
+    assert len(diagnostic) == 2000
+
+
+def test_classify_product_failure_distinguishes_a_timeout_setting_assertion_from_infrastructure():
+    output = ASSERTION_OUTPUT.replace("AssertionError: behavior changed", "assert client.timeout_ms == 30")
+    report = classify_product_test_failure(failed_test_audit(stdout=output), ["tests/test_demo.py"])
+    assert report["diagnostics"] == ["FAILED tests/test_demo.py::test_refactor_guard - assert client.timeout_ms == 30"]
+
+
+def test_classify_product_failure_preserves_a_parametrized_test_label_with_a_separator():
+    case = "TestFeature::test_refactor_guard[label - assert text]"
+    output = ASSERTION_OUTPUT.replace("test_refactor_guard", case)
+    report = classify_product_test_failure(failed_test_audit(stdout=output), ["tests/test_demo.py"])
+    assert report["failed_tests"] == [f"tests/test_demo.py::{case}"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"rc": 0}, {"rc": True}, {"rc": 2}, {"stderr": "Permission denied"}, {"dispatch_uncertain": True},
+    {"stdout": ASSERTION_OUTPUT.replace("1 failed", "2 failed")},
+    {"stdout": ASSERTION_OUTPUT.replace("1 passed", "1 error")},
+    {"stdout": ASSERTION_OUTPUT.replace("test_demo.py", "test_unapproved.py")},
+    {"stdout": ASSERTION_OUTPUT.replace("test_refactor_guard", "")},
+    {"stdout": ASSERTION_OUTPUT.replace("AssertionError", "PermissionError")},
+    {"stdout": ASSERTION_OUTPUT.replace("AssertionError", "TimeoutError")},
+    {"stdout": ASSERTION_OUTPUT.replace("behavior changed", "[Errno 13] Permission denied")},
+    {"stdout": ASSERTION_OUTPUT.replace("behavior changed", "operation timed out waiting for dependency")},
+    {"stdout": ASSERTION_OUTPUT.replace(
+        "behavior changed", "test runner could not start: FileNotFoundError: [Errno 2] No such file or directory",
+    )},
+    {"stdout": "E   AssertionError: test sandbox unavailable: app runtime provisioning service unavailable\n"
+               + ASSERTION_OUTPUT},
+    {"stdout": "E   AssertionError: [WinError 5] Access is denied\n" + ASSERTION_OUTPUT},
+    {"stdout": "E   AssertionError: subprocess timed out\n" + ASSERTION_OUTPUT},
+    {"stdout": ASSERTION_OUTPUT.replace(
+        "test_refactor_guard - AssertionError", "test_refactor_guard[label] - assert text] - RuntimeError",
+    )},
+    {"stdout": "ERROR collecting tests/test_demo.py\n" + ASSERTION_OUTPUT},
+    {"stdout": "E   PermissionError: execution sandbox unavailable\n" + ASSERTION_OUTPUT},
+    {"stdout": ASSERTION_OUTPUT.replace("short test summary info", "ordinary program output")},
+    {"stdout": ASSERTION_OUTPUT + "execution was interrupted\n"},
+])
+def test_classify_product_failure_holds_infrastructure_and_unqualified_evidence(changes):
+    assert classify_product_test_failure(failed_test_audit(**changes), ["tests/test_demo.py"]) is None
 
 
 def test_ingest_junit_xml_collects_failures():

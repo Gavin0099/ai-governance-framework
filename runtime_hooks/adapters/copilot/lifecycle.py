@@ -647,6 +647,14 @@ def run_lifecycle_event(
                if envelope.get("binding_reason") else {}),
         }
         result.update(_session_id_context(result, verified_provider=envelope.get("verified_provider")))
+        if not enable_memory_delivery and result["session_envelope_binding"] == "root_bound":
+            # A copied bridge can also run against an older framework checkout.
+            from runtime_hooks.core import _bound_session_start
+
+            opt_in = getattr(_bound_session_start, "has_memory_delivery_opt_in", None)
+            if opt_in is not None:
+                platform = "vscode" if result["provider"] == PROVIDER_BY_SURFACE["vscode"] else "copilot"
+                enable_memory_delivery = opt_in(normalized["project_root"], platform)
         if enable_memory_delivery and result.get("ok"):
             if (result["provider"] == PROVIDER_BY_SURFACE["vscode"]
                     and result["session_envelope_binding"] == "root_bound"

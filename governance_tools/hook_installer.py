@@ -17,6 +17,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -977,6 +978,50 @@ def _matches_standard_hook(framework_root: Path, hook_name: str, installed: byte
     return False
 
 
+def _codex_lifecycle_report(
+    repo_root: Path, framework_root: Path, operation: str,
+) -> tuple[Path, int, dict]:
+    """Read the selected checkout's verifier or installer report."""
+    target = repo_root / ".codex" / "hooks.json"
+    if target.resolve() != target or target.is_symlink() or target.parent.is_symlink():
+        raise ValueError("Codex lifecycle hook configuration is redirected")
+    entry = framework_root / "governance_tools" / "manage_agent_closeout.py"
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-B", str(entry), "--project-root", str(repo_root),
+         "--format", "json", operation, "--agent", "codex"],
+        cwd=framework_root, capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    payload = json.loads(result.stdout)
+    if not isinstance(payload, dict):
+        raise ValueError("Codex lifecycle command returned an invalid report")
+    return target, result.returncode, payload
+
+
+def _preflight_codex_lifecycle(repo_root: Path, framework_root: Path) -> None:
+    from governance_tools.codex_session_start_wiring import INSTALLED_CORRECTLY, NOT_INSTALLED
+
+    _, exit_code, payload = _codex_lifecycle_report(repo_root, framework_root, "verify")
+    # A missing or stale framework-owned Stop is installable even though the
+    # existing verifier exits 1. The installer repeats both checks before writing.
+    if (
+        exit_code not in (0, 1)
+        or payload.get("configuration_state") not in {
+            "missing", "standard_stale", "standard_duplicate", "standard", "project_adapter_verified",
+        }
+        or payload.get("session_start_state") not in {NOT_INSTALLED, INSTALLED_CORRECTLY}
+    ):
+        raise ValueError(payload.get("note") or "Codex lifecycle configuration could not be verified for installation")
+
+
+def _install_codex_lifecycle(repo_root: Path, framework_root: Path) -> tuple[Path, bool]:
+    target, exit_code, payload = _codex_lifecycle_report(repo_root, framework_root, "install")
+    if exit_code or payload.get("status") not in {"installed", "already_installed", "already_configured"}:
+        raise ValueError(payload.get("message") or "Codex lifecycle installer did not succeed")
+    if target.resolve() != target or not target.is_file():
+        raise ValueError("Codex lifecycle installer did not leave a local hook file")
+    return target, payload["status"] == "installed"
+
+
 def install_governance_hooks(
     repo_root: Path,
     framework_root: Path,
@@ -984,6 +1029,7 @@ def install_governance_hooks(
     include_copilot: bool = True,
     repository_identities: Sequence[str] | None = None,
     dry_run: bool = False,
+    codex_lifecycle: bool = False,
 ) -> HookInstallApplyResult:
     repo_root = repo_root.resolve()
     framework_root = framework_root.resolve()
@@ -1042,6 +1088,11 @@ def install_governance_hooks(
                     errors.append(f"framework-marked {hook_name} differs from standard hook; refusing overwrite")
     except (CompositionError, OSError) as exc:
         errors.append(str(exc))
+    if codex_lifecycle and not errors:
+        try:
+            _preflight_codex_lifecycle(repo_root, framework_root)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            errors.append(f"Codex lifecycle preflight failed: {exc}")
     if errors:
         return HookInstallApplyResult(
             ok=False,
@@ -1117,6 +1168,15 @@ def install_governance_hooks(
     _, dependency_errors = validate_self_smoke_dependency(framework_root)
     errors.extend(dependency_errors)
     budget_report, budget_warnings = _codex_project_doc_budget(repo_root, installed)
+    if codex_lifecycle and not errors:
+        try:
+            native_path, native_changed = _install_codex_lifecycle(repo_root, framework_root)
+            installed.append(str(native_path))
+            if native_changed:
+                changed.append(str(native_path))
+            budget_warnings.append("Codex lifecycle configured; host trust and execution are separate.")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            errors.append(f"Codex lifecycle installation failed: {exc}")
     return HookInstallApplyResult(
         ok=not errors,
         repo_root=str(repo_root),
@@ -1173,7 +1233,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--dry-run", action="store_true",
         help="Check hook overwrite safety without writing any files (requires --hooks-only).",
     )
+    parser.add_argument(
+        "--codex-lifecycle", action="store_true",
+        help="Configure the existing Codex SessionStart and Stop hooks without changing host trust.",
+    )
     args = parser.parse_args(argv)
+
+    if args.codex_lifecycle and (args.identity_config_only or args.copilot_only
+                                 or args.copilot_instructions_only or args.copilot_vscode_only):
+        parser.error("--codex-lifecycle requires the common hook installer")
 
     if args.dry_run and not args.hooks_only:
         parser.error("--dry-run requires --hooks-only")
@@ -1212,6 +1280,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             include_copilot=not args.hooks_only,
             repository_identities=args.repository_ids,
             dry_run=args.dry_run,
+            codex_lifecycle=args.codex_lifecycle,
         )
     if args.format == "json":
         print(json.dumps(asdict(result), ensure_ascii=False, indent=2))

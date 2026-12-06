@@ -165,6 +165,59 @@ def test_install_governance_hooks_is_idempotent(tmp_path: Path) -> None:
     assert second.changed_files == []
 
 
+def test_common_installer_installs_only_opted_in_codex_lifecycle(tmp_path: Path) -> None:
+    repo = tmp_path / "consumer with space"
+    repo.mkdir()
+    _run(["git", "init"], repo)
+    config = repo / ".codex" / "hooks.json"
+    options = {"include_copilot": False}
+
+    baseline = install_governance_hooks(repo, REPO_ROOT, **options)
+    assert not baseline.errors
+    assert not config.exists()
+
+    preview = install_governance_hooks(
+        repo, REPO_ROOT, **options, codex_lifecycle=True, dry_run=True,
+    )
+    assert not preview.errors
+    assert not config.exists()
+
+    applied = install_governance_hooks(repo, REPO_ROOT, **options, codex_lifecycle=True)
+    assert not applied.errors, applied.errors
+    data = config.read_bytes()
+    hooks = json.loads(data)["hooks"]
+    assert len(hooks["SessionStart"]) == len(hooks["Stop"]) == 1
+
+    repeated = install_governance_hooks(repo, REPO_ROOT, **options, codex_lifecycle=True)
+    assert not repeated.errors, repeated.errors
+    assert str(config) not in repeated.changed_files
+    assert config.read_bytes() == data
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_common_installer_refuses_conflicting_codex_config_before_shared_writes(
+    tmp_path: Path, dry_run: bool,
+) -> None:
+    repo = tmp_path / "consumer"
+    repo.mkdir()
+    _run(["git", "init"], repo)
+    config = repo / ".codex" / "hooks.json"
+    _write(config, "{invalid configuration")
+    before = config.read_bytes()
+    hooks_before = {path.name: path.read_bytes() for path in (repo / ".git" / "hooks").iterdir()}
+
+    result = install_governance_hooks(
+        repo, REPO_ROOT, include_copilot=False, codex_lifecycle=True, dry_run=dry_run,
+    )
+
+    assert not result.ok
+    assert any("Codex lifecycle" in error and "malformed" in error for error in result.errors)
+    assert result.changed_files == []
+    assert config.read_bytes() == before
+    assert {path.name: path.read_bytes() for path in (repo / ".git" / "hooks").iterdir()} == hooks_before
+    assert not (repo / IDENTITY_CONFIG_REL).exists()
+
+
 def test_install_governance_hooks_normalizes_shell_hooks_to_lf(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"

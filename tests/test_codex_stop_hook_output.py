@@ -96,6 +96,53 @@ def test_prepared_session_closes_out_with_empty_stdout(repo):
     assert owner(repo)["state"] == "RELEASED"
 
 
+def test_released_closeout_reaches_next_sessionstart_after_managed_opt_in(repo, monkeypatch):
+    from governance_tools import hook_infra_installer
+    from governance_tools.hook_installer import install_governance_hooks
+
+    # Exercise the installer and lifecycle without requiring a native Codex
+    # executable on the test runner.
+    monkeypatch.setattr(
+        hook_infra_installer, "probe_host",
+        lambda *_args, **_kwargs: {"version": "0.171.0-alpha.13", "events": {"SessionStart"}},
+    )
+    framework = ENTRY.parents[1]
+    wired = install_governance_hooks(
+        repo, framework, include_copilot=False, codex_lifecycle=True,
+        repository_identities=["example.invalid/cfi-fixture"],
+    )
+    assert wired.ok, wired.errors
+    opt_in = hook_infra_installer.install(repo, "codex", framework, enable_memory_delivery=True)
+    assert opt_in["status"] == "installed", opt_in
+
+    session_a = "aa000000-0000-0000-0000-000000000001"
+    session_b = "aa000000-0000-0000-0000-000000000002"
+    prepare(repo, session_a)
+    closed = stop(repo, session_a)
+    assert closed.returncode == 0, closed.stderr
+    assert owner(repo)["state"] == "RELEASED"
+
+    session_start = framework / "runtime_hooks/adapters/codex/session_start.py"
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.upper().startswith(("GIT_", "AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY"))
+    }
+    opened = subprocess.run(
+        [sys.executable, "-B", str(session_start), "--project-root", str(repo)],
+        input=json.dumps({"hook_event_name": "SessionStart", "source": "startup",
+                          "session_id": session_b, "cwd": str(repo)}),
+        cwd=repo, capture_output=True, text=True, encoding="utf-8", env=env, timeout=30,
+    )
+
+    assert opened.returncode == 0, opened.stderr
+    assert json.loads(opened.stderr)["memory_delivery"]["source"] == "canonical_closeout"
+    envelope = json.loads(opened.stdout)["hookSpecificOutput"]
+    assert envelope["hookEventName"] == "SessionStart"
+    context = envelope["additionalContext"]
+    assert f"artifacts/runtime/closeouts/{session_a}.json" in context
+    assert "Inspected evidence.txt" not in context
+
+
 def test_later_turn_of_a_released_session_is_silent_and_writes_nothing(repo):
     prepare(repo, "session-A")
     assert stop(repo, "session-A").returncode == 0

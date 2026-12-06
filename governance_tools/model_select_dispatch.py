@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import math
 import os
@@ -30,6 +31,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryFile
 
 # Runnable as `python <framework>/governance_tools/model_select_dispatch.py`
 # without PYTHONPATH: an env-prefixed command did not match a consumer's
@@ -166,6 +168,33 @@ def _unique_fields(pairs):
     return result
 
 
+def _codex_assistant_phases(events, session_id):
+    """Capture ordered message identities from the rollout already read for model evidence."""
+    session_ids = []
+    messages = []
+    for event in events:
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        if event.get("type") == "session_meta":
+            session_ids.append(payload.get("id"))
+        if (event.get("type") == "response_item" and payload.get("type") == "message"
+                and payload.get("role") == "assistant"):
+            messages.append(payload)
+    if not any(message.get("phase") is not None for message in messages):
+        return None
+    if session_ids != [session_id]:
+        return []
+    phases = []
+    for message in messages:
+        content = message.get("content")
+        if (not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict)
+                or content[0].get("type") != "output_text" or not isinstance(content[0].get("text"), str)):
+            return []
+        phases.append([message.get("phase"), hashlib.sha256(content[0]["text"].encode("utf-8")).hexdigest()])
+    return phases
+
+
 def _codex_model_evidence(stdout, sessions_root):
     started = [event for event in _json_events(stdout) if event.get("type") == "thread.started"]
     if len(started) != 1:
@@ -200,6 +229,7 @@ def _codex_model_evidence(stdout, sessions_root):
     if not paths:
         raise ValueError("codex_rollout_missing")
     models = set()
+    assistant_phases = None
     for path in paths:
         if not path.resolve().is_relative_to(root):
             raise ValueError("codex_rollout_path_mismatch")
@@ -213,8 +243,14 @@ def _codex_model_evidence(stdout, sessions_root):
                     and "id" in payload and payload["id"] != sid):
                 raise ValueError("codex_rollout_session_mismatch")
         models.update(_models(events))
-    return {"provider": "codex", "session_id": sid, "paths": [str(path) for path in paths],
-            "observed_models": sorted(models), "stdout_models": sorted(_models(_json_events(stdout)))}
+        phases = _codex_assistant_phases(events, sid)
+        if phases is not None:
+            assistant_phases = phases if len(paths) == 1 else []
+    evidence = {"provider": "codex", "session_id": sid, "paths": [str(path) for path in paths],
+                "observed_models": sorted(models), "stdout_models": sorted(_models(_json_events(stdout)))}
+    if assistant_phases is not None:
+        evidence["assistant_phases"] = assistant_phases
+    return evidence
 
 
 _COPILOT_TOKENS = {
@@ -733,8 +769,24 @@ def _vscode_executor(profile, task, cwd, state_root):
     return dict(telemetry, rc=0, stdout=payload["stdout"])
 
 
+def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
+    # On Windows a descendant may hold inherited output pipes open even
+    # after the parent has been killed. Files avoid an unbounded pipe drain.
+    with TemporaryFile() as stdin, TemporaryFile() as stdout, TemporaryFile() as stderr:
+        stdin.write(prompt.encode("utf-8"))
+        stdin.seek(0)
+        proc = subprocess.run(command, stdin=stdin, stdout=stdout, stderr=stderr,
+                              cwd=cwd, timeout=timeout, shell=False, env=env)
+        stdout.seek(0)
+        stderr.seek(0)
+        return subprocess.CompletedProcess(
+            proc.args, proc.returncode, stdout.read().decode("utf-8", errors="replace"),
+            stderr.read().decode("utf-8", errors="replace"),
+        )
+
+
 def _live_executor(route, task_description, *, cwd, deterministic_cmd,
-                   codex_sessions_root=None, copilot_state_root=None, antigravity_conversations_root=None):
+                   codex_sessions_root=None, copilot_state_root=None, antigravity_conversations_root=None, timeout=None):
     """Invoke only the selected adapter, without shell interpolation."""
     profile = route["effective_profile"]
     effort = route.get("effective_effort")
@@ -793,8 +845,14 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     else:
         raise ValueError(f"No built-in executor for {route['platform']}")
     start = time.perf_counter()
-    completed = subprocess.run(command, input=prompt, cwd=cwd, text=True,
-                               encoding="utf-8", errors="replace", capture_output=True, shell=False)
+    if timeout is None:
+        completed = subprocess.run(command, input=prompt, cwd=cwd, text=True,
+                                   encoding="utf-8", errors="replace", capture_output=True, shell=False)
+    else:
+        try:
+            completed = _run_bounded_codex(command, prompt, cwd, timeout)
+        except subprocess.TimeoutExpired:
+            return {"rc": 1, "stderr": "native dispatch timed out", "dispatch_uncertain": True}
     result = {"rc": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
     _, usage = _observations(result, parse_stdout=route["tier"] != "T0"
                              and route["platform"] not in ("copilot", "antigravity", "vscode"))
@@ -911,7 +969,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   policy_path=DEFAULT_POLICY_PATH, executor=None, acceptance_check=None,
                   max_escalations=2, deterministic_cmd=None,
                   codex_sessions_root=None, copilot_state_root=None, account_mode="full",
-                  antigravity_conversations_root=None, vscode_profiles=None) -> dict:
+                  antigravity_conversations_root=None, vscode_profiles=None, codex_timeout=None) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -930,6 +988,10 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
     if not isinstance(max_escalations, int) or isinstance(max_escalations, bool) or max_escalations < 0:
         raise ValueError("max_escalations must be a non-negative integer")
+    if codex_timeout is not None and (platform != "codex" or tier == "T0" or executor is not None
+                                      or type(codex_timeout) is not int or codex_timeout < 1):
+        raise ValueError("codex_timeout requires a positive integer and the built-in Codex model executor")
+    executor_limits = {"timeout": codex_timeout} if codex_timeout is not None else {}
     for name, callback in (("executor", executor), ("acceptance_check", acceptance_check)):
         if callback is not None and not callable(callback):
             raise ValueError(f"{name} must be callable or None")
@@ -960,14 +1022,15 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         attempt = _attempt(route, task_description, str(Path.cwd() if cwd is None else cwd),
                            deterministic_cmd, partial(_live_executor, codex_sessions_root=codex_sessions_root,
                                                       copilot_state_root=copilot_state_root,
-                                                      antigravity_conversations_root=antigravity_conversations_root)
+                                                      antigravity_conversations_root=antigravity_conversations_root,
+                                                      **executor_limits)
                            if executor is None else executor, acceptance_check,
                            require_model=strict_profile and requested_profile is not None)
         attempts.append(attempt)
         if attempt["accepted"]:
             return _audit("COMPLETED", tier, reason, route, attempts, escalations)
-        if platform == "vscode" and attempt.get("dispatch_uncertain") is True:
-            return _audit("HOLD", tier, reason, route, attempts, escalations, "vscode_dispatch_unconfirmed")
+        if attempt.get("dispatch_uncertain") is True:
+            return _audit("HOLD", tier, reason, route, attempts, escalations, f"{platform}_dispatch_unconfirmed")
         if strict_profile and requested_profile is not None:
             return _audit("HOLD", tier, reason, route, attempts, escalations,
                           "strict_profile_escalation_blocked")
