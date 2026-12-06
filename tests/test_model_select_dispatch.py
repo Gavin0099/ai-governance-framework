@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import ssl
 import stat
 import subprocess
@@ -1058,6 +1059,21 @@ def test_builtin_copilot_rejects_wrong_surface_or_missing_native_session(policy,
     acceptance.assert_not_called()
 
 
+def test_vscode_session_verifier_rejects_subagent_without_agent_metrics(tmp_path):
+    repo, state, _, transcript = vscode_fixture(tmp_path)
+    events = copilot_events(repo, selected=COPILOT_MODEL, tier=None)
+    events.insert(1, {"type": "subagent.started", "data": {"agentName": "reviewer"}})
+    write_jsonl(transcript, events)
+
+    result = dispatch.verify_vscode_session_telemetry(
+        repo, COPILOT_SID, expected_profile=COPILOT_MODEL, copilot_state_root=state,
+    )
+
+    assert not result["verified"] and not result["model_verified"]
+    assert result["effective_model"] is None and result["usage"]["input_tokens"] is None
+    assert "copilot_model_unattributed" in result["reason"]
+
+
 @pytest.mark.parametrize("expected_profile", [None, "auto:balance", COPILOT_MODEL])
 def test_vscode_telemetry_verifies_exact_envelope_native_surface_and_usage_readonly(tmp_path, expected_profile):
     repo, state, envelope, events = vscode_fixture(tmp_path)
@@ -1628,7 +1644,9 @@ def test_classify_zh_tw_task_wording(text, tier):
     assert dispatch.classify_task_tier(text) == (tier, f"description: {tier}")
 
 
-@pytest.mark.parametrize("mismatch", [None, "call_id", "client", "second_usage", "wrong_model", "wrong_tokens"])
+@pytest.mark.parametrize("mismatch", [
+    None, "call_id", "client", "second_usage", "wrong_model", "wrong_tokens", "subagent_missing_agent_metrics",
+])
 def test_vscode_builtin_turn_verifies_matching_native_call_or_holds(policy, tmp_path, monkeypatch, mismatch):
     repo, state = tmp_path / "repo", tmp_path / "state"
     repo.mkdir()
@@ -1652,6 +1670,8 @@ def test_vscode_builtin_turn_verifies_matching_native_call_or_holds(policy, tmp_
         call["model"] = "different-model"
     if mismatch == "wrong_tokens":
         native_usage["inputTokens"] = 40
+    if mismatch == "subagent_missing_agent_metrics":
+        events.insert(2, {"type": "subagent.started", "data": {"agentName": "reviewer"}})
     copilot_state(state, repo, client="github/cli" if mismatch == "client" else "vscode-agent-host", events=events)
     payload = {"status": "completed", "stdout": '{"model":"prompt-content-not-evidence"}',
                "session_uri": "ahp-session:/session-one", "chat_uri": "ahp-chat:/chat-one",
@@ -1935,17 +1955,21 @@ def test_executor_timeout_is_rejected_and_escalates_with_partial_output(policy, 
 
 
 
-@pytest.mark.parametrize("kill_tree", [True, False])
+@pytest.mark.parametrize("kill_tree", [
+    True, False, pytest.param("windows-native", marks=pytest.mark.skipif(os.name != "nt", reason="Windows taskkill")),
+])
 def test_native_timeout_is_bounded_with_descendant_holding_output(policy, tmp_path, monkeypatch, kill_tree):
     # The child holds both inherited output handles until released by the test
     # or until its own deadline, even after the native parent has been killed.
     release = tmp_path / "release-child"
+    child_pid = tmp_path / "child-pid"
     child = ("import pathlib, sys, time\n"
              "deadline = time.monotonic() + 8\n"
              "while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < deadline:\n"
              "    time.sleep(0.025)\n")
-    parent = ("import subprocess, sys, time\n"
-              "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])\n"
+    parent = ("import pathlib, subprocess, sys, time\n"
+              "child = subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])\n"
+              "pathlib.Path(sys.argv[3]).write_text(str(child.pid), encoding='ascii')\n"
               "print('partial output', flush=True)\n"
               "print('partial error', file=sys.stderr, flush=True)\n"
               "time.sleep(15)\n")
@@ -1954,12 +1978,45 @@ def test_native_timeout_is_bounded_with_descendant_holding_output(policy, tmp_pa
         def kill_parent_only(process):
             process.kill()
             process.wait(timeout=1)
+            return False
         monkeypatch.setattr(dispatch, "_stop_native_process_tree", kill_parent_only)
+    if kill_tree and os.name == "nt":
+        import _winapi
+
+        stop = dispatch._stop_native_process_tree
+        run = subprocess.run
+        child_exit = []
+        taskkill_denied = []
+
+        def stop_and_observe_child(process):
+            pid = int(child_pid.read_text(encoding="ascii"))
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+
+            def taskkill(command, **kwargs):
+                if kill_tree is True:
+                    # Exercise successful cleanup with real processes on restricted Windows hosts.
+                    os.kill(pid, signal.SIGTERM)
+                    process.kill()
+                    return subprocess.CompletedProcess(command, 0)
+                completed = run(command, **dict(kwargs, stderr=subprocess.PIPE))
+                if completed.returncode and b"access denied" in completed.stderr.lower():
+                    taskkill_denied.append(True)
+                return completed
+
+            try:
+                with patch.object(dispatch.subprocess, "run", side_effect=taskkill):
+                    stopped = stop(process)
+                child_exit.append(_winapi.WaitForSingleObject(handle, 500))
+                return stopped
+            finally:
+                _winapi.CloseHandle(handle)
+
+        monkeypatch.setattr(dispatch, "_stop_native_process_tree", stop_and_observe_child)
 
     start = time.monotonic()
     try:
         audit = dispatch.dispatch_task("status", platform="codex", policy_path=policy, cwd=tmp_path,
-                                       deterministic_cmd=[sys.executable, "-c", parent, child, str(release)],
+                                       deterministic_cmd=[sys.executable, "-c", parent, child, str(release), str(child_pid)],
                                        timeout_seconds=1.5)
         elapsed = time.monotonic() - start
     finally:
@@ -1969,6 +2026,62 @@ def test_native_timeout_is_bounded_with_descendant_holding_output(policy, tmp_pa
     assert not attempt["accepted"] and attempt["acceptance_reason"] == "executor_timeout"
     assert attempt["timed_out"] and attempt["rc"] == 124
     assert attempt["stdout"].strip() == "partial output" and "partial error" in attempt["stderr"]
+    if kill_tree == "windows-native" and taskkill_denied:
+        assert audit["status"] == "HOLD" and attempt["dispatch_uncertain"]
+        pytest.skip("Windows denied taskkill /T access to the fixture process tree")
+    if not kill_tree:
+        assert audit["status"] == "HOLD" and audit["escalation_count"] == 0
+        assert attempt["dispatch_uncertain"]
+    else:
+        assert "dispatch_uncertain" not in attempt
+        if os.name == "nt":
+            assert child_exit == [_winapi.WAIT_OBJECT_0]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="exercises the Windows taskkill path")
+@pytest.mark.parametrize("failure", [
+    subprocess.CompletedProcess([], 1), OSError("taskkill unavailable"), subprocess.TimeoutExpired([], 1),
+], ids=["nonzero", "launch-error", "timeout"])
+def test_windows_taskkill_failure_holds_without_escalation(policy, tmp_path, failure):
+    process = Mock(pid=1234)
+    process.wait.side_effect = [subprocess.TimeoutExpired([], 1), 1]
+    taskkill_outcome = {"side_effect": failure} if isinstance(failure, Exception) else {"return_value": failure}
+    with (patch.object(dispatch, "_cli", return_value="claude.exe"),
+          patch.object(dispatch.subprocess, "Popen", return_value=process) as spawn,
+          patch.object(dispatch.subprocess, "run", **taskkill_outcome) as taskkill,
+          patch.object(dispatch, "escalate_route", wraps=dispatch.escalate_route) as escalate):
+        audit = dispatch.dispatch_task("summary", platform="claude", policy_path=policy, cwd=tmp_path,
+                                       timeout_seconds=1, max_escalations=2)
+
+    spawn.assert_called_once()
+    taskkill.assert_called_once()
+    assert taskkill.call_args.args[0][1:] == ["/T", "/F", "/PID", "1234"]
+    process.kill.assert_called_once()
+    escalate.assert_not_called()
+    attempt, = audit["attempts"]
+    assert audit["status"] == "HOLD" and audit["escalation_count"] == 0
+    assert attempt["timed_out"] and not attempt["accepted"]
+    assert "native_process_tree_termination_unconfirmed" in attempt["stderr"]
+
+
+def test_native_capture_normalizes_crlf_and_cr_before_anchored_acceptance(policy, tmp_path):
+    command = [sys.executable, "-c",
+               "import sys; sys.stdout.buffer.write(b'READY\\r\\n'); sys.stderr.buffer.write(b'one\\rtwo\\r\\n')"]
+    audit = dispatch.dispatch_task("status", platform="codex", policy_path=policy, cwd=tmp_path,
+                                   deterministic_cmd=command,
+                                   acceptance_check=dispatch.cli_acceptance_check([r"^READY$"]))
+
+    attempt, = audit["attempts"]
+    assert audit["status"] == "COMPLETED" and audit["escalation_count"] == 0
+    assert attempt["stdout"] == "READY\n" and attempt["stderr"] == "one\ntwo\n"
+
+
+def test_bounded_codex_capture_also_normalizes_newlines(tmp_path):
+    command = [sys.executable, "-c",
+               "import sys; sys.stdout.buffer.write(b'one\\r\\ntwo\\r'); sys.stderr.buffer.write(b'error\\r\\n')"]
+    completed = dispatch._run_bounded_codex(command, "", tmp_path, timeout=5)
+
+    assert (completed.returncode, completed.stdout, completed.stderr) == (0, "one\ntwo\n", "error\n")
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, float("nan"), float("inf"), "60"])
@@ -2080,13 +2193,15 @@ _SCOPED_CODEX = "MODEL_SELECT_SCOPED_READ_CODEX"
 _SCOPED_CODEX_ATTESTATION = f"{_SCOPED_CODEX}_ATTESTATION"
 
 
-def scoped_fixture_proof(config, digest):
-    return {**config, "confinement": "inference_only_no_workspace_tools_or_ambient_credentials",
-            "evidence_ref": "local loopback fixture confinement record", "certificate_sha256": digest}
+def scoped_fixture_proof(config, digest, evidence_path):
+    record = {**config, "confinement": "inference_only_no_workspace_tools_or_ambient_credentials",
+              "certificate_sha256": digest}
+    evidence_path.write_text(json.dumps(record), encoding="utf-8")
+    return {**record, "evidence_ref": str(evidence_path)}
 
 
 @pytest.fixture
-def scoped_loopback(request, monkeypatch):
+def scoped_loopback(request, monkeypatch, tmp_path):
     requests = []
     reply = {
         "model": "gpt-6-luna",
@@ -2119,7 +2234,8 @@ def scoped_loopback(request, monkeypatch):
         if getattr(request, "param", True):
             context, digest = request.getfixturevalue("scoped_tls_identity")
             server.socket = context.wrap_socket(server.socket, server_side=True)
-            monkeypatch.setenv(_SCOPED_CODEX_ATTESTATION, json.dumps(scoped_fixture_proof(config, digest)))
+            proof = scoped_fixture_proof(config, digest, tmp_path / "confinement.json")
+            monkeypatch.setenv(_SCOPED_CODEX_ATTESTATION, json.dumps(proof))
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         try:
@@ -2145,7 +2261,8 @@ def test_scoped_dispatch_requires_attested_peer_before_sending_task(scoped_loopb
     requests, _, _ = scoped_loopback
     proof = json.loads(os.environ[_SCOPED_CODEX_ATTESTATION])
     if not attested:
-        proof["certificate_sha256"] = "0" * 64
+        config = json.loads(os.environ[_SCOPED_CODEX])
+        proof = scoped_fixture_proof(config, "0" * 64, Path(proof["evidence_ref"]))
         monkeypatch.setenv(_SCOPED_CODEX_ATTESTATION, json.dumps(proof))
     audit = dispatch.dispatch_agent_task("supplied text", platform="codex", task_kind="summary")
     attempt, = audit["attempts"]
@@ -2156,6 +2273,49 @@ def test_scoped_dispatch_requires_attested_peer_before_sending_task(scoped_loopb
     else:
         assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
         assert not attempt["accepted"] and "isolation_evidence" not in attempt and requests == []
+
+
+@pytest.mark.parametrize("problem", [
+    None, "missing", "unreadable", "malformed", "duplicate", "port", "profiles", "confinement", "certificate_sha256",
+])
+def test_scoped_dispatch_checks_confinement_record_before_inference(scoped_loopback, monkeypatch, problem):
+    requests, _, _ = scoped_loopback
+    proof = json.loads(os.environ[_SCOPED_CODEX_ATTESTATION])
+    evidence = Path(proof["evidence_ref"])
+    record = json.loads(evidence.read_text(encoding="utf-8"))
+    if problem == "missing":
+        evidence.unlink()
+    elif problem == "unreadable":
+        read_text = Path.read_text
+
+        def deny_evidence_read(path, *args, **kwargs):
+            if path == evidence:
+                raise PermissionError("fixture denies access to the confinement record")
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", deny_evidence_read)
+    elif problem == "malformed":
+        evidence.write_text("{invalid json", encoding="utf-8")
+    elif problem == "duplicate":
+        evidence.write_text('{"port":0,' + json.dumps(record)[1:], encoding="utf-8")
+    elif problem is not None:
+        record[problem] = {"port": 0, "profiles": ["wrong-model"], "confinement": "unknown",
+                           "certificate_sha256": "0" * 64}[problem]
+        evidence.write_text(json.dumps(record), encoding="utf-8")
+
+    with patch.object(dispatch, "_scoped_read_executor", wraps=dispatch._scoped_read_executor) as execute:
+        audit = dispatch.dispatch_agent_task("supplied text", platform="codex", task_kind="summary")
+
+    assert audit["escalation_count"] == 0
+    if problem is None:
+        assert audit["status"] == "COMPLETED" and len(requests) == 1
+        attempt, = audit["attempts"]
+        assert attempt["isolation_evidence"] == proof and attempt["accepted"]
+        execute.assert_called_once()
+    else:
+        assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
+        assert audit["attempts"] == [] and requests == []
+        execute.assert_not_called()
 
 
 @pytest.mark.parametrize("entry", ["agent_api", "agent_source", "operator_api", "agent_cli"])
@@ -2212,10 +2372,10 @@ def test_scoped_read_with_no_isolation_stops_before_client_or_native_dispatch(mo
     '{"port":8080,"profiles":["gpt-6.1-terra"]}',
     '{"port":8080,"profiles":["gpt-6-luna"],"host":"invalid.example"}',
 ])
-def test_scoped_read_holds_on_invalid_configuration_or_unapproved_profile(monkeypatch, config):
+def test_scoped_read_holds_on_invalid_configuration_or_unapproved_profile(monkeypatch, tmp_path, config):
     monkeypatch.setenv(_SCOPED_CODEX, config)
     profiles = ["gpt-6.1-terra"] if "gpt-6.1-terra" in config else ["gpt-6-luna"]
-    proof = scoped_fixture_proof({"port": 8080, "profiles": profiles}, "a" * 64)
+    proof = scoped_fixture_proof({"port": 8080, "profiles": profiles}, "a" * 64, tmp_path / "confinement.json")
     monkeypatch.setenv(_SCOPED_CODEX_ATTESTATION, json.dumps(proof))
     with patch.object(dispatch.http.client, "HTTPSConnection") as connect:
         audit = dispatch.dispatch_agent_task("summary", platform="codex")

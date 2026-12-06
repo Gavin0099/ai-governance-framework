@@ -21,10 +21,13 @@ changes.
 
 Set the platform's operator-owned configuration and confinement attestation.
 The attestation comes from the operator or provisioner that checked the deployed
-permissions. Its `evidence_ref` identifies that confinement check, and its
-`certificate_sha256` is the lowercase SHA-256 fingerprint of the deployed
-leaf certificate in DER encoding. Use the same port and profile list in both
-settings. For example, with an attested service listening on port 8080:
+permissions. Set `evidence_ref` to the absolute path of the operator-reviewed
+UTF-8 JSON confinement record. The record must contain `port`, `profiles`,
+`confinement`, and `certificate_sha256` with the same values as the
+attestation. Use the deployed leaf certificate's lowercase SHA-256 fingerprint
+in DER encoding. Both environment settings use the same port and profile list.
+
+This example points to an existing confinement record for a service on port 8080.
 
 ```powershell
 $env:MODEL_SELECT_SCOPED_READ_CODEX = '{"port":8080,"profiles":["gpt-6-luna"]}'
@@ -32,15 +35,16 @@ $env:MODEL_SELECT_SCOPED_READ_CODEX_ATTESTATION = @{
     port = 8080
     profiles = @('gpt-6-luna')
     confinement = 'inference_only_no_workspace_tools_or_ambient_credentials'
-    evidence_ref = 'operator-reviewed confinement record identifier'
+    evidence_ref = 'C:\Operations\model-select\codex-confinement.json'
     certificate_sha256 = $verifiedLeafCertificateSha256
 } | ConvertTo-Json -Compress
 python -m governance_tools.model_select_agent --platform codex --task-kind summary --task "Summarize the supplied result: two checks passed."
 ```
 
-The dispatcher verifies the pinned peer certificate over TLS before sending the
-task and records the bound attestation in `isolation_evidence` on a completed
-inference. Enforcement of the attested permissions belongs to the provisioner.
+The dispatcher reads and checks the confinement record before connecting. On the
+live path it verifies the pinned peer certificate over TLS before sending the
+task. A completed inference records the bound attestation in `isolation_evidence`.
+Enforcement of the attested permissions belongs to the provisioner.
 
 The dispatcher sends the selected model, its configured reasoning effort when
 present, and the supplied task text. It supplies no tool definitions, attachments,
@@ -60,9 +64,9 @@ The CLI recognizes grant flags only in agent mode. The entrypoint does not authe
 
 ## When dispatch stops
 
-- A missing or invalid scoped service configuration or attestation, a selected
-  profile outside its allowlist, or an unverified TLS peer returns `HOLD`
-  before any inference request.
+- A missing or invalid scoped service configuration or attestation, an unreadable
+  or mismatched confinement record, a profile outside its allowlist, or an
+  unverified TLS peer returns `HOLD` before any inference request.
 - Requests for `verify`, `write`, or code execution return `HOLD`. Command
   prefixes are execution capabilities. Malformed grant arguments are rejected.
 - The scoped transport stops and discards the reply if it contains a tool or

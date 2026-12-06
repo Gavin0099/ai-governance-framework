@@ -511,12 +511,12 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 shutdowns.append(measurements)
             elif any(alias in data for alias in _COPILOT_TOKENS.values()):
                 shutdowns.append([{key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()}])
+    if subagent_observed and agent_metrics is None:
+        raise ValueError("copilot_model_unattributed")
     verified_calls = None
     if model_calls is not None:
         verified_calls = _match_vscode_dispatch_usage(events, sid, model_calls)
         responses.update(call["model"] for call in verified_calls)
-    if provider == "github-copilot" and subagent_observed and agent_metrics is None:
-        raise ValueError("copilot_model_unattributed")
     markers = {"auto", "auto:balance", "auto:intelligence"}
     models = responses | (selected - markers)
     if (not models or not responses or responses & markers or "deterministic" in models
@@ -845,6 +845,13 @@ def _vscode_executor(profile, task, cwd, state_root):
     return dict(telemetry, rc=0, stdout=payload["stdout"])
 
 
+def _read_native_output(stream):
+    size = os.fstat(stream.fileno()).st_size
+    stream.seek(0)
+    text = stream.read(size).decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
     # On Windows a descendant may hold inherited output pipes open even
     # after the parent has been killed. Files avoid an unbounded pipe drain.
@@ -853,33 +860,40 @@ def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
         stdin.seek(0)
         proc = subprocess.run(command, stdin=stdin, stdout=stdout, stderr=stderr,
                               cwd=cwd, timeout=timeout, shell=False, env=env)
-        stdout.seek(0)
-        stderr.seek(0)
-        return subprocess.CompletedProcess(
-            proc.args, proc.returncode, stdout.read().decode("utf-8", errors="replace"),
-            stderr.read().decode("utf-8", errors="replace"),
-        )
+        return subprocess.CompletedProcess(proc.args, proc.returncode,
+                                           _read_native_output(stdout), _read_native_output(stderr))
 
 
-def _stop_native_process_tree(process):
-    if os.name == "nt":
-        taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
-        try:
-            subprocess.run([str(taskkill), "/T", "/F", "/PID", str(process.pid)],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           shell=False, timeout=1)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    else:
-        try:
+class _NativeProcessTreeUnconfirmed(subprocess.TimeoutExpired):
+    """The timeout was reached and process-tree cleanup could not be confirmed."""
+
+
+def _stop_native_process_tree(process) -> bool:
+    try:
+        if os.name == "nt":
+            taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+            completed = subprocess.run(
+                [str(taskkill), "/T", "/F", "/PID", str(process.pid)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                shell=False, timeout=1,
+            )
+            tree_stopped = completed.returncode == 0
+        else:
             os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
-            pass
+            tree_stopped = True
+        if tree_stopped:
+            process.wait(timeout=0.5)
+            return True
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    # Reap the direct child when possible. Its exit alone leaves the tree unconfirmed.
     try:
         process.kill()
         process.wait(timeout=0.5)
     except (OSError, subprocess.TimeoutExpired):
         pass
+    return False
 
 
 def _run_native_command(command, *, input, cwd, timeout):
@@ -891,21 +905,14 @@ def _run_native_command(command, *, input, cwd, timeout):
             stdin.seek(0)
         process = subprocess.Popen(command, cwd=cwd, stdin=stdin if input is not None else None,
                                    stdout=stdout, stderr=stderr, shell=False, start_new_session=os.name != "nt")
-        timed_out = False
         try:
             rc = process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _stop_native_process_tree(process)
-            timed_out = True
-            rc = 124
-        output = []
-        for stream in (stdout, stderr):
-            size = os.fstat(stream.fileno()).st_size
-            stream.seek(0)
-            output.append(stream.read(size).decode("utf-8", errors="replace"))
-        if timed_out:
-            raise subprocess.TimeoutExpired(command, timeout, output=output[0], stderr=output[1])
-        return subprocess.CompletedProcess(command, rc, *output)
+        except subprocess.TimeoutExpired as exc:
+            tree_stopped = _stop_native_process_tree(process)
+            error = subprocess.TimeoutExpired if tree_stopped else _NativeProcessTreeUnconfirmed
+            raise error(command, timeout, output=_read_native_output(stdout),
+                        stderr=_read_native_output(stderr)) from exc
+        return subprocess.CompletedProcess(command, rc, _read_native_output(stdout), _read_native_output(stderr))
 
 
 DEFAULT_TIMEOUT_SECONDS = 1800
@@ -962,6 +969,16 @@ def _scoped_read_config(platform):
             or not isinstance(proof["evidence_ref"], str) or not proof["evidence_ref"].strip()
             or not isinstance(proof["certificate_sha256"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", proof["certificate_sha256"])):
+        return None
+    evidence_path = Path(proof["evidence_ref"])
+    try:
+        if not evidence_path.is_absolute() or not evidence_path.is_file():
+            return None
+        record = json.loads(evidence_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+    except (OSError, ValueError, RecursionError):
+        return None
+    expected_record = {key: proof[key] for key in ("port", "profiles", "confinement", "certificate_sha256")}
+    if record != expected_record or type(record["port"]) is not int:
         return None
     return proof
 
@@ -1163,11 +1180,13 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         raise ValueError(f"No built-in executor for {route['platform']}")
     start = time.perf_counter()
     timed_out = False
+    tree_unconfirmed = False
     if timeout is None:
         try:
             completed = _run_native_command(command, input=prompt, cwd=cwd, timeout=timeout_seconds)
         except subprocess.TimeoutExpired as exc:
             timed_out = True
+            tree_unconfirmed = isinstance(exc, _NativeProcessTreeUnconfirmed)
             completed = subprocess.CompletedProcess(command, 124, _text(exc.stdout), _text(exc.stderr))
     else:
         try:
@@ -1178,6 +1197,10 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     if timed_out:
         result["timed_out"] = True
         result["stderr"] += f"\nexecutor_timeout after {timeout_seconds}s"
+        if tree_unconfirmed:
+            result["stderr"] += "\nnative_process_tree_termination_unconfirmed"
+            result["dispatch_uncertain"] = True
+            return result
     _, usage = _observations(result, parse_stdout=route["tier"] != "T0"
                              and route["platform"] not in ("copilot", "antigravity", "vscode"))
     if route["tier"] == "T0":
