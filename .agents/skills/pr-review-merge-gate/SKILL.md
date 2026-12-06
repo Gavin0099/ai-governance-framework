@@ -59,6 +59,9 @@ or label unless the Owner separately authorizes that action.
    exactly. This summary is neither an attestation nor an authorization. A later
    Owner merge cannot retroactively satisfy the pre-merge attestation predicate;
    see `post_merge_action_is_not_pre_merge_attestation` in the contract.
+5. For a proposed direct GitHub merge, report the [preflight](#direct-github-merge-preflight)
+   result separately from the repository's eligibility decision. A blocked
+   preflight blocks direct merge even if the eligibility predicates pass.
 
 ## Freeze the Decision
 
@@ -208,12 +211,57 @@ qualification assumptions, and explicit head/ancestry bindings remain satisfied.
 Revalidate affected evidence when any of those changes. Never discard a frozen
 binding to preserve a prior qualification result.
 
+## Direct GitHub Merge Preflight
+
+Complete the read-only checks immediately before submitting an authorized direct
+GitHub merge.
+If the target requires a merge queue, follow the repository's queue procedure.
+
+1. Read effective protection for the exact target branch. Use
+   `gh api --method GET "repos/OWNER/REPO/branches/BASE/protection"` to confirm
+   `required_status_checks.strict == true` with a non-empty required-check set
+   under that protection.
+   Confirm the protection applies to the merging actor without bypass. For a
+   classic rule, `enforce_admins.enabled == true` applies the rule to admins.
+   Recheck the effective required-check set, including applicable rulesets,
+   against the integration evidence. If strict enforcement is false, absent,
+   unreadable, or unconfirmed for the actor, stop. An API error (including 403
+   or 404) leaves strict protection unconfirmed. Require explicit Owner
+   acknowledgment of the residual race before any manual exception permitted
+   by repository policy. Acknowledgment does not pass this preflight or waive
+   any eligibility predicate.
+2. In a separate read from the merge request, run
+   `gh pr view PR --repo OWNER/REPO --json baseRefName,baseRefOid,headRefOid,mergeStateStatus`
+   and check the live target tip with
+   `gh api --method GET "repos/OWNER/REPO/branches/BASE" --jq '.commit.sha'`.
+   URL-encode `BASE` in API paths when needed. Require the expected target
+   branch, the approved head SHA, and `mergeStateStatus == CLEAN`. Both
+   `baseRefOid` and the live target tip must match the base SHA bound by the
+   integration evidence. Stop on any mismatch, missing value, or failed read.
+   If the base or required-check set changed, obtain fresh integration evidence
+   for the current tuple before repeating preflight. A changed head needs its
+   own exact-head review and authorization.
+3. Only after preflight passes, submit a separate merge request with the
+   approved head pinned by `--match-head-commit`, using the repository's normal
+   merge method. For a merge commit, use
+   `gh pr merge PR --repo OWNER/REPO --merge --match-head-commit APPROVED_HEAD`.
+   Never use `--admin` or bypass protections. If GitHub rejects the merge, stop
+   and revalidate before any retry.
+
+`--match-head-commit` guards the PR head only. Client-side SHA comparisons and
+`mergeStateStatus == CLEAN` are point-in-time observations and cannot lock the
+base atomically. Enforced strict branch protection provides GitHub's server-side
+up-to-date check at merge time. Without it, the base can advance between the
+last read and the merge request (TOCTOU). Strict protection enforces freshness
+against the live base and does not pin the exact base SHA recorded by preflight.
+
 ## Complete the Gate
 
 Merge only through the repository's normal method and only under current owner
-authorization. Then verify the resulting main state or required post-merge
-checks. Keep commit, push, PR, review, merge, qualification, deployment, and
-cross-machine skill installation as separate evidence claims.
+authorization. For direct GitHub merges, pass the preflight above before
+submitting the merge request. Then verify the resulting main state or required
+post-merge checks. Keep commit, push, PR, review, merge, qualification,
+deployment, and cross-machine skill installation as separate evidence claims.
 
 Report the PR URL, reviewed head, checks, gate type, merge result, post-merge
 verification, and every carried-forward finding. One passing PR never authorizes
