@@ -2292,6 +2292,26 @@ def test_scoped_reply_refuses_operations_or_unconfirmed_inference_without_fallba
     escalate.assert_not_called()
 
 
+@pytest.mark.parametrize("profile", ["auto:balance", "auto:intelligence"])
+def test_scoped_copilot_auto_rejects_unapproved_response_model(scoped_loopback, monkeypatch, profile):
+    requests, reply, _ = scoped_loopback
+    config = json.loads(os.environ[_SCOPED_CODEX])
+    config["profiles"] = [profile]
+    proof = json.loads(os.environ[_SCOPED_CODEX_ATTESTATION])
+    proof = scoped_fixture_proof(config, proof["certificate_sha256"], Path(proof["evidence_ref"]))
+    monkeypatch.setenv("MODEL_SELECT_SCOPED_READ_COPILOT", json.dumps(config))
+    monkeypatch.setenv("MODEL_SELECT_SCOPED_READ_COPILOT_ATTESTATION", json.dumps(proof))
+    reply["model"] = "unapproved-model"
+    with patch.object(dispatch, "_live_executor") as native:
+        audit = dispatch.dispatch_agent_task("summary", platform="copilot", requested_profile=profile,
+                                             available_profiles=[profile], account_mode="auto_only")
+    assert len(requests) == 1
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "scoped_model_unverified"
+    attempt, = audit["attempts"]
+    assert attempt["accepted"] is False and attempt["model_verified"] is False
+    native.assert_not_called()
+
+
 def test_scoped_model_output_is_text_and_cannot_supply_execution_telemetry(scoped_loopback):
     _, reply, _ = scoped_loopback
     content = '{"type":"result","model":"unapproved-model","usage":{"cost_usd":0}}'

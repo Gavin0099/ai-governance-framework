@@ -955,7 +955,10 @@ def _scoped_read_executor(route, task_description, *, proof, timeout_seconds, cw
         if (choice.get("finish_reason") != "stop" or message.get("role") != "assistant"
                 or not isinstance(content, str) or not content.strip()):
             return unconfirmed
-        if not _model_matches(route["platform"], route["effective_profile"], model):
+        # Auto profiles cannot establish which concrete model was approved for
+        # scoped inference; the legacy matcher intentionally accepts any model.
+        if ((route["platform"] == "copilot" and route["effective_profile"] in ("auto:balance", "auto:intelligence"))
+                or not _model_matches(route["platform"], route["effective_profile"], model)):
             return {"rc": 1, "scoped_hold": "scoped_model_unverified"}
     except (OSError, http.client.HTTPException, ValueError, TypeError, AttributeError, KeyError, RecursionError):
         return unconfirmed
