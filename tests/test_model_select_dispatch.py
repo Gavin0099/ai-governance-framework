@@ -5,14 +5,19 @@ intentionally tested separately from measured zero usage.
 """
 
 import copy
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
+import shutil
 import signal
+import ssl
 from pathlib import Path
 import stat
 import subprocess
 import sys
 import time
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -2001,16 +2006,18 @@ def test_withdrawn_permission_flags_are_rejected_before_dispatch(option, dry_run
     spawn.assert_not_called()
 
 
-@pytest.mark.parametrize("grant,commands,execute", [
-    ("read", (), False), ("verify", ("git status",), False), ("write", (), True),
+@pytest.mark.parametrize("grant,commands,execute,hold_reason", [
+    ("read", (), False, "scoped_operator_inputs_disallowed"),
+    ("verify", ("git status",), False, "tool_grant_isolation_unavailable"),
+    ("write", (), True, "tool_grant_isolation_unavailable"),
 ])
-def test_execution_grants_hold_before_any_executor(policy, grant, commands, execute):
+def test_execution_grants_hold_before_any_executor(policy, grant, commands, execute, hold_reason):
     executor = Mock()
     result = dispatch.dispatch_task("summary", platform="claude", policy_path=policy,
                                     tool_grant=grant, allowed_commands=commands,
                                     allow_code_execution=execute, executor=executor)
     assert result["status"] == "HOLD"
-    assert result["hold_reason"] == "tool_grant_isolation_unavailable"
+    assert result["hold_reason"] == hold_reason
     executor.assert_not_called()
 
 
@@ -2019,3 +2026,381 @@ def test_output_limit_rejects_excess_bytes(tmp_path):
     path.write_bytes(b"x" * (dispatch._NATIVE_OUTPUT_LIMIT + 1))
     with path.open("rb") as stream, pytest.raises(ValueError, match="native_output_limit_exceeded"):
         dispatch._read_native_output(stream)
+
+
+@pytest.fixture(scope="module")
+def scoped_tls_identity(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("scoped-tls")
+    cert, key = directory / "cert.pem", directory / "key.pem"
+    openssl = shutil.which("openssl")
+    if openssl is None and os.name == "nt":
+        git = shutil.which("git")
+        if git:
+            bundled = Path(git).resolve().parents[1] / "usr" / "bin" / "openssl.exe"
+            if bundled.is_file():
+                openssl = str(bundled)
+    if openssl is None:
+        pytest.skip("OpenSSL is required to generate the ephemeral loopback test identity")
+    subprocess.run([openssl, "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=scoped-read-test", "-keyout", str(key), "-out", str(cert)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))).hexdigest()
+    return context, digest
+
+
+_SCOPED_CODEX = "MODEL_SELECT_SCOPED_READ_CODEX"
+_SCOPED_CODEX_ATTESTATION = f"{_SCOPED_CODEX}_ATTESTATION"
+
+
+def scoped_fixture_proof(config, digest, evidence_path):
+    record = {**config, "confinement": "inference_only_no_workspace_tools_or_ambient_credentials",
+              "certificate_sha256": digest}
+    evidence_path.write_text(json.dumps(record), encoding="utf-8")
+    return {**record, "evidence_ref": str(evidence_path)}
+
+
+@pytest.fixture
+def scoped_loopback(request, monkeypatch, tmp_path):
+    requests = []
+    reply = {
+        "model": "gpt-6-luna",
+        "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "Fixture total is five."}}],
+        "usage": {"prompt_tokens": 9, "completion_tokens": 5},
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        status = 200
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append((self.path, dict(self.headers), json.loads(body)))
+            payload = json.dumps(reply).encode("utf-8")
+            self.send_response(self.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            if self.status == 307:
+                self.send_header("Location", "/unexpected-redirect")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        config = {"port": server.server_port, "profiles": ["gpt-6-luna"]}
+        monkeypatch.setenv(_SCOPED_CODEX, json.dumps(config))
+        monkeypatch.delenv(_SCOPED_CODEX_ATTESTATION, raising=False)
+        if getattr(request, "param", True):
+            context, digest = request.getfixturevalue("scoped_tls_identity")
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            proof = scoped_fixture_proof(config, digest, tmp_path / "confinement.json")
+            monkeypatch.setenv(_SCOPED_CODEX_ATTESTATION, json.dumps(proof))
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        try:
+            yield requests, reply, Handler
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+
+@pytest.mark.parametrize("scoped_loopback", [False], indirect=True)
+def test_bare_loopback_stub_holds_before_connecting(scoped_loopback):
+    requests, _, _ = scoped_loopback
+    with patch.object(dispatch, "_scoped_read_executor") as execute:
+        audit = dispatch.dispatch_agent_task("summary", platform="codex")
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
+    assert audit["attempts"] == [] and audit["escalation_count"] == 0 and requests == []
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize("attested", [True, False])
+def test_scoped_dispatch_requires_attested_peer_before_sending_task(scoped_loopback, monkeypatch, attested):
+    requests, _, _ = scoped_loopback
+    proof = json.loads(os.environ[_SCOPED_CODEX_ATTESTATION])
+    if not attested:
+        config = json.loads(os.environ[_SCOPED_CODEX])
+        proof = scoped_fixture_proof(config, "0" * 64, Path(proof["evidence_ref"]))
+        monkeypatch.setenv(_SCOPED_CODEX_ATTESTATION, json.dumps(proof))
+    audit = dispatch.dispatch_agent_task("supplied text", platform="codex", task_kind="summary")
+    attempt, = audit["attempts"]
+    assert audit["escalation_count"] == 0
+    if attested:
+        assert audit["status"] == "COMPLETED" and attempt["accepted"]
+        assert attempt["isolation_evidence"] == proof and len(requests) == 1
+    else:
+        assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
+        assert not attempt["accepted"] and "isolation_evidence" not in attempt and requests == []
+
+
+@pytest.mark.parametrize("problem", [
+    None, "missing", "unreadable", "malformed", "duplicate", "port", "profiles", "confinement", "certificate_sha256",
+])
+def test_scoped_dispatch_checks_confinement_record_before_inference(scoped_loopback, monkeypatch, problem):
+    requests, _, _ = scoped_loopback
+    proof = json.loads(os.environ[_SCOPED_CODEX_ATTESTATION])
+    evidence = Path(proof["evidence_ref"])
+    record = json.loads(evidence.read_text(encoding="utf-8"))
+    if problem == "missing":
+        evidence.unlink()
+    elif problem == "unreadable":
+        read_text = Path.read_text
+
+        def deny_evidence_read(path, *args, **kwargs):
+            if path == evidence:
+                raise PermissionError("fixture denies access to the confinement record")
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", deny_evidence_read)
+    elif problem == "malformed":
+        evidence.write_text("{invalid json", encoding="utf-8")
+    elif problem == "duplicate":
+        evidence.write_text('{"port":0,' + json.dumps(record)[1:], encoding="utf-8")
+    elif problem is not None:
+        record[problem] = {"port": 0, "profiles": ["wrong-model"], "confinement": "unknown",
+                           "certificate_sha256": "0" * 64}[problem]
+        evidence.write_text(json.dumps(record), encoding="utf-8")
+
+    with patch.object(dispatch, "_scoped_read_executor", wraps=dispatch._scoped_read_executor) as execute:
+        audit = dispatch.dispatch_agent_task("supplied text", platform="codex", task_kind="summary")
+
+    assert audit["escalation_count"] == 0
+    if problem is None:
+        assert audit["status"] == "COMPLETED" and len(requests) == 1
+        attempt, = audit["attempts"]
+        assert attempt["isolation_evidence"] == proof and attempt["accepted"]
+        execute.assert_called_once()
+    else:
+        assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
+        assert audit["attempts"] == [] and requests == []
+        execute.assert_not_called()
+
+
+@pytest.mark.parametrize("entry", ["agent_api", "agent_source", "operator_api", "agent_cli"])
+def test_scoped_read_completes_with_text_only_loopback_inference(scoped_loopback, entry):
+    requests, _, _ = scoped_loopback
+    task = "Summarize the supplied fixture: two plus three is five."
+    with patch.object(dispatch, "_live_executor") as native:
+        if entry == "agent_api":
+            audit = dispatch.dispatch_agent_task(task, platform="codex", task_kind="summary")
+        elif entry == "agent_source":
+            audit = dispatch.dispatch_task(task, platform="codex", task_kind="summary", invocation_source="agent")
+        elif entry == "operator_api":
+            audit = dispatch.dispatch_task(task, platform="codex", task_kind="summary", tool_grant="read")
+        else:
+            process = subprocess.run(
+                [sys.executable, "-m", "governance_tools.model_select_agent", "--task", task,
+                 "--platform", "codex", "--task-kind", "summary"],
+                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=10,
+            )
+            assert process.returncode == 0, process.stderr
+            audit = json.loads(process.stdout)
+    native.assert_not_called()
+    assert len(requests) == 1
+    path, headers, body = requests[0]
+    assert path == "/v1/chat/completions"
+    assert "Authorization" not in headers and "Cookie" not in headers
+    assert body == {"model": "gpt-6-luna", "reasoning_effort": "low", "stream": False,
+                    "messages": [{"role": "user", "content": task}]}
+    assert audit["status"] == "COMPLETED" and audit["executed"] is True
+    assert audit["execution_mode"] == ("scoped_operator" if entry == "operator_api" else "scoped_agent")
+    assert audit["tool_grant"] == "read" and audit["allowed_commands"] == []
+    assert audit["final_effective_model"] == "gpt-6-luna" and audit["model_verified"] is True
+    assert audit["total_cost_usd"] is None and audit["escalation_count"] == 0
+    attempt, = audit["attempts"]
+    assert attempt["accepted"] is True and attempt["stdout"] == "Fixture total is five."
+    assert attempt["usage"]["input_tokens"] == 9 and attempt["usage"]["output_tokens"] == 5
+
+
+@pytest.mark.parametrize("platform", ["codex", "copilot", "claude", "antigravity", "vscode"])
+def test_scoped_read_with_no_isolation_stops_before_client_or_native_dispatch(monkeypatch, platform):
+    monkeypatch.delenv(f"MODEL_SELECT_SCOPED_READ_{platform.upper()}", raising=False)
+    options = {"vscode_profiles": {"T1": "selected-model"}} if platform == "vscode" else {}
+    with patch.object(dispatch.http.client, "HTTPSConnection") as connect, patch.object(dispatch, "_live_executor") as native:
+        audit = dispatch.dispatch_agent_task("summary", platform=platform, **options)
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
+    assert audit["attempts"] == [] and audit["total_cost_usd"] == 0
+    connect.assert_not_called()
+    native.assert_not_called()
+
+
+@pytest.mark.parametrize("config", [
+    "{bad json",
+    '{"port":true,"profiles":["gpt-6-luna"]}',
+    '{"port":8080,"profiles":["gpt-6.1-terra"]}',
+    '{"port":8080,"profiles":["gpt-6-luna"],"host":"invalid.example"}',
+])
+def test_scoped_read_holds_on_invalid_configuration_or_unapproved_profile(monkeypatch, tmp_path, config):
+    monkeypatch.setenv(_SCOPED_CODEX, config)
+    profiles = ["gpt-6.1-terra"] if "gpt-6.1-terra" in config else ["gpt-6-luna"]
+    proof = scoped_fixture_proof({"port": 8080, "profiles": profiles}, "a" * 64, tmp_path / "confinement.json")
+    monkeypatch.setenv(_SCOPED_CODEX_ATTESTATION, json.dumps(proof))
+    with patch.object(dispatch.http.client, "HTTPSConnection") as connect:
+        audit = dispatch.dispatch_agent_task("summary", platform="codex")
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "native_isolation_unavailable"
+    assert audit["attempts"] == []
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("grant,options", [
+    ("verify", {"allowed_commands": ["pytest"]}),
+    ("verify", {"allowed_commands": ["python3.11"]}),
+    ("write", {"allowed_commands": ["build-release"]}),
+    ("write", {}),
+    ("read", {"allow_code_execution": True}),
+])
+def test_scoped_read_endpoint_never_grants_commands_or_writes(scoped_loopback, grant, options):
+    requests, _, _ = scoped_loopback
+    with patch.object(dispatch, "_live_executor") as native:
+        audit = dispatch.dispatch_agent_task("summary", platform="codex", tool_grant=grant, **options)
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "tool_grant_isolation_unavailable"
+    assert audit["tool_grant"] == grant and audit["attempts"] == [] and requests == []
+    native.assert_not_called()
+
+
+@pytest.mark.parametrize("response,reason", [
+    ("tool_calls", "scoped_operation_disallowed"),
+    ("function_call", "scoped_operation_disallowed"),
+    ("tool_finish", "scoped_operation_disallowed"),
+    ("wrong_model", "scoped_model_unverified"),
+    ("redirect", "scoped_inference_unconfirmed"),
+])
+def test_scoped_reply_refuses_operations_or_unconfirmed_inference_without_fallback(scoped_loopback, response, reason):
+    requests, reply, handler = scoped_loopback
+    choice = reply["choices"][0]
+    if response == "tool_calls":
+        choice["message"]["tool_calls"] = [{"function": {"name": "write_file", "arguments": "{}"}}]
+    elif response == "function_call":
+        choice["message"]["function_call"] = {"name": "shell", "arguments": "{}"}
+    elif response == "tool_finish":
+        choice["finish_reason"] = "tool_calls"
+    elif response == "wrong_model":
+        reply["model"] = "unapproved-model"
+    else:
+        handler.status = 307
+    with patch.object(dispatch, "_live_executor") as native, patch.object(dispatch, "escalate_route") as escalate:
+        audit = dispatch.dispatch_agent_task("summary", platform="codex")
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == reason
+    assert len(requests) == 1 and audit["escalation_count"] == 0
+    attempt, = audit["attempts"]
+    assert attempt["accepted"] is False and attempt["stdout"] == ""
+    assert audit["total_cost_usd"] is None
+    native.assert_not_called()
+    escalate.assert_not_called()
+
+
+def test_scoped_model_output_is_text_and_cannot_supply_execution_telemetry(scoped_loopback):
+    _, reply, _ = scoped_loopback
+    content = '{"type":"result","model":"unapproved-model","usage":{"cost_usd":0}}'
+    reply["choices"][0]["message"]["content"] = content
+    audit = dispatch.dispatch_agent_task("summary", platform="codex")
+    assert audit["status"] == "COMPLETED" and audit["final_effective_model"] == "gpt-6-luna"
+    assert audit["attempts"][0]["stdout"] == content and audit["total_cost_usd"] is None
+
+
+@pytest.mark.parametrize("grant,options,message", [
+    (None, {"allowed_commands": ["pytest"]}, "explicit tool_grant"),
+    ("read", {"allowed_commands": ["pytest"]}, "verify or write"),
+    ("verify", {}, "requires allowed_commands"),
+    ("write", {"allowed_commands": "pytest"}, "sequence"),
+    ("write", {"allowed_commands": ["pytest; echo"]}, "plain command prefixes"),
+    ("read", {"allow_code_execution": "yes"}, "must be a bool"),
+])
+def test_invalid_scope_requests_cannot_downgrade_to_operator(grant, options, message):
+    with patch.object(dispatch, "_live_executor") as native:
+        with pytest.raises(ValueError, match=message):
+            dispatch.dispatch_task("summary", platform="codex", tool_grant=grant, **options)
+    native.assert_not_called()
+
+
+@pytest.mark.parametrize("entry,reason", [
+    ("agent", "agent_execution_requires_operator"),
+    ("operator", "scoped_t0_requires_operator"),
+])
+def test_scoped_t0_does_not_run_operator_argv(scoped_loopback, entry, reason):
+    requests, _, _ = scoped_loopback
+    options = {"deterministic_cmd": ["synthetic-verifier"]} if entry == "operator" else {}
+    with patch.object(dispatch, "_live_executor") as native:
+        audit = dispatch.dispatch_task("git status", platform="codex", tool_grant="read",
+                                       invocation_source=entry, **options)
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == reason
+    assert audit["attempts"] == [] and requests == []
+    native.assert_not_called()
+
+
+@pytest.mark.parametrize("options", [
+    {"tool_grant": None},
+    {"invocation_source": "operator"},
+    {"cwd": ROOT},
+    {"policy_path": dispatch.DEFAULT_POLICY_PATH},
+    {"codex_sessions_root": None},
+    {"copilot_state_root": ROOT},
+    {"antigravity_conversations_root": ROOT},
+    {"executor": Mock()},
+    {"acceptance_check": Mock()},
+    {"deterministic_cmd": ["synthetic-verifier"]},
+    {"codex_timeout": 5},
+])
+def test_scoped_agent_api_reserves_operator_inputs(options):
+    with patch.object(dispatch, "select_route") as route, patch.object(dispatch, "_live_executor") as native:
+        with pytest.raises(ValueError, match="agent dispatch"):
+            dispatch.dispatch_agent_task("summary", platform="codex", **options)
+    route.assert_not_called()
+    native.assert_not_called()
+
+
+def test_scoped_operator_cannot_substitute_generic_executor_for_isolation(scoped_loopback):
+    requests, _, _ = scoped_loopback
+    executor = Mock()
+    audit = dispatch.dispatch_task("summary", platform="codex", tool_grant="read", executor=executor)
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "scoped_operator_inputs_disallowed"
+    assert audit["attempts"] == [] and requests == []
+    executor.assert_not_called()
+
+
+@pytest.mark.parametrize("options", [
+    ["--cwd", "ignored"],
+    ["--policy-path", "ignored"],
+    ["--codex-sessions-root", "ignored"],
+    ["--copilot-state-root", "ignored"],
+    ["--out", "ignored"],
+    ["--accept-cmd-json", "ignored"],
+    ["--accept-pattern", "ignored"],
+    ["--require-output-text", "ignored"],
+    ["--deterministic-cmd", "ignored"],
+])
+def test_scoped_agent_cli_rejects_operator_inputs_before_side_effects(capsys, options):
+    with patch.object(dispatch, "select_route") as route, patch.object(dispatch, "_live_executor") as native:
+        rc = dispatch.agent_main(["--task", "summary", "--platform", "codex", "--dry-run", *options])
+    assert rc == 1 and "agent dispatch reserves" in json.loads(capsys.readouterr().out)["error"]
+    route.assert_not_called()
+    native.assert_not_called()
+
+
+@pytest.mark.parametrize("flags", [
+    ["--tool-grant", "write"],
+    ["--tool-grant", "verify", "--allow-command", "pytest"],
+    ["--allow-code-execution"],
+])
+def test_scoped_agent_cli_grant_flags_fail_closed_with_configured_transport(scoped_loopback, capsys, flags):
+    requests, _, _ = scoped_loopback
+    rc = dispatch.main(["--agent", "--task", "summary", "--platform", "codex", *flags])
+    audit = json.loads(capsys.readouterr().out)
+    assert rc == 2 and audit["hold_reason"] == "tool_grant_isolation_unavailable"
+    assert audit["execution_mode"] == "scoped_agent" and audit["attempts"] == [] and requests == []
+
+
+def test_scoped_dry_run_checks_dispatch_eligibility_without_sending_text(scoped_loopback, capsys, monkeypatch):
+    requests, _, _ = scoped_loopback
+    args = ["--task", "summary", "--platform", "codex", "--dry-run"]
+    assert dispatch.agent_main(args) == 0
+    eligible = json.loads(capsys.readouterr().out)
+    assert eligible["status"] == "DRY_RUN" and eligible["tool_grant"] == "read"
+    monkeypatch.delenv("MODEL_SELECT_SCOPED_READ_CODEX")
+    assert dispatch.agent_main(args) == 2
+    held = json.loads(capsys.readouterr().out)
+    assert held["status"] == "HOLD" and held["hold_reason"] == "native_isolation_unavailable"
+    assert requests == []
