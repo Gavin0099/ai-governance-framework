@@ -1725,8 +1725,132 @@ def test_vscode_builtin_turn_verifies_matching_native_call_or_holds(policy, tmp_
 RECONCILED_FIELDS = ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens", "aiu")
 
 
+@pytest.mark.parametrize("missing", [
+    None, "usageId", "providerCallId", "sequence", "inputTokens", "outputTokens",
+])
+def test_copilot_cli_requires_valid_native_usage_before_it_can_override_shutdown(
+        policy, tmp_path, native_copilot, missing):
+    events = copilot_events(tmp_path)
+    native = {"model": COPILOT_MODEL, "inputTokens": 12, "outputTokens": 3,
+              "providerCallId": "request-one", "accounting": {
+                  "sourceSessionId": COPILOT_SID, "usageId": "response-one", "sequence": 1,
+              }}
+    if missing in ("usageId", "sequence"):
+        del native["accounting"][missing]
+    elif missing:
+        del native[missing]
+    events[-1:-1] = [
+        {"type": "assistant.turn_start", "data": {"turnId": "1"}},
+        {"type": "session.usage_record", "data": {"usage": native}},
+        {"type": "assistant.turn_end", "data": {"turnId": "1"}},
+    ]
+
+    audit, run = run_copilot(policy, tmp_path, events, task_kind="summary", max_escalations=1)
+    run.assert_called_once()
+    attempt, = audit["attempts"]
+    if missing is None:
+        assert audit["status"] == "COMPLETED" and audit["model_verified"]
+        assert attempt["usage"]["input_tokens"] == 12
+        assert attempt["usage"]["output_tokens"] == 3
+        assert attempt["usage"].get("cache_read_tokens") is None
+    else:
+        assert audit["status"] == "HOLD" and not audit["model_verified"]
+        assert audit["hold_reason"] == "copilot_model_unattributed"
+        assert not attempt["accepted"] and attempt["effective_model"] is None
+        assert audit["escalation_count"] == 0
+
+
+@pytest.mark.parametrize("agent_metrics", [False, True], ids=["session-only", "agent-metrics"])
 @pytest.mark.parametrize("case", [
-    "valid", "valid_with_session_metrics", "valid_all_metrics", "valid_mixed_streams",
+    "consistent", "api-id-only", "provider-id-only", "call-id-only", "sparse",
+    "conflicting-api-id", "conflicting-provider-id", "provider", "model", "agentId",
+    *RECONCILED_FIELDS,
+])
+def test_vscode_dispatch_and_verifier_reconcile_native_and_legacy_for_the_same_call(
+        policy, tmp_path, monkeypatch, agent_metrics, case):
+    repo, state, _, transcript = vscode_fixture(tmp_path)
+    events = copilot_events(repo, selected=COPILOT_MODEL, tier=None)
+    measurements = {**COPILOT_USAGE, "cacheWriteTokens": 5, "aiu": 0.25}
+    native = {**measurements, "model": COPILOT_MODEL, "agentId": "main", "provider": "copilotcli",
+              "providerCallId": "request-one", "accounting": {
+                  "sourceSessionId": COPILOT_SID, "usageId": "response-one", "sequence": 1,
+              }}
+    legacy = {**measurements, "model": COPILOT_MODEL, "initiator": "main-agent", "provider": "copilotcli",
+              "apiCallId": "response-one", "providerCallId": "request-one"}
+    legacy["totalNanoAiu"] = 250_000_000
+    del legacy["aiu"]
+    if case == "api-id-only":
+        del legacy["providerCallId"]
+        legacy["inputTokens"] = 11
+    elif case == "provider-id-only":
+        del legacy["apiCallId"]
+        legacy["inputTokens"] = 11
+    elif case == "call-id-only":
+        del legacy["apiCallId"], legacy["providerCallId"]
+        legacy.update(call_id="response-one", inputTokens=11)
+    elif case == "sparse":
+        del legacy["cacheWriteTokens"]
+    elif case == "conflicting-api-id":
+        legacy["apiCallId"] = "different-response"
+    elif case == "conflicting-provider-id":
+        legacy["providerCallId"] = "different-request"
+    elif case == "provider":
+        legacy["provider"] = "different-provider"
+    elif case == "model":
+        legacy["model"] = "different-model"
+    elif case == "agentId":
+        del legacy["initiator"]
+        legacy["agentId"] = "reviewer"
+    elif case == "aiu":
+        legacy["totalNanoAiu"] = 249_999_999
+    elif case in RECONCILED_FIELDS:
+        legacy[case] -= 1
+    events[2:3] = [
+        {"type": "assistant.turn_start", "data": {"turnId": "1"}},
+        {"type": "session.usage_record", "data": {"usage": native}},
+        {"type": "assistant.turn_end", "data": {"turnId": "1"}},
+        {"type": "assistant.usage", "data": legacy},
+    ]
+    shutdown = events[-1]["data"]
+    shutdown["modelMetrics"][COPILOT_MODEL]["usage"] = measurements
+    if agent_metrics:
+        shutdown["agentMetrics"] = {"main": {"modelMetrics": copy.deepcopy(shutdown["modelMetrics"])}}
+    write_jsonl(transcript, events)
+    call = {"schemaVersion": 1, "sdkSessionId": COPILOT_SID, "model": COPILOT_MODEL,
+            "apiCallId": "response-one", "providerCallId": "request-one", "inputTokens": 12, "outputTokens": 3}
+    payload = {"status": "completed", "stdout": "answer", "session_uri": "ahp-session:/session-one",
+               "chat_uri": "ahp-chat:/chat-one", "turn_id": "turn-one", "model_calls": [call]}
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_ENDPOINT", "ws://127.0.0.1:12000/")
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_CONNECTION_TOKEN", "fixture-connection-secret")
+    monkeypatch.setattr(dispatch, "_vscode_node", lambda cwd: "node.exe")
+    completed = subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
+    with patch.object(dispatch.subprocess, "run", return_value=completed) as run:
+        audit = dispatch.dispatch_task("summary", task_kind="summary", cwd=repo, platform="vscode",
+                                       vscode_profiles={"T1": COPILOT_MODEL}, policy_path=policy,
+                                       copilot_state_root=state)
+    run.assert_called_once()
+    verifier = dispatch.verify_vscode_session_telemetry(
+        repo, COPILOT_SID, expected_profile=COPILOT_MODEL, copilot_state_root=state,
+    )
+    attempt, = audit["attempts"]
+    if case in ("consistent", "sparse"):
+        assert audit["status"] == "COMPLETED" and audit["model_verified"]
+        assert verifier["verified"] and verifier["model_verified"]
+        assert len(attempt["model_evidence"]["model_calls"]) == 1
+        expected = {"input_tokens": 12, "output_tokens": 3, "cache_read_tokens": 4,
+                    "cache_write_tokens": 5, "reasoning_tokens": 2, "nano_aiu": 250_000_000}
+        for evidence in (attempt, verifier):
+            assert {key: evidence["usage"][key] for key in expected} == expected
+    else:
+        assert (audit["status"], audit["model_verified"], verifier["verified"], verifier["model_verified"]) == (
+            "HOLD", False, False, False,
+        )
+        assert not attempt["accepted"] and audit["escalation_count"] == 0
+        assert "copilot_usage_call_mismatch" in verifier["reason"]
+
+
+@pytest.mark.parametrize("case", [
+    "valid", "valid_with_session_metrics", "valid_all_metrics", "valid_mixed_streams", "mixed_swapped_agent",
     "valid_partial_metric", "unlabeled_usage", "missing_agent_metrics", "empty_agent_metrics",
     "wrong_type_agent_metrics", "main_only", "empty_subagent_usage", "missing_subagent_usage",
     "wrong_type_subagent_usage", "invalid_subagent_tokens", "wrong_main_model", "extra_subagent_model",
@@ -1798,9 +1922,16 @@ def test_vscode_two_call_subagent_attribution(policy, tmp_path, monkeypatch, cas
             reviewer_usage[field] = None
         elif test_case == "invalid_settled":
             settle[settled_field] = -1
-    elif case == "valid_mixed_streams":
+    elif case in ("valid_mixed_streams", "mixed_swapped_agent"):
+        if case == "mixed_swapped_agent":
+            # Equal call usage makes swapping the agent labels invisible to every aggregate.
+            events[-3]["data"]["usage"].update(inputTokens=10, outputTokens=1)
+            calls[1].update(inputTokens=10, outputTokens=1)
+            reviewer[model]["usage"].update(inputTokens=10, outputTokens=1)
         legacy = [{"type": "assistant.usage", "data": dict(event["data"]["usage"])}
                   for event in events if event["type"] == "session.usage_record"]
+        if case == "mixed_swapped_agent":
+            legacy[0]["data"]["agentId"], legacy[1]["data"]["agentId"] = "reviewer", "main"
         events[-1:-1] = legacy
     elif case == "valid_partial_metric":
         events[-3]["data"]["usage"]["cacheWriteTokens"] = 7
@@ -1893,6 +2024,8 @@ def test_vscode_two_call_subagent_attribution(policy, tmp_path, monkeypatch, cas
             assert "copilot_model_unattributed" in verifier["reason"]
         if test_case == "under_settled":
             assert "vscode_shutdown_usage_mismatch" in verifier["reason"]
+        if case == "mixed_swapped_agent":
+            assert "copilot_usage_call_mismatch" in verifier["reason"]
 
 
 def test_vscode_cli_requires_configured_profiles_and_can_preview_explicit_route(capsys):

@@ -332,18 +332,25 @@ def _reconcile_copilot_usage(settled, rows, *, exact=False, require_observed=Fal
             raise ValueError(error)
 
 
+def _copilot_observed_agent(agent_id, invocation, is_subagent, invocation_agents, *, single_agent):
+    if invocation is not None:
+        candidates = invocation_agents.get(invocation, set())
+        if len(candidates) != 1 or (agent_id is not None and agent_id not in candidates):
+            raise ValueError("copilot_model_unattributed")
+        return next(iter(candidates))
+    if agent_id is None and not is_subagent and single_agent:
+        return "main"
+    return agent_id
+
+
 def _reconcile_copilot_agent_usage(agents, observations, invocation_agents, *, native):
     by_agent_model, by_model = {}, {}
-    for agent_id, invocation, is_subagent, model, usage in observations:
+    for agent_id, invocation, is_subagent, model, _, usage in observations:
         if not usage:
             continue
-        if invocation is not None:
-            candidates = invocation_agents.get(invocation, set())
-            if len(candidates) != 1 or (agent_id is not None and agent_id not in candidates):
-                raise ValueError("copilot_model_unattributed")
-            agent_id = next(iter(candidates))
-        if agent_id is None and not is_subagent and agents.keys() == {"main"}:
-            agent_id = "main"
+        agent_id = _copilot_observed_agent(
+            agent_id, invocation, is_subagent, invocation_agents, single_agent=agents.keys() == {"main"},
+        )
         if agent_id not in agents:
             raise ValueError("copilot_model_unattributed")
         models = agents[agent_id]["models"]
@@ -364,6 +371,59 @@ def _reconcile_copilot_agent_usage(agents, observations, invocation_agents, *, n
             parts = [agent["models"][model] for agent in agents.values() if model in agent["models"]]
             if _sum_usage(parts, complete) != complete:
                 raise ValueError("copilot_model_unattributed")
+
+
+def _reconcile_copilot_call_usage(calls, native_observations, legacy_observations,
+                                  invocation_agents, *, single_agent):
+    """Check legacy rows against validated native calls when they share an ID."""
+    error = "copilot_usage_call_mismatch"
+    api_ids = {call["api_call_id"]: index for index, call in enumerate(calls)}
+    provider_ids = {call["provider_call_id"]: index for index, call in enumerate(calls)}
+    for agent, invocation, is_subagent, model, holders, usage in legacy_observations:
+        matches = []
+        for holder in holders:
+            for key, index in (("apiCallId", api_ids), ("providerCallId", provider_ids),
+                               ("callId", None), ("call_id", None)):
+                if key not in holder:
+                    continue
+                value = holder[key]
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(error)
+                if index is None:
+                    candidates = {lookup[value] for lookup in (api_ids, provider_ids) if value in lookup}
+                    if len(candidates) > 1:
+                        raise ValueError(error)
+                    matches.append(next(iter(candidates), None))
+                else:
+                    matches.append(index.get(value))
+            accounting = holder.get("accounting")
+            if isinstance(accounting, dict) and "usageId" in accounting:
+                value = accounting["usageId"]
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(error)
+                matches.append(api_ids.get(value))
+        matched = set(matches) - {None}
+        if not matched:
+            continue
+        if len(matched) != 1 or None in matches:
+            raise ValueError(error)
+
+        call_index = matched.pop()
+        native_agent, native_invocation, native_is_subagent, native_model, native_holders, native_usage = (
+            native_observations[call_index]
+        )
+        providers = [holder["provider"] for holder in (*holders, *native_holders) if "provider" in holder]
+        if (any(not isinstance(value, str) or not value.strip() for value in providers)
+                or len(set(providers)) > 1 or model not in (None, native_model)):
+            raise ValueError(error)
+        agent = _copilot_observed_agent(agent, invocation, is_subagent, invocation_agents, single_agent=single_agent)
+        native_agent = _copilot_observed_agent(
+            native_agent, native_invocation, native_is_subagent, invocation_agents, single_agent=single_agent,
+        )
+        if (agent is None or agent != native_agent
+                or (invocation is not None and native_invocation is not None and invocation != native_invocation)
+                or any(usage[key] != native_usage[key] for key in usage.keys() & native_usage.keys())):
+            raise ValueError(error)
 
 
 def _copilot_agents(agent_metrics, model_metrics, session_usage, models, observed_subagents):
@@ -604,7 +664,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                     raise ValueError("copilot_model_metadata_malformed")
                 responses.add(model)
             observations = native_observations if usage_record is not None else legacy_observations
-            observations.append((agent_id, invocation, is_subagent, model, _copilot_usage(source)))
+            observations.append((agent_id, invocation, is_subagent, model, holders, _copilot_usage(source)))
         # Message content and tool output cannot supply model/usage evidence.
         if kind not in {"session.start", "session.resume", "session.model_change",
                                      "assistant.message", "assistant.usage", "session.shutdown"}:
@@ -634,8 +694,18 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                     responses.add(model)
                     model_metrics[model] = _copilot_usage(metric, summary=True)
     native_calls = None
-    if model_calls is not None or (provider == "github-copilot-vscode" and native_observations):
-        native_calls = _match_vscode_dispatch_usage(events, sid, model_calls)
+    if model_calls is not None or native_observations:
+        try:
+            native_calls = _match_vscode_dispatch_usage(events, sid, model_calls)
+            _reconcile_copilot_call_usage(
+                native_calls, native_observations, legacy_observations, invocation_agents,
+                single_agent=not observed_subagents and (agent_metrics is None or agent_metrics.keys() == {"main"}),
+            )
+        except ValueError as exc:
+            if provider == "github-copilot":
+                # Use the existing CLI hold path for invalid accounting evidence.
+                raise ValueError(f"{exc}: copilot_model_unattributed") from exc
+            raise
     markers = {"auto", "auto:balance", "auto:intelligence"}
     models = responses | (selected - markers)
     if (not models or not responses or responses & markers or "deterministic" in models
@@ -661,15 +731,14 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     if model_metrics is not None:
         _reconcile_copilot_usage(session_usage, list(model_metrics.values()), exact=True)
     streams = (native_observations, legacy_observations)
-    # Two formats can describe the same call. Check each independently against
-    # settlement, including every measured row in the session/model totals.
+    # Reconcile each stream with settlement without adding the two streams together.
     for observations in streams:
         native = observations is native_observations
         error = "vscode_shutdown_usage_mismatch" if native and native_calls is not None else "copilot_model_unattributed"
         _reconcile_copilot_usage(session_usage, [row[-1] for row in observations], exact=native, error=error)
         if model_metrics is not None:
             for model, settled in model_metrics.items():
-                rows = [usage for _, _, _, observed_model, usage in observations
+                rows = [usage for _, _, _, observed_model, _, usage in observations
                         if observed_model == model or (observed_model is None and len(models) == 1)]
                 _reconcile_copilot_usage(settled, rows, exact=native, error=error)
 
@@ -692,7 +761,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         raise ValueError("copilot_auto_tier_conflict")
     # Prefer native per-call usage. Legacy shutdown totals replace turn usage
     # when present; an omitted measurement in the selected source stays unknown.
-    measurements = ([observation[-1] for observation in native_observations] if native_observations
+    measurements = ([call["usage"] for call in native_calls] if native_calls is not None
                     else list(model_metrics.values()) if model_metrics is not None
                     else [session_usage] if session_usage
                     else [observation[-1] for observation in legacy_observations])
