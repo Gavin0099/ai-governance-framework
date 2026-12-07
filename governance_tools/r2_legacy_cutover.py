@@ -34,6 +34,26 @@ def _tracked(root: Path, relative: str) -> bool:
     return result.returncode == 0
 
 
+def _check_runtime_lock_aliases(root: Path) -> None:
+    """Reject lock aliases before any runtime file content is read."""
+    lock = own._path(root, own.AREA + "/execution.lock")
+    if not lock.exists():
+        return
+    own._require(lock.is_file(), "INVALID_OWNER", "execution lock is not a file")
+    runtime = own._path(root, "artifacts/runtime")
+
+    def check(path: Path) -> None:
+        own._require(not path.is_symlink(), "INVALID_OWNER", "symlink in runtime")
+        if path.is_dir():
+            for child in path.iterdir():
+                check(child)
+        else:
+            own._require(path == lock or not os.path.samefile(path, lock),
+                         "AMBIGUOUS_LEGACY_STATE", "execution lock hard-link alias in runtime")
+
+    check(runtime)
+
+
 def _files(root: Path, path: Path):
     """Walk without following links, including empty directories in inventory."""
     relative = path.relative_to(root).as_posix()
@@ -61,6 +81,7 @@ def classify_legacy_adoption_state(consumer_root: Path, session_id: str) -> dict
     """Read-only inventory; `_initial` itself determines the overall blocker result."""
     root = _root(consumer_root)
     own._require(bool(own._ID.fullmatch(session_id)), "INVALID_OWNER", "unsafe session")
+    _check_runtime_lock_aliases(root)
     entries = []
     text = own._path(root, own.TEXT)
     if text.exists() or text.is_symlink():
@@ -167,6 +188,7 @@ def rollback_legacy_text(consumer_root: Path, cutover_id: str, expected_sha256: 
         root = lease.root
         own._require(not own._path(root, own.AREA + "/owner.json").exists(), "OWNER_CONFLICT")
         base = f"{ARCHIVE}/{cutover_id}"
+        _check_runtime_lock_aliases(root)
         manifest = own._json(own._path(root, base + "/manifest.json"))
         own._require(manifest.get("version") == 1 and manifest.get("consumer_root") == str(root)
                      and manifest.get("cutover_id") == cutover_id and manifest.get("original_path") == own.TEXT

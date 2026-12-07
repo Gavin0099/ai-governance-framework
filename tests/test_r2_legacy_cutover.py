@@ -140,6 +140,43 @@ def test_inventory_refuses_lock_hardlink_without_reading_it(repo, monkeypatch):
         assert lock.exists() and alias.exists()
 
 
+@pytest.mark.parametrize("relative", [
+    "closeout-receipts/alias.json", "closeout-completions/alias.json",
+    "legacy-closeout-archive/nested/alias.json",
+])
+def test_runtime_lock_alias_rejected_before_helpers_read(repo, monkeypatch, relative):
+    with own.execution_exclusion(repo):
+        pass
+    lock = repo / own.AREA / "execution.lock"
+    alias = repo / "artifacts/runtime" / relative
+    alias.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(lock, alias)
+    except OSError:
+        pytest.skip("hard links unavailable")
+    # An earlier directory triggers receipt scanning before receipts are inventoried.
+    trigger = repo / "artifacts/runtime/closeout_candidates/orphan/old.json"
+    trigger.parent.mkdir(parents=True, exist_ok=True)
+    trigger.write_text("{}")
+
+    def no_receipt_reads(*args, **kwargs):
+        pytest.fail("receipt helper ran before lock alias pre-check")
+
+    original_read = Path.read_bytes
+
+    def guarded_read(path):
+        assert not os.path.samefile(path, lock), "lock bytes must never be read"
+        return original_read(path)
+
+    monkeypatch.setattr(own, "_receipt_sessions", no_receipt_reads)
+    monkeypatch.setattr(Path, "read_bytes", guarded_read)
+    with own.execution_exclusion(repo):
+        with pytest.raises(own.OwnershipError, match="hard-link alias"):
+            cutover.classify_legacy_adoption_state(repo, "session-A")
+    with pytest.raises(own.OwnershipError, match="hard-link alias"):
+        cutover.rollback_legacy_text(repo, "a" * 32, "0" * 64)
+
+
 def test_completed_history_and_receipt_are_preserved(repo):
     start(dict(hook_event_name="SessionStart", source="startup", session_id="session-B", cwd=str(repo)), repo)
     envelope = "artifacts/runtime/sessions/session-B/session-envelope.json"
