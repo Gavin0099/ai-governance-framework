@@ -331,3 +331,88 @@ def test_older_framework_without_preflight_preserves_closeout(consumer_repo):
     assert end["status"] == "session_end_invoked" and not end["ok"]
     assert any("FAIL_CLOSED_CLOSEOUT_MISSING" in p.read_text(encoding="utf-8")
                for p in (root / "memory").glob("????-??-??.md"))
+
+
+def test_snapshot_direct_script_in_isolated_mode(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", str(FRAMEWORK / "memory_pipeline/session_snapshot.py"),
+         "--memory-root", "memory", "--task", "t", "--summary", "s"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["status"] == "candidate"
+
+
+@pytest.mark.parametrize("module,method,target", [
+    ("linear", "active", "01_active_task.md"),
+    ("linear", "log", "03_knowledge_base.md"),
+    ("notion", "active", "01_active_task.md"),
+    ("notion", "log", "03_knowledge_base.md"),
+])
+def test_integrator_writes_reject_hard_links(tmp_path, module, method, target):
+    from governance_tools.linear_integrator import LinearIntegrator
+    from governance_tools.notion_integrator import NotionIntegrator
+    root = tmp_path / "project"
+    source = tmp_path / "other.md"
+    source.write_bytes(b"- [ ] task\n")
+    path = root / "memory" / target
+    hard_link(source, path)
+    integrator = (LinearIntegrator if module == "linear" else NotionIntegrator)(root / "memory", None)
+    with pytest.raises(ValueError, match="memory write path is a hard-linked file"):
+        if method == "log":
+            integrator._log_sync_event("task", "ID", "url")
+        elif module == "linear":
+            integrator.update_active_task_with_linear_ids({"task": "ID"})
+        else:
+            integrator.update_active_task_with_notion_ids({"task": "ID"})
+    assert source.read_bytes() == path.read_bytes() == b"- [ ] task\n"
+
+
+@pytest.mark.parametrize("target", ["01_active_task.md", "04_review_log.md", "history", "temp", "relation"])
+def test_projection_and_relation_reject_hard_links(tmp_path, target):
+    root = tmp_path / "project"
+    memory = root / "memory"
+    record = memory_record.build_session_derived_record(
+        what_changed="fixture", commit="abc1234", session_id="test", memory_binding="bound",
+        test_evidence="fixture", next_step="review")
+    active = memory / "01_active_task.md"
+    if target in ("history", "temp"):
+        memory_record.append_projection_with_outcome(project_root=root, record=record,
+            surface=memory_record.SURFACE_ACTIVE_TASK_SUMMARY, active_task_summary="previous")
+    paths = {"01_active_task.md": active, "04_review_log.md": memory / "04_review_log.md",
+             "history": root / memory_record.ACTIVE_TASK_PROJECTION_HISTORY,
+             "temp": active.with_name(f"{active.name}.converge-{os.getpid()}.tmp"), "relation": active}
+    path = paths[target]
+    source = tmp_path / "other.md"
+    source.write_bytes(b"unchanged\n")
+    hard_link(source, path)
+    before_active = active.read_bytes() if active.exists() else None
+    successor = {**record, "next_step": "different"}
+    successor.pop("record_identity", None)
+    with pytest.raises(ValueError, match="memory write path is a hard-linked file"):
+        if target == "relation":
+            memory_record.append_active_task_supersession_relation_with_outcome(
+                project_root=root, predecessor_record_identity="a" * 64,
+                predecessor_projection_sha256="b" * 64, successor_record_identity="c" * 64,
+                successor_projection_sha256="d" * 64)
+        else:
+            memory_record.append_projection_with_outcome(project_root=root, record=successor,
+                surface=memory_record.SURFACE_REVIEW_LOG if target == "04_review_log.md" else memory_record.SURFACE_ACTIVE_TASK_SUMMARY,
+                active_task_summary="next", converge=True)
+    assert source.read_bytes() == path.read_bytes() == b"unchanged\n"
+    if before_active is not None:
+        assert active.read_bytes() == before_active
+
+
+def test_promoter_direct_script_in_isolated_mode(tmp_path):
+    candidate = tmp_path / "memory/candidates/candidate.json"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text(json.dumps({"task": "task", "captured_at": "now", "risk": "low",
+                                     "oversight": "review", "summary": "summary"}), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", str(FRAMEWORK / "memory_pipeline/memory_promoter.py"),
+         "--memory-root", "memory", "--candidate-file", str(candidate), "--approved-by", "reviewer"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["status"] == "promoted"
