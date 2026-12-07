@@ -1111,6 +1111,7 @@ def run_session_end(
         _ensure_memory_write_path(project_root, memory_root / "candidates")
         snapshot_result = create_session_snapshot(
             memory_root=memory_root,
+            project_root=project_root,
             task=contract["task"],
             summary=summary or "Session-end candidate memory snapshot",
             source_text=response_text,

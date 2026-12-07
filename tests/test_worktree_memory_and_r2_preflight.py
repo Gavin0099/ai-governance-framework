@@ -74,6 +74,18 @@ def test_redirected_memory_blocks_writer_and_snapshot(tmp_path):
     assert list(other.iterdir()) == []
 
 
+def test_pre_resolved_foreign_memory_root_is_blocked(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    other_memory = tmp_path / "other" / "memory"
+    other_memory.mkdir(parents=True)
+    link_directory(root / "memory", other_memory)
+    with pytest.raises(ValueError, match="CROSS_WORKTREE_MEMORY_WRITE_BLOCKED"):
+        create_session_snapshot((root / "memory").resolve(), "task", "summary", "text", "low", "auto",
+                                project_root=root)
+    assert list(other_memory.iterdir()) == []
+
+
 def test_preflight_classifies_self_external_and_error_read_only(tmp_path, monkeypatch, framework_versions):
     root = init_repo(tmp_path / "external")
     before = set(root.iterdir())
@@ -121,6 +133,30 @@ def test_pinned_consumer_preflight_and_missing_candidate_session_end(consumer_re
     assert result.returncode == 0, result.stderr
     preflight, end = (json.loads(line) for line in result.stdout.splitlines())
     assert preflight["status"] == "R2_SUPPORTED"
+    assert end["status"] == "session_end_invoked" and not end["ok"]
+    assert any("FAIL_CLOSED_CLOSEOUT_MISSING" in p.read_text(encoding="utf-8")
+               for p in (root / "memory").glob("????-??-??.md"))
+
+
+def test_older_framework_without_preflight_preserves_closeout(consumer_repo):
+    root = consumer_repo
+    framework = root / SUBMODULE
+    code = (
+        "import json,sys; from pathlib import Path; "
+        "from governance_tools import prepare_closeout_candidate as p; "
+        "del p.preflight_r2_consumer_capability; "
+        "from runtime_hooks.adapters.copilot.lifecycle import run_lifecycle_event; "
+        "root=Path(sys.argv[1]); "
+        "print(json.dumps(run_lifecycle_event({'session_id':'missing-candidate',"
+        "'cwd':str(root),'hook_event_name':'sessionEnd'},event_type='session_end',surface='copilot')))"
+    )
+    env = _env()
+    env["PYTHONPATH"] = str(framework)
+    env["AI_GOVERNANCE_FRAMEWORK_ROOT"] = str(framework)
+    result = subprocess.run([sys.executable, "-B", "-c", code, str(root)],
+                            cwd=root, env=env, text=True, encoding="utf-8", capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    end = json.loads(result.stdout)
     assert end["status"] == "session_end_invoked" and not end["ok"]
     assert any("FAIL_CLOSED_CLOSEOUT_MISSING" in p.read_text(encoding="utf-8")
                for p in (root / "memory").glob("????-??-??.md"))

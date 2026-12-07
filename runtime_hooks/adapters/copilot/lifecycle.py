@@ -700,12 +700,14 @@ def run_lifecycle_event(
         return result
 
     if normalized["hook_event_name"].casefold() not in {"stop", "agentstop"}:
-        from governance_tools.prepare_closeout_candidate import preflight_r2_consumer_capability
+        from governance_tools import prepare_closeout_candidate
 
-        capability = preflight_r2_consumer_capability(normalized["project_root"], framework_root)
-        if capability["status"] != "R2_SUPPORTED":
-            return {**common, "ok": False, "status": capability["status"],
-                    "persistence": "NOT PERSISTED", "reason": capability["reason"]}
+        preflight = getattr(prepare_closeout_candidate, "preflight_r2_consumer_capability", None)
+        if preflight is not None:
+            capability = preflight(normalized["project_root"], framework_root)
+            if capability["status"] != "R2_SUPPORTED":
+                return {**common, "ok": False, "status": capability["status"],
+                        "persistence": "NOT PERSISTED", "reason": capability["reason"]}
 
     prepared = _prepared_session_end(normalized, framework_root, surface=surface)
     if prepared is not None:

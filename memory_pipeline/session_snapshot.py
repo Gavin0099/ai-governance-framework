@@ -24,11 +24,15 @@ def create_session_snapshot(
     source_text: str,
     risk: str,
     oversight: str,
+    project_root: Path | None = None,
 ) -> dict:
     from governance_tools.memory_record import _ensure_memory_write_path
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    _ensure_memory_write_path(memory_root.parent, memory_root / "candidates" / f"session_{timestamp}.json")
+    boundary = project_root if project_root is not None else memory_root.parent
+    if not memory_root.resolve().is_relative_to(boundary.resolve()):
+        raise ValueError(f"CROSS_WORKTREE_MEMORY_WRITE_BLOCKED: memory root is outside the project root: {memory_root}")
+    _ensure_memory_write_path(boundary.absolute(), (memory_root / "candidates" / f"session_{timestamp}.json").absolute())
     candidate_dir = _ensure_candidate_dir(memory_root)
     snapshot_path = candidate_dir / f"session_{timestamp}.json"
 
