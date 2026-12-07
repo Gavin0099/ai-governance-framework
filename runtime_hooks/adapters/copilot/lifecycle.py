@@ -724,6 +724,28 @@ def run_lifecycle_event(
             "status": "no_prepared_candidate",
         }
 
+    # Only the legacy fallback can write daily memory without an R2 candidate.
+    # Keep its existing behavior for ordinary local memory, regardless of R2
+    # eligibility; a redirected memory directory must never reach that writer.
+    root = normalized["project_root"]
+    try:
+        memory_outside = not (root / "memory").resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):
+        memory_outside = True
+    if memory_outside:
+        from governance_tools import prepare_closeout_candidate
+
+        preflight = getattr(prepare_closeout_candidate, "preflight_r2_consumer_capability", None)
+        capability = preflight(root, framework_root) if preflight is not None else {}
+        status = capability.get("status")
+        if status not in {"R2_UNSUPPORTED_EXTERNAL_FRAMEWORK", "R2_PREFLIGHT_ERROR"}:
+            status = "R2_UNSUPPORTED_REDIRECTED_MEMORY"
+        reason = "memory path resolves outside the project root or cannot be verified"
+        if capability.get("reason") and status != "R2_UNSUPPORTED_REDIRECTED_MEMORY":
+            reason += f"; {capability['reason']}"
+        return {**common, "ok": False, "status": status,
+                "persistence": "NOT PERSISTED", "reason": reason}
+
     result = _run_session_end(
         normalized["project_root"],
         session_id=normalized["session_id"],

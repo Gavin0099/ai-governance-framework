@@ -20,6 +20,7 @@ HOOKS_SRC="$SCRIPT_DIR/hooks"
 TARGET_REPO="$SCRIPT_DIR/.."
 DRY_RUN=false
 CODEX_LIFECYCLE=false
+PRESERVE_AGENT_DOCS=false
 VERIFY_AFTER_INSTALL=true
 # Any managed surface that could not be installed sets this. A partial install
 # must not report success — the caller has to be able to tell from the exit code.
@@ -42,6 +43,10 @@ while [[ $# -gt 0 ]]; do
             CODEX_LIFECYCLE=true
             shift
             ;;
+        --preserve-agent-docs)
+            PRESERVE_AGENT_DOCS=true
+            shift
+            ;;
         --no-verify)
             VERIFY_AFTER_INSTALL=false
             shift
@@ -52,7 +57,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         *)
-            echo "用法: bash scripts/install-hooks.sh [--target /path/to/repo] [--repository-id owner/repo] [--dry-run] [--no-verify] [--codex-lifecycle]"
+            echo "用法: bash scripts/install-hooks.sh [--target /path/to/repo] [--repository-id owner/repo] [--dry-run] [--no-verify] [--codex-lifecycle] [--preserve-agent-docs]"
             exit 1
             ;;
     esac
@@ -165,10 +170,14 @@ deploy_copilot_instructions() {
             INSTALL_FAILED=true
             return
         fi
+        local copilot_args=(--copilot-only)
+        if [ "$PRESERVE_AGENT_DOCS" = true ]; then
+            copilot_args+=(--preserve-agent-docs)
+        fi
         if PYTHONPATH="$FRAMEWORK_ROOT" "${PYTHON_CMD[@]}" -m governance_tools.hook_installer \
             --repo "$(realpath "$TARGET_REPO")" \
             --framework-root "$FRAMEWORK_ROOT" \
-            --copilot-only; then
+            "${copilot_args[@]}"; then
             echo "  ✅ 部署 .github/copilot-instructions.md 與 lifecycle hooks（managed）"
             echo "  ℹ️  請執行: git add .github && git commit -m 'chore: add AI Governance Copilot surface'"
         else

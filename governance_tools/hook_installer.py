@@ -773,6 +773,7 @@ def _apply_copilot_surface(
     changed: list[str],
     backups: list[str],
     errors: list[str],
+    preserve_agent_docs: bool = False,
 ) -> str | None:
     mode = _apply_copilot_instructions(
         repo_root,
@@ -790,14 +791,15 @@ def _apply_copilot_surface(
         backups=backups,
         errors=errors,
     )
-    _apply_agent_contract_surfaces(
-        repo_root,
-        framework_root,
-        installed=installed,
-        changed=changed,
-        backups=backups,
-        errors=errors,
-    )
+    if not preserve_agent_docs:
+        _apply_agent_contract_surfaces(
+            repo_root,
+            framework_root,
+            installed=installed,
+            changed=changed,
+            backups=backups,
+            errors=errors,
+        )
     return mode
 
 
@@ -846,6 +848,8 @@ def install_copilot_vscode_lifecycle(
 def install_copilot_surface(
     repo_root: Path,
     framework_root: Path,
+    *,
+    preserve_agent_docs: bool = False,
 ) -> HookInstallApplyResult:
     """Install the whole managed Copilot surface: instructions plus lifecycle.
 
@@ -866,6 +870,7 @@ def install_copilot_surface(
         changed=changed,
         backups=backups,
         errors=errors,
+        preserve_agent_docs=preserve_agent_docs,
     )
     budget_report, budget_warnings = _codex_project_doc_budget(repo_root, installed)
     return HookInstallApplyResult(
@@ -1225,6 +1230,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Install the managed Copilot surface (instructions plus lifecycle); do not touch git hooks.",
     )
     parser.add_argument(
+        "--preserve-agent-docs", action="store_true",
+        help="With --copilot-only, leave AGENTS.md, CLAUDE.md and GEMINI.md untouched.",
+    )
+    parser.add_argument(
         "--copilot-vscode-only", action="store_true",
         help="Retire legacy VS Code lifecycle registrations, preserving custom hooks and the managed manifest.",
     )
@@ -1238,6 +1247,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Configure the existing Codex SessionStart and Stop hooks without changing host trust.",
     )
     args = parser.parse_args(argv)
+
+    if args.preserve_agent_docs and not args.copilot_only:
+        parser.error("--preserve-agent-docs requires --copilot-only")
 
     if args.codex_lifecycle and (args.identity_config_only or args.copilot_only
                                  or args.copilot_instructions_only or args.copilot_vscode_only):
@@ -1264,7 +1276,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.copilot_vscode_only:
         result = install_copilot_vscode_lifecycle(args.repo, args.framework_root)
     elif args.copilot_only:
-        result = install_copilot_surface(args.repo, args.framework_root)
+        result = install_copilot_surface(
+            args.repo, args.framework_root, preserve_agent_docs=args.preserve_agent_docs
+        )
     elif args.copilot_instructions_only:
         result = install_copilot_instructions(args.repo, args.framework_root)
     elif args.identity_config_only:

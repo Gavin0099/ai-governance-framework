@@ -18,11 +18,17 @@ import os
 import re
 import json
 import time
+import sys
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 import urllib.request
 import urllib.error
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from governance_tools.memory_record import _ensure_memory_write_path
 
 
 class LinearClient:
@@ -374,6 +380,7 @@ class LinearIntegrator:
             replacement = rf'\1 [LINEAR:{linear_id}]'
             content = re.sub(pattern, replacement, content)
         
+        _ensure_memory_write_path(self.memory_root.absolute().parent, self.active_task_file.absolute())
         with open(self.active_task_file, 'w', encoding='utf-8') as f:
             f.write(content)
         
@@ -390,6 +397,7 @@ class LinearIntegrator:
 """
         
         # Append 到 knowledge_base (如果檔案不存在則建立)
+        _ensure_memory_write_path(self.memory_root.absolute().parent, self.knowledge_base_file.absolute())
         with open(self.knowledge_base_file, 'a', encoding='utf-8') as f:
             f.write(log_entry)
 
