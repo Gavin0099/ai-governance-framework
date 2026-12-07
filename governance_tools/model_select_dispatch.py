@@ -810,7 +810,10 @@ def _stop_native_process_tree(process) -> bool:
             stopped = completed.returncode == 0
         else:
             os.killpg(process.pid, signal.SIGKILL)
-            stopped = True
+            # A descendant can escape the process group with setsid().
+            # Reap the direct child, but do not claim the tree is gone.
+            process.wait(timeout=0.5)
+            return False
         if stopped:
             process.wait(timeout=0.5)
             return True
@@ -876,12 +879,11 @@ def _text(value):
 def answer_text(attempt) -> str:
     stdout = attempt.get("stdout", "") if isinstance(attempt, Mapping) else ""
     answer = None
-    saw_assistant = False
-    for event in _json_events(stdout):
+    events = _json_events(stdout)
+    for event in events:
         data = event.get("data") if isinstance(event.get("data"), dict) else {}
         item = event.get("item") if isinstance(event.get("item"), dict) else {}
         if event.get("type") == "assistant.message":
-            saw_assistant = True
             subagent = (event.get("agentId") not in (None, "main") or data.get("agentId") not in (None, "main")
                         or data.get("parentToolCallId") is not None or data.get("initiator") == "sub-agent")
             if not subagent and isinstance(data.get("content"), str) and data["content"].strip():
@@ -890,7 +892,7 @@ def answer_text(attempt) -> str:
             answer = event["result"]
         elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
             answer = item["text"]
-    return ("" if saw_assistant else stdout) if answer is None else answer
+    return ("" if events else stdout) if answer is None else answer
 
 
 def cli_acceptance_check(patterns=(), command=None, *, cwd=None, timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
@@ -1204,7 +1206,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         if attempt["accepted"]:
             return audit("COMPLETED", tier, reason, route, attempts, escalations)
         if attempt.get("dispatch_uncertain") is True:
-            return audit("HOLD", tier, reason, route, attempts, escalations, f"{platform}_dispatch_unconfirmed")
+            hold = "executor_timeout_unconfirmed_cleanup" if attempt.get("timed_out") else f"{platform}_dispatch_unconfirmed"
+            return audit("HOLD", tier, reason, route, attempts, escalations, hold)
         if strict_profile and requested_profile is not None:
             return audit("HOLD", tier, reason, route, attempts, escalations,
                           "strict_profile_escalation_blocked")

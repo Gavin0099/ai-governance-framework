@@ -1832,13 +1832,42 @@ def test_native_timeout_is_bounded_with_descendant_holding_output(policy, tmp_pa
     if kill_tree == "windows-native" and taskkill_denied:
         assert audit["status"] == "HOLD" and attempt["dispatch_uncertain"]
         pytest.skip("Windows denied taskkill /T access to the fixture process tree")
-    if not kill_tree:
+    if not kill_tree or os.name != "nt":
         assert audit["status"] == "HOLD" and audit["escalation_count"] == 0
         assert attempt["dispatch_uncertain"]
     else:
         assert "dispatch_uncertain" not in attempt
         if os.name == "nt":
             assert child_exit == [_winapi.WAIT_OBJECT_0]
+
+
+def test_posix_timeout_unconfirmed_tree_holds_without_retry(policy, tmp_path):
+    process = Mock(pid=1234)
+    process.wait.side_effect = [subprocess.TimeoutExpired([], 1), 0]
+    stop = dispatch._stop_native_process_tree
+
+    def posix_stop(child):
+        sigkill = getattr(signal, "SIGKILL", 9)
+        with (patch.object(dispatch.os, "name", "posix"),
+              patch.object(dispatch.os, "killpg", create=True) as killpg,
+              patch.object(dispatch.signal, "SIGKILL", sigkill, create=True)):
+            result = stop(child)
+            killpg.assert_called_once_with(1234, sigkill)
+            return result
+
+    with (patch.object(dispatch, "_cli", return_value="claude"),
+          patch.object(dispatch.subprocess, "Popen", return_value=process) as spawn,
+          patch.object(dispatch, "_stop_native_process_tree", side_effect=posix_stop),
+          patch.object(dispatch, "escalate_route", wraps=dispatch.escalate_route) as escalate):
+        audit = dispatch.dispatch_task("summary", platform="claude", policy_path=policy, cwd=tmp_path,
+                                       timeout_seconds=1, max_escalations=2)
+
+    spawn.assert_called_once()
+    escalate.assert_not_called()
+    attempt, = audit["attempts"]
+    assert audit["status"] == "HOLD" and audit["escalation_count"] == 0
+    assert audit["hold_reason"] == "executor_timeout_unconfirmed_cleanup"
+    assert attempt["timed_out"] and attempt["dispatch_uncertain"] and not attempt["accepted"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="exercises the Windows taskkill path")
@@ -1906,6 +1935,17 @@ def test_answer_text_ignores_subagent_messages_and_reads_each_platform():
     codex = '{"type":"item.completed","item":{"type":"agent_message","text":"codex says"}}'
     assert dispatch.answer_text({"stdout": codex}) == "codex says"
     assert dispatch.answer_text({"stdout": "4 passed"}) == "4 passed"
+
+
+@pytest.mark.parametrize("stdout", [
+    '{"type":"tool_call","metadata":{"status":"approved"}}',
+    '{"type":"tool_call","metadata":{"status":"approved"}}\n{"type":"tool_result","data":{}}',
+    '[{"type":"tool_call","metadata":{"status":"approved"}}]',
+])
+def test_tool_events_cannot_satisfy_answer_acceptance_pattern(stdout):
+    attempt = {"stdout": stdout}
+    assert dispatch.answer_text(attempt) == ""
+    assert dispatch.cli_acceptance_check(["approved"])(attempt) == (False, "acceptance_pattern_missing: approved")
 
 
 def test_quality_failure_from_acceptance_pattern_triggers_escalation(policy):
