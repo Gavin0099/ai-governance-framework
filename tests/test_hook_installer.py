@@ -1293,6 +1293,91 @@ class TestAgentContractSurfaces:
         assert len(digests) == 1
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_copilot_noninvasive_preserves_agent_documents(tmp_path, existing):
+    repo = tmp_path / "consumer"
+    repo.mkdir()
+    _run(["git", "init"], cwd=repo)
+    names = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
+    originals = {name: b"\xef\xbb\xbfcustom rules\r\n" + name.encode() + b"\r\n" for name in names}
+    if existing:
+        for name, payload in originals.items():
+            (repo / name).write_bytes(payload)
+        _run(["git", "add", *names], cwd=repo)
+
+    result = hook_installer.install_copilot_surface(repo, REPO_ROOT, preserve_agent_docs=True)
+
+    assert result.ok, result.errors
+    assert result.codex_project_doc_budget is None
+    assert not result.warnings and not result.backups
+    for name in names:
+        if existing:
+            assert (repo / name).read_bytes() == originals[name]
+        else:
+            assert not (repo / name).exists()
+        assert not list(repo.glob(name + ".bak.*"))
+    assert all(Path(item).relative_to(repo).parts[0] == ".github" for item in result.changed_files)
+    assert _instructions(repo).is_file()
+    assert (repo / ".github/hooks/ai-governance-copilot.json").is_file()
+
+
+def test_copilot_noninvasive_cli_conflicts_and_backups(tmp_path, capsys):
+    repo = tmp_path / "consumer"
+    (repo / ".git").mkdir(parents=True)
+    agent = repo / "AGENTS.md"
+    agent.write_bytes(b"x" * 40000)
+    original = b"# local instructions\r\n"
+    _instructions(repo).parent.mkdir(parents=True)
+    _instructions(repo).write_bytes(original)
+    bridge = _lifecycle(repo)
+    bridge.parent.mkdir(parents=True)
+    bridge.write_bytes(b"# custom lifecycle\n")
+    args = ["--repo", str(repo), "--framework-root", str(REPO_ROOT), "--copilot-only", "--preserve-agent-docs", "--format", "json"]
+
+    assert hook_installer.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    backups = [Path(path) for path in result["backups"]]
+    assert any(path.name.startswith("copilot-instructions.md.bak.") and path.read_bytes() == original for path in backups)
+    assert any(path.name.startswith("ai-governance-lifecycle.py.bak.") and path.read_bytes() == b"# custom lifecycle\n" for path in backups)
+    assert result["codex_project_doc_budget"] is None and not result["warnings"]
+    assert agent.read_bytes() == b"x" * 40000
+
+    damaged = (COPILOT_BLOCK_BEGIN + "\n" + COPILOT_BLOCK_END + "\n") * 2
+    _instructions(repo).write_text(damaged, encoding="utf-8")
+    assert hook_installer.main(args) == 1
+    assert _instructions(repo).read_text(encoding="utf-8") == damaged
+    assert agent.read_bytes() == b"x" * 40000
+
+
+def test_default_copilot_only_still_installs_agent_documents(tmp_path):
+    (tmp_path / ".git").mkdir()
+    assert hook_installer.main(["--repo", str(tmp_path), "--framework-root", str(REPO_ROOT), "--copilot-only"]) == 0
+    for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+        assert "checkpoint-projection BEGIN" in (tmp_path / name).read_text(encoding="utf-8")
+
+
+def test_shell_preserve_agent_docs_option():
+    repo = _shell_fixture_repo("preserve_agent_docs")
+    try:
+        _run(["git", "init"], cwd=repo)
+        original = b"# upstream\r\n"
+        for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+            (repo / name).write_bytes(original)
+        completed = subprocess.run(
+            [BASH_COMMAND, "scripts/install-hooks.sh", "--target", repo.relative_to(REPO_ROOT).as_posix(),
+             "--repository-id", TEST_REPOSITORY_ID, "--no-verify", "--preserve-agent-docs"],
+            cwd=REPO_ROOT, text=True, encoding="utf-8", errors="replace",
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
+        )
+        assert completed.returncode == 0, completed.stdout
+        for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+            assert (repo / name).read_bytes() == original
+            assert not list(repo.glob(name + ".bak.*"))
+        assert _instructions(repo).is_file() and _lifecycle(repo).is_file()
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+
+
 @pytest.mark.parametrize("has_managed_block", [False, True], ids=["append", "replace"])
 def test_claude_install_preserves_bytes_outside_managed_block(tmp_path, has_managed_block):
     target = tmp_path / "CLAUDE.md"
