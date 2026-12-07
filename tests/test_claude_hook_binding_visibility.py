@@ -260,6 +260,69 @@ def test_deep_settings_cli_returns_structured_failure_without_writes(tmp_path, a
     assert list(path.parent.iterdir()) == [path]
 
 
+@pytest.mark.parametrize("agent", ["claude", "gemini"])
+@pytest.mark.parametrize("operation", ["install", "verify", "uninstall"])
+@pytest.mark.parametrize("payload", [b'{invalid', b'{"value":' + b'[' * 128 + b'0' + b']' * 128 + b'}'], ids=["malformed", "deep"])
+def test_unsafe_project_settings_cli_contract_and_no_writes(tmp_path, monkeypatch, capsys, agent, operation, payload):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
+    repo = tmp_path / "repo"
+    path = repo / f".{agent}/settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(payload)
+    monkeypatch.setattr(sys, "argv", ["manage_agent_closeout", "--project-root", str(repo),
+                                    "--format", "json", operation, "--agent", agent])
+
+    assert manage_agent_closeout.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "blocked"
+    assert result["location"] == str(path)
+    if operation == "verify":
+        assert result["installed"] is False
+        assert result["manual_only"] is False
+        assert result["binding_state"] == "STALE_OR_WRONG_BINDING"
+        assert result["closeout_readiness"] == manage_agent_closeout.closeout_execution_readiness(repo, FRAMEWORK)
+    assert path.read_bytes() == payload
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == [path]
+
+
+@pytest.mark.parametrize("scope", ["project", "local", "user"])
+@pytest.mark.parametrize("payload", [b'{invalid', b'{"value":' + b'[' * 128 + b'0' + b']' * 128 + b'}'], ids=["malformed", "deep"])
+def test_claude_verify_reports_unsafe_settings_scope(adapter, tmp_path, scope, payload):
+    paths = {"project": tmp_path / ".claude/settings.json",
+             "local": tmp_path / ".claude/settings.local.json",
+             "user": tmp_path / "home/.claude/settings.json"}
+    path = paths[scope]
+    path.parent.mkdir(parents=True)
+    path.write_bytes(payload)
+    result = adapter.verify(tmp_path, FRAMEWORK)
+    assert result["status"] == "blocked"
+    assert result["location"] == str(path)
+    assert result["binding_state"] == "STALE_OR_WRONG_BINDING"
+    assert result["closeout_readiness"] == manage_agent_closeout.closeout_execution_readiness(tmp_path, FRAMEWORK)
+    assert path.read_bytes() == payload
+
+
+@pytest.mark.parametrize("agent,relative_path", [("claude", ".claude/settings.json"),
+    ("gemini", ".gemini/settings.json"), ("codex", ".codex/hooks.json"),
+    ("copilot", ".github/hooks/session-end.json")])
+@pytest.mark.parametrize("payload", [b'{invalid', b'{"value":' + b'[' * 128 + b'0' + b']' * 128 + b'}'], ids=["malformed", "deep"])
+def test_all_install_preflights_each_adapter_before_writes(tmp_path, monkeypatch, capsys, agent, relative_path, payload):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
+    repo = tmp_path / "repo"
+    path = repo / relative_path
+    path.parent.mkdir(parents=True)
+    path.write_bytes(payload)
+    monkeypatch.setattr(sys, "argv", ["manage_agent_closeout", "--project-root", str(repo),
+                                    "--format", "json", "install", "--agent", "all"])
+    assert manage_agent_closeout.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    assert (result["agent"], result["status"], result["location"]) == (agent, "blocked", str(path))
+    assert path.read_bytes() == payload
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == [path]
+
+
 @pytest.mark.parametrize("payload", [b'[' * 200 + b'0' + b']' * 200, b'{invalid'])
 def test_unsafe_local_settings_block_install_and_verify_without_writes(tmp_path, monkeypatch, capsys, payload):
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")

@@ -426,6 +426,12 @@ def _readiness_note(readiness: dict[str, Any]) -> str:
 
 # ── Claude Code adapter ───────────────────────────────────────────────────────
 
+class _ClaudeSettingsReadError(ValueError):
+    def __init__(self, path: Path, cause: Exception):
+        super().__init__(str(cause))
+        self.path = path
+
+
 class ClaudeAdapter(AgentAdapter):
     """
     Claude Code (claude.ai/code, VS Code extension, CLI).
@@ -511,7 +517,10 @@ class ClaudeAdapter(AgentAdapter):
         for path in (project_root / ".claude/settings.json",
                      project_root / ".claude/settings.local.json",
                      Path.home() / ".claude/settings.json"):
-            hooks = _read_settings_json(path).get("hooks", {})
+            try:
+                hooks = _read_settings_json(path).get("hooks", {})
+            except (OSError, ValueError, RecursionError) as exc:
+                raise _ClaudeSettingsReadError(path, exc) from exc
             if not isinstance(hooks, dict):
                 continue
             for event in self.MANAGED_EVENTS:
@@ -643,9 +652,11 @@ class ClaudeAdapter(AgentAdapter):
     def verify(self, project_root: Path, framework_root: Path) -> dict[str, Any]:
         try:
             state, loc = self._binding_state(project_root, framework_root)
-        except (OSError, ValueError, RecursionError) as exc:
+        except _ClaudeSettingsReadError as exc:
             return {"installed": False, "manual_only": False, "status": "blocked",
-                    "location": None, "note": f"Unable to safely read Claude settings: {exc}"}
+                    "binding_state": "STALE_OR_WRONG_BINDING", "location": str(exc.path),
+                    "closeout_readiness": closeout_execution_readiness(project_root, framework_root),
+                    "note": f"Unable to safely read Claude settings: {exc}"}
         readiness = closeout_execution_readiness(project_root, framework_root)
         return {"installed": state == "CORRECTLY_INSTALLED", "manual_only": False,
                 "binding_state": state, "location": loc, "closeout_readiness": readiness,
