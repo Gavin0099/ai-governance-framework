@@ -268,23 +268,23 @@ _COPILOT_TOKENS = {
 
 def _copilot_is_subagent(event, data):
     return (event.get("agentId") not in (None, "main")
+            or data.get("agentId") not in (None, "main")
             or data.get("parentToolCallId") is not None
             or data.get("initiator") == "sub-agent")
 
 
-def _copilot_agents(agent_metrics, model_metrics, *, allow_missing_model_metrics=False):
-    """Attribute every billed model and its usage to the agent that called it.
+def _sum_usage(measurements, keys):
+    return {key: sum(row[key] for row in measurements)
+            if measurements and all(row[key] is not None for row in measurements) else None
+            for key in keys}
 
-    Shutdown ``agentMetrics`` split the session ``modelMetrics`` into ``main``
-    and one entry per subagent. Attribution holds only when the agents account
-    for exactly the billed models and for all of their measured usage; any
-    remainder is unattributed, never assigned to the main agent.
-    """
-    if (not isinstance(agent_metrics, dict)
-            or (not isinstance(model_metrics, dict) and not (allow_missing_model_metrics and model_metrics is None))
-            or not isinstance(agent_metrics.get("main"), dict)):
+
+def _copilot_agents(agent_metrics, model_metrics, call_totals, models, observed_subagents):
+    """Require participant coverage and reconcile it to every measured model total."""
+    if (not isinstance(agent_metrics, dict) or "main" not in agent_metrics
+            or (model_metrics is None and call_totals is None)):
         raise ValueError("copilot_model_unattributed")
-    agents, totals = {}, {}
+    agents, parts = {}, {}
     for agent_id, entry in agent_metrics.items():
         metrics = entry.get("modelMetrics") if isinstance(entry, dict) else None
         name = entry.get("agentName", "main" if agent_id == "main" else None) if isinstance(entry, dict) else None
@@ -294,25 +294,43 @@ def _copilot_agents(agent_metrics, model_metrics, *, allow_missing_model_metrics
         rows = {}
         for model, metric in metrics.items():
             usage = metric.get("usage") if isinstance(metric, dict) else None
-            if not isinstance(model, str) or not model.strip() or not isinstance(usage, dict):
+            if model not in models or not isinstance(usage, dict):
                 raise ValueError("copilot_model_unattributed")
-            rows[model] = {**{key: _number(usage.get(alias)) for key, alias in _COPILOT_TOKENS.items()},
+            for key, alias in _COPILOT_TOKENS.items():
+                value = usage.get(alias)
+                if value is None and key not in ("input_tokens", "output_tokens"):
+                    continue
+                if type(value) is not int or not 0 <= value <= sys.maxsize:
+                    raise ValueError("copilot_model_unattributed")
+            rows[model] = {**{key: usage.get(alias) for key, alias in _COPILOT_TOKENS.items()},
                            "nano_aiu": _number(metric.get("totalNanoAiu"))}
-            totals.setdefault(model, []).append(rows[model])
+            parts.setdefault(model, []).append(rows[model])
         agents[agent_id] = {"agent_name": name, "models": rows}
-    if model_metrics is None:
-        return agents
-    if set(totals) != set(model_metrics):
+
+    subagents = {agent_id: agent["agent_name"] for agent_id, agent in agents.items() if agent_id != "main"}
+    for agent_id, name in observed_subagents:
+        if not any((agent_id is None or agent_id == attributed_id) and (name is None or name == attributed_name)
+                   for attributed_id, attributed_name in subagents.items()):
+            raise ValueError("copilot_model_unattributed")
+    if parts.keys() != models or len(agents["main"]["models"]) != 1:
         raise ValueError("copilot_model_unattributed")
-    for model, parts in totals.items():
-        metric = model_metrics[model]
-        usage = metric.get("usage", {}) if isinstance(metric, dict) else {}
+    if model_metrics is not None and parts.keys() != model_metrics.keys():
+        raise ValueError("copilot_model_unattributed")
+
+    for model, measurements in parts.items():
+        metric = model_metrics[model] if model_metrics is not None else {}
+        usage = metric.get("usage", {})
+        if not isinstance(usage, dict):
+            raise ValueError("copilot_model_unattributed")
         billed = {**{key: _number(usage.get(alias)) for key, alias in _COPILOT_TOKENS.items()},
-                  "nano_aiu": _number(metric.get("totalNanoAiu")) if isinstance(metric, dict) else None}
+                  "nano_aiu": _number(metric.get("totalNanoAiu"))}
+        if call_totals is not None:
+            billed.update({key: call_totals[model][key] for key in _COPILOT_TOKENS
+                           if call_totals[model][key] is not None})
+        attributed = _sum_usage(measurements, billed)
         for key, value in billed.items():
-            values = [part[key] for part in parts]
-            # Usage measured at session level must be fully covered by agents.
-            if value is not None and (any(v is None for v in values) or abs(sum(values) - value) > 0.5):
+            total = attributed[key]
+            if value is not None and (total is None or abs(total - value) > 0.5):
                 raise ValueError("copilot_model_unattributed")
     return agents
 
@@ -323,13 +341,17 @@ def _copilot_root(state_root):
             else copilot_home() / "session-state").resolve()
 
 
-def _match_vscode_dispatch_usage(events, session_id, model_calls):
-    """Match the AHP turn's calls to the complete accounting stream of its fresh SDK session."""
-    pending = {call["apiCallId"]: call for call in model_calls}
-    if len(pending) != len(model_calls) or len({call["providerCallId"] for call in model_calls}) != len(model_calls):
+_VSCODE_TOKENS = {**_COPILOT_TOKENS, "cache_write_tokens": "cacheWriteTokens"}
+
+
+def _match_vscode_dispatch_usage(events, session_id, model_calls=None):
+    """Validate native accounting and match it to every AHP call when supplied."""
+    pending = {} if model_calls is None else {call["apiCallId"]: call for call in model_calls}
+    if model_calls is not None and len(pending) != len(model_calls):
         raise ValueError("vscode_model_call_duplicate")
 
     verified = []
+    api_ids, provider_ids = set(), set()
     completed = False
     watermark = None
     active_turn = None
@@ -364,25 +386,35 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls):
             usage = data.get("usage")
             accounting = usage.get("accounting") if isinstance(usage, dict) else None
             api_call_id = accounting.get("usageId") if isinstance(accounting, dict) else None
-            call = pending.pop(api_call_id, None) if isinstance(api_call_id, str) else None
-            sequence = len(verified) + 1
-            if (active_turn is None or completed or call is None or accounting.get("sourceSessionId") != session_id
-                    or type(accounting.get("sequence")) is not int or accounting["sequence"] != sequence
-                    or usage.get("providerCallId") != call["providerCallId"]
-                    or any(type(usage.get(field)) is not int for field in ("inputTokens", "outputTokens"))
-                    or any(usage.get(field) != call[field] for field in ("model", "inputTokens", "outputTokens"))):
+            if not isinstance(api_call_id, str) or not api_call_id.strip():
                 raise ValueError("vscode_native_call_mismatch")
+            provider_call_id, model = usage.get("providerCallId"), usage.get("model")
+            if (not isinstance(provider_call_id, str) or not provider_call_id.strip()
+                    or not isinstance(model, str) or not model.strip()
+                    or api_call_id in api_ids or provider_call_id in provider_ids):
+                raise ValueError("vscode_native_call_mismatch")
+            api_ids.add(api_call_id)
+            provider_ids.add(provider_call_id)
+            sequence = len(verified) + 1
+            if (active_turn is None or completed or accounting.get("sourceSessionId") != session_id
+                    or type(accounting.get("sequence")) is not int or accounting["sequence"] != sequence
+                    or any(type(usage.get(field)) is not int for field in ("inputTokens", "outputTokens"))):
+                raise ValueError("vscode_native_call_mismatch")
+            if model_calls is not None:
+                call = pending.pop(api_call_id, None)
+                if call is None or any(usage.get(field) != call[field]
+                                       for field in ("providerCallId", "model", "inputTokens", "outputTokens")):
+                    raise ValueError("vscode_native_call_mismatch")
             for field, value in usage.items():
                 if field.endswith("Tokens") and value is not None and (
                         type(value) is not int or value < 0 or value > sys.maxsize):
                     raise ValueError("vscode_native_token_invalid")
             verified.append({
                 "api_call_id": api_call_id,
-                "provider_call_id": call["providerCallId"],
+                "provider_call_id": provider_call_id,
                 "sequence": sequence,
-                "model": call["model"],
-                "usage": {key: _number(usage.get(alias)) for key, alias in
-                          {**_COPILOT_TOKENS, "cache_write_tokens": "cacheWriteTokens"}.items()},
+                "model": model,
+                "usage": {key: usage.get(alias) for key, alias in _VSCODE_TOKENS.items()},
             })
             turn_has_usage = True
             completed = False
@@ -390,27 +422,29 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls):
     if pending or not verified or not completed or (watermark is not None and watermark != len(verified)):
         raise ValueError("vscode_native_usage_missing_or_ambiguous")
     if shutdown:
-        totals = {key: sum(call["usage"][key] for call in verified)
-                  if all(call["usage"][key] is not None for call in verified) else None
-                  for key in (*_COPILOT_TOKENS, "cache_write_tokens")}
-        holders = [data]
+        usage_rows = [call["usage"] for call in verified]
+        totals = _sum_usage(usage_rows, _VSCODE_TOKENS)
+        holders = [(data, totals)]
         if "usage" in data:
             if not isinstance(data["usage"], dict):
                 raise ValueError("vscode_shutdown_usage_invalid")
-            holders.append(data["usage"])
-        metrics = data.get("modelMetrics", {})
-        if not isinstance(metrics, dict):
-            raise ValueError("vscode_shutdown_usage_invalid")
-        for metric in metrics.values():
-            if not isinstance(metric, dict) or not isinstance(metric.get("usage", {}), dict):
+            holders.append((data["usage"], totals))
+        if "modelMetrics" in data:
+            metrics = data["modelMetrics"]
+            if not isinstance(metrics, dict) or metrics.keys() != {call["model"] for call in verified}:
                 raise ValueError("vscode_shutdown_usage_invalid")
-            holders.extend((metric, metric.get("usage", {})))
-        for holder in holders:
-            for key, alias in {**_COPILOT_TOKENS, "cache_write_tokens": "cacheWriteTokens"}.items():
+            for model, metric in metrics.items():
+                if not isinstance(metric, dict) or not isinstance(metric.get("usage", {}), dict):
+                    raise ValueError("vscode_shutdown_usage_invalid")
+                model_totals = _sum_usage([call["usage"] for call in verified if call["model"] == model],
+                                          _VSCODE_TOKENS)
+                holders.extend(((metric, model_totals), (metric.get("usage", {}), model_totals)))
+        for holder, measured in holders:
+            for key, alias in _VSCODE_TOKENS.items():
                 for field in (alias, "total" + alias[0].upper() + alias[1:], key):
                     if field in holder and holder[field] is not None:
                         value = holder[field]
-                        if type(value) is not int or value < 0 or value > sys.maxsize or totals[key] != value:
+                        if type(value) is not int or value < 0 or value > sys.maxsize or measured[key] != value:
                             raise ValueError("vscode_shutdown_usage_mismatch")
     return verified
 
@@ -455,7 +489,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     if sum(event.get("type") == "session.shutdown" for event in events) > 1:
         raise ValueError("copilot_shutdown_ambiguous")
     turns, shutdowns, agent_metrics, model_metrics = [], [], None, None
-    subagent_observed = False
+    observed_subagents, subagent_invocations = set(), set()
     for event in events:
         data = event.get("data")
         if not isinstance(data, dict):
@@ -476,18 +510,31 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                                           or Path(holder[key]).resolve() != root):
                         raise ValueError("copilot_event_repository_mismatch")
         kind = event.get("type")
-        if isinstance(kind, str) and (kind.startswith("subagent.") or _copilot_is_subagent(event, data)):
-            subagent_observed = True
+        lifecycle = isinstance(kind, str) and kind.startswith("subagent.")
+        usage_record = data.get("usage") if kind == "session.usage_record" else None
+        subagent_data = usage_record if isinstance(usage_record, dict) else data
+        if lifecycle or _copilot_is_subagent(event, data) or _copilot_is_subagent(event, subagent_data):
+            agent_id = event.get("agentId")
+            if agent_id in (None, "main"):
+                agent_id = subagent_data.get("agentId", data.get("agentId"))
+            name = data.get("agentName") if lifecycle else None
+            invocation = subagent_data.get("parentToolCallId", data.get("parentToolCallId"))
+            if any(value is not None and (not isinstance(value, str) or not value.strip())
+                   for value in (agent_id, name, invocation)):
+                raise ValueError("copilot_model_unattributed")
+            observed_subagents.add((None if agent_id == "main" else agent_id, name))
+            if invocation is not None:
+                subagent_invocations.add(invocation)
         # Message content and tool output cannot supply model/usage evidence.
         if kind not in {"session.start", "session.resume", "session.model_change",
                                      "assistant.message", "assistant.usage", "session.shutdown"}:
             continue
-        concrete_change = (model_calls is not None and event["type"] == "session.model_change"
-                           and data.get("newModel") == expected_profile and data.get("autoTier") is None)
-        if concrete_change:
-            selected.add(data["newModel"])
-        for key, target in (("selectedModel", selected), ("responseModel", responses), ("autoTier", auto_tiers)):
-            if key in data and not (concrete_change and key == "autoTier"):
+        model_change = kind == "session.model_change" and "newModel" in data
+        metadata = [("selectedModel", selected), ("responseModel", responses), ("autoTier", auto_tiers)]
+        if model_change:
+            metadata.append(("newModel", selected))
+        for key, target in metadata:
+            if key in data and not (model_change and key == "autoTier" and data[key] is None):
                 if not isinstance(data[key], str) or not data[key].strip():
                     raise ValueError("copilot_model_metadata_malformed")
                 target.add(data[key])
@@ -514,12 +561,18 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 shutdowns.append(measurements)
             elif any(alias in data for alias in _COPILOT_TOKENS.values()):
                 shutdowns.append([{key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()}])
-    if subagent_observed and agent_metrics is None:
+    if observed_subagents and agent_metrics is None:
         raise ValueError("copilot_model_unattributed")
-    verified_calls = None
-    if model_calls is not None:
-        verified_calls = _match_vscode_dispatch_usage(events, sid, model_calls)
-        responses.update(call["model"] for call in verified_calls)
+    native_calls = None
+    call_totals = None
+    if model_calls is not None or (provider == "github-copilot-vscode"
+                                   and any(event.get("type") == "session.usage_record" for event in events)):
+        native_calls = _match_vscode_dispatch_usage(events, sid, model_calls)
+        calls_by_model = {}
+        for call in native_calls:
+            calls_by_model.setdefault(call["model"], []).append(call["usage"])
+        call_totals = {model: _sum_usage(rows, _COPILOT_TOKENS) for model, rows in calls_by_model.items()}
+        responses.update(call_totals)
     markers = {"auto", "auto:balance", "auto:intelligence"}
     models = responses | (selected - markers)
     if (not models or not responses or responses & markers or "deterministic" in models
@@ -539,42 +592,37 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         elif models != {expected_profile} or selected & markers:
             # A fixed model is a restriction on every agent, subagents included.
             raise ValueError("copilot_profile_mismatch")
+    if call_totals is not None and models != call_totals.keys():
+        raise ValueError("copilot_model_unattributed")
     agents = None
-    # Verified VS Code calls supply accounting when shutdown omits session model totals.
-    has_reconcilable_agents = agent_metrics is not None and (verified_calls is None or model_metrics is not None)
-    if len(models) > 1 or has_reconcilable_agents or (subagent_observed and verified_calls is not None):
-        # Auto may legitimately run subagents on other models; each one must be
-        # attributable. The main agent's single model is the effective model.
-        agents = _copilot_agents(agent_metrics, model_metrics, allow_missing_model_metrics=verified_calls is not None)
-        attributed = {name for agent in agents.values() for name in agent["models"]}
-        main = set(agents["main"]["models"])
-        if models - attributed or len(main) != 1:
+    if observed_subagents or agent_metrics is not None or len(models) > 1:
+        # Auto can use several models. The attributed main model is effective.
+        agents = _copilot_agents(agent_metrics, model_metrics, call_totals, models, observed_subagents)
+        if len(subagent_invocations) > len(agents) - 1:
             raise ValueError("copilot_model_unattributed")
-        model = next(iter(main))
+        model = next(iter(agents["main"]["models"]))
     else:
         model = next(iter(models))
     if len(auto_tiers) > 1 or len(selected & (markers - {"auto"})) > 1:
         raise ValueError("copilot_auto_tier_conflict")
     if any(name.startswith("auto:") and auto_tiers - {name.split(":")[1]} for name in selected):
         raise ValueError("copilot_auto_tier_conflict")
-    # The verified per-call stream replaces other usage sources for dispatched VS Code turns.
-    measurements = ([call["usage"] for call in verified_calls] if verified_calls is not None
+    # The native per-call stream replaces other usage sources when available.
+    measurements = ([call["usage"] for call in native_calls] if native_calls is not None
                     else shutdowns[0] if shutdowns else turns)
     usage = dict.fromkeys(_USAGE_ALIASES)
-    for key in _COPILOT_TOKENS:
-        values = [measurement[key] for measurement in measurements]
-        total = sum(values) if values and all(value is not None for value in values) else None
-        if verified_calls is not None and total is not None and total > sys.maxsize:
+    for key, total in _sum_usage(measurements, _COPILOT_TOKENS).items():
+        if native_calls is not None and total is not None and total > sys.maxsize:
             raise ValueError("vscode_native_token_invalid")
         usage[key] = _number(total)
     evidence = {"provider": provider, "session_id": sid, "events_path": str(path),
                 "workspace_path": str(workspace), "selected_models": sorted(selected),
                 "response_models": sorted(responses), "auto_tiers": sorted(auto_tiers), "agents": agents}
-    if verified_calls is not None:
-        evidence["model_calls"] = verified_calls
-        if len(verified_calls) == 1:
-            evidence["api_call_id"] = verified_calls[0]["api_call_id"]
-            evidence["provider_call_id"] = verified_calls[0]["provider_call_id"]
+    if model_calls is not None:
+        evidence["model_calls"] = native_calls
+        if len(native_calls) == 1:
+            evidence["api_call_id"] = native_calls[0]["api_call_id"]
+            evidence["provider_call_id"] = native_calls[0]["provider_call_id"]
     return {"effective_model": model, "usage": usage, "model_evidence": evidence}
 
 

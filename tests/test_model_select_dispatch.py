@@ -1714,15 +1714,23 @@ def test_vscode_builtin_turn_verifies_matching_native_call_or_holds(policy, tmp_
         assert result["hold_reason"] == "vscode_dispatch_unconfirmed"
 
 
-
-def test_vscode_verified_two_call_ledger_with_agent_metrics_only_keeps_435_usage(tmp_path):
-    workspace, model = tmp_path, "synthetic-model"
+@pytest.mark.parametrize("case", [
+    "valid", "valid_with_session_metrics", "missing_agent_metrics", "empty_agent_metrics",
+    "wrong_type_agent_metrics", "main_only", "empty_subagent_usage", "missing_subagent_usage",
+    "wrong_type_subagent_usage", "invalid_subagent_tokens", "wrong_main_model", "extra_subagent_model",
+    "unaccounted_usage", "missing_observed_agent", "wrong_observed_agent_id", "multiple_parent_calls",
+    "unverified_session_model", "unexpected_model_change", "unrequested_call",
+])
+def test_vscode_two_call_subagent_attribution(policy, tmp_path, monkeypatch, case):
+    workspace, state, _, transcript = vscode_fixture(tmp_path)
+    model = "synthetic-model"
     events = [{"type": "session.start", "data": {"sessionId": COPILOT_SID, "selectedModel": model,
                                                 "context": {"cwd": str(workspace)}}}]
     calls = []
     for index, input_tokens, output_tokens in [(1, 10, 1), (2, 20, 2)]:
         api_id, provider_id = f"response-{index}", f"request-{index}"
-        calls.append({"apiCallId": api_id, "providerCallId": provider_id, "model": model,
+        calls.append({"schemaVersion": 1, "sdkSessionId": COPILOT_SID,
+                      "apiCallId": api_id, "providerCallId": provider_id, "model": model,
                       "inputTokens": input_tokens, "outputTokens": output_tokens})
         events.extend([
             {"type": "assistant.turn_start", "data": {"turnId": str(index)}},
@@ -1734,21 +1742,88 @@ def test_vscode_verified_two_call_ledger_with_agent_metrics_only_keeps_435_usage
             {"type": "assistant.turn_end", "data": {"turnId": str(index)}},
         ])
     events.insert(1, {"type": "subagent.started", "data": {"agentName": "reviewer"}})
-    events.append({"type": "session.shutdown", "data": {
+    shutdown = {
         "usageAccountingWatermarks": {COPILOT_SID: 2},
         "agentMetrics": {"main": {"modelMetrics": {
             model: {"usage": {"inputTokens": 10, "outputTokens": 1}},
         }}, "reviewer": {"agentName": "reviewer", "modelMetrics": {
             model: {"usage": {"inputTokens": 20, "outputTokens": 2}},
         }}},
-    }})
-    state = tmp_path / "state"
-    copilot_state(state, workspace, client="vscode-agent-host", events=events)
-    evidence = dispatch._copilot_telemetry(workspace, COPILOT_SID, provider="github-copilot-vscode",
-                                           expected_profile=model, state_root=state, model_calls=calls)
-    assert evidence["effective_model"] == model
-    assert evidence["usage"]["input_tokens"] == 30 and evidence["usage"]["output_tokens"] == 3
-    assert [call["sequence"] for call in evidence["model_evidence"]["model_calls"]] == [1, 2]
+    }
+    events.append({"type": "session.shutdown", "data": shutdown})
+    agents = shutdown["agentMetrics"]
+    reviewer = agents["reviewer"]["modelMetrics"]
+    if case == "valid_with_session_metrics":
+        shutdown["modelMetrics"] = {model: {"usage": {"inputTokens": 30, "outputTokens": 3}}}
+    elif case == "missing_agent_metrics":
+        del shutdown["agentMetrics"]
+    elif case == "empty_agent_metrics":
+        shutdown["agentMetrics"] = {}
+    elif case == "wrong_type_agent_metrics":
+        shutdown["agentMetrics"] = ["main", "reviewer"]
+    elif case == "main_only":
+        agents["main"]["modelMetrics"][model]["usage"] = {"inputTokens": 30, "outputTokens": 3}
+        del agents["reviewer"]
+    elif case == "empty_subagent_usage":
+        reviewer[model]["usage"] = {}
+    elif case == "missing_subagent_usage":
+        del reviewer[model]["usage"]
+    elif case == "wrong_type_subagent_usage":
+        reviewer[model]["usage"] = []
+    elif case == "invalid_subagent_tokens":
+        reviewer[model]["usage"]["outputTokens"] = True
+    elif case == "wrong_main_model":
+        agents["main"]["modelMetrics"]["unexpected-model"] = agents["main"]["modelMetrics"].pop(model)
+    elif case == "extra_subagent_model":
+        reviewer["unexpected-model"] = {"usage": {"inputTokens": 1, "outputTokens": 1}}
+    elif case == "unaccounted_usage":
+        reviewer[model]["usage"]["inputTokens"] = 19
+    elif case == "missing_observed_agent":
+        events.insert(2, {"type": "subagent.started", "data": {"agentName": "editor"}})
+    elif case == "wrong_observed_agent_id":
+        events[-3]["data"]["usage"]["agentId"] = "another-agent"
+    elif case == "multiple_parent_calls":
+        events[3]["data"]["usage"]["parentToolCallId"] = "subagent-one"
+        events[-3]["data"]["usage"]["parentToolCallId"] = "subagent-two"
+    elif case == "unverified_session_model":
+        shutdown["modelMetrics"] = {
+            model: {"usage": {"inputTokens": 30, "outputTokens": 3}},
+            "unexpected-model": {"usage": {}},
+        }
+    elif case == "unexpected_model_change":
+        events.insert(1, {"type": "session.model_change", "data": {"newModel": "unexpected-model"}})
+    elif case == "unrequested_call":
+        calls[1]["model"] = "unexpected-model"
+        events[-3]["data"]["usage"]["model"] = "unexpected-model"
+    write_jsonl(transcript, events)
+    payload = {"status": "completed", "stdout": "answer",
+               "session_uri": "ahp-session:/session-one", "chat_uri": "ahp-chat:/chat-one",
+               "turn_id": "turn-one", "model_calls": calls}
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_ENDPOINT", "ws://127.0.0.1:12000/")
+    monkeypatch.setenv("MODEL_SELECT_VSCODE_CONNECTION_TOKEN", "fixture-connection-secret")
+    monkeypatch.setattr(dispatch, "_vscode_node", lambda cwd: "node.exe")
+    completed = subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
+    with patch.object(dispatch.subprocess, "run", return_value=completed) as run:
+        result = dispatch.dispatch_task("summary", task_kind="summary", cwd=workspace, platform="vscode",
+                                       vscode_profiles={"T1": model}, policy_path=policy, copilot_state_root=state)
+    run.assert_called_once()
+    verifier = dispatch.verify_vscode_session_telemetry(
+        workspace, COPILOT_SID, expected_profile=model, copilot_state_root=state,
+    )
+    attempt, = result["attempts"]
+    if case in ("valid", "valid_with_session_metrics"):
+        assert result["status"] == "COMPLETED" and result["model_verified"]
+        assert verifier["verified"] and verifier["model_verified"]
+        for evidence in (attempt, verifier):
+            assert evidence["effective_model"] == model
+            assert evidence["usage"]["input_tokens"] == 30
+            assert evidence["usage"]["output_tokens"] == 3
+        assert [call["sequence"] for call in attempt["model_evidence"]["model_calls"]] == [1, 2]
+    else:
+        assert result["status"] == "HOLD" and not result["model_verified"]
+        assert result["hold_reason"] == "vscode_dispatch_unconfirmed" and result["escalation_count"] == 0
+        assert not verifier["verified"] and not verifier["model_verified"]
+        assert attempt["effective_model"] is verifier["effective_model"] is None
 
 
 def test_vscode_cli_requires_configured_profiles_and_can_preview_explicit_route(capsys):
@@ -1910,6 +1985,54 @@ def test_single_model_with_observed_subagent_and_no_agent_metrics_holds(policy, 
     assert not result["model_verified"] and result["final_effective_model"] is None
     assert result["escalation_count"] == 0 and not result["attempts"][0]["accepted"]
     run.assert_called_once()
+
+
+@pytest.mark.parametrize("case", [
+    "valid", "main_only", "empty_usage", "missing_usage", "unknown_agent", "extra_model",
+])
+def test_copilot_and_public_vscode_require_the_same_participant_coverage(
+        policy, tmp_path, native_copilot, case):
+    repo, state, _, transcript = vscode_fixture(tmp_path)
+    events = copilot_events(repo)
+    events.insert(1, {"type": "subagent.started", "agentId": "sub-1", "data": {"agentName": "reviewer"}})
+    events.insert(2, {"type": "subagent.started", "agentId": "sub-2", "data": {"agentName": "editor"}})
+    agents = {
+        "main": {"modelMetrics": {COPILOT_MODEL: {"usage": COPILOT_USAGE}}},
+        "sub-1": {"agentName": "reviewer", "modelMetrics": {COPILOT_MODEL: {
+            "usage": {key: 0 for key in COPILOT_USAGE},
+        }}},
+        "sub-2": {"agentName": "editor", "modelMetrics": {COPILOT_MODEL: {
+            "usage": {key: 0 for key in COPILOT_USAGE},
+        }}},
+    }
+    if case == "main_only":
+        del agents["sub-1"], agents["sub-2"]
+    elif case == "empty_usage":
+        agents["sub-1"]["modelMetrics"][COPILOT_MODEL]["usage"] = {}
+    elif case == "missing_usage":
+        del agents["sub-1"]["modelMetrics"][COPILOT_MODEL]["usage"]
+    elif case == "unknown_agent":
+        agents["sub-3"] = agents.pop("sub-2")
+    elif case == "extra_model":
+        agents["sub-1"]["modelMetrics"][SUB_MODEL] = {"usage": COPILOT_USAGE}
+    events[-1]["data"]["agentMetrics"] = agents
+    write_jsonl(transcript, events)
+
+    result, run = run_copilot(policy, repo, events, task_kind="summary", max_escalations=1)
+    run.assert_called_once()
+    verifier = dispatch.verify_vscode_session_telemetry(
+        repo, COPILOT_SID, expected_profile="auto:balance", copilot_state_root=state,
+    )
+    if case == "valid":
+        assert result["status"] == "COMPLETED" and result["model_verified"]
+        assert verifier["verified"] and verifier["model_verified"]
+        assert result["attempts"][0]["usage"]["input_tokens"] == verifier["usage"]["input_tokens"] == 12
+        assert verifier["model_evidence"]["agents"].keys() == {"main", "sub-1", "sub-2"}
+    else:
+        assert result["status"] == "HOLD" and result["hold_reason"] == "copilot_model_unattributed"
+        assert not result["model_verified"] and result["escalation_count"] == 0
+        assert not verifier["verified"] and not verifier["model_verified"]
+        assert "copilot_model_unattributed" in verifier["reason"]
 
 
 @pytest.mark.parametrize("patterns", [(), ("approved",)])
