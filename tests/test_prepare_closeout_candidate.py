@@ -338,7 +338,8 @@ def test_inherited_editor_override_does_not_block_preparation(consumer):
 
 
 def test_observed_copilot_git_environment_allows_preparation(consumer):
-    result = invoke(consumer, env={**environment(), **COPILOT_GIT_ENV})
+    result = invoke(consumer, env={**environment(), **COPILOT_GIT_ENV,
+                                   "GIT_ASKPASS": "C:/VS Code/resources/app/extensions/git/dist/askpass.sh"})
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)["status"] == "PREPARED"
     assert owner(consumer)["state"] == "OWNED"
@@ -359,6 +360,7 @@ def test_observed_copilot_environment_is_stripped_from_all_closeout_git_children
     def checked_run(command, **kwargs):
         assert command[0] == "git"
         assert not any(key.upper().startswith("GIT_") for key in kwargs["env"])
+        assert "--no-optional-locks" in command and "core.fsmonitor=false" in command
         assert kwargs["env"]["F4_NON_GIT_SENTINEL"] == "preserved"
         commands.append(command)
         return real_run(command, **kwargs)
@@ -387,7 +389,11 @@ def test_exact_host_hardening_bundles_are_tolerated(bundle, monkeypatch):
 
 
 @pytest.mark.parametrize("overrides", [
-    {"GIT_ASKPASS": "helper"}, {"GIT_TERMINAL_PROMPT": "1"}, {"GIT_OPTIONAL_LOCKS": "1"},
+    {"GIT_TERMINAL_PROMPT": "1"}, {"GIT_OPTIONAL_LOCKS": "1"},
+    *({name: "elsewhere"} for name in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS")),
     *({"GIT_CONFIG_COUNT": count} for count in ("", "-1", "+1", " 1", "1 ", "1.0", "01", "\u0661", "9" * 5000)),
     {"GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false"},
     {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor"},
@@ -418,6 +424,27 @@ def test_unsafe_or_malformed_host_settings_reject_before_git_or_runtime_writes(t
     with pytest.raises(ValueError, match="Git environment overrides unsupported"):
         isolated_git_environment()
     assert not list(tmp_path.iterdir())
+
+
+def test_git_override_failure_leaves_no_residue_and_retry_succeeds(consumer):
+    before = runtime_bytes(consumer)
+    injected = {**environment(), **COPILOT_GIT_ENV, "GIT_ASKPASS": "/vscode/askpass.sh"}
+    rejected = invoke(consumer, env={**injected, "GIT_COMMON_DIR": str(consumer / "other")})
+    assert rejected.returncode == 1 and "GIT_COMMON_DIR" in rejected.stdout
+    assert runtime_bytes(consumer) == before
+    assert not (consumer / "artifacts/runtime/shared-closeout/owner.json").exists()
+    result = invoke(consumer, env=injected)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert owner(consumer)["state"] == "OWNED"
+
+
+def test_case_aliased_git_names_are_rejected():
+    from runtime_hooks.core._git_environment import unsupported_git_overrides
+
+    assert unsupported_git_overrides({"GIT_ASKPASS": "one", "git_askpass": "two"}) == [
+        "GIT_ASKPASS", "git_askpass"]
+    assert unsupported_git_overrides({"GIT_CONFIG_COUNT": "0", "git_config_count": "0"}) == [
+        "GIT_CONFIG_COUNT", "git_config_count"]
 
 
 def test_tolerated_override_is_dropped_from_every_git_child(consumer, monkeypatch):

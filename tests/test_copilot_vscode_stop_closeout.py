@@ -460,7 +460,7 @@ def test_copilot_hardening_environment_prepares_and_closes_out_bound_submodule(c
         config = root / config
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(str(framework), encoding="utf-8")
-    injected = {**_env(), **COPILOT_GIT_ENV}
+    injected = {**_env(), **COPILOT_GIT_ENV, "GIT_ASKPASS": "/vscode/git/askpass.sh"}
     payload = {"sessionId": "cli-env", "cwd": str(root), "hookEventName": "sessionStart"}
     started = subprocess.run(
         [sys.executable, "-B", str(bridge), "--event-type", "session_start", "--surface", "copilot"],
@@ -475,14 +475,18 @@ def test_copilot_hardening_environment_prepares_and_closes_out_bound_submodule(c
     audit_dir.mkdir()
     audit_log = audit_dir / "children.jsonl"
     (audit_dir / "sitecustomize.py").write_text(r'''
-import json, os, subprocess
+import json, os, subprocess, sys
 from pathlib import Path
 _run = subprocess.run
 def observed_run(command, **kwargs):
     if isinstance(command, (list, tuple)) and str(command[0]).lower() == 'git':
         exposed = sorted(k for k in kwargs.get('env', os.environ) if k.upper().startswith('GIT_'))
+        frame = sys._getframe(1)
+        while frame and frame.f_code.co_filename == '<string>':
+            frame = frame.f_back
+        caller = Path(frame.f_code.co_filename).name if frame else ''
         with Path(os.environ['F4_GIT_ENV_AUDIT']).open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps(dict(command=command, exposed=exposed)) + '\n')
+            stream.write(json.dumps(dict(command=command, exposed=exposed, caller=caller)) + '\n')
     return _run(command, **kwargs)
 subprocess.run = observed_run
 ''', encoding="utf-8")
@@ -536,6 +540,14 @@ print(json.dumps(result))
     assert completed.returncode == 0, completed.stdout + completed.stderr
     observations = [json.loads(row) for row in audit_log.read_text(encoding="utf-8").splitlines()]
     assert observations and all(row["exposed"] == [] for row in observations), observations
+    # The command-line hardening in this slice covers these entry helpers;
+    # downstream closeout and memory readers are still covered by the env check.
+    hardened_callers = {"prepare_closeout_candidate.py", "quick_closeout.py", "session_closeout_entry.py",
+                        "lifecycle.py", "_bound_session_start.py", "_canonical_closeout.py", "session_end.py"}
+    hardened = [row for row in observations if row["caller"] in hardened_callers]
+    assert any(row["caller"] == "prepare_closeout_candidate.py" for row in hardened), observations
+    assert all("--no-optional-locks" in row["command"] and "core.fsmonitor=false" in row["command"]
+               for row in hardened), hardened
     result = json.loads(completed.stdout)
     assert owner(root)["state"] == "RELEASED"
     receipt = json.loads(Path(result["closeout_receipt_artifact"]).read_text(encoding="utf-8"))
@@ -546,9 +558,30 @@ print(json.dumps(result))
     ).stdout.strip()
 
 
+def test_vscode_askpass_environment_runs_r1_prepare_and_r2(consumer_repo, monkeypatch):
+    root = consumer_repo
+    monkeypatch.setenv("AI_GOVERNANCE_FRAMEWORK_ROOT", str(root / SUBMODULE))
+    register(SID)
+    transcript(root)
+    for key, value in {**COPILOT_GIT_ENV, "GIT_ASKPASS": "C:/VS Code/git/askpass.sh"}.items():
+        monkeypatch.setenv(key, value)
+    start_vscode(root)
+    framework = root / SUBMODULE
+    prepared = subprocess.run(
+        [sys.executable, "-B", str(framework / "governance_tools/prepare_closeout_candidate.py"),
+         "--consumer-root", str(root), "--framework-root", str(framework), "--session-id", SID],
+        input=json.dumps(INPUT), cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
+    result = vscode_end(root, SID, surface="vscode")
+    if result["closeout_status"] != "valid":
+        pytest.fail(json.dumps(result, ensure_ascii=False))
+    assert owner(root)["state"] == "RELEASED"
+
+
 @pytest.mark.parametrize("overrides", [
     {"GIT_DIR": "elsewhere"}, {"GIT_WORK_TREE": "elsewhere"}, {"GIT_INDEX_FILE": "elsewhere"},
-    {"GIT_CONFIG_GLOBAL": "elsewhere"}, {"GIT_ASKPASS": "helper"},
+    {"GIT_CONFIG_GLOBAL": "elsewhere"}, {"GIT_COMMON_DIR": "elsewhere"},
     {"GIT_CONFIG_COUNT": "-1"}, {**COPILOT_GIT_ENV, "GIT_CONFIG_KEY_3": "safe.directory"},
     *({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": value}
       for key, value in (("core.worktree", "elsewhere"), ("core.hooksPath", "elsewhere"),

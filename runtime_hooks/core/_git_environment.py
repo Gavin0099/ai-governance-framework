@@ -8,9 +8,8 @@ from typing import Mapping
 
 # These select interactive helpers, never repository/index/object/config reads.
 # They are accepted in the host only, and never passed to a child.
-TOLERATED_GIT_ENV = frozenset({"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER"})
+TOLERATED_GIT_ENV = frozenset({"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_ASKPASS"})
 _HARDENING_ENV = {
-    "GIT_ASKPASS": "",
     "GIT_TERMINAL_PROMPT": "0",
     "GIT_OPTIONAL_LOCKS": "0",
 }

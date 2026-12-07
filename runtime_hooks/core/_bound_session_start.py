@@ -24,7 +24,7 @@ def git_toplevel(value: str) -> Path:
     path = Path(value)
     if not path.is_absolute() or not path.is_dir():
         raise ValueError("An existing absolute project root is required")
-    result = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+    result = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(path), "rev-parse", "--show-toplevel"],
                             capture_output=True, text=True, encoding="utf-8", check=True, timeout=5,
                             env=isolated_git_environment())
     return Path(result.stdout.strip()).resolve()
@@ -41,7 +41,7 @@ def _worktree_git_dir(project_root: Path) -> Path:
         raise ValueError("Memory delivery requires the exact Git worktree root")
     environment = isolated_git_environment()
     result = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root), "rev-parse", "--show-toplevel", "--absolute-git-dir"],
         capture_output=True, text=True, encoding="utf-8", check=True, timeout=5, env=environment,
     )
     lines = result.stdout.splitlines()

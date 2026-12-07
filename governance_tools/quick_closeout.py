@@ -146,7 +146,7 @@ def _test_evidence(latest: Path) -> tuple[dict, list[str], list[str]]:
 def _inspect_delivery_worktree(root: Path) -> dict:
     """Describe uncommitted delivery bytes without imposing a cleanliness gate."""
     env = isolated_git_environment()
-    command = ["git", "--no-optional-locks", "-C", str(root)]
+    command = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root)]
     head = subprocess.run(command + ["rev-parse", "HEAD"], env=env, check=True,
                           capture_output=True).stdout.decode("ascii").strip()
     # NUL records preserve spaces, Unicode, newlines and rename source paths.
