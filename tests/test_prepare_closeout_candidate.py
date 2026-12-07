@@ -566,6 +566,65 @@ def test_missing_legacy_metadata_does_not_invent_test_success():
     assert b"NOT_DONE: NOT PROVIDED\n" in data
 
 
+@pytest.mark.parametrize("checks,expected_content,expected_tier", [
+    (None, "insufficient", "no_update"),
+    ("NONE", "sufficient", "verified_state_update"),
+    ("python -m pytest tests/test_example.py -q: 1 passed", "sufficient", "working_state_update"),
+    ("python -m pytest tests/test_example.py -q: 1 failed", "sufficient", "working_state_update"),
+])
+def test_checks_observability_keeps_legacy_and_canonical_verdicts_separate(
+    consumer, checks, expected_content, expected_tier
+):
+    from governance_tools.session_end_hook import classify_closeout
+    from runtime_hooks.core._canonical_closeout import build_canonical_closeout
+
+    inputs = {key: value for key, value in INPUT.items()
+              if key not in ("checks_run", "not_done", "recommended_memory_update")}
+    if checks is not None:
+        inputs["checks_run"] = checks
+    result = invoke(consumer, inputs=inputs)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["status"] == "PREPARED" and report["closeout_executed"] is False
+    assert report["omitted_legacy_fields"] == (
+        ["checks_run", "not_done", "recommended_memory_update"] if checks is None
+        else ["not_done", "recommended_memory_update"]
+    )
+    assert bool(report["advisories"]) == (checks is None)
+    if checks is None:
+        assert all(term in report["advisories"][0] for term in (
+            "no_observable_anchor", "NONE", "failures", "does not determine",
+            "canonical closeout_status", "memory promotion",
+        ))
+    text_path = consumer / "artifacts/session-closeout.txt"
+    text = text_path.read_text(encoding="utf-8")
+    assert f"CHECKS_RUN: {checks if checks is not None else 'NOT PROVIDED'}\n" in text
+    assert "NOT_DONE: NOT PROVIDED\n" in text
+    assert "RECOMMENDED_MEMORY_UPDATE: NOT PROVIDED\n" in text
+    legacy = classify_closeout(text_path, consumer)
+    assert legacy["schema_validity"] == "valid"
+    assert legacy["content_sufficiency"] == expected_content
+    assert legacy["memory_tier"] == expected_tier
+    issues = legacy["per_layer_results"]["content_issues"]
+    assert any(i["field"] == "CHECKS_RUN" and i["type"] == "no_observable_anchor"
+               for i in issues) == (checks is None)
+    candidate = json.loads((consumer / report["candidate_identity"]["relative_path"]).read_bytes())
+    canonical = build_canonical_closeout(
+        session_id="session-A", closed_at="2026-01-01T00:00:00Z",
+        candidate_payload=candidate, existing_artifacts=frozenset({"evidence.txt"}),
+        runtime_signals={},
+    )
+    assert canonical["closeout_status"] == "valid"
+
+
+def test_explicit_not_provided_warns_without_claiming_field_was_omitted(consumer):
+    result = invoke(consumer, inputs={**INPUT, "checks_run": "NOT PROVIDED"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["omitted_legacy_fields"] == []
+    assert "no_observable_anchor" in report["advisories"][0]
+
+
 def test_builder_is_pure_and_legacy_writer_preserves_existing_serialization(tmp_path):
     candidate = {"task_intent": "摘要", "session_id": "existing", "generated_at": "existing time"}
     before = copy.deepcopy(candidate)
