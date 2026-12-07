@@ -23,6 +23,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -769,6 +770,20 @@ def _vscode_executor(profile, task, cwd, state_root):
     return dict(telemetry, rc=0, stdout=payload["stdout"])
 
 
+_NATIVE_OUTPUT_LIMIT = 1024 * 1024
+DEFAULT_TIMEOUT_SECONDS = 1800
+TOOL_GRANTS = ("read", "verify", "write")
+_COMMAND_PREFIX = re.compile(r"[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*")
+
+
+def _read_native_output(stream):
+    size = os.fstat(stream.fileno()).st_size
+    if size > _NATIVE_OUTPUT_LIMIT:
+        raise ValueError("native_output_limit_exceeded")
+    stream.seek(0)
+    return stream.read(size).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
     # On Windows a descendant may hold inherited output pipes open even
     # after the parent has been killed. Files avoid an unbounded pipe drain.
@@ -777,16 +792,142 @@ def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
         stdin.seek(0)
         proc = subprocess.run(command, stdin=stdin, stdout=stdout, stderr=stderr,
                               cwd=cwd, timeout=timeout, shell=False, env=env)
-        stdout.seek(0)
-        stderr.seek(0)
-        return subprocess.CompletedProcess(
-            proc.args, proc.returncode, stdout.read().decode("utf-8", errors="replace"),
-            stderr.read().decode("utf-8", errors="replace"),
-        )
+        return subprocess.CompletedProcess(proc.args, proc.returncode,
+                                           _read_native_output(stdout), _read_native_output(stderr))
+
+
+class _NativeProcessTreeUnconfirmed(subprocess.TimeoutExpired):
+    """Timeout cleanup could not confirm termination of the process tree."""
+
+
+def _stop_native_process_tree(process) -> bool:
+    try:
+        if os.name == "nt":
+            taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+            completed = subprocess.run([str(taskkill), "/T", "/F", "/PID", str(process.pid)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, shell=False, timeout=1)
+            stopped = completed.returncode == 0
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+            stopped = True
+        if stopped:
+            process.wait(timeout=0.5)
+            return True
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        process.kill()
+        process.wait(timeout=0.5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return False
+
+
+def _run_native_command(command, *, input, cwd, timeout):
+    with TemporaryFile() as stdin, TemporaryFile() as stdout, TemporaryFile() as stderr:
+        if input is not None:
+            stdin.write(input.encode("utf-8"))
+            stdin.seek(0)
+        process = subprocess.Popen(command, cwd=cwd, stdin=stdin if input is not None else None,
+                                   stdout=stdout, stderr=stderr, shell=False, start_new_session=os.name != "nt")
+        try:
+            rc = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            stopped = _stop_native_process_tree(process)
+            error = subprocess.TimeoutExpired if stopped else _NativeProcessTreeUnconfirmed
+            try:
+                out, err = _read_native_output(stdout), _read_native_output(stderr)
+            except ValueError:
+                out, err = "", "native_output_limit_exceeded"
+            raise error(command, timeout, output=out, stderr=err) from exc
+        return subprocess.CompletedProcess(command, rc, _read_native_output(stdout), _read_native_output(stderr))
+
+
+def _execution_request(tool_grant, allowed_commands, allow_code_execution, invocation_source):
+    if invocation_source not in ("operator", "agent"):
+        raise ValueError("invocation_source must be operator or agent")
+    if invocation_source == "agent" and tool_grant is None:
+        tool_grant = "read"
+    if tool_grant is not None and tool_grant not in TOOL_GRANTS:
+        raise ValueError("invalid tool_grant")
+    if not isinstance(allowed_commands, Sequence) or isinstance(allowed_commands, (str, bytes)):
+        raise ValueError("allowed_commands must be a sequence of command prefixes")
+    commands = tuple(allowed_commands)
+    if any(not isinstance(cmd, str) or not _COMMAND_PREFIX.fullmatch(cmd) for cmd in commands):
+        raise ValueError("allowed_commands entries must be plain command prefixes")
+    if not isinstance(allow_code_execution, bool):
+        raise ValueError("allow_code_execution must be a bool")
+    if tool_grant is None and (commands or allow_code_execution):
+        raise ValueError("execution requests require an explicit tool_grant")
+    if tool_grant == "read" and commands:
+        raise ValueError("allowed_commands require tool_grant verify or write")
+    if tool_grant == "verify" and not commands:
+        raise ValueError("tool_grant verify requires allowed_commands")
+    return tool_grant, commands, f"scoped_{invocation_source}" if tool_grant is not None else "legacy_operator"
+
+
+def _text(value):
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value if isinstance(value, str) else ""
+
+
+def answer_text(attempt) -> str:
+    stdout = attempt.get("stdout", "") if isinstance(attempt, Mapping) else ""
+    answer = None
+    saw_assistant = False
+    for event in _json_events(stdout):
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        item = event.get("item") if isinstance(event.get("item"), dict) else {}
+        if event.get("type") == "assistant.message":
+            saw_assistant = True
+            subagent = (event.get("agentId") not in (None, "main") or data.get("agentId") not in (None, "main")
+                        or data.get("parentToolCallId") is not None or data.get("initiator") == "sub-agent")
+            if not subagent and isinstance(data.get("content"), str) and data["content"].strip():
+                answer = data["content"]
+        elif event.get("type") == "result" and isinstance(event.get("result"), str):
+            answer = event["result"]
+        elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+            answer = item["text"]
+    return ("" if saw_assistant else stdout) if answer is None else answer
+
+
+def cli_acceptance_check(patterns=(), command=None, *, cwd=None, timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
+    try:
+        compiled = [re.compile(pattern) for pattern in patterns]
+    except (re.error, TypeError) as exc:
+        raise ValueError(f"invalid acceptance pattern: {exc}") from exc
+    if command is not None and (not isinstance(command, list) or not command
+                                or any(not isinstance(arg, str) or not arg for arg in command)):
+        raise ValueError("acceptance command must be a non-empty JSON array of strings")
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be a positive finite number")
+    if not compiled and command is None:
+        return None
+
+    def check(attempt):
+        text = answer_text(attempt)
+        for pattern in compiled:
+            if not pattern.search(text):
+                return False, f"acceptance_pattern_missing: {pattern.pattern}"
+        if command is not None:
+            try:
+                done = _run_native_command(command, input=json.dumps(attempt, default=str), cwd=cwd,
+                                           timeout=timeout_seconds)
+            except _NativeProcessTreeUnconfirmed:
+                raise
+            except subprocess.TimeoutExpired:
+                return False, "acceptance_command_timeout"
+            if done.returncode != 0:
+                return False, f"acceptance_command_failed: {done.returncode}"
+        return True, None
+    return check
 
 
 def _live_executor(route, task_description, *, cwd, deterministic_cmd,
-                   codex_sessions_root=None, copilot_state_root=None, antigravity_conversations_root=None, timeout=None):
+                   codex_sessions_root=None, copilot_state_root=None, antigravity_conversations_root=None, timeout=None,
+                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
     """Invoke only the selected adapter, without shell interpolation."""
     profile = route["effective_profile"]
     effort = route.get("effective_effort")
@@ -845,15 +986,27 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     else:
         raise ValueError(f"No built-in executor for {route['platform']}")
     start = time.perf_counter()
+    timed_out = False
     if timeout is None:
-        completed = subprocess.run(command, input=prompt, cwd=cwd, text=True,
-                                   encoding="utf-8", errors="replace", capture_output=True, shell=False)
+        try:
+            completed = _run_native_command(command, input=prompt, cwd=cwd, timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            tree_unconfirmed = isinstance(exc, _NativeProcessTreeUnconfirmed)
+            completed = subprocess.CompletedProcess(command, 124, _text(exc.stdout), _text(exc.stderr))
     else:
         try:
             completed = _run_bounded_codex(command, prompt, cwd, timeout)
         except subprocess.TimeoutExpired:
             return {"rc": 1, "stderr": "native dispatch timed out", "dispatch_uncertain": True}
     result = {"rc": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
+    if timed_out:
+        result["timed_out"] = True
+        result["stderr"] += f"\nexecutor_timeout after {timeout_seconds}s"
+        if tree_unconfirmed:
+            result["stderr"] += "\nnative_process_tree_termination_unconfirmed"
+            result["dispatch_uncertain"] = True
+            return result
     _, usage = _observations(result, parse_stdout=route["tier"] != "T0"
                              and route["platform"] not in ("copilot", "antigravity", "vscode"))
     if route["tier"] == "T0":
@@ -907,7 +1060,7 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
             raise ValueError("executor stdout and stderr must be strings")
         model, usage = _observations(result, parse_stdout=route["tier"] != "T0"
                                      and route["platform"] not in ("copilot", "antigravity", "vscode"))
-        for key in ("model_evidence", "telemetry_error", "dispatch_uncertain"):
+        for key in ("model_evidence", "telemetry_error", "dispatch_uncertain", "timed_out"):
             if key in result:
                 attempt[key] = copy.deepcopy(result[key])
     except Exception as exc:
@@ -918,6 +1071,8 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
     attempt.update(rc=rc, stdout=stdout, stderr=stderr, effective_model=model, usage=usage,
                    model_verified=not attempt.get("telemetry_error") and _model_matches(route["platform"], route["effective_profile"], model))
     accepted, reason = rc == 0, None if rc == 0 else f"executor_exit: {rc}"
+    if attempt.get("timed_out") is True:
+        accepted, reason = False, "executor_timeout"
     if accepted and attempt.get("telemetry_error"):
         accepted, reason = False, f"telemetry_verification_failed: {attempt['telemetry_error']}"
     if accepted and require_model and not attempt["model_verified"]:
@@ -930,13 +1085,17 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
                     or (verdict[1] is not None and not isinstance(verdict[1], str))):
                 raise ValueError("acceptance_check must return (bool, str or None)")
             accepted, reason = verdict
+        except _NativeProcessTreeUnconfirmed:
+            attempt["dispatch_uncertain"] = True
+            accepted, reason = False, "acceptance_process_tree_unconfirmed"
         except Exception as exc:
             accepted, reason = False, f"acceptance_check_error: {type(exc).__name__}: {exc}"
     attempt.update(accepted=accepted, acceptance_reason=reason)
     return attempt
 
 
-def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count, hold_reason=None):
+def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count, hold_reason=None, *,
+           tool_grant=None, allowed_commands=(), execution_mode="legacy_operator"):
     last = attempts[-1] if attempts else None
 
     def total(key):
@@ -960,6 +1119,9 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
         "capability_limit": route["capability_limit"],
         "total_cost_usd": total("cost_usd"),
         "total_duration_ms": total("duration_ms"),
+        "execution_mode": execution_mode,
+        "tool_grant": tool_grant,
+        "allowed_commands": list(allowed_commands),
         "attempts": attempts,
     }
 
@@ -969,7 +1131,9 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   policy_path=DEFAULT_POLICY_PATH, executor=None, acceptance_check=None,
                   max_escalations=2, deterministic_cmd=None,
                   codex_sessions_root=None, copilot_state_root=None, account_mode="full",
-                  antigravity_conversations_root=None, vscode_profiles=None, codex_timeout=None) -> dict:
+                  antigravity_conversations_root=None, vscode_profiles=None, codex_timeout=None,
+                  timeout_seconds=DEFAULT_TIMEOUT_SECONDS, tool_grant=None, allowed_commands=(),
+                  allow_code_execution=False, invocation_source="operator") -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -985,13 +1149,21 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     VS Code uses explicitly configured tier profiles and an Agent Host.
     An unconfirmed turn stops further dispatch for that task.
     """
+    tool_grant, allowed_commands, execution_mode = _execution_request(
+        tool_grant, allowed_commands, allow_code_execution, invocation_source)
+    audit = partial(_audit, tool_grant=tool_grant, allowed_commands=allowed_commands, execution_mode=execution_mode)
     tier, reason = classify_task_tier(task_description, task_kind=task_kind, risk_level=risk_level)
+    if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
+        raise ValueError("timeout_seconds must be a positive finite number")
     if not isinstance(max_escalations, int) or isinstance(max_escalations, bool) or max_escalations < 0:
         raise ValueError("max_escalations must be a non-negative integer")
     if codex_timeout is not None and (platform != "codex" or tier == "T0" or executor is not None
                                       or type(codex_timeout) is not int or codex_timeout < 1):
         raise ValueError("codex_timeout requires a positive integer and the built-in Codex model executor")
-    executor_limits = {"timeout": codex_timeout} if codex_timeout is not None else {}
+    executor_limits = {"timeout_seconds": timeout_seconds}
+    if codex_timeout is not None:
+        executor_limits["timeout"] = codex_timeout
     for name, callback in (("executor", executor), ("acceptance_check", acceptance_check)):
         if callback is not None and not callable(callback):
             raise ValueError(f"{name} must be callable or None")
@@ -1017,8 +1189,10 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     while True:
         hold_reason = route["hold_reason"]
         if route["decision"] == "HOLD" or (tier == "T0" and route["effective_profile"] != "deterministic"):
-            return _audit("HOLD", tier, reason, route, attempts, escalations,
+            return audit("HOLD", tier, reason, route, attempts, escalations,
                           hold_reason or "t0_requires_deterministic")
+        if tool_grant is not None:
+            return audit("HOLD", tier, reason, route, attempts, escalations, "tool_grant_isolation_unavailable")
         attempt = _attempt(route, task_description, str(Path.cwd() if cwd is None else cwd),
                            deterministic_cmd, partial(_live_executor, codex_sessions_root=codex_sessions_root,
                                                       copilot_state_root=copilot_state_root,
@@ -1028,14 +1202,14 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                            require_model=strict_profile and requested_profile is not None)
         attempts.append(attempt)
         if attempt["accepted"]:
-            return _audit("COMPLETED", tier, reason, route, attempts, escalations)
+            return audit("COMPLETED", tier, reason, route, attempts, escalations)
         if attempt.get("dispatch_uncertain") is True:
-            return _audit("HOLD", tier, reason, route, attempts, escalations, f"{platform}_dispatch_unconfirmed")
+            return audit("HOLD", tier, reason, route, attempts, escalations, f"{platform}_dispatch_unconfirmed")
         if strict_profile and requested_profile is not None:
-            return _audit("HOLD", tier, reason, route, attempts, escalations,
+            return audit("HOLD", tier, reason, route, attempts, escalations,
                           "strict_profile_escalation_blocked")
         if escalations >= max_escalations:
-            return _audit("FAILED", tier, reason, route, attempts, escalations)
+            return audit("FAILED", tier, reason, route, attempts, escalations)
         route = escalate_route(route, available_profiles=available_profiles, account_mode=account_mode,
                                vscode_profiles=vscode_profiles)
         if route["decision"] != "HOLD":
@@ -1061,13 +1235,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--max-escalations", type=int, default=2)
+    parser.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS)
+    parser.add_argument("--accept-pattern", action="append", default=[])
+    parser.add_argument("--accept-cmd-json")
     parser.add_argument("--deterministic-cmd", nargs=argparse.REMAINDER,
                         help="T0 command argv; must be the last option")
     args = vars(parser.parse_args(argv))
     dry_run, out = args.pop("dry_run"), args.pop("out")
     task = args.pop("task")
     required_text = args.pop("require_output_text")
+    patterns, accept_cmd = args.pop("accept_pattern"), args.pop("accept_cmd_json")
     try:
+        command = json.loads(accept_cmd) if accept_cmd is not None else None
+        cli_check = cli_acceptance_check(patterns, command, cwd=args["cwd"], timeout_seconds=args["timeout_seconds"])
         if required_text is not None and (not required_text or args["platform"] != "vscode"):
             raise ValueError("--require-output-text requires platform vscode and non-empty text")
         args["vscode_profiles"] = parse_vscode_profiles(args["vscode_profiles"])
@@ -1086,11 +1266,11 @@ def main(argv: list[str] | None = None) -> int:
             result = _audit(status, tier, reason, route, [], 0, hold)
         else:
             def accept_output(attempt):
-                if required_text is None or required_text in attempt["stdout"]:
-                    return True, None
-                return False, "required_output_text_missing"
+                if required_text is not None and required_text not in attempt["stdout"]:
+                    return False, "required_output_text_missing"
+                return cli_check(attempt) if cli_check is not None else (True, None)
 
-            result = dispatch_task(task, acceptance_check=accept_output if required_text is not None else None, **args)
+            result = dispatch_task(task, acceptance_check=accept_output if required_text is not None or cli_check is not None else None, **args)
         rendered = json.dumps(result, sort_keys=True, allow_nan=False) + "\n"
         if out:
             out.write_text(rendered, encoding="utf-8")
