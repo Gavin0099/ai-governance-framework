@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from governance_tools import prepare_closeout_candidate as preparation
+from governance_tools import memory_record
 from governance_tools.memory_record import _ensure_memory_write_path
 from memory_pipeline.memory_promoter import promote_candidate
 from memory_pipeline.session_snapshot import create_session_snapshot
@@ -18,6 +19,89 @@ from tests.test_prepare_stop_framework_binding import (  # noqa: F401
 
 
 FRAMEWORK = Path(__file__).resolve().parents[1]
+
+
+def hard_link(source, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(source, target)
+    except OSError as exc:
+        pytest.skip(f"filesystem cannot create hard links: {exc}")
+
+
+def test_daily_hard_link_is_rejected_before_write(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    source = tmp_path / "other.md"
+    source.write_text("unchanged", encoding="utf-8")
+    target = root / "memory" / "2026-12-07.md"
+    hard_link(source, target)
+    monkeypatch.setattr(memory_record, "_current_local_date", lambda: "2026-12-07")
+    record = memory_record.build_session_derived_record(
+        what_changed="fixture", commit="abc1234", session_id="test", memory_binding="bound",
+        test_evidence="fixture", next_step="review")
+    with pytest.raises(ValueError, match="memory write path is a hard-linked file") as error:
+        memory_record.append_session_derived_entry(project_root=root, record=record)
+    assert str(error.value).endswith(str(target))
+    assert source.read_text(encoding="utf-8") == target.read_text(encoding="utf-8") == "unchanged"
+
+
+def test_snapshot_hard_link_is_rejected_before_write(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import memory_pipeline.session_snapshot as snapshot
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 7, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(snapshot, "datetime", FixedDatetime)
+    root = tmp_path / "project"
+    source = tmp_path / "other.json"
+    source.write_text("unchanged", encoding="utf-8")
+    target = root / "memory/candidates/session_20261207T000000Z.json"
+    hard_link(source, target)
+    with pytest.raises(ValueError, match="memory write path is a hard-linked file"):
+        create_session_snapshot(root / "memory", "task", "summary", "text", "low", "auto", project_root=root)
+    assert source.read_text(encoding="utf-8") == target.read_text(encoding="utf-8") == "unchanged"
+
+
+@pytest.mark.parametrize("name", [
+    "01_active_task.md", "03_knowledge_base.md", "03_decisions.md", "04_review_log.md",
+    "04_validation_log.md", "archive/promotion_manifest.json", "candidates/candidate.json",
+])
+def test_promoter_hard_link_is_rejected_before_any_write(tmp_path, name):
+    root = tmp_path / "project"
+    memory = root / "memory"
+    candidate = memory / "candidates/candidate.json"
+    candidate.parent.mkdir(parents=True)
+    payload = json.dumps({"task": "task", "captured_at": "now", "risk": "low",
+                          "oversight": "review", "summary": "summary"})
+    candidate.write_text(payload, encoding="utf-8")
+    target = memory / name
+    source = tmp_path / "other.md"
+    source.write_text(payload if target == candidate else "unchanged", encoding="utf-8")
+    if target == candidate:
+        candidate.unlink()
+    hard_link(source, target)
+    before = {p: p.read_bytes() for p in memory.rglob("*") if p.is_file()}
+    with pytest.raises(ValueError, match="memory write path is a hard-linked file"):
+        promote_candidate(memory, candidate, "reviewer", project_root=root)
+    assert {p: p.read_bytes() for p in memory.rglob("*") if p.is_file()} == before
+    assert source.read_bytes() == before[target]
+
+
+def test_directory_components_and_single_link_file_allow_daily_write(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    target = root / "memory" / "2026-12-07.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("original\n", encoding="utf-8")
+    monkeypatch.setattr(memory_record, "_current_local_date", lambda: "2026-12-07")
+    record = memory_record.build_session_derived_record(
+        what_changed="fixture", commit="abc1234", session_id="test", memory_binding="bound",
+        test_evidence="fixture", next_step="review")
+    memory_record.append_session_derived_entry(project_root=root, record=record)
+    assert target.read_text(encoding="utf-8").startswith("original\n")
+    assert "what_changed: fixture" in target.read_text(encoding="utf-8")
 
 
 @pytest.fixture(autouse=True)

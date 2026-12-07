@@ -115,6 +115,13 @@ def _ensure_memory_write_path(project_root: Path, path: Path) -> None:
 
         if not path.resolve().is_relative_to(resolved_root):
             raise ValueError(f"CROSS_WORKTREE_MEMORY_WRITE_BLOCKED: memory write path is outside the project root: {path}")
+        try:
+            target_metadata = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISREG(target_metadata.st_mode) and target_metadata.st_nlink > 1:
+                raise ValueError(f"CROSS_WORKTREE_MEMORY_WRITE_BLOCKED: memory write path is a hard-linked file: {path}")
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"cannot verify memory write path: {path}") from exc
 
