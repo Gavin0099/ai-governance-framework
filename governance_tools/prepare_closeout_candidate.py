@@ -267,10 +267,21 @@ def prepare(consumer_root: Path, framework_root: Path, session_id: str,
         _require(candidate_path.read_bytes() == data and text_path.read_bytes() == text,
                  "reserved payload changed before confirmation")
         owner = ownership.confirm_prepared(lease, session_id, reserved["generation"])
+    omitted = [key for key in _LEGACY if key not in inputs]
+    advisories = []
+    if inputs.get("checks_run", "NOT PROVIDED").strip().upper() == "NOT PROVIDED":
+        advisories.append(
+            "CHECKS_RUN: NOT PROVIDED fails legacy content sufficiency "
+            "(no_observable_anchor) and blocks memory promotion. Explicitly provide "
+            "NONE only if no checks genuinely ran, or record actual check commands "
+            "and results, including failures. This advisory does not determine "
+            "canonical closeout_status."
+        )
     return {"status": "PREPARED", "state": owner["state"], "session_id": session_id,
             "consumer_root": str(root), "generation": owner["generation"],
             "candidate_identity": identity, "text_digest": text_digest,
-            "closeout_executed": False}
+            "closeout_executed": False, "omitted_legacy_fields": omitted,
+            "advisories": advisories}
 
 
 def main(argv: list[str] | None = None) -> int:
