@@ -100,6 +100,9 @@ def test_preflight_classifies_self_external_and_error_read_only(tmp_path, monkey
 
 def test_preflight_error_does_not_dispatch_session_end(tmp_path, monkeypatch, framework_versions):
     root = init_repo(tmp_path / "consumer")
+    other = tmp_path / "other"
+    other.mkdir()
+    link_directory(root / "memory", other)
     framework = framework_versions["repo"].resolve()
     monkeypatch.setattr(lifecycle, "resolve_framework_root", lambda _: framework)
     monkeypatch.setattr(preparation, "preflight_r2_consumer_capability",
@@ -111,6 +114,39 @@ def test_preflight_error_does_not_dispatch_session_end(tmp_path, monkeypatch, fr
     assert not result["ok"] and result["status"] == "R2_PREFLIGHT_ERROR"
     assert result["persistence"] == "NOT PERSISTED"
     assert set(root.iterdir()) == before
+    assert list(other.iterdir()) == []
+
+
+@pytest.mark.parametrize("capability", ["R2_SUPPORTED", "R2_PREFLIGHT_ERROR"])
+def test_local_memory_legacy_session_end_ignores_r2_capability(tmp_path, monkeypatch, capability):
+    monkeypatch.setattr(preparation, "preflight_r2_consumer_capability",
+                        lambda *_: {"status": capability, "reason": "test"})
+    calls = []
+    monkeypatch.setattr(lifecycle, "_run_session_end",
+                        lambda *a, **kw: calls.append((a, kw)) or {"ok": True})
+    result = lifecycle.run_lifecycle_event(
+        {"session_id": "legacy", "cwd": str(tmp_path), "hook_event_name": "sessionEnd"},
+        event_type="session_end", surface="copilot")
+    assert result["status"] == "session_end_invoked" and result["ok"]
+    assert len(calls) == 1
+
+
+def test_redirected_memory_blocks_even_supported_legacy_fallback(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    root.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    link_directory(root / "memory", other)
+    monkeypatch.setattr(preparation, "preflight_r2_consumer_capability",
+                        lambda *_: {"status": "R2_SUPPORTED"})
+    monkeypatch.setattr(lifecycle, "_run_session_end",
+                        lambda *_a, **_kw: pytest.fail("redirected memory must not be written"))
+    result = lifecycle.run_lifecycle_event(
+        {"session_id": "redirected", "cwd": str(root), "hook_event_name": "sessionEnd"},
+        event_type="session_end", surface="copilot")
+    assert result["status"] == "R2_UNSUPPORTED_REDIRECTED_MEMORY"
+    assert not result["ok"] and result["persistence"] == "NOT PERSISTED"
+    assert list(other.iterdir()) == []
 
 
 def test_pinned_consumer_preflight_and_missing_candidate_session_end(consumer_repo):
