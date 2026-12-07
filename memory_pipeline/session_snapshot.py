@@ -25,8 +25,11 @@ def create_session_snapshot(
     risk: str,
     oversight: str,
 ) -> dict:
-    candidate_dir = _ensure_candidate_dir(memory_root)
+    from governance_tools.memory_record import _ensure_memory_write_path
+
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    _ensure_memory_write_path(memory_root.parent, memory_root / "candidates" / f"session_{timestamp}.json")
+    candidate_dir = _ensure_candidate_dir(memory_root)
     snapshot_path = candidate_dir / f"session_{timestamp}.json"
 
     payload = {

@@ -114,6 +114,25 @@ def validate_framework_binding(consumer_root: Path, framework_root: Path) -> tup
     return consumer, framework
 
 
+def preflight_r2_consumer_capability(consumer_root: Path, framework_root: Path) -> dict[str, str]:
+    """Read-only classification; uncertainty never grants or denies a binding."""
+    try:
+        overrides = inherited_git_overrides()
+        _require(not overrides, "Git environment overrides unsupported: " + ", ".join(overrides))
+        consumer, framework = _root(consumer_root), _root(framework_root)
+        _require(Path(__file__).resolve().parents[1] == framework,
+                 "execute the entry from the selected framework checkout")
+        if consumer == framework:
+            return {"status": "R2_SUPPORTED", "reason": "framework self"}
+        if not framework.is_relative_to(consumer):
+            return {"status": "R2_UNSUPPORTED_EXTERNAL_FRAMEWORK",
+                    "reason": "external framework binding not admitted: framework is outside consumer root"}
+        validate_framework_binding(consumer, framework)
+        return {"status": "R2_SUPPORTED", "reason": "qualified pinned submodule"}
+    except Exception as exc:
+        return {"status": "R2_PREFLIGHT_ERROR", "reason": f"{type(exc).__name__}: {exc}"}
+
+
 def _validated_binding_fields(consumer: Path, framework: Path) -> dict[str, str]:
     relative = framework.relative_to(consumer).as_posix()
     return {
