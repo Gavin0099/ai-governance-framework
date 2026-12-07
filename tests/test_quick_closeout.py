@@ -169,13 +169,15 @@ def test_delivery_git_children_are_isolated_and_do_not_lock(delivery_repo, monke
     def inspect(args, **kwargs):
         commands.append(args)
         assert not any(key.upper().startswith("GIT_") for key in kwargs["env"])
-        assert args[:4] == ["git", "--no-optional-locks", "-C", str(delivery_repo)]
+        # #355-B: every governed child also disables the fsmonitor helper.
+        assert args[:6] == ["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+                            "-C", str(delivery_repo)]
         return actual_run(args, **kwargs)
 
     monkeypatch.setattr(quick.subprocess, "run", inspect)
     assert quick._inspect_delivery_worktree(delivery_repo)["state"] == "CLEAN"
-    assert commands[0][4:] == ["rev-parse", "HEAD"]
-    assert commands[1][4:] == ["status", "--porcelain=v1", "--untracked-files=all", "-z"]
+    assert commands[0][6:] == ["rev-parse", "HEAD"]
+    assert commands[1][6:] == ["status", "--porcelain=v1", "--untracked-files=all", "-z"]
     assert dict(os.environ) == before
 
 

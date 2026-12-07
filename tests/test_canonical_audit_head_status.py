@@ -123,11 +123,31 @@ def test_audit_entry_ok_has_no_detail(tmp_path):
     assert "linked_head_commit_detail" not in entry
 
 
-def test_session_end_hook_cli_path_on_non_git_root(tmp_path):
+def _inside_git_worktree(path: Path) -> bool:
+    probe = subprocess.run(["git", "-C", str(path), "rev-parse", "--is-inside-work-tree"],
+                           capture_output=True, text=True)
+    return probe.returncode == 0
+
+
+def test_session_end_hook_cli_path_on_non_git_root(tmp_path, monkeypatch):
     """The exact command from the issue: session_end_hook on a non-git root."""
+    # The session-end path rejects host GIT_CEILING_DIRECTORIES (#355-B), so the
+    # autouse ceiling cannot isolate it; run only where tmp_path is outside any repo.
+    monkeypatch.delenv("GIT_CEILING_DIRECTORIES")
     plain = tmp_path / "plain"
     plain.mkdir()
+    if _inside_git_worktree(plain):
+        pytest.skip("--basetemp is inside a git checkout; a non-git root needs a temp dir outside it")
     hook.run_session_end_hook(plain)
     entry = _audit_entries(plain)[-1]
     assert entry["linked_head_commit"] == ""
     assert entry["linked_head_commit_status"] == hook.HEAD_STATUS_NOT_A_GIT_REPO
+
+
+def test_session_end_hook_rejects_host_git_ceiling_override(tmp_path):
+    # The autouse fixture sets GIT_CEILING_DIRECTORIES; the governed session-end
+    # path must refuse it instead of passing a discovery override to git.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(ValueError, match="GIT_CEILING_DIRECTORIES"):
+        hook.run_session_end_hook(plain)
