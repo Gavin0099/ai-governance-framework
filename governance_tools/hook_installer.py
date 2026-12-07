@@ -67,7 +67,6 @@ LEGACY_COPILOT_TEMPLATE_DIGESTS = frozenset(
     }
 )
 COPILOT_HOOK_COMMAND_MARKER = "ai-governance-lifecycle.py"
-COPILOT_DISPATCH_GATE_MARKER = "Copilot dispatch gate: native subagent dispatch requires Model Select routing."
 # The instruction file each agent reads at session start. Copilot has its own
 # template and its own managed block; these three are files a consumer already
 # owns, so the contract goes in as a block alongside their content and never
@@ -102,19 +101,6 @@ COPILOT_LIFECYCLE_FILES = (
         COPILOT_CLI_HOOK_TEMPLATE_REL,
         Path(".github/hooks/ai-governance-copilot.json"),
         COPILOT_HOOK_COMMAND_MARKER,
-    ),
-    # Model Select at the dispatch entry: a preToolUse gate limited to the
-    # native `task` tool. Kept out of ai-governance-copilot.json so the
-    # session-lifecycle config keeps exactly its managed events.
-    (
-        Path("runtime_hooks/adapters/copilot/dispatch_gate.py"),
-        Path(".github/hooks/ai-governance-dispatch-gate.py"),
-        COPILOT_DISPATCH_GATE_MARKER,
-    ),
-    (
-        Path("governance/copilot-hooks-dispatch-gate-template.json"),
-        Path(".github/hooks/ai-governance-dispatch-gate.json"),
-        "ai-governance-dispatch-gate.py",
     ),
 )
 

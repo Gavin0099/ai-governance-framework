@@ -83,3 +83,9 @@ Scoped dispatch never falls back to a native adapter. Operator dispatch retains
 the existing model routing, acceptance, and native telemetry paths when it
 omits a scoped grant. The `tool_grant` audit field records the requested
 capability.
+
+Copilot CLI's native `task` tool accepts `model` and `reasoning_effort` routing
+arguments. Model Select's `userPromptTransformed` hook supplies a routing hint.
+If a Copilot `preToolUse` command hook times out, tool calls continue through
+Copilot's normal permission flow. See the
+[GitHub Copilot hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference).

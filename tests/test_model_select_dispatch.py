@@ -1167,7 +1167,7 @@ def test_vscode_bad_session_id_returns_unverified_without_reading_any_file(tmp_p
 
 @pytest.mark.parametrize("field", list(COPILOT_USAGE))
 @pytest.mark.parametrize("bad", [None, True, -1, "3", float("inf"), "missing"])
-def test_copilot_unknown_or_invalid_tokens_do_not_become_zero_or_fallback_to_turn_usage(tmp_path, field, bad):
+def test_public_verifier_rejects_invalid_settled_tokens_and_preserves_missing_tokens(tmp_path, field, bad):
     repo, state, _, path = vscode_fixture(tmp_path)
     events = copilot_events(repo)
     usage = copy.deepcopy(COPILOT_USAGE)
@@ -1176,6 +1176,10 @@ def test_copilot_unknown_or_invalid_tokens_do_not_become_zero_or_fallback_to_tur
     events[-1]["data"]["modelMetrics"][COPILOT_MODEL]["usage"] = usage
     write_jsonl(path, events)
     result = dispatch.verify_vscode_session_telemetry(repo, COPILOT_SID, copilot_state_root=state)
+    if bad != "missing":
+        assert not result["verified"] and not result["model_verified"]
+        assert "copilot_model_unattributed" in result["reason"]
+        return
     assert result["verified"] is True
     key = next(key for key, alias in dispatch._COPILOT_TOKENS.items() if alias == field)
     assert result["usage"][key] is None
@@ -1718,7 +1722,8 @@ def test_vscode_builtin_turn_verifies_matching_native_call_or_holds(policy, tmp_
     "valid", "valid_with_session_metrics", "missing_agent_metrics", "empty_agent_metrics",
     "wrong_type_agent_metrics", "main_only", "empty_subagent_usage", "missing_subagent_usage",
     "wrong_type_subagent_usage", "invalid_subagent_tokens", "wrong_main_model", "extra_subagent_model",
-    "unaccounted_usage", "missing_observed_agent", "wrong_observed_agent_id", "multiple_parent_calls",
+    "unaccounted_usage", "wrong_agent_usage", "missing_observed_agent", "wrong_observed_agent_id",
+    "multiple_parent_calls",
     "unverified_session_model", "unexpected_model_change", "unrequested_call",
 ])
 def test_vscode_two_call_subagent_attribution(policy, tmp_path, monkeypatch, case):
@@ -1742,6 +1747,8 @@ def test_vscode_two_call_subagent_attribution(policy, tmp_path, monkeypatch, cas
             {"type": "assistant.turn_end", "data": {"turnId": str(index)}},
         ])
     events.insert(1, {"type": "subagent.started", "data": {"agentName": "reviewer"}})
+    events[3]["data"]["usage"]["agentId"] = "main"
+    events[-2]["data"]["usage"]["agentId"] = "reviewer"
     shutdown = {
         "usageAccountingWatermarks": {COPILOT_SID: 2},
         "agentMetrics": {"main": {"modelMetrics": {
@@ -1778,6 +1785,11 @@ def test_vscode_two_call_subagent_attribution(policy, tmp_path, monkeypatch, cas
         reviewer["unexpected-model"] = {"usage": {"inputTokens": 1, "outputTokens": 1}}
     elif case == "unaccounted_usage":
         reviewer[model]["usage"]["inputTokens"] = 19
+    elif case == "wrong_agent_usage":
+        # The model total matches, and only the subagent usage is labeled.
+        del events[3]["data"]["usage"]["agentId"]
+        agents["main"]["modelMetrics"][model]["usage"]["inputTokens"] = 30
+        reviewer[model]["usage"]["inputTokens"] = 0
     elif case == "missing_observed_agent":
         events.insert(2, {"type": "subagent.started", "data": {"agentName": "editor"}})
     elif case == "wrong_observed_agent_id":
@@ -1824,6 +1836,8 @@ def test_vscode_two_call_subagent_attribution(policy, tmp_path, monkeypatch, cas
         assert result["hold_reason"] == "vscode_dispatch_unconfirmed" and result["escalation_count"] == 0
         assert not verifier["verified"] and not verifier["model_verified"]
         assert attempt["effective_model"] is verifier["effective_model"] is None
+        if case == "wrong_agent_usage":
+            assert "copilot_model_unattributed" in verifier["reason"]
 
 
 def test_vscode_cli_requires_configured_profiles_and_can_preview_explicit_route(capsys):
@@ -2032,6 +2046,66 @@ def test_copilot_and_public_vscode_require_the_same_participant_coverage(
         assert result["status"] == "HOLD" and result["hold_reason"] == "copilot_model_unattributed"
         assert not result["model_verified"] and result["escalation_count"] == 0
         assert not verifier["verified"] and not verifier["model_verified"]
+        assert "copilot_model_unattributed" in verifier["reason"]
+
+
+@pytest.mark.parametrize("case", [
+    "valid", "valid_invocation_usage", "wrong_agent_usage", "wrong_main_usage",
+    "string_settlement", "boolean_settlement",
+])
+def test_copilot_and_public_vscode_reconcile_legacy_agent_usage(
+        policy, tmp_path, native_copilot, case):
+    repo, state, _, transcript = vscode_fixture(tmp_path)
+    events = copilot_events(repo)
+    events[2]["agentId"] = "main"
+    events.insert(3, {
+        "type": "assistant.usage",
+        "data": {"agentId": "sub-1", "model": COPILOT_MODEL, "inputTokens": 20, "outputTokens": 0},
+    })
+    main_usage = dict(COPILOT_USAGE)
+    sub_usage = {"inputTokens": 20, "outputTokens": 0, "cacheReadTokens": 0, "reasoningTokens": 0}
+    settled_usage = {**COPILOT_USAGE, "inputTokens": 32}
+    if case == "valid_invocation_usage":
+        subagent_event = events[3]["data"]
+        del subagent_event["agentId"]
+        subagent_event.update(parentToolCallId="task-1", inputTokens=9)
+        events.insert(3, {"type": "subagent.started", "agentId": "sub-1", "data": {
+            "agentName": "reviewer", "parentToolCallId": "task-1",
+        }})
+        events.insert(5, {"type": "assistant.usage", "data": {**subagent_event, "inputTokens": 11}})
+    elif case == "wrong_agent_usage":
+        del events[2]["agentId"]
+        main_usage["inputTokens"], sub_usage["inputTokens"] = 32, 0
+    elif case == "wrong_main_usage":
+        settled_usage["inputTokens"] = 33
+        main_usage["inputTokens"] = 13
+    elif case == "string_settlement":
+        settled_usage["inputTokens"] = "32"
+    elif case == "boolean_settlement":
+        settled_usage["outputTokens"] = True
+    events[-1]["data"] = {
+        "modelMetrics": {COPILOT_MODEL: {"usage": settled_usage}},
+        "agentMetrics": {
+            "main": {"modelMetrics": {COPILOT_MODEL: {"usage": main_usage}}},
+            "sub-1": {"agentName": "reviewer", "modelMetrics": {COPILOT_MODEL: {"usage": sub_usage}}},
+        },
+    }
+    write_jsonl(transcript, events)
+
+    result, run = run_copilot(policy, repo, events, task_kind="summary", max_escalations=1)
+    run.assert_called_once()
+    verifier = dispatch.verify_vscode_session_telemetry(
+        repo, COPILOT_SID, expected_profile="auto:balance", copilot_state_root=state,
+    )
+    if case in ("valid", "valid_invocation_usage"):
+        assert result["status"] == "COMPLETED" and result["model_verified"]
+        assert verifier["verified"] and verifier["model_verified"]
+        assert verifier["usage"]["input_tokens"] == 32
+    else:
+        assert result["status"] == "HOLD" and not result["model_verified"]
+        assert result["escalation_count"] == 0 and not result["attempts"][0]["accepted"]
+        assert not verifier["verified"] and not verifier["model_verified"]
+        assert "copilot_model_unattributed" in result["attempts"][0]["telemetry_error"]
         assert "copilot_model_unattributed" in verifier["reason"]
 
 

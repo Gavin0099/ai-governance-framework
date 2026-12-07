@@ -264,6 +264,7 @@ _COPILOT_TOKENS = {
     "input_tokens": "inputTokens", "output_tokens": "outputTokens",
     "cache_read_tokens": "cacheReadTokens", "reasoning_tokens": "reasoningTokens",
 }
+_VSCODE_TOKENS = {**_COPILOT_TOKENS, "cache_write_tokens": "cacheWriteTokens"}
 
 
 def _copilot_is_subagent(event, data):
@@ -277,6 +278,48 @@ def _sum_usage(measurements, keys):
     return {key: sum(row[key] for row in measurements)
             if measurements and all(row[key] is not None for row in measurements) else None
             for key in keys}
+
+
+def _copilot_settled_usage(usage):
+    if not isinstance(usage, dict) or any(
+            alias in usage and (type(usage[alias]) is not int or not 0 <= usage[alias] <= sys.maxsize)
+            for alias in _VSCODE_TOKENS.values()):
+        raise ValueError("copilot_model_unattributed")
+    return {key: usage.get(alias) for key, alias in _COPILOT_TOKENS.items()}
+
+
+def _reconcile_copilot_agent_usage(agents, observations, invocation_agents):
+    by_agent_model = {}
+    for agent_id, invocation, is_subagent, model, usage in observations:
+        if all(value is None for value in usage.values()):
+            continue
+        if agent_id is None:
+            if not is_subagent:
+                # Some native streams do not label participant ownership.
+                continue
+            candidates = invocation_agents.get(invocation, set())
+            if len(candidates) != 1:
+                raise ValueError("copilot_model_unattributed")
+            agent_id = next(iter(candidates))
+        if agent_id not in agents:
+            raise ValueError("copilot_model_unattributed")
+        models = agents[agent_id]["models"]
+        if model is None and len(models) == 1:
+            model = next(iter(models))
+        if model not in models:
+            raise ValueError("copilot_model_unattributed")
+        by_agent_model.setdefault((agent_id, model), []).append(usage)
+
+    for (agent_id, model), rows in by_agent_model.items():
+        settled = agents[agent_id]["models"][model]
+        for key in _COPILOT_TOKENS:
+            values = [row[key] for row in rows if row[key] is not None]
+            if values:
+                measured = sum(values)
+                value = settled[key]
+                # An absent measurement makes the known subtotal a lower bound.
+                if value is None or value < measured or (len(values) == len(rows) and value != measured):
+                    raise ValueError("copilot_model_unattributed")
 
 
 def _copilot_agents(agent_metrics, model_metrics, call_totals, models, observed_subagents):
@@ -296,14 +339,10 @@ def _copilot_agents(agent_metrics, model_metrics, call_totals, models, observed_
             usage = metric.get("usage") if isinstance(metric, dict) else None
             if model not in models or not isinstance(usage, dict):
                 raise ValueError("copilot_model_unattributed")
-            for key, alias in _COPILOT_TOKENS.items():
-                value = usage.get(alias)
-                if value is None and key not in ("input_tokens", "output_tokens"):
-                    continue
-                if type(value) is not int or not 0 <= value <= sys.maxsize:
-                    raise ValueError("copilot_model_unattributed")
-            rows[model] = {**{key: usage.get(alias) for key, alias in _COPILOT_TOKENS.items()},
-                           "nano_aiu": _number(metric.get("totalNanoAiu"))}
+            tokens = _copilot_settled_usage(usage)
+            if tokens["input_tokens"] is None or tokens["output_tokens"] is None:
+                raise ValueError("copilot_model_unattributed")
+            rows[model] = {**tokens, "nano_aiu": _number(metric.get("totalNanoAiu"))}
             parts.setdefault(model, []).append(rows[model])
         agents[agent_id] = {"agent_name": name, "models": rows}
 
@@ -319,10 +358,7 @@ def _copilot_agents(agent_metrics, model_metrics, call_totals, models, observed_
 
     for model, measurements in parts.items():
         metric = model_metrics[model] if model_metrics is not None else {}
-        usage = metric.get("usage", {})
-        if not isinstance(usage, dict):
-            raise ValueError("copilot_model_unattributed")
-        billed = {**{key: _number(usage.get(alias)) for key, alias in _COPILOT_TOKENS.items()},
+        billed = {**_copilot_settled_usage(metric.get("usage", {})),
                   "nano_aiu": _number(metric.get("totalNanoAiu"))}
         if call_totals is not None:
             billed.update({key: call_totals[model][key] for key in _COPILOT_TOKENS
@@ -339,9 +375,6 @@ def _copilot_root(state_root):
     from .copilot_session_state import copilot_home
     return (Path(state_root).expanduser() if state_root is not None
             else copilot_home() / "session-state").resolve()
-
-
-_VSCODE_TOKENS = {**_COPILOT_TOKENS, "cache_write_tokens": "cacheWriteTokens"}
 
 
 def _match_vscode_dispatch_usage(events, session_id, model_calls=None):
@@ -488,8 +521,10 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     selected, responses, auto_tiers, event_ids = set(), set(), set(), set()
     if sum(event.get("type") == "session.shutdown" for event in events) > 1:
         raise ValueError("copilot_shutdown_ambiguous")
-    turns, shutdowns, agent_metrics, model_metrics = [], [], None, None
+    shutdown_usage, agent_metrics, model_metrics = None, None, None
     observed_subagents, subagent_invocations = set(), set()
+    invocation_agents = {}
+    legacy_observations, native_observations = [], []
     for event in events:
         data = event.get("data")
         if not isinstance(data, dict):
@@ -513,18 +548,28 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         lifecycle = isinstance(kind, str) and kind.startswith("subagent.")
         usage_record = data.get("usage") if kind == "session.usage_record" else None
         subagent_data = usage_record if isinstance(usage_record, dict) else data
-        if lifecycle or _copilot_is_subagent(event, data) or _copilot_is_subagent(event, subagent_data):
-            agent_id = event.get("agentId")
-            if agent_id in (None, "main"):
-                agent_id = subagent_data.get("agentId", data.get("agentId"))
+        is_subagent = lifecycle or _copilot_is_subagent(event, data) or _copilot_is_subagent(event, subagent_data)
+        agent_id = event.get("agentId")
+        if agent_id in (None, "main"):
+            agent_id = subagent_data.get("agentId", data.get("agentId", agent_id))
+        invocation = subagent_data.get("parentToolCallId", data.get("parentToolCallId"))
+        if is_subagent:
+            if agent_id == "main":
+                agent_id = None
             name = data.get("agentName") if lifecycle else None
-            invocation = subagent_data.get("parentToolCallId", data.get("parentToolCallId"))
             if any(value is not None and (not isinstance(value, str) or not value.strip())
                    for value in (agent_id, name, invocation)):
                 raise ValueError("copilot_model_unattributed")
-            observed_subagents.add((None if agent_id == "main" else agent_id, name))
+            observed_subagents.add((agent_id, name))
             if invocation is not None:
                 subagent_invocations.add(invocation)
+                if agent_id is not None:
+                    invocation_agents.setdefault(invocation, set()).add(agent_id)
+        if isinstance(usage_record, dict):
+            native_observations.append((
+                agent_id, invocation, is_subagent, usage_record.get("model"),
+                {key: usage_record.get(alias) for key, alias in _COPILOT_TOKENS.items()},
+            ))
         # Message content and tool output cannot supply model/usage evidence.
         if kind not in {"session.start", "session.resume", "session.model_change",
                                      "assistant.message", "assistant.usage", "session.shutdown"}:
@@ -543,10 +588,14 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 if not isinstance(data["model"], str) or not data["model"].strip():
                     raise ValueError("copilot_model_metadata_malformed")
                 responses.add(data["model"])
-            turns.append({key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()})
+            usage = {key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()}
+            legacy_observations.append((agent_id, invocation, is_subagent, data.get("model"), usage))
         if event["type"] == "session.shutdown":
             model_metrics = data.get("modelMetrics")
             agent_metrics = data.get("agentMetrics")
+            session_usage = _copilot_settled_usage(data)
+            if "usage" in data:
+                _copilot_settled_usage(data["usage"])
             if model_metrics is not None:
                 if not isinstance(model_metrics, dict) or not model_metrics:
                     raise ValueError("copilot_model_metrics_malformed")
@@ -555,12 +604,10 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                     if not isinstance(model, str) or not model.strip() or not isinstance(metric, dict):
                         raise ValueError("copilot_model_metrics_malformed")
                     responses.add(model)
-                    usage = metric.get("usage", {})
-                    measurements.append({key: _number(usage.get(alias)) if isinstance(usage, dict) else None
-                                         for key, alias in _COPILOT_TOKENS.items()})
-                shutdowns.append(measurements)
+                    measurements.append(_copilot_settled_usage(metric.get("usage", {})))
+                shutdown_usage = measurements
             elif any(alias in data for alias in _COPILOT_TOKENS.values()):
-                shutdowns.append([{key: _number(data.get(alias)) for key, alias in _COPILOT_TOKENS.items()}])
+                shutdown_usage = [session_usage]
     if observed_subagents and agent_metrics is None:
         raise ValueError("copilot_model_unattributed")
     native_calls = None
@@ -600,6 +647,8 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         agents = _copilot_agents(agent_metrics, model_metrics, call_totals, models, observed_subagents)
         if len(subagent_invocations) > len(agents) - 1:
             raise ValueError("copilot_model_unattributed")
+        observations = native_observations if native_calls is not None else legacy_observations
+        _reconcile_copilot_agent_usage(agents, observations, invocation_agents)
         model = next(iter(agents["main"]["models"]))
     else:
         model = next(iter(models))
@@ -609,7 +658,8 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         raise ValueError("copilot_auto_tier_conflict")
     # The native per-call stream replaces other usage sources when available.
     measurements = ([call["usage"] for call in native_calls] if native_calls is not None
-                    else shutdowns[0] if shutdowns else turns)
+                    else shutdown_usage if shutdown_usage is not None
+                    else [observation[-1] for observation in legacy_observations])
     usage = dict.fromkeys(_USAGE_ALIASES)
     for key, total in _sum_usage(measurements, _COPILOT_TOKENS).items():
         if native_calls is not None and total is not None and total > sys.maxsize:
