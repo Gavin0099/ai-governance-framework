@@ -33,6 +33,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from fractions import Fraction
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -112,21 +113,21 @@ def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> 
 
 
 def _number(value):
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
-        if isinstance(value, int) or math.isfinite(value):
+    if isinstance(value, (int, float, Decimal, Fraction)) and not isinstance(value, bool):
+        if (isinstance(value, int) or math.isfinite(value)) and value >= 0:
             return value
     return None
 
 
 def _json_events(stdout):
     try:
-        payload = json.loads(stdout)
+        payload = json.loads(stdout, parse_float=Decimal)
         events = payload if isinstance(payload, list) else [payload]
     except (ValueError, TypeError):
         events = []
         for line in stdout.splitlines():
             try:
-                events.append(json.loads(line))
+                events.append(json.loads(line, parse_float=Decimal))
             except ValueError:
                 continue
     return [event for event in events if isinstance(event, dict)]
@@ -156,7 +157,7 @@ def _safe_session_id(value):
 def _read_jsonl(path):
     # Native evidence is stricter than incidental stdout: a truncated or corrupt
     # record must not hide a later conflicting observation.
-    events = [json.loads(line, object_pairs_hook=_unique_fields)
+    events = [json.loads(line, object_pairs_hook=_unique_fields, parse_float=Decimal)
               for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if not events or any(not isinstance(event, dict) for event in events):
         raise ValueError("malformed_or_empty_telemetry")
@@ -901,12 +902,13 @@ def _observations(result, *, parse_stdout=True):
                                 if value is None or Fraction(str(value)) != total:
                                     value = None
                             else:
-                                value = _number(float(total) if key == "cost_usd" else sum(values))
+                                value = _number(total if key == "cost_usd" else sum(values))
             measurement[key] = value
         measurements.append(measurement)
     usage = {
         key: None if not measurements or any(turn[key] is None for turn in measurements)
-        else _number(sum(turn[key] for turn in measurements))
+        else _number(sum((Fraction(str(turn[key])) for turn in measurements), Fraction()) if key == "cost_usd"
+                     else sum(turn[key] for turn in measurements))
         for key in aliases
     }
     normalized = result.get("usage")
@@ -916,11 +918,11 @@ def _observations(result, *, parse_stdout=True):
             # Normalized cost/tokens must not hide an unknown contributing turn.
             if key in normalized and (not measurements or usage[key] is not None or key == "duration_ms"):
                 reported = _number(normalized[key])
-                if measurements and key != "duration_ms" and reported != usage[key]:
+                if measurements and key != "duration_ms" and (reported is None or Fraction(str(reported)) != Fraction(str(usage[key]))):
                     usage[key] = None
                 else:
                     usage[key] = reported
-    return (next(iter(models)) if len(models) == 1 else None), {key: _number(value) for key, value in usage.items()}
+    return (next(iter(models)) if len(models) == 1 else None), {key: (float(value) if isinstance(value, (Decimal, Fraction)) else _number(value)) for key, value in usage.items()}
 
 
 def _model_matches(platform, profile, model):
@@ -1556,7 +1558,9 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
 
     def total(key):
         values = [attempt["usage"][key] for attempt in attempts]
-        return None if any(value is None for value in values) else _number(sum(values))
+        return None if any(value is None for value in values) else (
+            float(sum((Fraction(str(value)) for value in values), Fraction()))
+            if key == "cost_usd" and values else _number(sum(values)))
 
     return {
         "status": status,

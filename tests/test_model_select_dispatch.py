@@ -227,7 +227,7 @@ def test_dispatch_rejected_attempt_escalates_with_same_task_and_acceptance(polic
     assert result["initial_tier"] == "T1" and result["final_tier"] == "T2"
     assert result["final_profile"] == "sonnet" and result["model_verified"] is True
     assert result["final_effective_model"] == "claude-sonnet-5"
-    assert result["total_cost_usd"] == pytest.approx(0.3) and result["total_duration_ms"] == 30
+    assert result["total_cost_usd"] == 0.3 and result["total_duration_ms"] == 30
     assert [a["acceptance_reason"] for a in result["attempts"]] == ["source fidelity failure", "source checked"]
     assert [call.args[1] for call in executor.call_args_list] == ["summary", "summary"]
     assert acceptance.call_count == 2
@@ -2796,3 +2796,20 @@ def test_copilot_and_public_vscode_reconcile_observations_on_each_model(
         assert result["status"] == "HOLD" and not result["model_verified"]
         assert result["escalation_count"] == 0
         assert not verifier["verified"] and not verifier["model_verified"]
+
+@pytest.mark.parametrize("stdout, normalized, expected", [
+    ('{"type":"turn.completed","usage":{"cost_usd":0.1}}\n{"type":"turn.completed","usage":{"cost_usd":0.2}}', {"cost_usd": 0.3}, 0.3),
+    ('{"type":"result","cost_usd":0.10000000000000001,"total_cost_usd":0.1}', {}, None),
+    ('{"type":"result","total_cost_usd":0.3,"modelUsage":{"a":{"costUSD":0.1},"b":{"costUSD":0.2}}}', {}, 0.3),
+    ('{"type":"result","total_cost_usd":0.30000000000000001,"modelUsage":{"a":{"costUSD":0.1},"b":{"costUSD":0.2}}}', {}, None),
+])
+def test_cost_decimal_text_is_reconciled_exactly(stdout, normalized, expected):
+    _, usage = dispatch._observations({"stdout": stdout, "usage": normalized})
+    assert usage["cost_usd"] == expected
+
+
+def test_native_jsonl_preserves_decimal_text(tmp_path):
+    path = tmp_path / "usage.jsonl"
+    path.write_text('{"cost_usd":0.10000000000000001}\n', encoding="utf-8")
+    event, = dispatch._read_jsonl(path)
+    assert str(event["cost_usd"]) == "0.10000000000000001"
