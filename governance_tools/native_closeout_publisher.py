@@ -49,15 +49,11 @@ class Profile:
         self.cwd_matches_root = cwd_matches_root
 
 
-def _cwd_is_root(cwd, root):
-    return Path(cwd).resolve() == root
-
-
 CODEX = Profile(event_provider="codex", source_kind="codex_sessionend_observed_snapshot",
                 platform_key="codex_version", format_version=FORMAT_VERSION,
                 provider_class=h.NativeTranscriptProvider,
                 snapshot_validator=h._validate_native_snapshot,
-                cwd_matches_root=_cwd_is_root)
+                cwd_matches_root=h._same_worktree_root)
 
 
 class DeadlineExpired(TimeoutError):
