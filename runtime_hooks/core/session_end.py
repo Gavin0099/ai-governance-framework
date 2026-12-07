@@ -1151,7 +1151,11 @@ def run_session_end(
     # ── Canonical closeout — orchestration layer input collection ─────────────
     # build_canonical_closeout() is a pure function; all IO is collected here
     # by the caller so the function itself remains deterministic and replayable.
-    if enforce_session_binding and not binding_valid:
+    if enforce_session_binding and (
+        not binding_valid or checks.get("closeout_pre_binding_status", "eligible") != "eligible"
+    ):
+        # A runtime candidate can match even when the hook rejected the shared
+        # text. Keep it out of canonical qualification and completion marking.
         _closeout_candidate = None
     _artifacts_referenced = (_closeout_candidate or {}).get("artifacts_referenced") or []
     # WEAK SIGNAL: existence check only. Proves the path exists on disk; does

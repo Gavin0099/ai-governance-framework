@@ -1,14 +1,23 @@
+import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from governance_tools import shared_closeout_ownership as ownership
 from governance_tools.session_end_hook import run_session_end_hook
-from runtime_hooks.core._canonical_closeout import write_candidate, write_session_envelope
+from runtime_hooks.core._canonical_closeout import (
+    build_candidate_artifact,
+    write_candidate,
+    write_session_envelope,
+)
 
 
 _FIXTURE_ROOT = Path(__file__).parent / "_tmp_p1b_session_end_hook_closeout_bridge"
@@ -44,10 +53,15 @@ def _write_bound_candidate(
     )
 
 
+def _mark_closeout_after_envelope(closeout: Path, envelope: dict) -> None:
+    stamp = Path(envelope["artifact_path"]).stat().st_mtime_ns + 1_000_000_000
+    os.utime(closeout, ns=(stamp, stamp))
+
+
 def test_session_end_hook_writes_non_missing_canonical_closeout_when_closeout_present() -> None:
     repo = _reset_fixture("bridge_valid_closeout")
     session_id = "bridge-valid-closeout"
-    write_session_envelope(session_id, repo, provider="test")
+    envelope = write_session_envelope(session_id, repo, provider="test")
     closeout = repo / "artifacts" / "session-closeout.txt"
     closeout.parent.mkdir(parents=True, exist_ok=True)
     touched = repo / "src" / "main.cpp"
@@ -72,6 +86,7 @@ def test_session_end_hook_writes_non_missing_canonical_closeout_when_closeout_pr
         + "\n",
         encoding="utf-8",
     )
+    _mark_closeout_after_envelope(closeout, envelope)
 
     _write_bound_candidate(
         repo,
@@ -95,7 +110,7 @@ def test_session_end_hook_accepts_closeout_metadata_lines_when_closeout_present(
     # CHECKS_RUN below claims an earlier local hook execution, not a mention.
     (repo / "artifacts" / "runtime" / "verdicts").mkdir(parents=True, exist_ok=True)
     session_id = "bridge-metadata-lines"
-    write_session_envelope(session_id, repo, provider="test")
+    envelope = write_session_envelope(session_id, repo, provider="test")
     closeout = repo / "artifacts" / "session-closeout.txt"
     closeout.parent.mkdir(parents=True, exist_ok=True)
     touched = repo / "src" / "main.cpp"
@@ -120,6 +135,7 @@ def test_session_end_hook_accepts_closeout_metadata_lines_when_closeout_present(
         + "\n",
         encoding="utf-8",
     )
+    _mark_closeout_after_envelope(closeout, envelope)
 
     _write_bound_candidate(
         repo,
@@ -241,6 +257,189 @@ def test_stale_closeout_is_not_promoted_for_new_session() -> None:
     )
 
 
+@pytest.mark.parametrize("bound", [True, False], ids=["bound-to-envelope", "pre-session-stale"])
+def test_same_tick_closeout_requires_session_evidence(tmp_path: Path, bound: bool) -> None:
+    session_id = "coarse-clock-session"
+    (tmp_path / "item.txt").write_text("item", encoding="utf-8")
+    closeout = tmp_path / "artifacts" / "session-closeout.txt"
+    closeout.parent.mkdir()
+    body = (
+        "TASK_INTENT: bound task\nWORK_COMPLETED: updated item.txt\n"
+        "FILES_TOUCHED: item.txt\nCHECKS_RUN: NONE\nOPEN_RISKS: NONE\n"
+        "NOT_DONE: NONE\nRECOMMENDED_MEMORY_UPDATE: NO_UPDATE\n"
+    )
+    if not bound:
+        closeout.write_text(body, encoding="utf-8")
+    envelope = write_session_envelope(session_id, tmp_path, provider="test")
+    envelope_path = Path(envelope["artifact_path"])
+    if bound:
+        digest = hashlib.sha256(envelope_path.read_bytes()).hexdigest()
+        closeout.write_text(body + f"SESSION_ENVELOPE_SHA256: {digest}\n", encoding="utf-8")
+    _write_bound_candidate(tmp_path, session_id, task_intent="bound task",
+                           work_summary="updated item.txt", artifacts_referenced=["item.txt"])
+    coarse = 1_750_000_000
+    os.utime(envelope_path, (coarse, coarse))
+    os.utime(closeout, (coarse, coarse))
+    assert envelope_path.stat().st_mtime_ns == closeout.stat().st_mtime_ns
+
+    result = run_session_end_hook(tmp_path, hook_session_id=session_id, ledger_write_allowed=False)
+    if bound:
+        assert result["closeout_status"] == "valid"
+        assert result["closeout_pre_binding_status"] == "eligible"
+    else:
+        assert result["closeout_status"] == "stale_or_mismatched"
+        assert result["closeout_pre_binding_status"] == "closeout_same_tick_unbound"
+        assert result["decision"] == "DO_NOT_PROMOTE"
+        assert result["promoted"] is False
+
+
+_MANUAL_CLOSEOUT = (
+    "TASK_INTENT: manual closeout\nWORK_COMPLETED: updated item.txt\n"
+    "FILES_TOUCHED: item.txt\nCHECKS_RUN: NONE\nOPEN_RISKS: NONE\n"
+    "NOT_DONE: NONE\nRECOMMENDED_MEMORY_UPDATE: NO_UPDATE\n"
+)
+
+
+@pytest.mark.parametrize("write_order", ["created", "rewritten", "stale"])
+def test_documented_manual_closeout_in_same_tick(tmp_path: Path, write_order: str) -> None:
+    session_id = "manual-coarse-clock"
+    (tmp_path / "item.txt").write_text("item", encoding="utf-8")
+    closeout = tmp_path / "artifacts" / "session-closeout.txt"
+    closeout.parent.mkdir()
+    if write_order == "stale":
+        closeout.write_text(_MANUAL_CLOSEOUT, encoding="utf-8")
+    elif write_order == "rewritten":
+        closeout.write_text(_MANUAL_CLOSEOUT.replace("manual closeout", "prior task"), encoding="utf-8")
+
+    envelope = write_session_envelope(session_id, tmp_path, provider="test")
+    if write_order != "stale":
+        # The documented manual input is written as plain text, with the seven
+        # required fields and a separate candidate for the active session.
+        closeout.write_text(_MANUAL_CLOSEOUT, encoding="utf-8")
+    _write_bound_candidate(tmp_path, session_id, task_intent="manual closeout",
+                           work_summary="updated item.txt", artifacts_referenced=["item.txt"])
+    coarse = 1_750_000_000
+    envelope_path = Path(envelope["artifact_path"])
+    os.utime(envelope_path, (coarse, coarse))
+    os.utime(closeout, (coarse, coarse))
+    assert envelope_path.stat().st_mtime_ns == closeout.stat().st_mtime_ns
+
+    result = run_session_end_hook(tmp_path, ledger_write_allowed=False)
+    completion = tmp_path / "artifacts" / "runtime" / "closeout-completions" / f"{session_id}.json"
+    if write_order == "stale":
+        assert result["closeout_status"] == "stale_or_mismatched"
+        assert result["closeout_pre_binding_status"] == "closeout_same_tick_unbound"
+        assert result["promoted"] is False
+        assert not completion.exists()
+    else:
+        assert result["closeout_status"] == "valid"
+        assert result["closeout_pre_binding_status"] == "eligible"
+        assert completion.is_file()
+
+
+def test_unbound_same_tick_closeout_allows_corrected_retry(tmp_path: Path) -> None:
+    session_id = "manual-coarse-clock-retry"
+    (tmp_path / "item.txt").write_text("item", encoding="utf-8")
+    closeout = tmp_path / "artifacts" / "session-closeout.txt"
+    closeout.parent.mkdir()
+    closeout.write_text(_MANUAL_CLOSEOUT, encoding="utf-8")
+    envelope = write_session_envelope(session_id, tmp_path, provider="test")
+    _write_bound_candidate(tmp_path, session_id, task_intent="manual closeout",
+                           work_summary="updated item.txt", artifacts_referenced=["item.txt"])
+    coarse = 1_750_000_000
+    os.utime(envelope["artifact_path"], (coarse, coarse))
+    os.utime(closeout, (coarse, coarse))
+
+    rejected = run_session_end_hook(tmp_path, hook_session_id=session_id, ledger_write_allowed=False)
+    assert rejected["closeout_pre_binding_status"] == "closeout_same_tick_unbound"
+    completion = tmp_path / "artifacts" / "runtime" / "closeout-completions" / f"{session_id}.json"
+    assert not completion.exists()
+
+    os.utime(closeout, (coarse - 1, coarse - 1))
+    still_stale = run_session_end_hook(tmp_path, hook_session_id=session_id, ledger_write_allowed=False)
+    assert still_stale["closeout_pre_binding_status"] == "closeout_before_session_start"
+    assert not completion.exists()
+
+    closeout.write_text(_MANUAL_CLOSEOUT, encoding="utf-8")
+    _mark_closeout_after_envelope(closeout, envelope)
+    corrected = run_session_end_hook(tmp_path, hook_session_id=session_id, ledger_write_allowed=False)
+    assert corrected["session_binding"]["status"] == "valid"
+    assert corrected["closeout_status"] == "valid"
+    assert completion.is_file()
+
+
+def test_stale_closeout_with_matching_candidate_still_fails_closed(tmp_path: Path) -> None:
+    session_id = "stale-matching-session"
+    envelope = write_session_envelope(session_id, tmp_path, provider="test")
+    (tmp_path / "item.txt").write_text("item", encoding="utf-8")
+    closeout = tmp_path / "artifacts" / "session-closeout.txt"
+    closeout.write_text(
+        "TASK_INTENT: bound task\nWORK_COMPLETED: updated item.txt\n"
+        "FILES_TOUCHED: item.txt\nCHECKS_RUN: NONE\nOPEN_RISKS: NONE\n"
+        "NOT_DONE: NONE\nRECOMMENDED_MEMORY_UPDATE: NO_UPDATE\n",
+        encoding="utf-8",
+    )
+    _write_bound_candidate(tmp_path, session_id, task_intent="bound task",
+                           work_summary="updated item.txt", artifacts_referenced=["item.txt"])
+    stamp = Path(envelope["artifact_path"]).stat().st_mtime - 5
+    os.utime(closeout, (stamp, stamp))
+    result = run_session_end_hook(tmp_path, hook_session_id=session_id, ledger_write_allowed=False)
+    assert result["closeout_status"] == "stale_or_mismatched"
+    assert result["closeout_pre_binding_status"] == "closeout_before_session_start"
+    assert result["promoted"] is False
+
+
+@pytest.mark.parametrize("digest_matches", [True, False], ids=["prepared", "changed-text"])
+def test_same_tick_r2_requires_exact_prepared_payload(tmp_path: Path, digest_matches: bool) -> None:
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    repo = tmp_path.resolve()
+    session_id = "coarse-r2-session"
+    envelope = write_session_envelope(
+        session_id, repo, provider="codex", bound_consumer_root=repo,
+    )
+    (repo / "item.txt").write_text("item", encoding="utf-8")
+    relative, _, candidate_bytes = build_candidate_artifact(
+        session_id, {
+            "task_intent": "prepared task", "work_summary": "updated item.txt",
+            "tools_used": ["inspect"], "artifacts_referenced": ["item.txt"], "open_risks": [],
+        },
+        timestamp="20260101T000000000000Z", generated_at=datetime.now(timezone.utc).isoformat(),
+    )
+    body = (
+        b"TASK_INTENT: prepared task\nWORK_COMPLETED: updated item.txt\n"
+        b"FILES_TOUCHED: item.txt\nCHECKS_RUN: NONE\nOPEN_RISKS: NONE\n"
+        b"NOT_DONE: NONE\nRECOMMENDED_MEMORY_UPDATE: NO_UPDATE\n"
+    )
+    closeout = repo / ownership.TEXT
+    with ownership.execution_exclusion(repo) as lease:
+        owner = ownership.acquire_owner(
+            lease, session_id,
+            {"relative_path": relative.as_posix(), "sha256": hashlib.sha256(candidate_bytes).hexdigest()},
+            hashlib.sha256(body).hexdigest(),
+        )
+        candidate_path = repo / relative
+        candidate_path.parent.mkdir(parents=True)
+        candidate_path.write_bytes(candidate_bytes)
+        closeout.write_bytes(body)
+        ownership.confirm_prepared(lease, session_id, owner["generation"])
+        ownership.begin_closeout(lease, session_id, owner["generation"])
+        if not digest_matches:
+            # Optional metadata changes the bytes without breaking content comparison.
+            closeout.write_bytes(body + b"TASK_ID: rewritten\n")
+        coarse = 1_750_000_000
+        os.utime(envelope["artifact_path"], (coarse, coarse))
+        os.utime(closeout, (coarse, coarse))
+        result = run_session_end_hook(repo, hook_session_id=session_id, ledger_write_allowed=False)
+
+    if digest_matches:
+        assert result["closeout_status"] == "valid"
+        assert result["closeout_pre_binding_status"] == "eligible"
+    else:
+        assert result["closeout_status"] == "stale_or_mismatched"
+        assert result["closeout_pre_binding_status"] == "closeout_same_tick_unbound"
+        assert result["promoted"] is False
+
+
 def test_fresh_but_different_closeout_is_not_bound_to_session_candidate() -> None:
     repo = _reset_fixture("bridge_content_mismatch")
     session_id = "bridge-content-mismatch"
@@ -288,7 +487,7 @@ def test_fresh_but_different_closeout_is_not_bound_to_session_candidate() -> Non
 def test_consumed_closeout_cannot_be_reused(monkeypatch) -> None:
     repo = _reset_fixture("bridge_consumed_once")
     session_id = "bridge-consumed-once"
-    write_session_envelope(session_id, repo, provider="test")
+    envelope = write_session_envelope(session_id, repo, provider="test")
     touched = repo / "consumed.txt"
     touched.write_text("consumed once\n", encoding="utf-8")
     closeout = repo / "artifacts" / "session-closeout.txt"
@@ -308,6 +507,7 @@ def test_consumed_closeout_cannot_be_reused(monkeypatch) -> None:
         + "\n",
         encoding="utf-8",
     )
+    _mark_closeout_after_envelope(closeout, envelope)
 
     _write_bound_candidate(
         repo,
@@ -328,6 +528,7 @@ def test_consumed_closeout_cannot_be_reused(monkeypatch) -> None:
     monkeypatch.setattr(hook_module, "_ingest_transcript_for_closeout", _unexpected_side_effect)
     second = run_session_end_hook(repo, hook_session_id=session_id)
 
+    assert first["closeout_status"] == "valid"
     assert first["session_binding"]["status"] == "valid"
     assert second["session_binding"]["status"] == "already_consumed"
     assert second["closeout_status"] == "stale_or_mismatched"
