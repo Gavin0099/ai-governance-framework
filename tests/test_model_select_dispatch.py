@@ -7,10 +7,12 @@ intentionally tested separately from measured zero usage.
 import copy
 import json
 import os
+import signal
 from pathlib import Path
 import stat
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -168,6 +170,7 @@ def test_dispatch_selects_real_route_before_executor_and_returns_full_audit(poli
         "tier_reason": "description: T1", "escalated": False, "escalation_count": 0,
         "final_profile": "gpt-6-luna", "final_effort": "low", "final_effective_model": "gpt-6-luna",
         "model_verified": True, "hold_reason": None, "capability_limit": None, "total_cost_usd": 0.25, "total_duration_ms": 10,
+        "execution_mode": "legacy_operator", "tool_grant": None, "allowed_commands": [],
         "attempts": [{"route": real_select("codex", "T1", policy_path=policy), **observation(),
                       "model_verified": True, "accepted": True, "acceptance_reason": None}],
     }
@@ -580,12 +583,12 @@ def test_live_model_executor_uses_selected_profile_safe_argv_and_stdin(policy, t
     if platform == "codex":
         write_jsonl(sessions / "2026/12/02/rollout-fixed-fixed.jsonl",
                     [{"type": "turn_context", "payload": {"model": "gpt-6-luna"}}])
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess(command, 0, stdout, "")) as run:
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess(command, 0, stdout, "")) as run:
         with patch.object(dispatch.time, "perf_counter", side_effect=[10, 10.125]):
             result = dispatch.dispatch_task("summary; $(not shell text)", platform=platform, cwd=ROOT,
                                             task_kind=kind, policy_path=policy, codex_sessions_root=sessions)
-    run.assert_called_once_with(command, input="summary; $(not shell text)", cwd=str(ROOT), text=True,
-                                encoding="utf-8", errors="replace", capture_output=True, shell=False)
+    run.assert_called_once_with(command, input="summary; $(not shell text)", cwd=str(ROOT),
+                                timeout=dispatch.DEFAULT_TIMEOUT_SECONDS)
     assert result["status"] == "COMPLETED" and result["model_verified"] is True
     assert result["total_duration_ms"] == (1234 if platform == "claude" else 125)
 
@@ -593,7 +596,7 @@ def test_live_model_executor_uses_selected_profile_safe_argv_and_stdin(policy, t
 def test_t0_builtin_runs_only_exact_deterministic_command_and_treats_output_as_data(policy):
     command = ["git", "rev-parse", "HEAD"]
     stdout = '{"model":"untrusted-output","usage":{"cost_usd":999}}'
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess(command, 0, stdout, "")) as run:
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess(command, 0, stdout, "")) as run:
         with patch.object(dispatch.time, "perf_counter", side_effect=[1, 1.025]):
             result = dispatch.dispatch_task("git SHA", platform="claude", risk_level="L2", policy_path=policy,
                                             deterministic_cmd=command)
@@ -619,14 +622,14 @@ def test_t0_real_subprocess_integration_uses_cwd_without_any_model(policy, tmp_p
 def test_missing_deterministic_command_or_unsupported_executor_fails_without_process(policy, platform, kind, monkeypatch):
     monkeypatch.delenv("MODEL_SELECT_AGY_BIN", raising=False)
     monkeypatch.setattr(dispatch.shutil, "which", lambda name: None)
-    with patch.object(dispatch.subprocess, "run") as run:
+    with patch.object(dispatch, "_run_native_command") as run:
         result = dispatch.dispatch_task("operation", task_kind=kind, platform=platform, policy_path=policy, max_escalations=0)
     assert result["status"] == "FAILED" and result["attempts"][0]["rc"] == 1
     run.assert_not_called()
 
 
 def test_native_spawn_failure_is_audited_and_capped(policy):
-    with patch.object(dispatch.subprocess, "run", side_effect=FileNotFoundError("missing CLI")) as run:
+    with patch.object(dispatch, "_run_native_command", side_effect=FileNotFoundError("missing CLI")) as run:
         result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, max_escalations=0)
     assert result["status"] == "FAILED" and run.call_count == 1
     assert "FileNotFoundError: missing CLI" in result["attempts"][0]["stderr"]
@@ -701,7 +704,7 @@ def test_cli_failed_execution_exits_one(policy):
 
 
 def test_cli_missing_policy_exits_two_without_spawn(tmp_path, capsys):
-    with patch.object(dispatch.subprocess, "run") as run:
+    with patch.object(dispatch, "_run_native_command") as run:
         rc = dispatch.main(["--task", "summary", "--platform", "codex", "--policy-path", str(tmp_path / "absent")])
     assert rc == 2 and json.loads(capsys.readouterr().out)["hold_reason"] == "policy_unreadable"
     run.assert_not_called()
@@ -716,7 +719,7 @@ def codex_stdout(sid="thread-1", model=None):
 
 def live_codex(policy, sessions, stdout=None, **kwargs):
     stdout = codex_stdout() if stdout is None else stdout
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout, "")) as run:
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess([], 0, stdout, "")) as run:
         result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
                                         codex_sessions_root=sessions, max_escalations=0, **kwargs)
     assert run.call_count == 1
@@ -908,7 +911,7 @@ def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(
     task = "summary&ver|echo pwned %PATH%"
     def run(command, **kwargs):
         assert command[:5] == [str(native_copilot), "--session-id", COPILOT_SID, "--output-format", "json"]
-        assert command[5:7] == ["-p", task] and kwargs["input"] is None and kwargs["shell"] is False
+        assert command[5:7] == ["-p", task] and kwargs["input"] is None
         assert kwargs["cwd"] == str(tmp_path)
         assert command[7:] == (["--model", "auto", "--auto-tier", tier] if tier else
                                ["--model", model] + (["--reasoning-effort", effort] if effort else []))
@@ -918,7 +921,7 @@ def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(
         return subprocess.CompletedProcess(command, 0, json.dumps({"model": "untrusted", "usage": {"cost_usd": 99}}), "")
     with patch.object(dispatch, "os", SimpleNamespace(name=host, environ={})), \
             patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), \
-            patch.object(dispatch.subprocess, "run", side_effect=run):
+            patch.object(dispatch, "_run_native_command", side_effect=run):
         result = dispatch.dispatch_task(task, platform="copilot", cwd=tmp_path, task_kind="summary", policy_path=policy,
                                         requested_profile=profile, available_profiles=[profile], strict_profile=True,
                                         copilot_state_root=state, account_mode="auto_only" if tier else "full")
@@ -943,7 +946,7 @@ def test_copilot_cmd_metacharacters_never_reach_batch_wrapper_argv(
         return str(wrapper) if name == "copilot" or lookup_returns_wrapper else None
     with patch.object(dispatch, "os", SimpleNamespace(name="nt", environ={})), \
             patch.object(dispatch.shutil, "which", side_effect=which) as lookup, \
-            patch.object(dispatch.subprocess, "run") as run:
+            patch.object(dispatch, "_run_native_command") as run:
         result = dispatch.dispatch_task("summary&ver|echo pwned %PATH%", platform="copilot",
                                         task_kind="summary", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=tmp_path / "state", max_escalations=0)
@@ -975,7 +978,7 @@ def _run_npm_copilot(policy, tmp_path, shim, machine):
     with patch.object(dispatch, "os", SimpleNamespace(name="nt", environ={})), \
             patch.object(dispatch.platform, "machine", return_value=machine), \
             patch.object(dispatch.shutil, "which", side_effect=which), \
-            patch.object(dispatch.subprocess, "run", return_value=failed) as run:
+            patch.object(dispatch, "_run_native_command", return_value=failed) as run:
         result = dispatch.dispatch_task("summary&ver|echo pwned %PATH%", platform="copilot",
                                         task_kind="summary", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=tmp_path / "state", max_escalations=0)
@@ -990,7 +993,7 @@ def test_npm_shim_runs_the_packaged_native_binary_never_the_shim(policy, tmp_pat
     run.assert_called_once()
     command = run.call_args.args[0]
     assert command[0] == str(native) and command[0].endswith("copilot.exe")
-    assert str(shim) not in command and run.call_args.kwargs["shell"] is False
+    assert str(shim) not in command
     assert command[5:7] == ["-p", "summary&ver|echo pwned %PATH%"]
     assert result["status"] == "FAILED" and result["attempts"][0]["rc"] == 1
 
@@ -1018,7 +1021,7 @@ def test_npm_shim_lookup_is_windows_only(policy, tmp_path):
         return str(shim) if name == "copilot.cmd" else None
     with patch.object(dispatch, "os", SimpleNamespace(name="posix", environ={})), \
             patch.object(dispatch.shutil, "which", side_effect=which), \
-            patch.object(dispatch.subprocess, "run") as run:
+            patch.object(dispatch, "_run_native_command") as run:
         result = dispatch.dispatch_task("summary", platform="copilot", task_kind="summary", cwd=tmp_path,
                                         policy_path=policy, copilot_state_root=tmp_path / "state",
                                         max_escalations=0)
@@ -1029,7 +1032,7 @@ def test_npm_shim_lookup_is_windows_only(policy, tmp_path):
 
 def test_builtin_copilot_never_resumes_an_existing_generated_id(policy, tmp_path):
     copilot_state(tmp_path, tmp_path)
-    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch.subprocess, "run") as run:
+    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch, "_run_native_command") as run:
         result = dispatch.dispatch_task("summary", platform="copilot", policy_path=policy,
                                         copilot_state_root=tmp_path, max_escalations=0)
     assert result["status"] == "FAILED" and "already_exists" in result["attempts"][0]["stderr"]
@@ -1043,7 +1046,7 @@ def test_builtin_copilot_rejects_wrong_surface_or_missing_native_session(policy,
             copilot_state(tmp_path / "state", tmp_path, client=client)
         return subprocess.CompletedProcess(command, 0, "answer", "")
     acceptance = Mock(return_value=(True, "cannot override binding"))
-    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch.subprocess, "run", side_effect=run):
+    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch, "_run_native_command", side_effect=run):
         result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=tmp_path / "state", max_escalations=0, acceptance_check=acceptance)
     assert result["status"] == "FAILED" and not result["model_verified"]
@@ -1216,7 +1219,7 @@ def test_antigravity_invalid_or_unavailable_strict_profile_never_executes(policy
 
 
 def test_antigravity_t0_never_falls_back_to_model_or_interprets_stdout(policy):
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"model":"gemini-4-hydrogen-xhigh"}', "")) as run:
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess([], 0, '{"model":"gemini-4-hydrogen-xhigh"}', "")) as run:
         result = dispatch.dispatch_task("status", platform="antigravity", policy_path=policy, deterministic_cmd=["git", "status"])
     assert result["model_verified"] is True and result["final_effective_model"] == "deterministic"
     assert result["total_cost_usd"] == 0 and run.call_args.args[0] == ["git", "status"]
@@ -1318,7 +1321,7 @@ def test_copilot_native_escalation_keeps_each_sessions_identity_and_usage(policy
         model = COPILOT_MODEL if first else "gpt-6-luna"
         copilot_state(state, tmp_path, sid=sid, events=copilot_events(tmp_path, sid, response=model, tier=tier))
         return subprocess.CompletedProcess(command, 7 if first else 0, "answer", "failed" if first else "")
-    with patch.object(dispatch.uuid, "uuid4", side_effect=sids), patch.object(dispatch.subprocess, "run", side_effect=run) as execute:
+    with patch.object(dispatch.uuid, "uuid4", side_effect=sids), patch.object(dispatch, "_run_native_command", side_effect=run) as execute:
         result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=state, account_mode="auto_only")
     assert result["status"] == "COMPLETED" and result["model_verified"] is True and execute.call_count == 2
@@ -1567,7 +1570,7 @@ def test_antigravity_evidence_requires_conversation_record(tmp_path):
 def test_antigravity_live_executor_passes_model_and_verifies(tmp_path, monkeypatch):
     agy_conversation(tmp_path / "conv", configured="gemini-4-hydrogen-medium")
     monkeypatch.setenv("MODEL_SELECT_AGY_BIN", str(tmp_path / "agy.exe"))
-    with patch.object(dispatch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, agy_stdout(), "")) as run:
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess([], 0, agy_stdout(), "")) as run:
         result = dispatch._live_executor({"tier": "T2", "platform": "antigravity", "effective_profile": "gemini-4-hydrogen-medium"},
                                          "fix the bug", cwd=str(tmp_path), deterministic_cmd=None,
                                          antigravity_conversations_root=tmp_path / "conv")
@@ -1733,3 +1736,286 @@ def test_vscode_node_does_not_execute_cwd_decoy(tmp_path, monkeypatch):
         result = dispatch._vscode_executor("model", "task", tmp_path, tmp_path)
     assert result["stderr"] == "vscode_native_node_required"
     run.assert_not_called()
+
+
+def test_executor_timeout_is_rejected_and_escalates_with_partial_output(policy, tmp_path):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(kwargs["timeout"])
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"], output="partial", stderr=b"stuck")
+        return subprocess.CompletedProcess(
+            command, 0, '{"type":"result","result":"done","model":"claude-sonnet-5-5"}', "")
+    with patch.object(dispatch, "_run_native_command", side_effect=run):
+        result = dispatch.dispatch_task("summary", platform="claude", task_kind="summary", cwd=tmp_path,
+                                        policy_path=policy, timeout_seconds=7, max_escalations=1)
+    first = result["attempts"][0]
+    assert calls == [7, 7] and first["timed_out"] is True and first["rc"] == 124
+    assert first["acceptance_reason"] == "executor_timeout" and not first["accepted"]
+    assert first["stdout"] == "partial" and "stuck" in first["stderr"]
+    assert "executor_timeout" in first["stderr"]
+    assert result["escalation_count"] == 1 and result["status"] == "COMPLETED"
+
+
+@pytest.mark.parametrize("kill_tree", [
+    True, False, pytest.param("windows-native", marks=pytest.mark.skipif(os.name != "nt", reason="Windows taskkill")),
+])
+def test_native_timeout_is_bounded_with_descendant_holding_output(policy, tmp_path, monkeypatch, kill_tree):
+    # The child holds both inherited output handles until released by the test
+    # or until its own deadline, even after the native parent has been killed.
+    release = tmp_path / "release-child"
+    child_pid = tmp_path / "child-pid"
+    child = ("import pathlib, sys, time\n"
+             "deadline = time.monotonic() + 8\n"
+             "while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < deadline:\n"
+             "    time.sleep(0.025)\n")
+    parent = ("import pathlib, subprocess, sys, time\n"
+              "child = subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])\n"
+              "pathlib.Path(sys.argv[3]).write_text(str(child.pid), encoding='ascii')\n"
+              "print('partial output', flush=True)\n"
+              "print('partial error', file=sys.stderr, flush=True)\n"
+              "time.sleep(15)\n")
+    if not kill_tree:
+        # Simulate platform tree cleanup failing while killing the direct child succeeds.
+        def kill_parent_only(process):
+            process.kill()
+            process.wait(timeout=1)
+            return False
+        monkeypatch.setattr(dispatch, "_stop_native_process_tree", kill_parent_only)
+    if kill_tree and os.name == "nt":
+        import _winapi
+
+        stop = dispatch._stop_native_process_tree
+        run = subprocess.run
+        child_exit = []
+        taskkill_denied = []
+
+        def stop_and_observe_child(process):
+            pid = int(child_pid.read_text(encoding="ascii"))
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+
+            def taskkill(command, **kwargs):
+                if kill_tree is True:
+                    # Exercise successful cleanup with real processes on restricted Windows hosts.
+                    os.kill(pid, signal.SIGTERM)
+                    process.kill()
+                    return subprocess.CompletedProcess(command, 0)
+                completed = run(command, **dict(kwargs, stderr=subprocess.PIPE))
+                if completed.returncode and b"access denied" in completed.stderr.lower():
+                    taskkill_denied.append(True)
+                return completed
+
+            try:
+                with patch.object(dispatch.subprocess, "run", side_effect=taskkill):
+                    stopped = stop(process)
+                child_exit.append(_winapi.WaitForSingleObject(handle, 500))
+                return stopped
+            finally:
+                _winapi.CloseHandle(handle)
+
+        monkeypatch.setattr(dispatch, "_stop_native_process_tree", stop_and_observe_child)
+
+    start = time.monotonic()
+    try:
+        audit = dispatch.dispatch_task("status", platform="codex", policy_path=policy, cwd=tmp_path,
+                                       deterministic_cmd=[sys.executable, "-c", parent, child, str(release), str(child_pid)],
+                                       timeout_seconds=1.5)
+        elapsed = time.monotonic() - start
+    finally:
+        release.touch()
+    assert elapsed < 5
+    attempt, = audit["attempts"]
+    assert not attempt["accepted"] and attempt["acceptance_reason"] == "executor_timeout"
+    assert attempt["timed_out"] and attempt["rc"] == 124
+    assert attempt["stdout"].strip() == "partial output" and "partial error" in attempt["stderr"]
+    if kill_tree == "windows-native" and taskkill_denied:
+        assert audit["status"] == "HOLD" and attempt["dispatch_uncertain"]
+        pytest.skip("Windows denied taskkill /T access to the fixture process tree")
+    if not kill_tree or os.name != "nt":
+        assert audit["status"] == "HOLD" and audit["escalation_count"] == 0
+        assert attempt["dispatch_uncertain"]
+    else:
+        assert "dispatch_uncertain" not in attempt
+        if os.name == "nt":
+            assert child_exit == [_winapi.WAIT_OBJECT_0]
+
+
+def test_posix_timeout_unconfirmed_tree_holds_without_retry(policy, tmp_path):
+    process = Mock(pid=1234)
+    process.wait.side_effect = [subprocess.TimeoutExpired([], 1), 0]
+    stop = dispatch._stop_native_process_tree
+
+    def posix_stop(child):
+        sigkill = getattr(signal, "SIGKILL", 9)
+        with (patch.object(dispatch.os, "name", "posix"),
+              patch.object(dispatch.os, "killpg", create=True) as killpg,
+              patch.object(dispatch.signal, "SIGKILL", sigkill, create=True)):
+            result = stop(child)
+            killpg.assert_called_once_with(1234, sigkill)
+            return result
+
+    with (patch.object(dispatch, "_cli", return_value="claude"),
+          patch.object(dispatch.subprocess, "Popen", return_value=process) as spawn,
+          patch.object(dispatch, "_stop_native_process_tree", side_effect=posix_stop),
+          patch.object(dispatch, "escalate_route", wraps=dispatch.escalate_route) as escalate):
+        audit = dispatch.dispatch_task("summary", platform="claude", policy_path=policy, cwd=tmp_path,
+                                       timeout_seconds=1, max_escalations=2)
+
+    spawn.assert_called_once()
+    escalate.assert_not_called()
+    attempt, = audit["attempts"]
+    assert audit["status"] == "HOLD" and audit["escalation_count"] == 0
+    assert audit["hold_reason"] == "executor_timeout_unconfirmed_cleanup"
+    assert attempt["timed_out"] and attempt["dispatch_uncertain"] and not attempt["accepted"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="exercises the Windows taskkill path")
+@pytest.mark.parametrize("failure", [
+    subprocess.CompletedProcess([], 1), OSError("taskkill unavailable"), subprocess.TimeoutExpired([], 1),
+], ids=["nonzero", "launch-error", "timeout"])
+def test_windows_taskkill_failure_holds_without_escalation(policy, tmp_path, failure):
+    process = Mock(pid=1234)
+    process.wait.side_effect = [subprocess.TimeoutExpired([], 1), 1]
+    taskkill_outcome = {"side_effect": failure} if isinstance(failure, Exception) else {"return_value": failure}
+    with (patch.object(dispatch, "_cli", return_value="claude.exe"),
+          patch.object(dispatch.subprocess, "Popen", return_value=process) as spawn,
+          patch.object(dispatch.subprocess, "run", **taskkill_outcome) as taskkill,
+          patch.object(dispatch, "escalate_route", wraps=dispatch.escalate_route) as escalate):
+        audit = dispatch.dispatch_task("summary", platform="claude", policy_path=policy, cwd=tmp_path,
+                                       timeout_seconds=1, max_escalations=2)
+
+    spawn.assert_called_once()
+    taskkill.assert_called_once()
+    assert taskkill.call_args.args[0][1:] == ["/T", "/F", "/PID", "1234"]
+    process.kill.assert_called_once()
+    escalate.assert_not_called()
+    attempt, = audit["attempts"]
+    assert audit["status"] == "HOLD" and audit["escalation_count"] == 0
+    assert attempt["timed_out"] and not attempt["accepted"]
+    assert "native_process_tree_termination_unconfirmed" in attempt["stderr"]
+
+
+def test_native_capture_normalizes_crlf_and_cr_before_anchored_acceptance(policy, tmp_path):
+    command = [sys.executable, "-c",
+               "import sys; sys.stdout.buffer.write(b'READY\\r\\n'); sys.stderr.buffer.write(b'one\\rtwo\\r\\n')"]
+    audit = dispatch.dispatch_task("status", platform="codex", policy_path=policy, cwd=tmp_path,
+                                   deterministic_cmd=command,
+                                   acceptance_check=dispatch.cli_acceptance_check([r"^READY$"]))
+
+    attempt, = audit["attempts"]
+    assert audit["status"] == "COMPLETED" and audit["escalation_count"] == 0
+    assert attempt["stdout"] == "READY\n" and attempt["stderr"] == "one\ntwo\n"
+
+
+def test_bounded_codex_capture_also_normalizes_newlines(tmp_path):
+    command = [sys.executable, "-c",
+               "import sys; sys.stdout.buffer.write(b'one\\r\\ntwo\\r'); sys.stderr.buffer.write(b'error\\r\\n')"]
+    completed = dispatch._run_bounded_codex(command, "", tmp_path, timeout=5)
+
+    assert (completed.returncode, completed.stdout, completed.stderr) == (0, "one\ntwo\n", "error\n")
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, float("nan"), float("inf"), "60"])
+def test_timeout_must_be_positive_finite(policy, bad):
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        dispatch.dispatch_task("summary", platform="claude", policy_path=policy, timeout_seconds=bad,
+                               executor=Mock())
+
+
+def test_answer_text_ignores_subagent_messages_and_reads_each_platform():
+    copilot = "\n".join(json.dumps(e) for e in [
+        {"type": "assistant.message", "data": {"content": "final top-level"}},
+        {"type": "assistant.message", "data": {"content": "subagent", "parentToolCallId": "call_1"}},
+        {"type": "result", "exitCode": 0}])
+    assert dispatch.answer_text({"stdout": copilot}) == "final top-level"
+    subagent_only = json.dumps({"type": "assistant.message", "data": {"content": "approved", "parentToolCallId": "call_1"}})
+    assert dispatch.cli_acceptance_check(["approved"])({"stdout": subagent_only})[0] is False
+    assert dispatch.answer_text({"stdout": '{"type":"result","result":"claude says"}'}) == "claude says"
+    codex = '{"type":"item.completed","item":{"type":"agent_message","text":"codex says"}}'
+    assert dispatch.answer_text({"stdout": codex}) == "codex says"
+    assert dispatch.answer_text({"stdout": "4 passed"}) == "4 passed"
+
+
+@pytest.mark.parametrize("stdout", [
+    '{"type":"tool_call","metadata":{"status":"approved"}}',
+    '{"type":"tool_call","metadata":{"status":"approved"}}\n{"type":"tool_result","data":{}}',
+    '[{"type":"tool_call","metadata":{"status":"approved"}}]',
+])
+def test_tool_events_cannot_satisfy_answer_acceptance_pattern(stdout):
+    attempt = {"stdout": stdout}
+    assert dispatch.answer_text(attempt) == ""
+    assert dispatch.cli_acceptance_check(["approved"])(attempt) == (False, "acceptance_pattern_missing: approved")
+
+
+def test_quality_failure_from_acceptance_pattern_triggers_escalation(policy):
+    answers = iter(["ranked line 18 as MEDIUM", "most severe: line 18 strict"])
+
+    def executor(route, task, **kwargs):
+        return {"rc": 0, "stdout": next(answers), "stderr": ""}
+    check = dispatch.cli_acceptance_check([r"most severe\D{0,20}18"])
+    result = dispatch.dispatch_task("summary", platform="claude", task_kind="summary", policy_path=policy,
+                                    executor=executor, acceptance_check=check, max_escalations=1)
+    assert result["attempts"][0]["acceptance_reason"].startswith("acceptance_pattern_missing")
+    assert result["status"] == "COMPLETED" and result["escalation_count"] == 1
+
+
+def test_acceptance_command_receives_attempt_and_rejects_on_nonzero(tmp_path):
+    script = tmp_path / "check.py"
+    script.write_text("import json, sys\nattempt = json.load(sys.stdin)\n"
+                      "sys.exit(0 if 'ok' in attempt['stdout'] else 3)\n", encoding="utf-8")
+    check = dispatch.cli_acceptance_check([], [sys.executable, str(script)], cwd=str(tmp_path),
+                                          timeout_seconds=60)
+    assert check({"stdout": "ok"}) == (True, None)
+    assert check({"stdout": "bad"}) == (False, "acceptance_command_failed: 3")
+
+
+@pytest.mark.parametrize("patterns,command", [(["("], None), ([], []), ([], "python"), ([], ["", "x"])])
+def test_acceptance_configuration_errors(patterns, command):
+    with pytest.raises(ValueError):
+        dispatch.cli_acceptance_check(patterns, command)
+
+
+def test_cli_rejects_malformed_acceptance_command():
+    assert dispatch.main(["--task", "summary", "--platform", "claude", "--dry-run",
+                          "--accept-cmd-json", "{not json"]) == 1
+
+
+@pytest.mark.parametrize("option", [
+    ["--tool-grant", "read"],
+    ["--allow-command", "python"],
+    ["--allow-code-execution"],
+])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_withdrawn_permission_flags_are_rejected_before_dispatch(option, dry_run, capsys):
+    with (patch.object(dispatch, "dispatch_task") as execute,
+          patch.object(dispatch, "select_route") as select,
+          patch.object(dispatch, "_run_native_command") as spawn,
+          pytest.raises(SystemExit) as exc):
+        dispatch.main(["--task", "summary", "--platform", "copilot",
+                       *(["--dry-run"] if dry_run else []), *option])
+    assert exc.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+    execute.assert_not_called()
+    select.assert_not_called()
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("grant,commands,execute", [
+    ("read", (), False), ("verify", ("git status",), False), ("write", (), True),
+])
+def test_execution_grants_hold_before_any_executor(policy, grant, commands, execute):
+    executor = Mock()
+    result = dispatch.dispatch_task("summary", platform="claude", policy_path=policy,
+                                    tool_grant=grant, allowed_commands=commands,
+                                    allow_code_execution=execute, executor=executor)
+    assert result["status"] == "HOLD"
+    assert result["hold_reason"] == "tool_grant_isolation_unavailable"
+    executor.assert_not_called()
+
+
+def test_output_limit_rejects_excess_bytes(tmp_path):
+    path = tmp_path / "output"
+    path.write_bytes(b"x" * (dispatch._NATIVE_OUTPUT_LIMIT + 1))
+    with path.open("rb") as stream, pytest.raises(ValueError, match="native_output_limit_exceeded"):
+        dispatch._read_native_output(stream)
