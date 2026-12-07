@@ -145,6 +145,13 @@ def prepare_with_tool_inventory(root, sid, version, tools_used, *, test_report=F
     if test_report:
         fields['artifacts_referenced'].append('test-results/calendar.xml')
         fields['work_summary'] = 'Inspected evidence.txt and ran the seven calendar cases.'
+        text = text.replace(
+            f'WORK_COMPLETED: Inspected evidence.txt for {sid}'.encode(),
+            f"WORK_COMPLETED: {fields['work_summary']}".encode(),
+        ).replace(
+            b'FILES_TOUCHED: evidence.txt',
+            b'FILES_TOUCHED: evidence.txt, test-results/calendar.xml',
+        )
         text = text.replace(b'CHECKS_RUN: NONE', f'CHECKS_RUN: {CALENDAR_CHECK}'.encode())
     raw = json.dumps(fields).encode()
     candidate['sha256'] = sha(raw)

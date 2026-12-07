@@ -29,6 +29,7 @@ This prevents governance over-strictness from starving memory.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -2063,6 +2064,70 @@ def _render_bound_candidate_for_memory(candidate: dict[str, Any]) -> str:
     )
 
 
+def _has_same_tick_closeout_binding(
+    project_root: Path, envelope: dict[str, Any], closeout_text: str,
+    candidate: dict[str, Any] | None,
+) -> bool:
+    # The legacy text can identify the exact envelope that was available at
+    # authoring time. A later candidate matching the text alone proves no order.
+    claimed_digests = []
+    for line in closeout_text.splitlines():
+        key, _, value = line.partition(":")
+        if key.strip().upper() == "SESSION_ENVELOPE_SHA256":
+            claimed_digests.append(value.strip())
+    try:
+        if claimed_digests:
+            return claimed_digests == [ownership._digest(Path(envelope["artifact_path"]))]
+        if candidate is None:
+            return False
+        if envelope["schema_version"] == "1.0":
+            initial_digest = envelope.get("legacy_closeout_at_start_sha256", "")
+            closeout_path = project_root / CLOSEOUT_FILE
+            if closeout_path.resolve() != project_root.resolve() / CLOSEOUT_FILE:
+                return False
+            # Candidate identity, generation time and content were checked by
+            # the caller. The startup observation supplies the missing order.
+            return initial_digest is None or (
+                isinstance(initial_digest, str)
+                and re.fullmatch(r"[0-9a-f]{64}", initial_digest) is not None
+                and hashlib.sha256(closeout_text.encode("utf-8")).hexdigest() != initial_digest
+            )
+        if envelope["schema_version"] != "1.1":
+            return False
+
+        # Protected preparation already records both payload digests in R2.
+        # Read its evidence here without treating it as authority to execute R2.
+        root = project_root.resolve()
+        owner_path = ownership._path(root, f"{ownership.AREA}/owner.json")
+        owner = ownership._json(owner_path)
+        session_id = envelope["session_id"]
+        if not (
+            owner.get("schema_version") == "1.0" and owner.get("session_id") == session_id
+            and owner.get("consumer_root") == str(root)
+            and type(owner.get("generation")) is int and owner["generation"] > 0
+            and (owner.get("state"), owner.get("hold_reason"))
+            in (("OWNED", None), ("HOLD", "closeout_pending"))
+        ):
+            return False
+        identity = owner.get("candidate_identity")
+        ownership._candidate(root, session_id, identity)
+        candidate_path = ownership._path(root, identity["relative_path"])
+        latest = max(candidate_path.parent.glob("*.json"), default=None)
+        if candidate_path != latest:
+            return False
+        candidate_bytes = candidate_path.read_bytes()
+        text_bytes = ownership._path(root, ownership.TEXT).read_bytes()
+        return (
+            hashlib.sha256(candidate_bytes).hexdigest() == identity["sha256"]
+            and json.loads(candidate_bytes.decode("utf-8")) == candidate
+            and hashlib.sha256(text_bytes).hexdigest() == owner.get("text_digest")
+            and text_bytes.decode("utf-8").strip().splitlines() == closeout_text.splitlines()
+            and ownership._json(owner_path) == owner
+        )
+    except (OSError, ValueError):
+        return False
+
+
 def _require_vscode_recovery_transcript_absent(project_root: Path, session_id: str) -> None:
     envelope = read_session_envelope(session_id, project_root) or {}
     ownership._require(
@@ -2151,28 +2216,31 @@ def run_session_end_hook(
 
     clf = classify_closeout(closeout_path, project_root)
     session_envelope = read_session_envelope(session_id, project_root)
-    canonical_closeout_path = (
-        project_root / "artifacts" / "runtime" / "closeouts" / f"{session_id}.json"
-    )
     pre_binding_status = "eligible"
     pre_binding_detail: dict[str, Any] = {}
-    if closeout_path.is_file() and not canonical_closeout_path.is_file():
+    same_tick = False
+    if closeout_path.is_file():
         if session_envelope is None:
             pre_binding_status = "session_envelope_missing"
         else:
             try:
-                started_at = datetime.fromisoformat(
-                    str(session_envelope["started_at"]).replace("Z", "+00:00")
-                ).astimezone(timezone.utc)
-                closeout_mtime = datetime.fromtimestamp(
-                    closeout_path.stat().st_mtime,
-                    timezone.utc,
-                )
-                if closeout_mtime < started_at:
+                envelope_stat = Path(session_envelope["artifact_path"]).stat()
+                closeout_stat = closeout_path.stat()
+                same_device = envelope_stat.st_dev == closeout_stat.st_dev
+                same_tick = same_device and closeout_stat.st_mtime_ns == envelope_stat.st_mtime_ns
+                # Compare filesystem timestamps only within the same filesystem;
+                # wall-clock started_at can lead the kernel's coarse timestamp.
+                # An earlier attempt can leave a canonical file without ever
+                # completing. Replay is decided by the runtime's marker guard.
+                if not same_device:
+                    pre_binding_status = "session_envelope_invalid"
+                elif closeout_stat.st_mtime_ns < envelope_stat.st_mtime_ns:
                     pre_binding_status = "closeout_before_session_start"
                     pre_binding_detail = {
-                        "session_started_at": started_at.isoformat(),
-                        "closeout_mtime": closeout_mtime.isoformat(),
+                        "session_started_at": session_envelope["started_at"],
+                        "closeout_mtime": datetime.fromtimestamp(
+                            closeout_stat.st_mtime, timezone.utc,
+                        ).isoformat(),
                     }
             except (OSError, TypeError, ValueError):
                 pre_binding_status = "session_envelope_invalid"
@@ -2204,6 +2272,13 @@ def run_session_end_hook(
                 pre_binding_detail = {
                     "mismatched_fields": content_binding["mismatched_fields"],
                 }
+    if (
+        same_tick and session_envelope is not None and pre_binding_status == "eligible"
+        and not _has_same_tick_closeout_binding(
+            project_root, session_envelope, clf["response_text"], session_candidate,
+        )
+    ):
+        pre_binding_status = "closeout_same_tick_unbound"
     if pre_binding_status != "eligible":
         clf = _fail_closed_session_binding_classification(
             status=pre_binding_status,

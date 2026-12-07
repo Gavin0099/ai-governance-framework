@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import stat
 import subprocess
 import uuid
 from datetime import datetime, timezone
@@ -218,6 +219,24 @@ def write_session_envelope(
         finally:
             temporary.unlink(missing_ok=True)
     else:
+        # Manual writers use plain text. Observe what is already present at
+        # startup so a matching candidate cannot make unchanged text fresh.
+        closeout_path = project_root / payload["closeout_path"]
+        try:
+            if closeout_path.resolve() == project_root.resolve() / payload["closeout_path"]:
+                try:
+                    closeout_mode = closeout_path.stat().st_mode
+                except FileNotFoundError:
+                    payload["legacy_closeout_at_start_sha256"] = None
+                else:
+                    if stat.S_ISREG(closeout_mode):
+                        text = closeout_path.read_text(encoding="utf-8").strip()
+                        payload["legacy_closeout_at_start_sha256"] = hashlib.sha256(
+                            text.encode("utf-8")
+                        ).hexdigest()
+        except (OSError, ValueError, RuntimeError):
+            # No observation is different from observing an absent closeout.
+            pass
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _write_current_session_id_payload(
         normalized_session_id,
