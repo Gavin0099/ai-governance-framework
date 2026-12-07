@@ -822,6 +822,26 @@ def verify_vscode_session_telemetry(repo_root, session_id, *, expected_profile=N
     return result
 
 
+_CLAUDE_MODEL_USAGE = {
+    "input_tokens": "inputTokens",
+    "output_tokens": "outputTokens",
+    "cache_read_tokens": "cacheReadInputTokens",
+    "cache_write_tokens": "cacheCreationInputTokens",
+    "cost_usd": "costUSD",
+}
+
+
+def _usage_value(sources, aliases):
+    """Return presence and value, preserving invalid or conflicting observations."""
+    values = [_number(source[name]) for source in sources for name in aliases if name in source]
+    if not values:
+        return False, None
+    if any(value is None for value in values):
+        return True, None
+    exact = [Fraction(str(value)) for value in values]
+    return True, values[0] if all(value == exact[0] for value in exact) else None
+
+
 def _observations(result, *, parse_stdout=True):
     """Read Claude JSON, Codex JSONL, or normalized executor observations.
 
@@ -832,32 +852,62 @@ def _observations(result, *, parse_stdout=True):
     """
     stdout = result.get("stdout", "") if parse_stdout else ""
     events = _json_events(stdout)
+    aliases = dict(_USAGE_ALIASES)
+    if any(any(name in event or isinstance(event.get("usage"), dict) and name in event["usage"]
+               for name in ("cache_write_tokens", "cache_creation_input_tokens"))
+           or isinstance(event.get("modelUsage"), dict) and any(
+               isinstance(row, dict) and "cacheCreationInputTokens" in row
+               for row in event["modelUsage"].values()) for event in events):
+        aliases["cache_write_tokens"] = ("cache_write_tokens", "cache_creation_input_tokens")
     models = _models([*events, result])
     evidence = result.get("model_evidence")
     if isinstance(evidence, dict):
         models.update(evidence.get("observed_models", []))
     measurements = []
     for event in events:
+        model_usage = event.get("modelUsage")
+        has_model_usage = isinstance(model_usage, dict) and any(
+            isinstance(row, dict) and any(name in row for name in _CLAUDE_MODEL_USAGE.values())
+            for row in model_usage.values())
         if (event.get("type") not in ("turn.completed", "turn.failed", "result")
-                and "usage" not in event
-                and not any(name in event for aliases in _USAGE_ALIASES.values() for name in aliases)):
+                and "usage" not in event and not has_model_usage
+                and not any(name in event for names in aliases.values() for name in names)):
             continue
         source = event.get("usage")
         source = source if isinstance(source, dict) else {}
         details = source.get("output_tokens_details")
+        sources = [source, event]
         if isinstance(details, dict):
-            source = {**details, **source}
+            sources.append(details)
         measurement = {}
-        for key, aliases in _USAGE_ALIASES.items():
-            value = next((_number(source[name]) for name in aliases if name in source), None)
-            if value is None:
-                value = next((_number(event[name]) for name in aliases if name in event), None)
+        for key, names in aliases.items():
+            present, value = _usage_value(sources, names)
+            model_field = _CLAUDE_MODEL_USAGE.get(key)
+            if model_field and "modelUsage" in event:
+                model_usage = event["modelUsage"]
+                if not isinstance(model_usage, dict) or not model_usage:
+                    value = None
+                else:
+                    rows = list(model_usage.values())
+                    if any(not isinstance(row, dict) for row in rows):
+                        value = None
+                    elif any(model_field in row for row in rows):
+                        values = [_number(row.get(model_field)) for row in rows]
+                        if any(item is None for item in values):
+                            value = None
+                        else:
+                            total = sum((Fraction(str(item)) for item in values), Fraction())
+                            if present:
+                                if value is None or Fraction(str(value)) != total:
+                                    value = None
+                            else:
+                                value = _number(float(total) if key == "cost_usd" else sum(values))
             measurement[key] = value
         measurements.append(measurement)
     usage = {
         key: None if not measurements or any(turn[key] is None for turn in measurements)
         else _number(sum(turn[key] for turn in measurements))
-        for key in _USAGE_ALIASES
+        for key in aliases
     }
     normalized = result.get("usage")
     if isinstance(normalized, Mapping):

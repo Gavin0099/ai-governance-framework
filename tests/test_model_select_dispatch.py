@@ -419,6 +419,59 @@ def test_claude_json_parses_model_usage_and_all_reported_measurements(policy):
     assert result["total_cost_usd"] == 0.0125 and result["total_duration_ms"] == 1234
 
 
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_claude_model_usage_reconciles_each_field_without_double_counting(mismatch):
+    event = {
+        "type": "result",
+        "usage": {"input_tokens": 30, "output_tokens": 7, "cache_read_input_tokens": 5,
+                  "cache_creation_input_tokens": 6},
+        "total_cost_usd": 0.3,
+        "modelUsage": {
+            "model-a": {"inputTokens": 10, "outputTokens": 2, "cacheReadInputTokens": 1,
+                        "cacheCreationInputTokens": 2, "costUSD": 0.1},
+            "model-b": {"inputTokens": 20, "outputTokens": 5, "cacheReadInputTokens": 4,
+                        "cacheCreationInputTokens": 4, "costUSD": 0.2},
+        },
+    }
+    if mismatch:
+        event["modelUsage"]["model-b"].update(inputTokens=21, outputTokens=6, cacheReadInputTokens=5,
+                                             cacheCreationInputTokens=5, costUSD=0.21)
+    _, usage = dispatch._observations({"stdout": json.dumps(event)})
+    assert [usage[key] for key in ("input_tokens", "output_tokens", "cache_read_tokens",
+                                   "cache_write_tokens", "cost_usd")] == (
+        [None, None, None, None, None] if mismatch else [30, 7, 5, 6, 0.3])
+
+
+@pytest.mark.parametrize("location", ["same_source", "different_sources"])
+@pytest.mark.parametrize("conflict", [False, True])
+def test_usage_aliases_reconcile_within_and_between_sources(location, conflict):
+    event = {"type": "result", "usage": {"cache_read_tokens": 4, "cost_usd": 0.1}}
+    other = event["usage"] if location == "same_source" else event
+    other.update(cache_read_input_tokens=5 if conflict else 4, total_cost_usd=0.2 if conflict else 0.1)
+    _, usage = dispatch._observations({"stdout": json.dumps(event)})
+    assert usage["cache_read_tokens"] == (None if conflict else 4)
+    assert usage["cost_usd"] == (None if conflict else 0.1)
+
+
+def test_claude_partial_model_usage_stays_unknown_and_complete_model_only_is_used():
+    event = {"type": "result", "usage": {"input_tokens": 30}, "modelUsage": {
+        "model-a": {"inputTokens": 10, "outputTokens": 2},
+        "model-b": {"outputTokens": 5},
+    }}
+    _, usage = dispatch._observations({"stdout": json.dumps(event)})
+    assert usage["input_tokens"] is None
+    assert usage["output_tokens"] == 7
+    assert usage["cost_usd"] is None
+
+
+def test_invalid_alias_and_missing_turn_do_not_become_zero():
+    events = [{"type": "turn.completed", "usage": {"input_tokens": None}, "input_tokens": 3},
+              {"type": "turn.completed", "usage": {"input_tokens": 4, "output_tokens": 0}}]
+    _, usage = dispatch._observations({"stdout": json.dumps(events)})
+    assert usage["input_tokens"] is None
+    assert usage["output_tokens"] is None
+
+
 def test_codex_jsonl_parses_usage_and_nested_reasoning_without_inventing_price(policy):
     stdout = "\n".join(json.dumps(event) for event in CODEX)
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
