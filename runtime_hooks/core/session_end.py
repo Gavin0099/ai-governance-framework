@@ -33,6 +33,7 @@ from governance_tools.memory_record import (
     MemoryWriteOutcome,
     append_session_derived_entry_with_outcome,
     build_session_derived_record,
+    _ensure_memory_write_path,
 )
 from governance_tools.memory_provenance import resolve_memory_binding
 from governance_tools.runtime_phase_policy import aggregate_phase_classifications, build_phase_classification
@@ -1107,8 +1108,10 @@ def run_session_end(
 
     memory_root = project_root / "memory"
     if binding_valid and contract["memory_mode"] != "stateless" and response_text:
+        _ensure_memory_write_path(project_root, memory_root / "candidates")
         snapshot_result = create_session_snapshot(
             memory_root=memory_root,
+            project_root=project_root,
             task=contract["task"],
             summary=summary or "Session-end candidate memory snapshot",
             source_text=response_text,
@@ -1127,8 +1130,12 @@ def run_session_end(
     )
 
     if binding_valid and decision == "AUTO_PROMOTE" and snapshot_result is not None:
+        for name in ("01_active_task.md", "03_knowledge_base.md", "03_decisions.md",
+                     "04_review_log.md", "04_validation_log.md", "archive/promotion_manifest.json"):
+            _ensure_memory_write_path(project_root, memory_root / name)
         promotion_result = promote_candidate(
             memory_root=memory_root,
+            project_root=project_root,
             candidate_file=Path(snapshot_result["snapshot_path"]),
             approved_by=approved_by_auto,
             title=contract["task"],

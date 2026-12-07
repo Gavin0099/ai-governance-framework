@@ -158,6 +158,7 @@ def test_promotion_never_modifies_or_relabels_candidate_lines(
 
     result = promote_candidate(
         memory_root=memory_root,
+        project_root=tmp_path,
         candidate_file=_candidate_snapshot(memory_root, task),
         approved_by="runtime-auto-promotion",
         title=task,
@@ -179,6 +180,7 @@ def test_promotion_appends_its_own_entry_instead_of_absorbing_the_candidate(tmp_
 
     promote_candidate(
         memory_root=memory_root,
+        project_root=tmp_path,
         candidate_file=_candidate_snapshot(memory_root, "USB descriptor parse overrun"),
         approved_by="runtime-auto-promotion",
         title="USB descriptor parse overrun",
@@ -201,6 +203,7 @@ def test_promotion_separates_its_entry_from_a_kb_without_trailing_newline(tmp_pa
 
     promote_candidate(
         memory_root=memory_root,
+        project_root=tmp_path,
         candidate_file=_candidate_snapshot(memory_root, "USB descriptor parse overrun"),
         approved_by="runtime-auto-promotion",
         title="USB descriptor parse overrun",
