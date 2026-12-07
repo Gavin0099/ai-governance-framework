@@ -35,7 +35,20 @@ def promote_candidate(
     candidate_file: Path,
     approved_by: str,
     title: str | None = None,
+    project_root: Path | None = None,
 ) -> dict:
+    from governance_tools.memory_record import _ensure_memory_write_path
+
+    boundary = (project_root if project_root is not None else Path.cwd()).absolute()
+    targets = [memory_root / name for name in (
+        "01_active_task.md", "03_knowledge_base.md", "03_decisions.md",
+        "04_review_log.md", "04_validation_log.md", "archive/promotion_manifest.json",
+    )] + [candidate_file]
+    for target in targets:
+        target = target.absolute()
+        if not target.is_relative_to(boundary) or not target.resolve().is_relative_to(boundary.resolve()):
+            raise ValueError(f"CROSS_WORKTREE_MEMORY_WRITE_BLOCKED: memory write path is outside the project root: {target}")
+        _ensure_memory_write_path(boundary, target)
     payload = json.loads(candidate_file.read_text(encoding="utf-8"))
     active_task, knowledge_base, review_log, manifest_path = _ensure_memory_files(memory_root)
 
@@ -101,6 +114,7 @@ def promote_candidate(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Promote candidate memory into durable memory.")
     parser.add_argument("--memory-root", default="memory")
+    parser.add_argument("--project-root", type=Path, default=Path.cwd())
     parser.add_argument("--candidate-file", required=True)
     parser.add_argument("--approved-by", required=True)
     parser.add_argument("--title")
@@ -108,6 +122,7 @@ def main() -> None:
 
     result = promote_candidate(
         memory_root=Path(args.memory_root),
+        project_root=args.project_root,
         candidate_file=Path(args.candidate_file),
         approved_by=args.approved_by,
         title=args.title,

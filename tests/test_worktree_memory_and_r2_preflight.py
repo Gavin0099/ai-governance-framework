@@ -9,6 +9,7 @@ import pytest
 
 from governance_tools import prepare_closeout_candidate as preparation
 from governance_tools.memory_record import _ensure_memory_write_path
+from memory_pipeline.memory_promoter import promote_candidate
 from memory_pipeline.session_snapshot import create_session_snapshot
 from runtime_hooks.adapters.copilot import lifecycle
 from tests.test_prepare_stop_framework_binding import (  # noqa: F401
@@ -84,6 +85,56 @@ def test_pre_resolved_foreign_memory_root_is_blocked(tmp_path):
         create_session_snapshot((root / "memory").resolve(), "task", "summary", "text", "low", "auto",
                                 project_root=root)
     assert list(other_memory.iterdir()) == []
+
+
+def test_snapshot_cli_rejects_resolved_foreign_memory(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    other_memory = tmp_path / "other" / "memory"
+    other_memory.mkdir(parents=True)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(FRAMEWORK)
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "memory_pipeline.session_snapshot", "--memory-root",
+         str(other_memory.resolve()), "--task", "task", "--summary", "summary"],
+        cwd=root, env=env, text=True, capture_output=True,
+    )
+    assert result.returncode != 0
+    assert "CROSS_WORKTREE_MEMORY_WRITE_BLOCKED" in result.stderr
+    assert list(other_memory.iterdir()) == []
+
+
+def test_promoter_rejects_redirected_memory_before_any_write(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    link_directory(root / "memory", other)
+    candidate = root / "candidate.json"
+    candidate.write_text('{"task": "task"}', encoding="utf-8")
+    before = candidate.read_bytes()
+    with pytest.raises(ValueError, match="CROSS_WORKTREE_MEMORY_WRITE_BLOCKED"):
+        promote_candidate(root / "memory", candidate, "reviewer", project_root=root)
+    assert list(other.iterdir()) == []
+    assert candidate.read_bytes() == before
+
+
+def test_preflight_git_disables_fsmonitor(tmp_path, monkeypatch):
+    root = init_repo(tmp_path / "repo")
+    real_run = subprocess.run
+    commands = []
+
+    def record_run(command, **kwargs):
+        commands.append(command)
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(preparation.subprocess, "run", record_run)
+    assert preparation._git(root, "status", "--porcelain=v1") == ""
+    command = commands[0]
+    index = command.index("core.fsmonitor=false")
+    assert command[index - 1] == "-c"
+    assert index < command.index("status")
+    assert "--no-optional-locks" in command
 
 
 def test_preflight_classifies_self_external_and_error_read_only(tmp_path, monkeypatch, framework_versions):

@@ -1135,6 +1135,7 @@ def run_session_end(
             _ensure_memory_write_path(project_root, memory_root / name)
         promotion_result = promote_candidate(
             memory_root=memory_root,
+            project_root=project_root,
             candidate_file=Path(snapshot_result["snapshot_path"]),
             approved_by=approved_by_auto,
             title=contract["task"],
