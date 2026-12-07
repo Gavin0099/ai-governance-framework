@@ -1,6 +1,8 @@
 import hashlib
 import json
+import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -98,6 +100,44 @@ def test_rollback_refuses_occupied_target_and_tampered_archive(repo):
     with pytest.raises(own.OwnershipError, match="PAYLOAD_MISMATCH"):
         cutover.rollback_legacy_text(repo, manifest["cutover_id"], sha)
     assert not path.exists() and archive.read_bytes() == b"tampered"
+
+
+@pytest.mark.parametrize("relative", ["closeout_candidates/orphan/old.json", "shared-closeout/unexpected.json",
+                                     "sessions/session-B/session-envelope.json"])
+def test_rollback_refuses_post_cutover_activity(repo, relative):
+    path, data, sha = legacy(repo)
+    manifest = cutover.archive_legacy_text(repo, "session-A", sha)
+    activity = repo / "artifacts/runtime" / relative
+    activity.parent.mkdir(parents=True, exist_ok=True)
+    activity.write_bytes(b"post-cutover activity")
+    archive = repo / manifest["archive_path"]
+    with pytest.raises(own.OwnershipError, match="AMBIGUOUS_LEGACY_STATE"):
+        cutover.rollback_legacy_text(repo, manifest["cutover_id"], sha)
+    assert not path.exists()
+    assert activity.read_bytes() == b"post-cutover activity"
+    assert archive.read_bytes() == data
+
+
+def test_inventory_refuses_lock_hardlink_without_reading_it(repo, monkeypatch):
+    with own.execution_exclusion(repo):
+        pass
+    lock = repo / own.AREA / "execution.lock"
+    alias = repo / "artifacts/runtime/shared-closeout/lock-alias"
+    try:
+        os.link(lock, alias)
+    except OSError:
+        pytest.skip("hard links unavailable")
+    with own.execution_exclusion(repo):
+        original_read = Path.read_bytes
+
+        def guarded_read(path):
+            assert not os.path.samefile(path, lock), "lock bytes must never be read"
+            return original_read(path)
+
+        monkeypatch.setattr(Path, "read_bytes", guarded_read)
+        with pytest.raises(own.OwnershipError, match="hard-link alias"):
+            cutover.classify_legacy_adoption_state(repo, "session-A")
+        assert lock.exists() and alias.exists()
 
 
 def test_completed_history_and_receipt_are_preserved(repo):

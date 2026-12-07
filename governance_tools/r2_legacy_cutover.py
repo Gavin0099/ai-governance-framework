@@ -43,6 +43,10 @@ def _files(root: Path, path: Path):
         own._require(path.is_file(), "INVALID_OWNER", "execution lock is not a file")
         yield {"path": relative, "kind": "file", "sha256": None, "tracked": None}
         return
+    lock = root / own.AREA / "execution.lock"
+    if lock.exists() and path.is_file():
+        own._require(not os.path.samefile(path, lock), "AMBIGUOUS_LEGACY_STATE",
+                     "execution lock hard-link alias in inventory")
     if path.is_dir():
         yield {"path": relative, "kind": "directory", "sha256": None, "tracked": False}
         for child in sorted(path.iterdir()):
@@ -141,6 +145,9 @@ def archive_legacy_text(consumer_root: Path, session_id: str, expected_sha256: s
         own._require(own._digest(archive) == expected_sha256, "PAYLOAD_MISMATCH")
         manifest = {"version": 1, "consumer_root": str(root), "cutover_id": cutover_id,
                     "original_path": own.TEXT, "archive_path": archive_rel, "sha256": expected_sha256,
+                    "session_id": session_id,
+                    "runtime_inventory": [e for e in report["items"] if e["path"] not in
+                                          {own.TEXT, own.AREA + "/execution.lock"}],
                     "tracked": _tracked(root, own.TEXT), "rollback": "restore original bytes only when owner and original path are absent"}
         manifest_path = own._path(root, base + "/manifest.json")
         with manifest_path.open("xb") as stream:
@@ -168,6 +175,14 @@ def rollback_legacy_text(consumer_root: Path, cutover_id: str, expected_sha256: 
         source = own._path(root, manifest["archive_path"])
         target = own._path(root, own.TEXT)
         own._require(not target.exists() and not target.is_symlink(), "OWNER_CONFLICT", "original path occupied")
+        session_id = manifest.get("session_id")
+        inventory = manifest.get("runtime_inventory")
+        own._require(isinstance(session_id, str) and bool(own._ID.fullmatch(session_id))
+                     and isinstance(inventory, list), "AMBIGUOUS_LEGACY_STATE", "runtime baseline missing")
+        report = classify_legacy_adoption_state(root, session_id)
+        current = [e for e in report["items"] if e["path"] != own.AREA + "/execution.lock"]
+        own._require(not report["initial_adoption_blocked"] and current == inventory,
+                     "AMBIGUOUS_LEGACY_STATE", "runtime state changed after cutover")
         data = source.read_bytes()
         own._require(own.hashlib.sha256(data).hexdigest() == expected_sha256, "PAYLOAD_MISMATCH")
         with target.open("xb") as stream:
