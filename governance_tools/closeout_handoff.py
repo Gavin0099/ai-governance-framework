@@ -290,7 +290,7 @@ def _validate_native_snapshot(path, sid, root, check):
                 _require(type(record) is dict and type(record.get("payload")) is dict
                          and record.get("type") == "session_meta"
                          and record.get("payload", {}).get("id") == sid
-                         and record.get("payload", {}).get("cwd") == str(root), "TRANSCRIPT_SESSION_MISMATCH")
+                         and _same_worktree_root(record.get("payload", {}).get("cwd"), root), "TRANSCRIPT_SESSION_MISMATCH")
                 first = False
         _require(not first, "EMPTY_TRANSCRIPT")
 
@@ -335,7 +335,7 @@ class NativeTranscriptProvider:
         _require(type(payload) is dict and payload.get("hook_event_name") == "SessionEnd"
                  and payload.get("session_id") == ref["session_id"]
                  and payload.get("reason") == m["binding"]["native_event"]["reason"]
-                 and str(Path(payload.get("cwd", "")).resolve()) == str(root)
+                 and _same_worktree_root(payload.get("cwd"), root)
                  and payload.get("transcript_path") == m["source"]["path"],
                  "INVALID_NATIVE_PAYLOAD")
         _require(datetime.fromisoformat(m["captured_at"]).tzinfo is not None, "INVALID_TIMESTAMP")
@@ -357,9 +357,9 @@ class NativeTranscriptProvider:
 
 
 def _same_worktree_root(cwd, root):
-    """Claude may run from a subdirectory: its cwd's Git worktree root must be root.
+    """A cwd may be a subdirectory of the expected Git worktree root.
 
-    The rule Claude's SessionStart binding applies (git_toplevel), so start and
+    The rule SessionStart binding applies (git_toplevel), so start and
     closeout cannot disagree. A nested repository or submodule has its own
     worktree root and does not match, unlike a lexical "path under root" test.
     A cwd that no longer exists fails closed. Callers keep the raw cwd as
@@ -458,7 +458,7 @@ class ClaudeTranscriptProvider:
 
     Only the transcript's record shape, the platform key and the cwd rule
     differ: Claude's cwd may be any directory of the consumer's own worktree
-    (_same_worktree_root), Codex's must be the root itself. Session, candidate,
+    (_same_worktree_root), as may Codex's. Session, candidate,
     envelope, manifest and byte binding are validated by the same rules, so
     this path is never admitted on weaker evidence.
     """
