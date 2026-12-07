@@ -118,6 +118,7 @@ def test_main_framework_smokes_itself(framework):
     main, _ = framework
     result = invoke(main, main)
     assert result.returncode == 0, result.stderr
+    assert 'framework main' in result.stdout.split('SMOKE_EXECUTED=')[1]
 
 
 def _install_real_pre_push(repo: Path) -> None:
