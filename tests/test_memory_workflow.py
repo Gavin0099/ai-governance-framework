@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from dataclasses import asdict
@@ -139,6 +140,24 @@ def _init_git_repo(repo: Path) -> str:
         capture_output=True,
         text=True,
     ).stdout.strip()
+
+
+def test_memory_workflow_guard_accepts_git_hook_index(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+    _make_framework_surface(tmp_path)
+    _write_canonical_memory(tmp_path)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "memory/2026-06-09.md"], check=True)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env["GIT_INDEX_FILE"] = str(tmp_path / ".git" / "index")
+    result = subprocess.run(
+        [sys.executable, "-m", "governance_tools.memory_workflow", "--check",
+         "--repo", str(tmp_path), "--run-guard", "--format", "json"],
+        env=env, capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["guard_ran"] is True
+    assert "memory/2026-06-09.md" in payload["memory_files_in_diff"]
 
 
 def _canonical_bound_entry(commit: str, *, plan_reconciliation: str = "not_applicable") -> str:

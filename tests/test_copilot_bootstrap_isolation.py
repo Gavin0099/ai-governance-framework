@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from runtime_hooks.adapters.copilot import lifecycle
+from tests.test_prepare_closeout_candidate import VSCODE_COPILOT_GIT_ENV
 
 
 @pytest.fixture
@@ -91,3 +92,25 @@ def test_unisolated_git_dir_override_redirects_discovery(repositories):
     )
     assert Path(result.stdout.strip()).resolve() == (
         other / ".git/hooks/ai-governance-framework-root").resolve()
+
+
+def test_legacy_session_end_isolates_in_process_git_children(repositories, monkeypatch):
+    consumer, _ = repositories
+    for key, value in VSCODE_COPILOT_GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    calls = []
+    real_run = subprocess.run
+
+    def observe(command, **kwargs):
+        if command and command[0] == "git":
+            calls.append((list(command), dict(kwargs.get("env", os.environ))))
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", observe)
+    result = lifecycle.run_lifecycle_event(
+        {"sessionId": "legacy-env", "cwd": str(consumer), "hookEventName": "sessionEnd"},
+        event_type="session_end", surface="copilot",
+    )
+    assert result["status"] == "session_end_invoked"
+    assert any("check-ignore" in args for args, _ in calls)
+    assert all(not any(k.upper().startswith("GIT_") for k in env) for _, env in calls)
