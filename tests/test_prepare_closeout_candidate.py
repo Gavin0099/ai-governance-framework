@@ -46,6 +46,14 @@ VSCODE_COPILOT_GIT_ENV = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _isolate_inherited_git_env(monkeypatch):
+    """Strip host GIT_* env vars so each test controls its own Git environment."""
+    for key in list(os.environ):
+        if key.upper().startswith("GIT_"):
+            monkeypatch.delenv(key, raising=False)
+
+
 def environment():
     return {**{k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")},
             "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
