@@ -117,9 +117,15 @@ def test_bounded_product_flow_with_real_git_and_t0_oracle(product, monkeypatch, 
     launched = []
     git_exe = shutil.which("git")
 
-    def sandbox(_cwd, _git_exe, command=None):
+    scratches = []
+
+    def sandbox(_cwd, _git_exe, command=None, *, scratch=None):
         if command is not None:
+            assert scratch is not None and scratch.is_dir()
+            assert candidate.resolve() not in scratch.parents and root.resolve() not in scratch.parents
+            scratches.append(scratch)
             return command
+        assert scratch is None
         return [git_exe, "--version"] if case == "sandbox_block" else [git_exe, "rev-parse", "HEAD"]
 
     monkeypatch.setattr(delivery, "_sandbox", sandbox)
@@ -189,6 +195,7 @@ def test_bounded_product_flow_with_real_git_and_t0_oracle(product, monkeypatch, 
     if case in {"repair", "accepted"}:
         assert result["review"]["candidate_for_commit"], json.dumps(result["advance"], indent=2)
         assert outcomes["test"] == "COMPLETED"
+        assert scratches and not any(path.exists() for path in scratches)
         assert outcomes["correct"] == ("COMPLETED" if case == "repair" else "SKIPPED")
         assert outcomes["rereview"] == ("COMPLETED" if case == "repair" else "SKIPPED")
         assert (candidate / "counter.txt").read_text(encoding="utf-8").strip() == ("3" if case == "repair" else "2")
@@ -260,7 +267,7 @@ def test_independent_implementations_overlap_and_join_at_product_test(product, m
     reviews = []
     test_commands = []
 
-    def sandbox(_cwd, git_exe, command=None):
+    def sandbox(_cwd, git_exe, command=None, **_kwargs):
         if command is None:
             return [git_exe, "rev-parse", "HEAD"]
         test_commands.append(command)
@@ -354,7 +361,7 @@ def test_product_assertions_repair_once_and_retest_before_independent_review(pro
     launches = []
     test_runs = []
 
-    def sandbox(_cwd, git_exe, command=None):
+    def sandbox(_cwd, git_exe, command=None, **_kwargs):
         if command is None:
             return [git_exe, "rev-parse", "HEAD"]
         test_runs.append(command)
@@ -534,3 +541,36 @@ def test_test_file_bytes_accept_only_git_checkout_conversion(product, monkeypatc
     else:
         with pytest.raises(ValueError, match="tracked product test bytes differ"):
             advance(product, plan)
+
+
+def test_t0_scratch_profile_grants_write_to_one_directory_only(monkeypatch, tmp_path):
+    base = ["codex.exe", "sandbox", "--permission-profile", ":read-only", "--cd", "repo",
+            "--", "git", "rev-parse", "--verify", "HEAD"]
+    monkeypatch.setattr(delivery, "_codex_sandbox_command", lambda _repo, _git: list(base))
+    assert delivery._sandbox(Path("repo"), "git") == base
+    assert delivery._sandbox(Path("repo"), "git", ["py", "-m", "pytest"]) == [*base[:-4], "py", "-m", "pytest"]
+    scratch = tmp_path / "cf-t0-x"
+    argv = delivery._sandbox(Path("repo"), "git", ["py", "-m", "pytest"], scratch=scratch)
+    profile = delivery._T0_SCRATCH_PROFILE
+    assert argv == [
+        "codex.exe", "sandbox",
+        "-c", f'permissions.{profile}.extends=":read-only"',
+        "-c", f'permissions.{profile}.filesystem={{{json.dumps(scratch.as_posix())}="write"}}',
+        "--permission-profile", profile, "--cd", "repo", "--", "py", "-m", "pytest",
+    ]
+    assert ":read-only" not in argv[argv.index("--permission-profile") + 1]
+
+
+def test_t0_scratch_points_temp_variables_at_the_granted_directory(monkeypatch, tmp_path):
+    seen = {}
+
+    def bounded(argv, stdin, cwd, timeout, env):
+        seen.update(env)
+        return subprocess.CompletedProcess(argv, 0, "1 passed in 0.01s", "")
+
+    monkeypatch.setattr(delivery, "_run_bounded_codex", bounded)
+    delivery._run_t0(tmp_path, ["py"], timeout=5, scratch=tmp_path)
+    assert {seen[key] for key in ("TEMP", "TMP", "TMPDIR")} == {str(tmp_path)}
+    seen.clear()
+    delivery._run_t0(tmp_path, ["py"], timeout=5)
+    assert all(seen.get(key) != str(tmp_path) for key in ("TEMP", "TMP", "TMPDIR"))

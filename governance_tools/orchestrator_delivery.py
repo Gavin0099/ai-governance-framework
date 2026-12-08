@@ -12,7 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 
 from governance_tools.composed_hook import _git_environment
 from governance_tools.model_select_dispatch import _run_bounded_codex, dispatch_task
@@ -257,8 +257,21 @@ def _native_observation(state, route, profile, attempt_id, outcome, ref, started
     return observation
 
 
-def _sandbox(worktree: Path, git_exe: str, command=None) -> list[str]:
+_T0_SCRATCH_PROFILE = "cf-t0-scratch"
+
+
+def _sandbox(worktree: Path, git_exe: str, command=None, *, scratch: Path | None = None) -> list[str]:
     argv = _codex_sandbox_command(worktree, git_exe)
+    if scratch is not None:
+        # Read-only everywhere except one fresh directory that the controller
+        # creates outside the worktree and removes after the run.
+        flag = argv.index("--permission-profile")
+        grant = "{" + json.dumps(scratch.as_posix()) + '="write"}'
+        argv[flag:flag + 2] = [
+            "-c", f'permissions.{_T0_SCRATCH_PROFILE}.extends=":read-only"',
+            "-c", f"permissions.{_T0_SCRATCH_PROFILE}.filesystem={grant}",
+            "--permission-profile", _T0_SCRATCH_PROFILE,
+        ]
     return argv if command is None else [*argv[:-4], *command]
 
 
@@ -354,13 +367,17 @@ def _review_test_evidence(
     return render()
 
 
-def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str | None = None) -> dict:
+def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str | None = None,
+            scratch: Path | None = None) -> dict:
     def execute(route, task, *, cwd, deterministic_cmd):
         env = _git_environment()
         if expected is None:
             for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH"):
                 env.pop(key, None)
             env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        if scratch is not None:
+            for key in ("TEMP", "TMP", "TMPDIR"):
+                env[key] = str(scratch)
         proc = _run_bounded_codex(deterministic_cmd, "", cwd, timeout, env=env)
         return {"rc": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr,
                 "effective_model": "deterministic", "usage": {"input_tokens": 0, "output_tokens": 0}}
@@ -615,7 +632,14 @@ def advance_delivery(
                 patch, file_digest = before = integrate(route, items, before, record)
                 test_cmd = [python_exe, "-I", "-B", "-m", "pytest", "-q", "--color=no", "-o", "addopts=",
                             "-p", "no:cacheprovider", "--", *test_files]
-                audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd), timeout=120)
+                scratch = Path(mkdtemp(prefix="cf-t0-")).resolve()
+                try:
+                    if scratch == worktree.resolve() or worktree.resolve() in scratch.parents:
+                        raise ValueError("test scratch directory must be outside the candidate worktree")
+                    audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd, scratch=scratch),
+                                    timeout=120, scratch=scratch)
+                finally:
+                    shutil.rmtree(scratch, ignore_errors=True)
                 record.update(checks=audit, test_files=list(test_files))
                 if before != bound_snapshot():
                     raise ValueError("test altered the candidate worktree")
