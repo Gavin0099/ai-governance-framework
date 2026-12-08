@@ -45,6 +45,7 @@ def _registry(table):
 # the live qualification evidence in PROFILE_CANDIDATES). A repeated name does
 # not establish a stronger profile for escalation; delegation provides no such
 # proof either.
+# 2026-12-08 owner: Neon High authorized as Antigravity T3 alternative (#401 R1); default unchanged
 PROFILE_REGISTRY = _registry({
     "codex": (
         AuthorizedProfile("deterministic", 0),
@@ -74,6 +75,10 @@ PROFILE_REGISTRY = _registry({
         AuthorizedProfile("gemini-4-hydrogen-medium", 2),
         AuthorizedProfile("gemini-4-hydrogen-xhigh", 3),
     ),
+})
+
+_ADDITIONAL_PROFILES = MappingProxyType({
+    "antigravity": MappingProxyType({"T3": (AuthorizedProfile("gemini-4-neon-high", 3),)}),
 })
 
 # Copilot accounts limited to Auto cannot name a model; they keep Auto tiers.
@@ -341,14 +346,20 @@ def _policy_error(policy_path: Path) -> str | None:
     return None
 
 
-def _candidates(profiles: Mapping, tier: str) -> list[AuthorizedProfile]:
+def _candidates(platform: str, profiles: Mapping, tier: str) -> list[AuthorizedProfile]:
     unique = {profiles[t].name: profiles[t] for t in TIERS[TIERS.index(tier):] if t in profiles}
+    for t in TIERS[TIERS.index(tier):]:
+        for profile in _ADDITIONAL_PROFILES.get(platform, {}).get(t, ()):
+            unique[profile.name] = profile
     return sorted(unique.values(), key=lambda p: (p.cost_rank, p.name))
 
 
 def _strength(platform: str, name: str, profiles: Mapping) -> int:
     # A route selected under the full table and escalated under an Auto-only
     # restriction is ranked by its full-table tier; Auto tiers above it remain.
+    for tier, alternatives in _ADDITIONAL_PROFILES.get(platform, {}).items():
+        if any(profile.name == name for profile in alternatives):
+            return TIERS.index(tier)
     for table in (profiles, PROFILE_REGISTRY[platform]):
         ranks = [i for i, tier in enumerate(TIERS) if tier in table and table[tier].name == name]
         if ranks:
@@ -420,7 +431,7 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
     error = _policy_error(policy_path)
     if error:
         return hold(error)
-    candidates = _candidates(profiles, tier)
+    candidates = _candidates(platform, profiles, tier)
     if auto_only and (tier != "T0" or unsupported_request):
         candidates = [p for p in candidates if p.name in _COPILOT_AUTO_PROFILES]
     if previous_profile is not None:
@@ -515,7 +526,7 @@ def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] |
         return _result(platform, tier, None, source,
                        hold_reason=_policy_error(Path(source)) or "no_stronger_profile_available",
                        account_mode=account_mode, capability_limit=capability_limit)
-    elif not isinstance(effective, str) or effective not in {p.name for p in _candidates(previous_profiles, tier)}:
+    elif not isinstance(effective, str) or effective not in {p.name for p in _candidates(platform, previous_profiles, tier)}:
         raise ValueError("previous_result has an unauthorized effective_profile")
     error = _policy_error(Path(source))
     reason = error or ("previous_route_on_hold" if decision == "HOLD" else

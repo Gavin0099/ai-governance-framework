@@ -1,6 +1,7 @@
 """Behavior and refusal cases from the owner-specified routing contract."""
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -100,6 +101,58 @@ def test_registry_has_structured_profiles_and_cannot_be_modified():
     assert PROFILE_REGISTRY["codex"]["T1"].cost_rank < PROFILE_REGISTRY["codex"]["T2"].cost_rank
     with pytest.raises(TypeError):
         PROFILE_REGISTRY["codex"]["T1"] = PROFILE_REGISTRY["codex"]["T3"]
+
+
+def test_antigravity_t3_neon_alternative_and_strict_default(policy):
+    hydrogen, neon = "gemini-4-hydrogen-xhigh", "gemini-4-neon-high"
+    default = select_route("antigravity", "T3", policy_path=policy)
+    assert (default["decision"], default["effective_profile"]) == ("SELECTED", hydrogen)
+    explicit = select_route("antigravity", "T3", neon, policy_path=policy)
+    assert (explicit["decision"], explicit["effective_profile"], explicit["effective_effort"]) == (
+        "SELECTED", neon, None)
+    fallback = select_route("antigravity", "T3", available_profiles=[neon], policy_path=policy)
+    assert (fallback["decision"], fallback["effective_profile"], fallback["fallback_used"]) == (
+        "FALLBACK", neon, True)
+    strict = select_route("antigravity", "T3", hydrogen, True, [neon], policy_path=policy)
+    assert (strict["decision"], strict["hold_reason"]) == ("HOLD", f"required_profile_unavailable: {hydrogen}")
+
+
+def test_antigravity_neon_escalation_and_tier_limit(policy):
+    neon = "gemini-4-neon-high"
+    direct = select_route("antigravity", "T3", available_profiles=[neon],
+                          escalation_from="T2", policy_path=policy)
+    assert (direct["decision"], direct["effective_profile"]) == ("ESCALATED", neon)
+    previous = select_route("antigravity", "T2", policy_path=policy)
+    escalated = escalate_route(previous, available_profiles=[neon])
+    assert (escalated["decision"], escalated["effective_profile"]) == ("ESCALATED", neon)
+    assert escalate_route(escalated)["hold_reason"] == "escalation_tier_limit"
+    # An alternative selected as a stronger fallback already has T3 strength.
+    previous = select_route("antigravity", "T2", available_profiles=[neon], policy_path=policy)
+    assert escalate_route(previous, available_profiles=[neon])["hold_reason"] == "no_stronger_profile_available"
+
+
+@pytest.mark.parametrize("platform,mode,profiles,default,candidates", [
+    ("codex", "full", None, "gpt-6.2-sol", {"gpt-6.2-sol"}),
+    ("claude", "full", None, "opus", {"opus"}),
+    ("copilot", "full", None, "gemini-4-neon", {"gemini-4-neon"}),
+    ("copilot", "auto_only", None, "auto:intelligence", {"auto:intelligence"}),
+    ("vscode", "full", {"T3": "model-three"}, "model-three", {"model-three"}),
+])
+def test_other_platform_t3_candidates_unchanged(policy, platform, mode, profiles, default, candidates):
+    from governance_tools.model_select_router import _candidates, _table
+    table = _table(platform, mode, profiles)
+    assert {p.name for p in _candidates(platform, table, "T3")} == candidates
+    route = select_route(platform, "T3", policy_path=policy, account_mode=mode, vscode_profiles=profiles)
+    assert (route["decision"], route["effective_profile"]) == ("SELECTED", default)
+    refused = select_route(platform, "T3", "gemini-4-neon-high", True,
+                           policy_path=policy, account_mode=mode, vscode_profiles=profiles)
+    assert refused["decision"] == "HOLD"
+
+
+def test_profile_records_snapshot_unchanged():
+    from governance_tools.model_select_router import profile_records
+    encoded = json.dumps(profile_records(), sort_keys=True, ensure_ascii=True).encode()
+    assert hashlib.sha256(encoded).hexdigest() == "6933b727b33a9c30fffa9bb45761e1d964ce4a1a487aec85c4bf670b798fb153"
 
 
 def test_select_route_available_exact_request_is_preserved(policy):
