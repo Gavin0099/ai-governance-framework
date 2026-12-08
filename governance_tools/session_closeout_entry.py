@@ -182,7 +182,7 @@ def _resolve_head_commit(project_root: Path) -> str:
     try:
         import subprocess
         result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "HEAD"],
             cwd=str(project_root),
             capture_output=True,
             text=True,

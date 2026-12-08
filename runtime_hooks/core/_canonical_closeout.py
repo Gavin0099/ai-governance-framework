@@ -84,7 +84,7 @@ def _consumer_worktree_root(path: Path) -> Path:
         raise ValueError("Consumer root must be absolute")
     resolved = path.resolve(strict=True)
     result = subprocess.run(
-        ["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(resolved), "rev-parse", "--show-toplevel"],
         capture_output=True, text=True, encoding="utf-8", check=True, timeout=5,
         env=isolated_git_environment(),
     )
@@ -106,7 +106,7 @@ def _parse_aware_utc(value: str) -> datetime | None:
 def _resolve_head_commit(project_root: Path) -> str:
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "HEAD"],
             cwd=str(project_root),
             capture_output=True,
             text=True,

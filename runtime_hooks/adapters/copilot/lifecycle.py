@@ -107,6 +107,9 @@ def _git_hook_config_path(project_root: Path) -> Path | None:
     completed = subprocess.run(
         [
             "git",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
             "-c",
             f"safe.directory={project_root.as_posix()}",
             "-C",
@@ -202,7 +205,7 @@ def _require_installed_root(project_root: Path, installed_root: Path) -> None:
     payload-derived roots.
     """
     completed = subprocess.run(
-        ["git", "-C", str(project_root), "rev-parse", "--show-toplevel"],
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(project_root), "rev-parse", "--show-toplevel"],
         text=True, encoding="utf-8", errors="replace",
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=5,
         env=_isolated_child_environment(),

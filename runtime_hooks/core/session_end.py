@@ -53,6 +53,7 @@ from runtime_hooks.core._canonical_closeout import (
     write_canonical_closeout,
     write_closeout_completion_marker,
 )
+from runtime_hooks.core._git_environment import isolated_git_environment
 
 
 def _ensure_runtime_artifact_dirs(project_root: Path) -> tuple[Path, Path, Path, Path, Path]:
@@ -221,10 +222,12 @@ def _build_session_end_phase_classification(
 
 
 def _resolve_head_commit(project_root: Path) -> str:
+    environment = isolated_git_environment()
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "--short", "HEAD"],
             cwd=project_root,
+            env=environment,
             capture_output=True,
             text=True,
             check=True,
