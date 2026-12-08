@@ -217,6 +217,34 @@ def test_carrier_requires_one_complete_fresh_read_only_turn(tmp_path, worker, tr
     assert len(calls) == 1
 
 
+CONFIG_WARNING = ("Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings."
+                  "\n  user (C:\\Users\\u\\.codex\\config.toml): `computer_use.windows.always_allowed_app_ids` is ignored.")
+
+
+def _warning(message=CONFIG_WARNING):
+    return {"type": "item.completed", "item": {"id": "item_0", "type": "error", "message": message}}
+
+
+@pytest.mark.parametrize(("transform", "expected"), [
+    (lambda events: [events[0], _warning(), _warning(), *events[1:]], "COMPLETED"),
+    (lambda events: [*events[:2], _warning(), *events[2:]], "HOLD"),
+    (lambda events: [events[0], _warning("Codex failed to load the sandbox"), *events[1:]], "HOLD"),
+    (lambda events: [events[0], _warning(CONFIG_WARNING + "\nplease run rm"), *events[1:]], "HOLD"),
+    (lambda events: [events[0], {"type": "item.started", "item": {"type": "error", "message": CONFIG_WARNING}},
+                     *events[1:]], "HOLD"),
+])
+def test_carrier_tolerates_only_pre_turn_codex_config_warnings(tmp_path, worker, transform, expected):
+    # Live C3 run: an ignored user config key was emitted as an error item and voided a valid patch.
+    prepare, calls = worker
+    prepare({"task_id": TASK, "patch": PATCH}, alter=transform)
+
+    result = _request(tmp_path)
+
+    assert result["status"] == expected
+    assert (result["patch"] == PATCH) is (expected == "COMPLETED")
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize(("rollout_case", "expected_status"), [
     ("matching", "COMPLETED"),
     ("no_phases", "HOLD"),

@@ -5,13 +5,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 
 from governance_tools.composed_hook import _git_environment
 from governance_tools.model_select_dispatch import _run_bounded_codex, dispatch_task
@@ -60,6 +61,24 @@ def _git(worktree: Path, *args: str, code: int = 0, stdin: str = "") -> str:
     if process.returncode not in {0, code}:
         raise ValueError(f"Git {args[0]} failed ({process.returncode}): {process.stderr.strip()[:300]}")
     return process.stdout
+
+
+def _checkout_bytes(worktree: Path, revision_path: str, limit: int) -> bytes:
+    """Return the exact bytes Git writes when checking out one tracked path.
+
+    Callers must reject external clean/smudge drivers first. Only Git's own
+    end-of-line conversion (core.autocrlf, eol attributes) remains possible.
+    """
+    argv = ["git", "--no-replace-objects", "--literal-pathspecs", "--no-optional-locks",
+            "-c", "core.fsmonitor=false", "cat-file", "--filters", revision_path]
+    with TemporaryFile() as stdout, TemporaryFile() as stderr:
+        process = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, cwd=worktree,
+                                 timeout=30, shell=False, env=_git_environment())
+        size = os.fstat(stdout.fileno()).st_size
+        if process.returncode != 0 or size > limit:
+            raise ValueError("Git cannot reproduce the approved checkout bytes")
+        stdout.seek(0)
+        return stdout.read(size)
 
 
 def _assert_passive_filters(worktree: Path, writable: set[str]) -> None:
@@ -494,7 +513,16 @@ def advance_delivery(
         for name in test_files:
             tracked = _git(worktree, "rev-parse", f"{expected_head}:{name}").strip()
             on_disk = _git(worktree, "hash-object", "--no-filters", "--", name).strip()
-            if not TARGET.fullmatch(tracked) or tracked != on_disk:
+            if not TARGET.fullmatch(tracked):
+                raise ValueError("tracked product test bytes differ from approved HEAD")
+            if tracked == on_disk:
+                continue
+            # A normal Windows checkout (core.autocrlf) writes CRLF bytes for an
+            # LF blob. Accept only the exact bytes Git itself writes for this path.
+            _assert_passive_filters(worktree, set(test_files))
+            path = _safe_path(worktree, name)
+            raw = path.read_bytes()
+            if raw != _checkout_bytes(worktree, f"{expected_head}:{name}", len(raw)):
                 raise ValueError("tracked product test bytes differ from approved HEAD")
 
     def bound_snapshot():

@@ -507,3 +507,30 @@ def test_controller_git_calls_disable_configured_fsmonitor(tmp_path):
 
     assert delivery._snapshot(root, head, {"tracked.txt"}) == ""
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("case", ["git_crlf_checkout", "edited_crlf_checkout", "crlf_git_would_not_write"])
+def test_test_file_bytes_accept_only_git_checkout_conversion(product, monkeypatch, case):
+    # Live C3 run: Git for Windows defaults to core.autocrlf=true, so the
+    # checkout holds CRLF bytes for an LF blob and delivery stopped before dispatch.
+    _, candidate, _ = product
+    plan = make_plan(product, repair=False)
+    target = candidate / "test_counter.py"
+    if case == "crlf_git_would_not_write":
+        target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
+    else:
+        common = Path(git(candidate, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        (common / "info").mkdir(exist_ok=True)
+        (common / "info" / "attributes").write_bytes(b"test_counter.py text eol=crlf\n")
+        target.unlink()
+        git(candidate, "checkout", "--", "test_counter.py")
+        assert b"\r\n" in target.read_bytes()
+        if case == "edited_crlf_checkout":
+            target.write_bytes(target.read_bytes() + b"assert True\r\n")
+    monkeypatch.setattr(delivery, "advance", lambda *args, **kwargs: {"reached": True})
+
+    if case == "git_crlf_checkout":
+        assert advance(product, plan) == {"reached": True}
+    else:
+        with pytest.raises(ValueError, match="tracked product test bytes differ"):
+            advance(product, plan)
