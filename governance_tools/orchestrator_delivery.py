@@ -288,7 +288,7 @@ def _clear_scratch(worktree: Path, git_exe: str, python_exe: str, scratch: Path)
     try:
         subprocess.run(_sandbox(worktree, git_exe, cleanup, scratch=scratch), stdin=subprocess.DEVNULL,
                        capture_output=True, cwd=worktree, timeout=30, shell=False, env=_git_environment())
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         pass
     shutil.rmtree(scratch, ignore_errors=True)
     return not scratch.exists()
