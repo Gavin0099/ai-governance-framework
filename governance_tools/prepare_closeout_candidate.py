@@ -311,6 +311,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, help="JSON input file; omit to read stdin")
     args = parser.parse_args(argv)
     try:
+        capability = preflight_r2_consumer_capability(args.consumer_root, args.framework_root)
+        if capability["status"] == "R2_UNSUPPORTED_EXTERNAL_FRAMEWORK":
+            print(json.dumps({"status": "UNSUPPORTED", "capability": capability["status"],
+                              "reason": capability["reason"],
+                              "writes_attempted_by_this_invocation": False,
+                              "prior_state_not_inspected": True,
+                              "retry": "do_not_retry_same_layout"}, ensure_ascii=True))
+            return 1
         raw = args.input.read_text(encoding="utf-8-sig") if args.input else sys.stdin.read()
         result = prepare(args.consumer_root, args.framework_root, args.session_id, json.loads(raw))
         print(json.dumps(result, ensure_ascii=True))

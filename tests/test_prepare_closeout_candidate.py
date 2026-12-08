@@ -129,6 +129,61 @@ def runtime_bytes(root):
             for p in (root / "artifacts").rglob("*") if p.is_file()}
 
 
+def test_external_cli_reports_unsupported_without_consumer_writes(tmp_path, framework_source):
+    root = tmp_path / "external consumer"
+    root.mkdir()
+    git(root, "init", "--quiet")
+    (root / "existing.txt").write_text("prior state", encoding="utf-8")
+
+    def snapshot():
+        return {p.relative_to(root).as_posix(): ("directory" if p.is_dir() else p.read_bytes())
+                for p in root.rglob("*")}
+
+    before = snapshot()
+    result = subprocess.run(
+        [sys.executable, "-B", "-S", str(framework_source / ENTRY),
+         "--consumer-root", str(root), "--framework-root", str(framework_source),
+         "--session-id", "external"], input=json.dumps(INPUT), cwd=root,
+        capture_output=True, text=True, encoding="utf-8", timeout=30, env=environment())
+    report = json.loads(result.stdout)
+    assert result.returncode != 0
+    assert report == {"status": "UNSUPPORTED", "capability": "R2_UNSUPPORTED_EXTERNAL_FRAMEWORK",
+                      "reason": "external framework binding not admitted: framework is outside consumer root",
+                      "writes_attempted_by_this_invocation": False, "prior_state_not_inspected": True,
+                      "retry": "do_not_retry_same_layout"}
+    assert snapshot() == before
+
+
+def test_cli_preflight_error_falls_through_to_prepare(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(preparation, "preflight_r2_consumer_capability",
+                        lambda *_: {"status": "R2_PREFLIGHT_ERROR", "reason": "uncertain"})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(INPUT)))
+
+    def old_path(*_args):
+        raise PreparationError("old validation ran")
+
+    monkeypatch.setattr(preparation, "prepare", old_path)
+    assert preparation.main(["--consumer-root", str(tmp_path), "--framework-root", str(tmp_path),
+                             "--session-id", "session-A"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "REJECTED" and report["error"] == "old validation ran"
+
+
+def test_external_cli_with_git_dir_override_still_rejects(tmp_path, framework_source):
+    root = tmp_path / "external consumer"
+    root.mkdir()
+    git(root, "init", "--quiet")
+    env = {**environment(), "GIT_DIR": str(root / ".git")}
+    result = subprocess.run(
+        [sys.executable, "-B", "-S", str(framework_source / ENTRY),
+         "--consumer-root", str(root), "--framework-root", str(framework_source),
+         "--session-id", "external"], input=json.dumps(INPUT), cwd=root,
+        capture_output=True, text=True, encoding="utf-8", timeout=30, env=env)
+    report = json.loads(result.stdout)
+    assert result.returncode != 0 and report["status"] == "REJECTED"
+    assert "GIT_DIR" in report["error"]
+
+
 @pytest.mark.parametrize(("stderr", "ownership_error"), [
     ("fatal: detected dubious ownership in repository at 'consumer'", True),
     ("To add an exception for this directory, call:\n\n"
