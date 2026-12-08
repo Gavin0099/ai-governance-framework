@@ -1858,6 +1858,25 @@ def test_executor_timeout_is_rejected_and_escalates_with_partial_output(policy, 
     assert result["escalation_count"] == 1 and result["status"] == "COMPLETED"
 
 
+def _taskkill_denied_by_host(run, taskkill) -> bool:
+    # taskkill's denial text is localized (e.g. zh-TW in the Codex Windows
+    # sandbox), so confirm the restriction by behaviour: the host also refuses
+    # to stop a plain process this test owns.
+    probe = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+    try:
+        completed = run([taskkill, "/F", "/PID", str(probe.pid)], stdin=subprocess.DEVNULL,
+                        capture_output=True, shell=False, timeout=5)
+        try:
+            probe.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            return completed.returncode != 0
+        return False
+    finally:
+        if probe.poll() is None:
+            probe.kill()
+            probe.wait(timeout=5)
+
+
 @pytest.mark.parametrize("kill_tree", [
     True, False, pytest.param("windows-native", marks=pytest.mark.skipif(os.name != "nt", reason="Windows taskkill")),
 ])
@@ -1902,7 +1921,8 @@ def test_native_timeout_is_bounded_with_descendant_holding_output(policy, tmp_pa
                     process.kill()
                     return subprocess.CompletedProcess(command, 0)
                 completed = run(command, **dict(kwargs, stderr=subprocess.PIPE))
-                if completed.returncode and b"access denied" in completed.stderr.lower():
+                if completed.returncode and (b"access denied" in completed.stderr.lower()
+                                             or _taskkill_denied_by_host(run, command[0])):
                     taskkill_denied.append(True)
                 return completed
 
