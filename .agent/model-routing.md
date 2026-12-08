@@ -94,7 +94,7 @@ passes its effort where the platform accepts one: Codex
 `luna/low`, `terra/medium`, `sol/xhigh`; Claude `haiku`, `sonnet`, `opus` with
 `--effort` unset; Copilot `claude-haiku-5.5/medium`, `gemini-4-hydrogen/medium`,
 `gemini-4-neon/high`; Antigravity `gemini-4-hydrogen-low`, `-medium`, `-xhigh`
-(effort is part of the model ID). An account limited to Copilot auto routing
+(effort is part of the model ID). `gemini-4-neon-high` is an authorized Antigravity T3 alternative for an explicit request or fallback; `gemini-4-hydrogen-xhigh` remains the default. An account limited to Copilot auto routing
 uses `auto:balance` and `auto:intelligence` instead. Report effort as observed
 only when native telemetry records it: Codex rollout `turn_context`, Copilot
 `usage_record`, and the Antigravity configured model ID. Claude Code subagent

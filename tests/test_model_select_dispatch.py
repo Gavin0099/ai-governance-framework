@@ -1641,6 +1641,36 @@ def test_antigravity_live_executor_passes_model_and_verifies(tmp_path, monkeypat
     assert result["effective_model"] == "gemini-4-hydrogen-medium" and "telemetry_error" not in result
 
 
+def test_antigravity_live_executor_passes_neon_high_and_verifies(tmp_path, monkeypatch):
+    agy_conversation(tmp_path / "conv", called=("gemini-4-neon",), configured="gemini-4-neon-high")
+    monkeypatch.setenv("MODEL_SELECT_AGY_BIN", str(tmp_path / "agy.exe"))
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess([], 0, agy_stdout(), "")) as run:
+        result = dispatch._live_executor({"tier": "T3", "platform": "antigravity", "effective_profile": "gemini-4-neon-high"},
+                                         "review the design", cwd=str(tmp_path), deterministic_cmd=None,
+                                         antigravity_conversations_root=tmp_path / "conv")
+    argv = run.call_args.args[0]
+    assert argv[argv.index("--model") + 1] == "gemini-4-neon-high" and run.call_args.kwargs["input"] is None
+    assert result["effective_model"] == "gemini-4-neon-high" and "telemetry_error" not in result
+
+
+@pytest.mark.parametrize("called,configured", [
+    (("gemini-4-hydrogen",), "gemini-4-neon-high"),
+    (("gemini-4-neon",), "gemini-4-hydrogen-xhigh"),
+])
+def test_antigravity_neon_evidence_rejects_model_substitution(tmp_path, called, configured):
+    agy_conversation(tmp_path, called=called, configured=configured)
+    with pytest.raises(ValueError, match="antigravity_profile_mismatch"):
+        dispatch._antigravity_evidence(agy_stdout(), tmp_path, "gemini-4-neon-high")
+
+
+def test_antigravity_dispatch_completes_on_requested_neon_high(policy):
+    result = dispatch.dispatch_task("operation", platform="antigravity", task_kind="security", policy_path=policy,
+                                    requested_profile="gemini-4-neon-high",
+                                    executor=scripted(observation("gemini-4-neon-high")))
+    assert result["status"] == "COMPLETED" and result["model_verified"] is True
+    assert result["final_profile"] == result["final_effective_model"] == "gemini-4-neon-high"
+
+
 @pytest.mark.parametrize("name", ["agy.cmd", "agy.bat"])
 def test_antigravity_live_executor_refuses_shell_shims(tmp_path, monkeypatch, name):
     monkeypatch.setenv("MODEL_SELECT_AGY_BIN", str(tmp_path / name))
