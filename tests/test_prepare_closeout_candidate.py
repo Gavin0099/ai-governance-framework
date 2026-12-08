@@ -37,6 +37,13 @@ COPILOT_GIT_ENV = {
     "GIT_CONFIG_KEY_1": "credential.interactive", "GIT_CONFIG_VALUE_1": "never",
     "GIT_CONFIG_KEY_2": "core.fsmonitor", "GIT_CONFIG_VALUE_2": "false",
 }
+VSCODE_COPILOT_GIT_ENV = {
+    **COPILOT_GIT_ENV,
+    "GIT_ASKPASS": "/vscode/askpass.sh",
+    "GIT_CONFIG_COUNT": "4",
+    "GIT_CONFIG_KEY_3": "credential.interactive",
+    "GIT_CONFIG_VALUE_3": "true",
+}
 
 
 def environment():
@@ -436,11 +443,50 @@ def test_observed_copilot_environment_is_stripped_from_all_closeout_git_children
     {"GIT_CONFIG_COUNT": "0"},
     {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "CORE.FSMONITOR", "GIT_CONFIG_VALUE_0": "FALSE"},
     COPILOT_GIT_ENV,
+    VSCODE_COPILOT_GIT_ENV,
 ])
 def test_exact_host_hardening_bundles_are_tolerated(bundle, monkeypatch):
     for key, value in bundle.items():
         monkeypatch.setenv(key, value)
     assert preparation.inherited_git_overrides() == []
+
+
+def test_vscode_copilot_four_entry_git_config_strips_and_preserves_consumer_and_external(
+    consumer, framework_source, tmp_path, monkeypatch
+):
+    from runtime_hooks.core._git_environment import isolated_git_environment
+
+    for key, value in VSCODE_COPILOT_GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    child_env = isolated_git_environment()
+    assert not any(key.upper().startswith("GIT_") for key in child_env)
+
+    # Valid submodule consumer still prepares cleanly under the 4-entry VS Code bundle
+    injected = {**environment(), **VSCODE_COPILOT_GIT_ENV}
+    prepared = invoke(consumer, env=injected)
+    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
+    assert json.loads(prepared.stdout)["status"] == "PREPARED"
+    assert owner(consumer)["state"] == "OWNED"
+
+    # External framework still reports UNSUPPORTED cleanly under the 4-entry VS Code bundle
+    external_root = tmp_path / "external-consumer"
+    external_root.mkdir()
+    git(external_root, "init", "--quiet")
+    ext_result = subprocess.run(
+        [sys.executable, "-B", "-S", str(framework_source / ENTRY),
+         "--consumer-root", str(external_root), "--framework-root", str(framework_source),
+         "--session-id", "external-vscode"], input=json.dumps(INPUT), cwd=external_root,
+        capture_output=True, text=True, encoding="utf-8", timeout=30, env=injected)
+    ext_report = json.loads(ext_result.stdout)
+    assert ext_result.returncode != 0
+    assert ext_report == {
+        "status": "UNSUPPORTED",
+        "capability": "R2_UNSUPPORTED_EXTERNAL_FRAMEWORK",
+        "reason": "external framework binding not admitted: framework is outside consumer root",
+        "writes_attempted_by_this_invocation": False,
+        "prior_state_not_inspected": True,
+        "retry": "do_not_retry_same_layout",
+    }
 
 
 @pytest.mark.parametrize("overrides", [

@@ -13,11 +13,14 @@ _HARDENING_ENV = {
     "GIT_TERMINAL_PROMPT": "0",
     "GIT_OPTIONAL_LOCKS": "0",
 }
-# Copilot CLI 1.0.117's exact non-redirecting hardening settings. In particular,
-# fsmonitor=false disables the helper; any executable or true value is rejected.
+# Copilot CLI 1.0.117's exact non-redirecting hardening settings, plus
+# credential.interactive=true appended by VS Code Copilot alongside GIT_ASKPASS.
+# In particular, fsmonitor=false disables the helper; any executable or true value
+# is rejected, and isolated_git_environment() strips every GIT_* before child calls.
 _HARDENING_CONFIG = frozenset({
     ("safe.barerepository", "explicit"),
     ("credential.interactive", "never"),
+    ("credential.interactive", "true"),
     ("core.fsmonitor", "false"),
 })
 
