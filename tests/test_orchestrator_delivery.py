@@ -110,6 +110,10 @@ def patch(old, new, path="counter.txt"):
             f"@@ -1 +1 @@\n-{old}\n+{new}\n")
 
 
+def _scratch_cleanup(command):
+    return command[1:3] == ["-I", "-c"] and "os.listdir(sys.argv[1])" in command[3]
+
+
 @pytest.mark.parametrize("case", ["accepted", "repair", "unsafe_path", "sandbox_block", "test_failure", "blocked_review"])
 def test_bounded_product_flow_with_real_git_and_t0_oracle(product, monkeypatch, case):
     root, candidate, head = product
@@ -270,6 +274,8 @@ def test_independent_implementations_overlap_and_join_at_product_test(product, m
     def sandbox(_cwd, git_exe, command=None, **_kwargs):
         if command is None:
             return [git_exe, "rev-parse", "HEAD"]
+        if _scratch_cleanup(command):
+            return command
         test_commands.append(command)
         return command
 
@@ -364,6 +370,8 @@ def test_product_assertions_repair_once_and_retest_before_independent_review(pro
     def sandbox(_cwd, git_exe, command=None, **_kwargs):
         if command is None:
             return [git_exe, "rev-parse", "HEAD"]
+        if _scratch_cleanup(command):
+            return command
         test_runs.append(command)
         if case == "runner_error":
             return [sys.executable, "-c", "raise PermissionError('unavailable test environment')"]

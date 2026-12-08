@@ -275,6 +275,25 @@ def _sandbox(worktree: Path, git_exe: str, command=None, *, scratch: Path | None
     return argv if command is None else [*argv[:-4], *command]
 
 
+def _clear_scratch(worktree: Path, git_exe: str, python_exe: str, scratch: Path) -> bool:
+    # Files the sandbox user creates (e.g. pytest's owner-only 0o700 folders on
+    # Python 3.13+) deny the controller, so the sandbox removes its own content
+    # under the same single-directory grant; the controller removes the root.
+    cleanup = [python_exe, "-I", "-c",
+               "import os,shutil,sys\n"
+               "for name in os.listdir(sys.argv[1]):\n"
+               "    path = os.path.join(sys.argv[1], name)\n"
+               "    shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)",
+               str(scratch)]
+    try:
+        subprocess.run(_sandbox(worktree, git_exe, cleanup, scratch=scratch), stdin=subprocess.DEVNULL,
+                       capture_output=True, cwd=worktree, timeout=30, shell=False, env=_git_environment())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    shutil.rmtree(scratch, ignore_errors=True)
+    return not scratch.exists()
+
+
 def _product_summary(stdout: str) -> dict:
     terminal = next((line for line in reversed(stdout.splitlines()) if line.strip()), "")
     result = ingest_pytest_text(terminal)
@@ -639,7 +658,7 @@ def advance_delivery(
                     audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd, scratch=scratch),
                                     timeout=120, scratch=scratch)
                 finally:
-                    shutil.rmtree(scratch, ignore_errors=True)
+                    record["test_scratch_removed"] = _clear_scratch(worktree, git_exe, python_exe, scratch)
                 record.update(checks=audit, test_files=list(test_files))
                 if before != bound_snapshot():
                     raise ValueError("test altered the candidate worktree")
