@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,9 @@ def recover(repo: Path | str, session_id: str, *, generation: int | None = None)
     A verified release of the matching owner is returned without writes.
     """
     isolated_git_environment()  # Reject redirects before any worktree or artifact access.
+    for name in tuple(os.environ):
+        if name.upper().startswith("GIT_"):
+            del os.environ[name]
     validate_session_id(session_id)
     root = entry._validate_explicit_project_root(str(repo))
     owner_path = ownership._path(root, f"{ownership.AREA}/owner.json")

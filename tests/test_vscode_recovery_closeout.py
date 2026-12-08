@@ -1,5 +1,7 @@
 """Protected recovery of the OWNED generation left by VS Code shutdown."""
 import json
+import inspect
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,6 +23,7 @@ from tests.test_prepare_stop_framework_binding import (  # noqa: F401 - fixtures
 from tests.test_shared_closeout_ownership import (  # noqa: F401 - fixture
     owner, prepare, repo, sha,
 )
+from tests.test_prepare_closeout_candidate import VSCODE_COPILOT_GIT_ENV
 
 
 SID = "vscode-timeout-a"
@@ -57,6 +60,43 @@ def invoke(root, sid=SID, *args):
          "--repo", str(root), "--session-id", sid, "--json", *args],
         cwd=root / SUBMODULE, env=_env(), capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
+
+
+def test_recovery_isolates_all_real_git_children(repo, monkeypatch):
+    prepare(repo, SID, session_start=start_vscode)
+    allow_closeout_gate(repo)
+    for key in tuple(os.environ):
+        if key.upper().startswith("GIT_"):
+            monkeypatch.delenv(key)
+    for key, value in VSCODE_COPILOT_GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    calls = []
+    real_run = subprocess.run
+
+    def observe(command, **kwargs):
+        if command and command[0] == "git":
+            callers = {Path(frame.filename).name for frame in inspect.stack()}
+            calls.append((list(command), dict(kwargs.get("env", os.environ)), callers))
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", observe)
+    result = recover(repo, SID)
+    assert result["status"] == "released"
+    assert calls and all(not any(k.upper().startswith("GIT_") for k in env)
+                         for _, env, _ in calls)
+    assert any("check-ignore" in args for args, _, _ in calls)
+    assert any("session_end_hook.py" in callers and "HEAD" in args for args, _, callers in calls)
+    assert any("memory_provenance.py" in callers for _, _, callers in calls)
+
+
+def test_recovery_rejects_unsafe_git_override_without_writes(repo, monkeypatch):
+    prepare(repo, SID, session_start=start_vscode)
+    before = snapshot(repo)
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
+    with pytest.raises(ValueError, match="Git environment overrides unsupported"):
+        recover(repo, SID)
+    assert snapshot(repo) == before
+    assert owner(repo)["state"] == "OWNED"
 
 
 def test_post_timeout_recovery_with_formal_prepare_and_no_native_transcript(consumer_repo):

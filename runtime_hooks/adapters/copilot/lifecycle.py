@@ -560,6 +560,10 @@ def _run_session_end(
     session_id: str,
     transcript_path: Path | None,
 ) -> dict[str, Any]:
+    _isolated_child_environment()
+    for name in tuple(os.environ):
+        if name.upper().startswith("GIT_"):
+            del os.environ[name]
     from governance_tools.session_end_hook import run_session_end_hook
 
     return run_session_end_hook(
