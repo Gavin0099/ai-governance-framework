@@ -117,6 +117,20 @@ def test_antigravity_t3_neon_alternative_and_strict_default(policy):
     assert (strict["decision"], strict["hold_reason"]) == ("HOLD", f"required_profile_unavailable: {hydrogen}")
 
 
+def test_antigravity_t3_keeps_hydrogen_default_when_both_available(policy):
+    hydrogen, neon = "gemini-4-hydrogen-xhigh", "gemini-4-neon-high"
+    for inventory in ([hydrogen, neon], [neon, hydrogen]):
+        route = select_route("antigravity", "T3", available_profiles=inventory, policy_path=policy)
+        assert (route["decision"], route["effective_profile"], route["fallback_used"]) == (
+            "SELECTED", hydrogen, False)
+        # A lower-tier request that falls back upward still prefers Hydrogen.
+        upward = select_route("antigravity", "T2", available_profiles=inventory, policy_path=policy)
+        assert (upward["decision"], upward["effective_profile"]) == ("FALLBACK", hydrogen)
+        escalated = select_route("antigravity", "T3", available_profiles=inventory,
+                                 escalation_from="T2", policy_path=policy)
+        assert (escalated["decision"], escalated["effective_profile"]) == ("ESCALATED", hydrogen)
+
+
 def test_antigravity_neon_escalation_and_tier_limit(policy):
     neon = "gemini-4-neon-high"
     direct = select_route("antigravity", "T3", available_profiles=[neon],
