@@ -248,3 +248,15 @@ def test_batch_evaluation_never_writes_run_state_or_sidecars(tmp_path, batch):
     assert cli(*packet_args(*batch.values())).returncode == 0
     after = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     assert after == before
+
+
+# Added after the W14 independent review (2026-12-10): a later attempt for the
+# same route must never hide an earlier HOLD, FAILED or RESERVED attempt.
+@pytest.mark.parametrize("earlier", ["HOLD", "FAILED", "RESERVED"])
+def test_duplicate_route_attempts_are_an_error_not_a_hidden_status(tmp_path, earlier):
+    path = make_packet(tmp_path / "dup", "dup-x",
+                       (("build", earlier), ("build", "COMPLETED"), ("verify", "COMPLETED")))
+    result = orchestrator_status.evaluate_many([path, path])
+    for entry in result["packets"]:
+        assert set(entry) == {"task_packet", "error"}
+    assert result["summary"]["by_status"] == {} and result["summary"]["terminal"] == []
