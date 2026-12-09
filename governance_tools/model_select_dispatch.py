@@ -551,7 +551,7 @@ def _copilot_root(state_root):
             else copilot_home() / "session-state").resolve()
 
 
-def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attribution=None):
+def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attribution=None, checkpoint=None):
     """Validate native accounting and match it to every AHP call when supplied."""
     pending = {} if model_calls is None else {call["apiCallId"]: call for call in model_calls}
     if model_calls is not None and (len(pending) != len(model_calls)
@@ -596,6 +596,8 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attributi
         elif kind == "session.usage_checkpoint" and "totalNanoAiu" in data:
             checkpointed = True
             rows = [call["usage"] for call in verified]
+            if isinstance(checkpoint, dict):
+                checkpoint["covered_calls"] = len(rows)
             if any(row.get("nano_aiu") is None for row in rows):
                 raise ValueError("vscode_native_usage_checkpoint_unverifiable")
             try:
@@ -662,6 +664,8 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attributi
             state["usage"] = True
             state["completed"] = False
 
+    if isinstance(checkpoint, dict):
+        checkpoint["total_calls"] = len(verified)
     if checkpointed and any(call["usage"].get("nano_aiu") is None for call in verified):
         raise ValueError("vscode_native_usage_checkpoint_unverifiable")
     if (pending or not verified or any(not state["completed"] for state in turns.values())
@@ -830,10 +834,10 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                     responses.add(model)
                     model_metrics[model] = _copilot_usage(metric, summary=True)
     native_calls = None
-    call_agents = {}
+    call_agents, call_checkpoint = {}, {}
     if model_calls is not None or native_observations:
         try:
-            native_calls = _match_vscode_dispatch_usage(events, sid, model_calls, call_agents)
+            native_calls = _match_vscode_dispatch_usage(events, sid, model_calls, call_agents, call_checkpoint)
             _reconcile_copilot_call_usage(
                 native_calls, native_observations, legacy_observations, invocation_agents,
                 single_agent=not observed_subagents and (agent_metrics is None or agent_metrics.keys() == {"main"}),
@@ -879,12 +883,18 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                         if observed_model == model or (observed_model is None and len(models) == 1)]
                 _reconcile_copilot_usage(settled, rows, exact=native, error=error)
 
-    agents = None
+    agents, from_calls = None, False
     if observed_subagents or agent_metrics is not None or len(models) > 1:
         if model_metrics is None and not native_observations and not (len(models) == 1 and session_usage):
             raise ValueError("copilot_model_unattributed")
         from_calls = agent_metrics is None and native_calls is not None and not legacy_observations
         if from_calls:
+            # Without shutdown agent metrics, every agent must be main or a bound sub-agent.
+            for event in events:
+                data = event.get("data") if isinstance(event.get("data"), dict) else {}
+                for agent_id in (event.get("agentId"), data.get("agentId")):
+                    if agent_id not in (None, "main") and agent_id not in bound_subagents:
+                        raise ValueError("copilot_model_unattributed")
             agents = _copilot_agents_from_calls(native_calls, call_agents, events, models)
         else:
             agents = _copilot_agents(agent_metrics, model_metrics, session_usage, models, observed_subagents)
@@ -922,6 +932,11 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     evidence = {"provider": provider, "session_id": sid, "events_path": str(path),
                 "workspace_path": str(workspace), "selected_models": sorted(selected),
                 "response_models": sorted(responses), "auto_tiers": sorted(auto_tiers), "agents": agents}
+    if from_calls:
+        # True only when the last nano-AIU checkpoint covers every call; otherwise unknown.
+        covered = call_checkpoint.get("covered_calls")
+        evidence["usage_checkpoint_reconciled"] = (
+            True if covered is not None and covered == call_checkpoint.get("total_calls") else None)
     if model_calls is not None:
         for call in native_calls:
             call["usage"] = {key: _copilot_usage_number(call["usage"].get(key)) for key in _COPILOT_USAGE_KEYS}

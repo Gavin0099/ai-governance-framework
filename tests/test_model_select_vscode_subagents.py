@@ -289,3 +289,36 @@ def test_a_repeated_completion_leaves_the_dispatched_model_unknown(tmp_path):
     agent = _telemetry(tmp_path, events)["model_evidence"]["agents"][HAIKU]
 
     assert agent["dispatched_model"] is None
+
+
+# Third independent review (2026-12-09): an unbound agent cannot hide in a
+# call-attributed session, and a total after the last checkpoint is unknown.
+
+
+def test_an_event_from_an_unbound_agent_is_rejected(tmp_path):
+    events = _events()
+    task = next(i for i, event in enumerate(events) if event["type"] == "tool.execution_start"
+                and event["data"].get("toolName") == "task")
+    events.insert(task, {**events[task], "id": "foreign-tool", "agentId": "0e0e0e0e-0000-4000-8000-000000000000",
+                         "data": {**events[task]["data"], "toolCallId": "call_foreign", "toolName": "view"}})
+
+    with pytest.raises(ValueError, match="copilot_model_unattributed"):
+        _telemetry(tmp_path, events)
+
+
+def test_checkpoint_reconciliation_is_reported(tmp_path):
+    assert _telemetry(tmp_path)["model_evidence"]["usage_checkpoint_reconciled"] is True
+
+
+def test_calls_after_the_last_checkpoint_leave_the_total_unreconciled(tmp_path):
+    events = _events()
+    checkpoint = next(event for event in events if event["type"] == "session.usage_checkpoint")
+    last = [event for event in events if event["type"] == "session.usage_record"][-1]
+    events.remove(checkpoint)
+    checkpoint["data"]["totalNanoAiu"] -= last["data"]["usage"]["copilotUsage"]["totalNanoAiu"]
+    events.insert(events.index(last), checkpoint)
+
+    result = _telemetry(tmp_path, events)
+
+    assert result["usage"]["nano_aiu"] == 25830799000
+    assert result["model_evidence"]["usage_checkpoint_reconciled"] is None
