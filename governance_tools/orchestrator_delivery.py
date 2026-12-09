@@ -329,6 +329,23 @@ def _review_join_provenance(test_route: dict, items: dict, evidence: dict, bound
     return proposals
 
 
+def _git_unquote(text: str) -> str:
+    """Decode a Git C-quoted path body (octal byte escapes and simple escapes)."""
+    simple = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+    out, index = bytearray(), 0
+    while index < len(text):
+        if text[index] == "\\" and re.fullmatch(r"[0-7]{3}", text[index + 1:index + 4]):
+            out.append(int(text[index + 1:index + 4], 8) & 0xFF)
+            index += 4
+        elif text[index] == "\\" and text[index + 1:index + 2] in simple:
+            out.append(simple[text[index + 1]])
+            index += 2
+        else:
+            out += text[index].encode("utf-8")
+            index += 1
+    return out.decode("utf-8", "replace")
+
+
 def _review_test_evidence(
     worktree: Path, evidence: dict, scope: set[str], test_files: tuple[str, ...], files_digest: str,
     proposals: list[dict], *, patch: str,
@@ -387,9 +404,13 @@ def _review_test_evidence(
     added = []
     removed = []
     current = None
-    for line in patch.splitlines():
+    for line in patch.split("\n"):
         if line.startswith("+++ "):
-            current = line[6:] if line.startswith("+++ b/") else None
+            header = line[4:]
+            if len(header) > 1 and header.startswith('"') and header.endswith('"'):
+                # Git C-quotes unusual paths (non-ASCII, tabs); decode them back to UTF-8.
+                header = _git_unquote(header[1:-1])
+            current = header[2:] if header.startswith("b/") else None
         elif line.startswith("@@ ") and current is not None:
             match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
             if match:
@@ -413,8 +434,8 @@ def _review_test_evidence(
             if hashlib.sha256(raw).hexdigest() != detail["sha256"]:
                 raise ValueError("review evidence file changed while it was read")
             try:
-                # Number lines as Git does: only LF ends a line.
-                lines = [line.removesuffix("\r") for line in raw.decode("utf-8").split("\n")]
+                # Number lines as Git does: only LF ends a line, and other bytes stay as they are.
+                lines = raw.decode("utf-8").split("\n")
                 if lines and lines[-1] == "":
                     lines.pop()
             except UnicodeDecodeError:

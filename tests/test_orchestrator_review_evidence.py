@@ -86,3 +86,20 @@ def test_many_changed_regions_stay_within_the_evidence_budget(tmp_path):
     # A merged region larger than the budget is shortened, not dropped.
     assert _line(candidate["excerpts"], 10) == "value_10 = 'changed_10'"
     assert summary["oracle_sources"]["test_module.py"]["status"] == "included"
+
+
+def test_quoted_git_paths_and_carriage_returns_keep_their_excerpts(tmp_path):
+    name = "m\u00f3dulo.py"
+    module = [f"value_{index} = {index}\r" for index in range(1, 2001)]
+    module[999] = "value_1000 = 'quoted'\r"
+    _write(tmp_path, name, module)
+    _write(tmp_path, "test_module.py", ["def test_value():", "    assert True"])
+    # Git C-quotes the non-ASCII path in the patch headers.
+    old, new = r'"a/m\303\263dulo.py"', r'"b/m\303\263dulo.py"'
+    patch = (f"diff --git {old} {new}\n--- {old}\n+++ {new}\n"
+             "@@ -1000 +1000 @@\n-value_1000 = 1000\r\n+value_1000 = 'quoted'\r\n")
+
+    summary, _ = _evidence(tmp_path, [name], ["test_module.py"], patch)
+
+    excerpts = summary["candidate_outputs"][name]["excerpts"]
+    assert _line(excerpts, 1000) == "value_1000 = 'quoted'\r"
