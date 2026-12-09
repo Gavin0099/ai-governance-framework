@@ -420,7 +420,12 @@ def test_product_assertions_repair_once_and_retest_before_independent_review(pro
     else:
         assert outcomes["test"] == "HOLD"
         assert outcomes["correct"] != "COMPLETED"
-        assert launches == ["implement"] and len(test_runs) == 1
+        # An unqualified outcome is retried once on the same candidate, never re-implemented.
+        assert launches == ["implement"] and len(test_runs) == 2
+        attempt = next(item for item in result["advance"]["attempts"] if item["stage"] == "test")
+        receipt = json.loads((root / attempt["evidence_ref"]).read_text(encoding="utf-8"))
+        assert len(receipt["unqualified_test_runs"]) == 1
+        assert receipt["unqualified_test_runs"][0]["status"] != "COMPLETED"
     assert result["review"]["candidate_for_commit"] == (case == "fixed")
     assert advance(product, plan, allow_repair=True) == result
 
