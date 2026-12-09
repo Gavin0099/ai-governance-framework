@@ -1394,7 +1394,7 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         command = [_cli("codex"), "exec", "-m", profile]
         if effort:
             command += ["-c", f"model_reasoning_effort={effort}"]
-        command += ["-C", cwd, "-s", "read-only", "--json", "-"]
+        command += ["--disable", "multi_agent", "-C", cwd, "-s", "read-only", "--json", "-"]
         prompt = task_description
     elif route["platform"] == "copilot":
         sid = str(uuid.uuid4())
@@ -1486,6 +1486,18 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
                 result.update(telemetry)
         except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
             result["telemetry_error"] = f"{type(exc).__name__}: {exc}"
+        if route["platform"] == "codex":
+            # Sub-agent threads spend usage this audit never sees. Check it
+            # independently of model evidence so neither error hides the other.
+            try:
+                collab = any(isinstance(event.get("item"), dict) and event["item"].get("type") == "collab_tool_call"
+                             for event in _json_events(completed.stdout))
+            except (ValueError, TypeError, AttributeError):
+                collab = False
+            if collab:
+                prior = result.get("telemetry_error")
+                marker = "ValueError: codex_subagent_usage_unattributed"
+                result["telemetry_error"] = f"{prior}; {marker}" if prior else marker
     if usage["duration_ms"] is None or route["tier"] == "T0":
         usage["duration_ms"] = round((time.perf_counter() - start) * 1000, 3)
     result["usage"] = usage
@@ -1692,6 +1704,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                          attempt.get("scoped_hold", "scoped_inference_unconfirmed"))
         if str(attempt.get("telemetry_error", "")).endswith("copilot_model_unattributed"):
             return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
+        if str(attempt.get("telemetry_error", "")).endswith("codex_subagent_usage_unattributed"):
+            return audit("HOLD", tier, reason, route, attempts, escalations, "codex_subagent_usage_unattributed")
         if attempt["accepted"]:
             return audit("COMPLETED", tier, reason, route, attempts, escalations)
         if attempt.get("dispatch_uncertain") is True:

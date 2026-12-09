@@ -802,6 +802,19 @@ def test_codex_subagent_activity_holds_because_its_usage_is_outside_the_audit(po
     assert result["attempts"][0]["usage"]["input_tokens"] == 120
 
 
+def test_codex_subagent_hold_is_not_hidden_by_a_model_evidence_failure(policy, tmp_path):
+    sessions = tmp_path / "sessions"
+    write_jsonl(sessions / "01/rollout-2026-thread-1.jsonl",
+                [{"type": "turn_context", "payload": {"model": "unexpected-model"}}])
+    collab = {"type": "item.completed", "item": {"id": "item_4", "type": "collab_tool_call", "tool": "wait"}}
+    events = [{"type": "thread.started", "thread_id": "thread-1"}, collab, CODEX[-1]]
+    result = live_codex(policy, sessions, stdout="\n".join(json.dumps(event) for event in events))
+    error = result["attempts"][0]["telemetry_error"]
+    assert result["status"] == "HOLD" and result["hold_reason"] == "codex_subagent_usage_unattributed"
+    assert "codex_profile_mismatch" in error or "codex_model_missing_or_conflicting" in error
+    assert result["attempts"][0]["usage"]["input_tokens"] == 120
+
+
 @pytest.mark.parametrize("field", ["payload", "top", "both"])
 def test_codex_binds_thread_to_all_matching_rollouts_and_ignores_other_threads(policy, tmp_path, field):
     sessions = tmp_path / "sessions"
