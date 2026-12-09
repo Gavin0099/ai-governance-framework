@@ -6,6 +6,12 @@ Items marked ``clear_violation_candidate`` are unambiguous policy cases (a CI
 query, test run, arithmetic or summary routed to the wrong tier because a topic
 word such as "review" or "list" won) and each has its own test. Judgment calls
 (non-ambiguous items not marked as candidates) only count toward accuracy.
+
+Only items from a real source gate: route or task text actually dispatched,
+merged PR titles, issue checklists and explicit policy examples. Items whose
+``source`` starts with "synthetic" are illustrations written for this corpus;
+they are kept for review but never fail a test, because routing fixes must
+rest on observed text.
 """
 
 import json
@@ -18,17 +24,17 @@ from governance_tools.model_select_dispatch import classify_task_tier
 CORPUS = json.loads(
     (Path(__file__).parent / "fixtures" / "model_select_task_corpus.json").read_text(encoding="utf-8")
 )
-SCORED = [item for item in CORPUS if not item["ambiguous"]]
+REAL = [item for item in CORPUS if not item["source"].startswith("synthetic")]
+SCORED = [item for item in REAL if not item["ambiguous"]]
 CLEAR = [item for item in SCORED if item["clear_violation_candidate"]]
 
-# With every clear violation fixed the measured accuracy is 59/60 (one judgment
-# call, cross-module design with no keyword, falls to the documented T2
-# fallback). 0.95 tolerates that single call and nothing more.
-ACCURACY_THRESHOLD = 0.95
+# Measured on the 38 real non-ambiguous items at f8e920c2: 36/38 (the two clear
+# violations below). With both fixed it is 38/38; 0.97 tolerates one future miss.
+ACCURACY_THRESHOLD = 0.97
 
 
 def test_corpus_is_well_formed():
-    assert len(CORPUS) >= 40
+    assert len(CORPUS) >= 40 and len(SCORED) >= 30
     assert len({item["id"] for item in CORPUS}) == len(CORPUS)
     for item in CORPUS:
         assert item["expected_tier"] in {"T0", "T1", "T2", "T3"}
