@@ -22,6 +22,12 @@ _MAX_TASK_BYTES = 8192
 _MAX_PATCH_BYTES = 96 * 1024
 _MAX_REVIEW_BYTES = 16 * 1024
 _MAX_TRACE_BYTES = 2 * 1024 * 1024
+# Codex reports ignored user configuration keys as error items before the turn
+# starts. They are startup diagnostics, not task errors or file changes.
+_CONFIG_WARNING = re.compile(
+    r"Codex is ignoring \d+ unrecognized configuration settings?\. Check for typos or deprecated settings\."
+    r"(?:\n  [^\n]+: `[^`\n]+` is ignored\.)+"
+)
 _MAX_EVIDENCE_BYTES = 16 * 1024
 _MAX_SCOPE_PATHS = 48
 _MAX_FINDINGS = 32
@@ -152,11 +158,18 @@ def _native_result(
     turns = [i for i, event in enumerate(events) if event.get("type") == "turn.started"]
     finished = [(i, event) for i, event in enumerate(events) if event.get("type") == "turn.completed"]
     completed_items = []
+
+    def turns_before(index):
+        return any(turn < index for turn in turns)
+
     for index, event in enumerate(events):
         item = event.get("item")
         if event.get("type") in ("error", "turn.failed"):
             raise ValueError("native Codex reported an error")
         if not isinstance(item, dict):
+            continue
+        if (item.get("type") == "error" and event.get("type") == "item.completed" and not turns_before(index)
+                and isinstance(item.get("message"), str) and _CONFIG_WARNING.fullmatch(item["message"])):
             continue
         if item.get("type") in ("file_change", "error"):
             raise ValueError("native Codex reported a file change or error in a read-only task")

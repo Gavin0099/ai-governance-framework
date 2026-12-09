@@ -5,13 +5,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 
 from governance_tools.composed_hook import _git_environment
 from governance_tools.model_select_dispatch import _run_bounded_codex, dispatch_task
@@ -60,6 +61,24 @@ def _git(worktree: Path, *args: str, code: int = 0, stdin: str = "") -> str:
     if process.returncode not in {0, code}:
         raise ValueError(f"Git {args[0]} failed ({process.returncode}): {process.stderr.strip()[:300]}")
     return process.stdout
+
+
+def _checkout_bytes(worktree: Path, revision_path: str, limit: int) -> bytes:
+    """Return the exact bytes Git writes when checking out one tracked path.
+
+    Callers must reject external clean/smudge drivers first. Only Git's own
+    end-of-line conversion (core.autocrlf, eol attributes) remains possible.
+    """
+    argv = ["git", "--no-replace-objects", "--literal-pathspecs", "--no-optional-locks",
+            "-c", "core.fsmonitor=false", "cat-file", "--filters", revision_path]
+    with TemporaryFile() as stdout, TemporaryFile() as stderr:
+        process = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, cwd=worktree,
+                                 timeout=30, shell=False, env=_git_environment())
+        size = os.fstat(stdout.fileno()).st_size
+        if process.returncode != 0 or size > limit:
+            raise ValueError("Git cannot reproduce the approved checkout bytes")
+        stdout.seek(0)
+        return stdout.read(size)
 
 
 def _assert_passive_filters(worktree: Path, writable: set[str]) -> None:
@@ -238,9 +257,41 @@ def _native_observation(state, route, profile, attempt_id, outcome, ref, started
     return observation
 
 
-def _sandbox(worktree: Path, git_exe: str, command=None) -> list[str]:
+_T0_SCRATCH_PROFILE = "cf-t0-scratch"
+
+
+def _sandbox(worktree: Path, git_exe: str, command=None, *, scratch: Path | None = None) -> list[str]:
     argv = _codex_sandbox_command(worktree, git_exe)
+    if scratch is not None:
+        # Read-only everywhere except one fresh directory that the controller
+        # creates outside the worktree and removes after the run.
+        flag = argv.index("--permission-profile")
+        grant = "{" + json.dumps(scratch.as_posix()) + '="write"}'
+        argv[flag:flag + 2] = [
+            "-c", f'permissions.{_T0_SCRATCH_PROFILE}.extends=":read-only"',
+            "-c", f"permissions.{_T0_SCRATCH_PROFILE}.filesystem={grant}",
+            "--permission-profile", _T0_SCRATCH_PROFILE,
+        ]
     return argv if command is None else [*argv[:-4], *command]
+
+
+def _clear_scratch(worktree: Path, git_exe: str, python_exe: str, scratch: Path) -> bool:
+    # Files the sandbox user creates (e.g. pytest's owner-only 0o700 folders on
+    # Python 3.13+) deny the controller, so the sandbox removes its own content
+    # under the same single-directory grant; the controller removes the root.
+    cleanup = [python_exe, "-I", "-c",
+               "import os,shutil,sys\n"
+               "for name in os.listdir(sys.argv[1]):\n"
+               "    path = os.path.join(sys.argv[1], name)\n"
+               "    shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)",
+               str(scratch)]
+    try:
+        subprocess.run(_sandbox(worktree, git_exe, cleanup, scratch=scratch), stdin=subprocess.DEVNULL,
+                       capture_output=True, cwd=worktree, timeout=30, shell=False, env=_git_environment())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    shutil.rmtree(scratch, ignore_errors=True)
+    return not scratch.exists()
 
 
 def _product_summary(stdout: str) -> dict:
@@ -335,13 +386,17 @@ def _review_test_evidence(
     return render()
 
 
-def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str | None = None) -> dict:
+def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str | None = None,
+            scratch: Path | None = None) -> dict:
     def execute(route, task, *, cwd, deterministic_cmd):
         env = _git_environment()
         if expected is None:
             for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH"):
                 env.pop(key, None)
             env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        if scratch is not None:
+            for key in ("TEMP", "TMP", "TMPDIR"):
+                env[key] = str(scratch)
         proc = _run_bounded_codex(deterministic_cmd, "", cwd, timeout, env=env)
         return {"rc": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr,
                 "effective_model": "deterministic", "usage": {"input_tokens": 0, "output_tokens": 0}}
@@ -494,7 +549,16 @@ def advance_delivery(
         for name in test_files:
             tracked = _git(worktree, "rev-parse", f"{expected_head}:{name}").strip()
             on_disk = _git(worktree, "hash-object", "--no-filters", "--", name).strip()
-            if not TARGET.fullmatch(tracked) or tracked != on_disk:
+            if not TARGET.fullmatch(tracked):
+                raise ValueError("tracked product test bytes differ from approved HEAD")
+            if tracked == on_disk:
+                continue
+            # A normal Windows checkout (core.autocrlf) writes CRLF bytes for an
+            # LF blob. Accept only the exact bytes Git itself writes for this path.
+            _assert_passive_filters(worktree, set(test_files))
+            path = _safe_path(worktree, name)
+            raw = path.read_bytes()
+            if raw != _checkout_bytes(worktree, f"{expected_head}:{name}", len(raw)):
                 raise ValueError("tracked product test bytes differ from approved HEAD")
 
     def bound_snapshot():
@@ -587,7 +651,14 @@ def advance_delivery(
                 patch, file_digest = before = integrate(route, items, before, record)
                 test_cmd = [python_exe, "-I", "-B", "-m", "pytest", "-q", "--color=no", "-o", "addopts=",
                             "-p", "no:cacheprovider", "--", *test_files]
-                audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd), timeout=120)
+                scratch = Path(mkdtemp(prefix="cf-t0-")).resolve()
+                try:
+                    if scratch == worktree.resolve() or worktree.resolve() in scratch.parents:
+                        raise ValueError("test scratch directory must be outside the candidate worktree")
+                    audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd, scratch=scratch),
+                                    timeout=120, scratch=scratch)
+                finally:
+                    record["test_scratch_removed"] = _clear_scratch(worktree, git_exe, python_exe, scratch)
                 record.update(checks=audit, test_files=list(test_files))
                 if before != bound_snapshot():
                     raise ValueError("test altered the candidate worktree")
