@@ -289,6 +289,8 @@ def _copilot_usage(data, *, summary=False, error="copilot_model_unattributed"):
     fields.update({"aiu": "nano_aiu", "totalNanoAiu": "nano_aiu"})
     usage = {}
     sources = (data, data["usage"]) if summary and "usage" in data else (data,)
+    if isinstance(data.get("copilotUsage"), dict) and "totalNanoAiu" in data["copilotUsage"]:
+        sources += ({"totalNanoAiu": data["copilotUsage"]["totalNanoAiu"]},)
     for source in sources:
         if not isinstance(source, dict):
             raise ValueError(error)
@@ -467,13 +469,65 @@ def _copilot_agents(agent_metrics, model_metrics, session_usage, models, observe
     return agents
 
 
+def _copilot_bound_subagents(events):
+    tasks = {event.get("data", {}).get("toolCallId") for event in events
+             if event.get("type") == "tool.execution_start" and event.get("agentId") is None
+             and isinstance(event.get("data"), dict) and event["data"].get("toolName") == "task"
+             and isinstance(event["data"].get("toolCallId"), str) and event["data"]["toolCallId"].strip()}
+    bindings = {}
+    for event in events:
+        data = event.get("data")
+        agent = event.get("agentId")
+        if (event.get("type") == "subagent.started" and isinstance(data, dict)
+                and isinstance(agent, str) and agent.strip() and agent != "main"
+                and data.get("toolCallId") in tasks):
+            bindings.setdefault(agent, set()).add(data["toolCallId"])
+    return {agent: next(iter(ids)) for agent, ids in bindings.items() if len(ids) == 1}
+
+
+def _copilot_agents_from_calls(calls, call_agents, events, models):
+    grouped = {}
+    for call in calls:
+        agent = call_agents.get(call["api_call_id"])
+        if agent is None:
+            raise ValueError("copilot_model_unattributed")
+        grouped.setdefault(agent, {}).setdefault(call["model"], []).append(call["usage"])
+    if "main" not in grouped or len(grouped["main"]) != 1 or set().union(*(set(m) for m in grouped.values())) != models:
+        raise ValueError("copilot_model_unattributed")
+    bindings = _copilot_bound_subagents(events)
+    agents = {}
+    for agent, model_rows in grouped.items():
+        rows = {model: _sum_usage(usages, _COPILOT_USAGE_KEYS) for model, usages in model_rows.items()}
+        if agent == "main":
+            agents[agent] = {"agent_name": "main", "models": rows}
+            continue
+        if agent not in bindings:
+            raise ValueError("copilot_model_unattributed")
+        lifecycle = {event["type"]: event["data"] for event in events
+                     if event.get("agentId") == agent and event.get("type") in
+                     {"subagent.started", "subagent.completed", "subagent.configured"}}
+        started = lifecycle.get("subagent.started", {})
+        name = started.get("agentName")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("copilot_model_unattributed")
+        source = started.get("modelSelectionSource")
+        requested = started.get("model") if source == "explicit_override" else None
+        agents[agent] = {"agent_name": name, "models": rows,
+                         "tool_call_id": bindings[agent], "display_name": started.get("agentDisplayName"),
+                         "requested_model": requested, "selection_source": source,
+                         "dispatched_model": lifecycle.get("subagent.completed", {}).get("firstDispatchedModel"),
+                         "configured_effort": lifecycle.get("subagent.configured", {}).get("reasoningEffort"),
+                         "model_matches_request": None if requested is None else set(rows) == {requested}}
+    return agents
+
+
 def _copilot_root(state_root):
     from .copilot_session_state import copilot_home
     return (Path(state_root).expanduser() if state_root is not None
             else copilot_home() / "session-state").resolve()
 
 
-def _match_vscode_dispatch_usage(events, session_id, model_calls=None):
+def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attribution=None):
     """Validate native accounting and match it to every AHP call when supplied."""
     pending = {} if model_calls is None else {call["apiCallId"]: call for call in model_calls}
     if model_calls is not None and (len(pending) != len(model_calls)
@@ -482,36 +536,51 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None):
 
     verified = []
     api_ids, provider_ids = set(), set()
-    completed = False
-    watermark = None
-    active_turn = None
-    seen_turns = set()
-    turn_has_usage = False
+    turns = {}
+    bindings = _copilot_bound_subagents(events)
+    sources = {None: session_id}
+    counts = {session_id: 0}
+    watermarks = None
     shutdown = False
     for event in events:
         kind, data = event.get("type"), event["data"]
         if shutdown:
             raise ValueError("vscode_event_after_shutdown")
+        agent = event.get("agentId")
+        if kind in {"assistant.turn_start", "assistant.turn_end", "session.usage_record"}:
+            if agent is not None and agent not in bindings:
+                raise ValueError("vscode_native_turn_mismatch")
+            state = turns.setdefault(agent, {"active": None, "completed": False, "usage": False, "seen": set()})
         if kind == "assistant.turn_start":
-            if active_turn is not None and not completed:
+            if state["active"] is not None and not state["completed"]:
                 raise ValueError("vscode_native_turn_mismatch")
-            active_turn = data.get("turnId")
-            if not isinstance(active_turn, str) or not active_turn or active_turn in seen_turns:
+            turn = data.get("turnId")
+            if not isinstance(turn, str) or not turn or turn in state["seen"]:
                 raise ValueError("vscode_native_turn_invalid")
-            seen_turns.add(active_turn)
-            completed = False
-            turn_has_usage = False
+            state.update(active=turn, completed=False, usage=False)
+            state["seen"].add(turn)
         elif kind == "assistant.turn_end":
-            if active_turn is None or data.get("turnId") != active_turn or completed or not turn_has_usage:
+            if (state["active"] is None or data.get("turnId") != state["active"]
+                    or state["completed"] or not state["usage"]):
                 raise ValueError("vscode_native_turn_mismatch")
-            completed = True
+            state["completed"] = True
+        elif kind == "session.usage_checkpoint" and "totalNanoAiu" in data:
+            rows = [call["usage"] for call in verified]
+            if all(row.get("nano_aiu") is not None for row in rows):
+                try:
+                    total = Fraction(str(data["totalNanoAiu"]))
+                except (ValueError, TypeError, ZeroDivisionError):
+                    raise ValueError("vscode_native_usage_checkpoint_mismatch") from None
+                if total != sum(row["nano_aiu"] for row in rows):
+                    raise ValueError("vscode_native_usage_checkpoint_mismatch")
         elif kind == "session.shutdown":
             shutdown = True
             if "usageAccountingWatermarks" in data:
-                marks = data["usageAccountingWatermarks"]
-                if not isinstance(marks, dict) or marks.keys() != {session_id} or type(marks[session_id]) is not int:
+                watermarks = data["usageAccountingWatermarks"]
+                if (not isinstance(watermarks, dict) or session_id not in watermarks
+                        or not watermarks.keys() <= counts.keys()
+                        or any(type(value) is not int for value in watermarks.values())):
                     raise ValueError("vscode_native_usage_watermark_invalid")
-                watermark = marks[session_id]
         elif kind == "session.usage_record":
             usage = data.get("usage")
             accounting = usage.get("accounting") if isinstance(usage, dict) else None
@@ -525,8 +594,18 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None):
                 raise ValueError("vscode_native_call_mismatch")
             api_ids.add(api_call_id)
             provider_ids.add(provider_call_id)
-            sequence = len(verified) + 1
-            if (active_turn is None or completed or accounting.get("sourceSessionId") != session_id
+            source = accounting.get("sourceSessionId")
+            if agent is not None:
+                if (model_calls is not None or not isinstance(source, str) or not source.strip()
+                        or source == session_id or (agent in sources and sources[agent] != source)
+                        or any(other != agent and value == source for other, value in sources.items())):
+                    raise ValueError("vscode_native_call_mismatch")
+                sources[agent] = source
+                counts.setdefault(source, 0)
+            elif source != session_id:
+                raise ValueError("vscode_native_call_mismatch")
+            sequence = counts[source] + 1
+            if (state["active"] is None or state["completed"]
                     or type(accounting.get("sequence")) is not int or accounting["sequence"] != sequence
                     or any(type(usage.get(field)) is not int for field in ("inputTokens", "outputTokens"))):
                 raise ValueError("vscode_native_call_mismatch")
@@ -545,10 +624,14 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None):
                 "model": model,
                 "usage": _copilot_usage(usage, error="vscode_native_token_invalid"),
             })
-            turn_has_usage = True
-            completed = False
+            counts[source] = sequence
+            if isinstance(attribution, dict):
+                attribution[api_call_id] = agent if agent is not None else "main"
+            state["usage"] = True
+            state["completed"] = False
 
-    if pending or not verified or not completed or (watermark is not None and watermark != len(verified)):
+    if (pending or not verified or any(not state["completed"] for state in turns.values())
+            or (watermarks is not None and any(counts[source] != value for source, value in watermarks.items()))):
         raise ValueError("vscode_native_usage_missing_or_ambiguous")
     if shutdown:
         error = "vscode_shutdown_usage_mismatch"
@@ -609,6 +692,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     session_usage, agent_metrics, model_metrics = {}, None, None
     observed_subagents, subagent_invocations = set(), set()
     invocation_agents = {}
+    bound_subagents = _copilot_bound_subagents(events)
     legacy_observations, native_observations = [], []
     for event in events:
         data = event.get("data")
@@ -622,7 +706,14 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         for holder in (event, data, inner if isinstance(inner, dict) else {}):
             for key in ("sessionId", "session_id"):
                 if key in holder and holder[key] != sid:
-                    raise ValueError("copilot_event_session_mismatch")
+                    agent = event.get("agentId")
+                    allowed = (holder is inner and key == "sessionId" and event.get("type") == "hook.start"
+                               and agent in bound_subagents and holder[key] == agent
+                               and inner.get("agentId", agent) == agent
+                               and inner.get("parentAgentId", sid) == sid
+                               and data.get("parentToolCallId") == bound_subagents[agent])
+                    if not allowed:
+                        raise ValueError("copilot_event_session_mismatch")
         for holder, keys in ((data, ("workingDirectory",)), (inner, ("cwd",)), (context, ("cwd", "gitRoot"))):
             if isinstance(holder, dict):
                 for key in keys:
@@ -695,9 +786,10 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                     responses.add(model)
                     model_metrics[model] = _copilot_usage(metric, summary=True)
     native_calls = None
+    call_agents = {}
     if model_calls is not None or native_observations:
         try:
-            native_calls = _match_vscode_dispatch_usage(events, sid, model_calls)
+            native_calls = _match_vscode_dispatch_usage(events, sid, model_calls, call_agents)
             _reconcile_copilot_call_usage(
                 native_calls, native_observations, legacy_observations, invocation_agents,
                 single_agent=not observed_subagents and (agent_metrics is None or agent_metrics.keys() == {"main"}),
@@ -747,10 +839,16 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     if observed_subagents or agent_metrics is not None or len(models) > 1:
         if model_metrics is None and not native_observations and not (len(models) == 1 and session_usage):
             raise ValueError("copilot_model_unattributed")
-        agents = _copilot_agents(agent_metrics, model_metrics, session_usage, models, observed_subagents)
+        from_calls = agent_metrics is None and native_calls is not None and not legacy_observations
+        if from_calls:
+            agents = _copilot_agents_from_calls(native_calls, call_agents, events, models)
+        else:
+            agents = _copilot_agents(agent_metrics, model_metrics, session_usage, models, observed_subagents)
         if len(subagent_invocations) > len(agents) - 1 or any(len(ids) != 1 for ids in invocation_agents.values()):
             raise ValueError("copilot_model_unattributed")
         for observations in streams:
+            if from_calls and observations is native_observations:
+                continue
             _reconcile_copilot_agent_usage(agents, observations, invocation_agents,
                                            native=observations is native_observations)
         model = next(iter(agents["main"]["models"]))
