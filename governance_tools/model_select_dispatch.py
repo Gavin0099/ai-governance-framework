@@ -1394,7 +1394,8 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         command = [_cli("codex"), "exec", "-m", profile]
         if effort:
             command += ["-c", f"model_reasoning_effort={effort}"]
-        command += ["--disable", "multi_agent", "-C", cwd, "-s", "read-only", "--json", "-"]
+        # These features add input to every model call and are not needed by a read-only worker.
+        command += ["--disable", "multi_agent", "--disable", "memories", "--disable", "plugins", "--disable", "apps", "-C", cwd, "-s", "read-only", "--json", "-"]
         prompt = task_description
     elif route["platform"] == "copilot":
         sid = str(uuid.uuid4())
