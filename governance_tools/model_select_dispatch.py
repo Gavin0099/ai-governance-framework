@@ -485,6 +485,20 @@ def _copilot_bound_subagents(events):
     return {agent: next(iter(ids)) for agent, ids in bindings.items() if len(ids) == 1}
 
 
+def _copilot_subagent_native_sessions(events, bindings):
+    """Native session each bound sub-agent's own tool calls ran in; None when unrecorded."""
+    owners = {agent: set() for agent in bindings}
+    for event in events:
+        data = event.get("data")
+        if (event.get("agentId") in owners and isinstance(data, dict)
+                and event.get("type") in {"tool.execution_start", "tool.execution_complete"}
+                and "ownerNativeSessionId" in data):
+            owners[event["agentId"]].add(data["ownerNativeSessionId"])
+    if any(len(ids) > 1 or any(not isinstance(i, str) or not i.strip() for i in ids) for ids in owners.values()):
+        raise ValueError("vscode_native_call_mismatch")
+    return {agent: next(iter(ids)) if ids else None for agent, ids in owners.items()}
+
+
 def _copilot_agents_from_calls(calls, call_agents, events, models):
     grouped = {}
     for call in calls:
@@ -495,6 +509,7 @@ def _copilot_agents_from_calls(calls, call_agents, events, models):
     if "main" not in grouped or len(grouped["main"]) != 1 or set().union(*(set(m) for m in grouped.values())) != models:
         raise ValueError("copilot_model_unattributed")
     bindings = _copilot_bound_subagents(events)
+    native_sessions = _copilot_subagent_native_sessions(events, bindings)
     agents = {}
     for agent, model_rows in grouped.items():
         rows = {model: _sum_usage(usages, _COPILOT_USAGE_KEYS) for model, usages in model_rows.items()}
@@ -517,6 +532,9 @@ def _copilot_agents_from_calls(calls, call_agents, events, models):
                          "requested_model": requested, "selection_source": source,
                          "dispatched_model": lifecycle.get("subagent.completed", {}).get("firstDispatchedModel"),
                          "configured_effort": lifecycle.get("subagent.configured", {}).get("reasoningEffort"),
+                         # True: the accounting stream equals the native session of the
+                         # agent's own tool calls; None: no tool call recorded it.
+                         "accounting_source_bound": True if native_sessions[agent] is not None else None,
                          "model_matches_request": None if requested is None else set(rows) == {requested}}
     return agents
 
@@ -538,6 +556,7 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attributi
     api_ids, provider_ids = set(), set()
     turns = {}
     bindings = _copilot_bound_subagents(events)
+    native_sessions = _copilot_subagent_native_sessions(events, bindings)
     sources = {None: session_id}
     counts = {session_id: 0}
     watermarks = None
@@ -566,19 +585,19 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attributi
             state["completed"] = True
         elif kind == "session.usage_checkpoint" and "totalNanoAiu" in data:
             rows = [call["usage"] for call in verified]
-            if all(row.get("nano_aiu") is not None for row in rows):
-                try:
-                    total = Fraction(str(data["totalNanoAiu"]))
-                except (ValueError, TypeError, ZeroDivisionError):
-                    raise ValueError("vscode_native_usage_checkpoint_mismatch") from None
-                if total != sum(row["nano_aiu"] for row in rows):
-                    raise ValueError("vscode_native_usage_checkpoint_mismatch")
+            if any(row.get("nano_aiu") is None for row in rows):
+                raise ValueError("vscode_native_usage_checkpoint_unverifiable")
+            try:
+                total = Fraction(str(data["totalNanoAiu"]))
+            except (ValueError, TypeError, ZeroDivisionError):
+                raise ValueError("vscode_native_usage_checkpoint_mismatch") from None
+            if total != sum(row["nano_aiu"] for row in rows):
+                raise ValueError("vscode_native_usage_checkpoint_mismatch")
         elif kind == "session.shutdown":
             shutdown = True
             if "usageAccountingWatermarks" in data:
                 watermarks = data["usageAccountingWatermarks"]
-                if (not isinstance(watermarks, dict) or session_id not in watermarks
-                        or not watermarks.keys() <= counts.keys()
+                if (not isinstance(watermarks, dict) or watermarks.keys() != counts.keys()
                         or any(type(value) is not int for value in watermarks.values())):
                     raise ValueError("vscode_native_usage_watermark_invalid")
         elif kind == "session.usage_record":
@@ -599,6 +618,8 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attributi
                 if (model_calls is not None or not isinstance(source, str) or not source.strip()
                         or source == session_id or (agent in sources and sources[agent] != source)
                         or any(other != agent and value == source for other, value in sources.items())):
+                    raise ValueError("vscode_native_call_mismatch")
+                if native_sessions[agent] is not None and source != native_sessions[agent]:
                     raise ValueError("vscode_native_call_mismatch")
                 sources[agent] = source
                 counts.setdefault(source, 0)

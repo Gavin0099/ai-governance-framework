@@ -160,3 +160,54 @@ def test_without_an_explicit_override_the_request_stays_unknown(tmp_path):
 def test_a_fixed_expected_profile_still_covers_every_agent(tmp_path):
     with pytest.raises(ValueError, match="copilot_profile_mismatch"):
         _telemetry(tmp_path, expected_profile="gemini-4-neon")
+
+
+# Independent review of the first implementation (2026-12-09): a sub-agent's
+# accounting stream must be tied to that sub-agent, a checkpoint must not pass
+# unreconciled, and shutdown watermarks must cover every stream.
+
+HAIKU_SOURCE = "e73ebe18-e98a-4330-b314-2e17c17f8251"
+
+
+def _haiku_records(events):
+    return [event for event in events if event["type"] == "session.usage_record" and event.get("agentId") == HAIKU]
+
+
+def test_subagent_stream_must_match_the_native_session_of_its_own_tool_calls(tmp_path):
+    events = _events()
+    for record in _haiku_records(events):
+        record["data"]["usage"]["accounting"]["sourceSessionId"] = "0e0e0e0e-0000-4000-8000-000000000000"
+
+    with pytest.raises(ValueError, match="vscode_native_call_mismatch"):
+        _telemetry(tmp_path, events)
+
+
+def test_stream_binding_is_reported_and_stays_unknown_without_tool_evidence(tmp_path):
+    agents = _telemetry(tmp_path)["model_evidence"]["agents"]
+    assert agents[HAIKU]["accounting_source_bound"] is True
+    assert agents[HYDROGEN]["accounting_source_bound"] is True
+
+    events = _events()
+    for event in events:
+        if event["type"].startswith("tool.execution_") and event.get("agentId") == HAIKU:
+            event["data"].pop("ownerNativeSessionId", None)
+    (tmp_path / "unbound").mkdir()
+    agents = _telemetry(tmp_path / "unbound", events)["model_evidence"]["agents"]
+    assert agents[HAIKU]["accounting_source_bound"] is None
+
+
+def test_checkpoint_cannot_pass_when_a_call_lacks_nano_aiu(tmp_path):
+    events = _events()
+    _haiku_records(events)[0]["data"]["usage"].pop("copilotUsage")
+
+    with pytest.raises(ValueError, match="vscode_native_usage_checkpoint_unverifiable"):
+        _telemetry(tmp_path, events)
+
+
+def test_shutdown_watermarks_must_cover_every_accounting_stream():
+    events = [{**event, "data": json.loads(json.dumps(event["data"]).replace("{REPO}", "x"))} for event in _events()]
+    events.append({"type": "shutdown", "data": {}})
+    events[-1] = {"type": "session.shutdown", "data": {"usageAccountingWatermarks": {SID: 2, HAIKU_SOURCE: 2}}}
+
+    with pytest.raises(ValueError, match="vscode_native_usage_watermark_invalid"):
+        dispatch._match_vscode_dispatch_usage(events, SID)
