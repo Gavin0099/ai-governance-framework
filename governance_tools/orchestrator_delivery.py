@@ -659,6 +659,8 @@ def advance_delivery(
                                     timeout=120, scratch=scratch)
                 finally:
                     record["test_scratch_removed"] = _clear_scratch(worktree, git_exe, python_exe, scratch)
+                # Record each audit before its drift check so a held receipt keeps the evidence.
+                record.update(checks=audit, test_files=list(test_files))
                 if before != bound_snapshot():
                     raise ValueError("test altered the candidate worktree")
                 if (audit["status"] != "COMPLETED"
@@ -673,9 +675,9 @@ def advance_delivery(
                     finally:
                         record["test_scratch_removed"] = (_clear_scratch(worktree, git_exe, python_exe, scratch)
                                                           and record["test_scratch_removed"])
+                    record["checks"] = audit
                     if before != bound_snapshot():
                         raise ValueError("test altered the candidate worktree")
-                record.update(checks=audit, test_files=list(test_files))
                 if audit["status"] == "COMPLETED":
                     result.update(status="COMPLETED", review_candidate={
                         "target": _digest(patch), "evidence_refs": [ref],

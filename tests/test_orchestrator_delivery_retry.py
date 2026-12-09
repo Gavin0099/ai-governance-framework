@@ -51,3 +51,54 @@ def test_unqualified_test_outcome_is_retried_once_on_the_same_candidate(product,
     assert len(receipt["unqualified_test_runs"]) == 1
     assert receipt["unqualified_test_runs"][0]["status"] != "COMPLETED"
     assert advance(product, plan) == result
+
+
+def _run_with_test_commands(product, monkeypatch, commands, diff):
+    plan = make_plan(product)
+    runs, scratches, launches = [], [], []
+
+    def sandbox(_cwd, git_exe, command=None, scratch=None, **_kwargs):
+        if command is None:
+            return [git_exe, "rev-parse", "HEAD"]
+        if _scratch_cleanup(command):
+            return command
+        runs.append(command)
+        scratches.append(scratch)
+        return commands[len(runs) - 1] or command
+
+    def implement(**_kwargs):
+        launches.append("implement")
+        return native_completed("implementer", patch=diff)
+
+    def review(**_kwargs):
+        raise AssertionError("no candidate may reach review")
+
+    monkeypatch.setattr(delivery, "_sandbox", sandbox)
+    monkeypatch.setattr(delivery, "request_patch", implement)
+    monkeypatch.setattr(delivery, "review_patch", review)
+    result = advance(product, plan)
+    outcomes = {item["stage"]: item["status"] for item in result["advance"]["routes"]}
+    attempt = next(item for item in result["advance"]["attempts"] if item["stage"] == "test")
+    receipt = json.loads((product[0] / attempt["evidence_ref"]).read_text(encoding="utf-8"))
+    assert launches == ["implement"]
+    return outcomes, attempt, receipt, runs, scratches
+
+
+def test_retry_that_reaches_a_product_failure_keeps_its_qualified_failure(product, monkeypatch):
+    denial = [sys.executable, "-c", "raise PermissionError('transient sandbox denial')"]
+    outcomes, attempt, receipt, runs, scratches = _run_with_test_commands(
+        product, monkeypatch, [denial, None], patch(1, 0))
+    assert outcomes["test"] == "FAILED" and attempt["failure_kind"] == "product_test_failure"
+    assert len(runs) == 2 and len(set(scratches)) == 2 and not any(path.exists() for path in scratches)
+    assert receipt["product_test_failure"]["failed_tests"] == ["test_counter.py::test_counter_increases"]
+    assert len(receipt["unqualified_test_runs"]) == 1 and receipt["test_scratch_removed"] is True
+
+
+def test_candidate_drift_holds_without_retry_and_keeps_the_test_audit(product, monkeypatch):
+    target = (product[1] / "counter.txt").as_posix()
+    drift = [sys.executable, "-c", f"open({target!r}, 'w').write('9'); raise SystemExit(3)"]
+    outcomes, attempt, receipt, runs, _ = _run_with_test_commands(
+        product, monkeypatch, [drift, None], patch(1, 2))
+    assert outcomes["test"] == "HOLD" and attempt["reason"] == "test altered the candidate worktree"
+    assert len(runs) == 1 and "unqualified_test_runs" not in receipt
+    assert receipt["checks"]["status"] != "COMPLETED"
