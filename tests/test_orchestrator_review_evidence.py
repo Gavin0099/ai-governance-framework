@@ -121,6 +121,20 @@ def test_added_line_starting_with_plus_plus_is_not_a_file_header(tmp_path):
     assert _line(excerpts, 1500) == "value_1500 = 'later'"
 
 
+def test_header_tab_after_a_path_with_spaces_is_not_part_of_the_name(tmp_path):
+    module = [f"value_{index} = {index}" for index in range(1, 2001)]
+    module[999] = "value_1000 = 'spaced'"
+    _write(tmp_path, "my module.py", module)
+    _write(tmp_path, "test_module.py", ["def test_value():", "    assert True"])
+    patch = ("diff --git a/my module.py b/my module.py\n--- a/my module.py\t\n+++ b/my module.py\t\n"
+             "@@ -1000 +1000 @@\n-value_1000 = 1000\n+value_1000 = 'spaced'\n")
+
+    summary, _ = _evidence(tmp_path, ["my module.py"], ["test_module.py"], patch)
+
+    excerpts = summary["candidate_outputs"]["my module.py"]["excerpts"]
+    assert _line(excerpts, 1000) == "value_1000 = 'spaced'"
+
+
 def test_escaped_text_is_shortened_by_rendered_size_not_dropped(tmp_path):
     # Each non-ASCII character renders as a six-byte JSON escape.
     module = [f"value_{index} = '" + "é" * 40 + "'" for index in range(1, 4001)]

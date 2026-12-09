@@ -413,7 +413,8 @@ def _review_test_evidence(
         elif in_header and line.startswith("--- "):
             continue
         elif in_header and line.startswith("+++ "):
-            header = line[4:]
+            # Git ends an unquoted header with a tab when the path contains spaces.
+            header = line[4:].removesuffix("\t")
             if len(header) > 1 and header.startswith('"') and header.endswith('"'):
                 # Git C-quotes unusual paths (non-ASCII, tabs); decode them back to UTF-8.
                 header = _git_unquote(header[1:-1])
