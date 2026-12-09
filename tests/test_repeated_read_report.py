@@ -1,0 +1,365 @@
+"""Specification tests for governance_tools/repeated_read_report.py (W10).
+
+Spec
+----
+``analyze_transcript(path) -> dict`` reads a Claude Code transcript JSONL (one
+JSON object per line; assistant entries carry ``message.content`` items with
+``type == "tool_use"``, ``name``, ``id``, ``input``). Corrupt lines are counted
+in ``skipped_lines`` and are never fatal. Non-assistant entries and
+``tool_result`` content are ignored.
+
+Read events
+  * tool ``Read`` (input.file_path, optional offset/limit) reads that path.
+  * tool ``Bash`` (input.command) reads a file via ``cat``, ``head``, ``tail``,
+    ``sed -n '...' FILE``, ``less``, ``type``, ``Get-Content``. Every segment of
+    a pipe / ``&&`` / ``;`` chain is inspected; several files in one command
+    count once each.
+  * ``git show REV:PATH`` is a read of PATH at REV. It is reported separately
+    under ``git_show`` (key ``"REV:PATH"`` -> ``{"reads": n}``), counted in
+    ``totals.git_show_events``, is NOT a working-tree read (not in
+    ``read_events`` / ``repeat_events`` / ``paths``) and is never invalidated.
+
+Write events (invalidate the path's "already read" state)
+  * tools ``Edit``, ``Write``, ``NotebookEdit`` (input.file_path)
+  * Bash: ``> FILE``, ``>> FILE``, ``tee FILE``, ``sed -i ... FILE``,
+    ``git checkout -- FILE``; ``git apply`` invalidates ALL paths
+    (conservative). ``python`` heredoc scripts are unknown and do NOT
+    invalidate.
+
+Path normalization: backslashes -> ``/``; drive paths (``C:/...``) are
+lower-cased; leading ``./`` stripped; relative paths stay relative (case kept).
+
+A read is a ``repeat`` when the same normalized path was already read and no
+invalidating write happened since the previous read.
+
+Result shape
+  * ``skipped_lines``: int
+  * ``totals``: ``tool_calls``, ``read_events``, ``repeat_events``,
+    ``git_show_events``, ``by_tool`` (tool name -> count of tool_use items)
+  * ``paths``: normalized path -> ``reads``, ``repeats``, ``writes``,
+    ``first_line_no`` (1-based transcript line of the first read)
+  * ``git_show``: see above
+  * ``top``: list of ``{"path", "reads", "repeats", ...}`` sorted by repeats
+    desc then path asc, limited by ``limit`` (default 15)
+
+CLI: ``python -m governance_tools.repeated_read_report TRANSCRIPT
+[--limit N] [--format json|human]``; exit 0; human format prints one line per
+top path: ``repeats=<n> reads=<n> path``.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from governance_tools.repeated_read_report import analyze_transcript
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _use(name, **inp):
+    return {"type": "tool_use", "id": f"toolu_{name}_{abs(hash(json.dumps(inp, sort_keys=True))) % 10**6}",
+            "name": name, "input": inp}
+
+
+def _asst(*uses):
+    return {"type": "assistant", "message": {"role": "assistant", "content": list(uses)}}
+
+
+def _bash(cmd):
+    return _asst(_use("Bash", command=cmd))
+
+
+def _read(path, **extra):
+    return _asst(_use("Read", file_path=path, **extra))
+
+
+def _write_transcript(tmp_path, entries, raw_lines=None):
+    p = tmp_path / "t.jsonl"
+    lines = [e if isinstance(e, str) else json.dumps(e) for e in entries]
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return p
+
+
+def _run(tmp_path, entries):
+    return analyze_transcript(_write_transcript(tmp_path, entries))
+
+
+def _p(res, key):
+    return res["paths"][key]
+
+
+def test_read_repeat_counted(tmp_path):
+    res = _run(tmp_path, [_read("src/a.py"), _read("src/a.py"), _read("src/a.py")])
+    assert _p(res, "src/a.py")["reads"] == 3
+    assert _p(res, "src/a.py")["repeats"] == 2
+    assert res["totals"]["read_events"] == 3
+    assert res["totals"]["repeat_events"] == 2
+    assert res["totals"]["tool_calls"] == 3
+    assert res["totals"]["by_tool"] == {"Read": 3}
+    assert res["skipped_lines"] == 0
+
+
+def test_read_with_offset_limit_is_still_a_read_of_path(tmp_path):
+    res = _run(tmp_path, [_read("a.py"), _read("a.py", offset=10, limit=5)])
+    assert _p(res, "a.py")["reads"] == 2
+    assert _p(res, "a.py")["repeats"] == 1
+
+
+def test_first_line_no_is_one_based_transcript_line(tmp_path):
+    res = _run(tmp_path, [_read("other.py"), "not json", _read("a.py"), _read("a.py")])
+    assert _p(res, "a.py")["first_line_no"] == 3
+    assert _p(res, "other.py")["first_line_no"] == 1
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat src/a.py",
+    "head -n 20 src/a.py",
+    "tail -n 5 src/a.py",
+    "sed -n '1,40p' src/a.py",
+    "less src/a.py",
+    "type src/a.py",
+    "Get-Content src/a.py",
+])
+def test_bash_read_forms_are_reads(tmp_path, cmd):
+    res = _run(tmp_path, [_bash(cmd), _bash(cmd)])
+    assert _p(res, "src/a.py")["reads"] == 2
+    assert _p(res, "src/a.py")["repeats"] == 1
+    assert res["totals"]["by_tool"] == {"Bash": 2}
+
+
+def test_bash_and_read_tool_share_path_state(tmp_path):
+    res = _run(tmp_path, [_read("src/a.py"), _bash("sed -n '1,10p' src/a.py")])
+    assert _p(res, "src/a.py")["reads"] == 2
+    assert _p(res, "src/a.py")["repeats"] == 1
+
+
+def test_quoted_paths(tmp_path):
+    res = _run(tmp_path, [
+        _bash('cat "dir with space/a.py"'),
+        _bash("cat 'dir with space/a.py'"),
+        _bash("sed -n '1,5p' 'dir with space/a.py'"),
+    ])
+    assert _p(res, "dir with space/a.py")["reads"] == 3
+    assert _p(res, "dir with space/a.py")["repeats"] == 2
+
+
+def test_windows_paths_normalized_and_case_insensitive(tmp_path):
+    res = _run(tmp_path, [
+        _read("E:\\BackUp\\Git_EE\\Repo\\A.py"),
+        _bash("cat e:/backup/git_ee/repo/a.py"),
+        _bash("Get-Content 'E:\\BackUp\\Git_EE\\Repo\\A.py'"),
+    ])
+    key = "e:/backup/git_ee/repo/a.py"
+    assert list(res["paths"]) == [key]
+    assert _p(res, key)["reads"] == 3
+    assert _p(res, key)["repeats"] == 2
+
+
+def test_relative_paths_keep_case_and_strip_dot_slash(tmp_path):
+    res = _run(tmp_path, [_bash("cat ./Src/A.py"), _read("Src/A.py"), _read("src/a.py")])
+    assert _p(res, "Src/A.py")["reads"] == 2
+    assert _p(res, "Src/A.py")["repeats"] == 1
+    assert _p(res, "src/a.py")["reads"] == 1
+    assert _p(res, "src/a.py")["repeats"] == 0
+
+
+def test_multiple_files_in_one_command_count_once_each(tmp_path):
+    res = _run(tmp_path, [_bash("cat a.py b.py"), _bash("head -n 3 a.py")])
+    assert _p(res, "a.py")["reads"] == 2
+    assert _p(res, "a.py")["repeats"] == 1
+    assert _p(res, "b.py")["reads"] == 1
+    assert _p(res, "b.py")["repeats"] == 0
+    assert res["totals"]["read_events"] == 3
+    assert res["totals"]["repeat_events"] == 1
+
+
+def test_chained_commands_inspect_every_segment(tmp_path):
+    res = _run(tmp_path, [
+        _bash("cd repo && cat a.py | head -n 5 && sed -n '1,3p' b.py; tail -n 2 c.py"),
+        _bash("cat a.py"),
+    ])
+    assert _p(res, "a.py")["reads"] == 2
+    assert _p(res, "a.py")["repeats"] == 1
+    assert _p(res, "b.py")["reads"] == 1
+    assert _p(res, "c.py")["reads"] == 1
+    # `head -n 5` after a pipe reads stdin, not a file
+    assert "5" not in res["paths"]
+
+
+@pytest.mark.parametrize("writer", [
+    _asst(_use("Edit", file_path="a.py", old_string="x", new_string="y")),
+    _asst(_use("Write", file_path="a.py", content="z")),
+    _asst(_use("NotebookEdit", file_path="a.py", new_source="z")),
+])
+def test_edit_tools_reset_repeat(tmp_path, writer):
+    res = _run(tmp_path, [_read("a.py"), writer, _read("a.py")])
+    assert _p(res, "a.py")["reads"] == 2
+    assert _p(res, "a.py")["repeats"] == 0
+    assert _p(res, "a.py")["writes"] == 1
+    assert res["totals"]["repeat_events"] == 0
+
+
+def test_repeat_resumes_after_post_write_read(tmp_path):
+    edit = _asst(_use("Edit", file_path="a.py", old_string="x", new_string="y"))
+    res = _run(tmp_path, [_read("a.py"), edit, _read("a.py"), _read("a.py")])
+    assert _p(res, "a.py")["reads"] == 3
+    assert _p(res, "a.py")["repeats"] == 1
+
+
+def test_write_to_other_path_does_not_reset(tmp_path):
+    edit = _asst(_use("Edit", file_path="b.py", old_string="x", new_string="y"))
+    res = _run(tmp_path, [_read("a.py"), edit, _read("a.py")])
+    assert _p(res, "a.py")["repeats"] == 1
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo hi > a.py",
+    "echo hi >> a.py",
+    "echo hi | tee a.py",
+    "echo hi | tee -a a.py",
+    "sed -i 's/x/y/' a.py",
+    "git checkout -- a.py",
+])
+def test_bash_write_forms_invalidate(tmp_path, cmd):
+    res = _run(tmp_path, [_read("a.py"), _bash(cmd), _read("a.py")])
+    assert _p(res, "a.py")["repeats"] == 0, cmd
+    assert _p(res, "a.py")["writes"] == 1, cmd
+
+
+def test_git_apply_invalidates_all_paths(tmp_path):
+    res = _run(tmp_path, [
+        _read("a.py"), _read("b.py"),
+        _bash("git apply fix.patch"),
+        _read("a.py"), _read("b.py"),
+    ])
+    assert res["totals"]["repeat_events"] == 0
+    assert _p(res, "a.py")["repeats"] == 0
+    assert _p(res, "b.py")["repeats"] == 0
+
+
+def test_python_heredoc_does_not_invalidate(tmp_path):
+    script = "python - <<'PY'\nopen('a.py','w').write('x')\nPY"
+    res = _run(tmp_path, [_read("a.py"), _bash(script), _read("a.py")])
+    assert _p(res, "a.py")["repeats"] == 1
+    assert _p(res, "a.py")["writes"] == 0
+
+
+def test_git_show_reported_separately_and_not_a_working_tree_repeat(tmp_path):
+    res = _run(tmp_path, [
+        _bash("git show abc123:src/a.py"),
+        _bash("git show abc123:src/a.py"),
+        _bash("git show def456:src/a.py"),
+        _read("src/a.py"),
+    ])
+    assert res["git_show"]["abc123:src/a.py"]["reads"] == 2
+    assert res["git_show"]["def456:src/a.py"]["reads"] == 1
+    assert res["totals"]["git_show_events"] == 3
+    assert res["totals"]["repeat_events"] == 0
+    assert _p(res, "src/a.py")["reads"] == 1
+    assert _p(res, "src/a.py")["repeats"] == 0
+    assert res["totals"]["read_events"] == 1
+
+
+def test_git_show_not_invalidated_by_edit(tmp_path):
+    edit = _asst(_use("Edit", file_path="src/a.py", old_string="x", new_string="y"))
+    res = _run(tmp_path, [_bash("git show HEAD:src/a.py"), edit, _bash("git show HEAD:src/a.py")])
+    assert res["git_show"]["HEAD:src/a.py"]["reads"] == 2
+    assert res["totals"]["git_show_events"] == 2
+
+
+def test_corrupt_lines_counted_not_fatal(tmp_path):
+    res = _run(tmp_path, [_read("a.py"), "{not json", "", "[1, 2", _read("a.py")])
+    assert res["skipped_lines"] >= 2
+    assert _p(res, "a.py")["repeats"] == 1
+
+
+def test_non_assistant_and_tool_result_entries_ignored(tmp_path):
+    user = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_use", "id": "x", "name": "Read", "input": {"file_path": "u.py"}}]}}
+    result = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "x", "content": "cat secret.py"}]}}
+    system = {"type": "system", "content": "cat s.py"}
+    text_only = _asst({"type": "text", "text": "cat t.py"})
+    res = _run(tmp_path, [user, result, system, text_only, _read("a.py")])
+    assert list(res["paths"]) == ["a.py"]
+    assert res["totals"]["tool_calls"] == 1
+    assert res["totals"]["read_events"] == 1
+
+
+def test_non_read_bash_commands_are_not_reads(tmp_path):
+    res = _run(tmp_path, [_bash("ls -la"), _bash("pytest tests/test_x.py"), _bash("git status")])
+    assert res["paths"] == {}
+    assert res["totals"]["tool_calls"] == 3
+    assert res["totals"]["read_events"] == 0
+
+
+def test_multiple_tool_uses_in_one_assistant_entry(tmp_path):
+    res = _run(tmp_path, [_asst(_use("Read", file_path="a.py"), _use("Read", file_path="a.py"))])
+    assert _p(res, "a.py")["repeats"] == 1
+    assert res["totals"]["tool_calls"] == 2
+
+
+def test_top_ordering_and_limit(tmp_path):
+    entries = []
+    entries += [_read("b.py")] * 3   # repeats 2
+    entries += [_read("a.py")] * 3   # repeats 2 (tie -> path asc)
+    entries += [_read("c.py")] * 4   # repeats 3
+    entries += [_read("d.py")]       # repeats 0
+    res = _run(tmp_path, entries)
+    assert [t["path"] for t in res["top"]] == ["c.py", "a.py", "b.py", "d.py"]
+    assert res["top"][0]["repeats"] == 3
+    limited = analyze_transcript(_write_transcript(tmp_path, entries), limit=2)
+    assert [t["path"] for t in limited["top"]] == ["c.py", "a.py"]
+
+
+def test_default_limit_is_15(tmp_path):
+    entries = [_read(f"f{i:02d}.py") for i in range(20)]
+    res = _run(tmp_path, entries)
+    assert len(res["top"]) == 15
+    assert len(res["paths"]) == 20
+
+
+def test_by_tool_counts_all_tool_calls(tmp_path):
+    res = _run(tmp_path, [
+        _read("a.py"), _bash("cat a.py"), _bash("ls"),
+        _asst(_use("Edit", file_path="a.py", old_string="x", new_string="y")),
+    ])
+    assert res["totals"]["by_tool"] == {"Read": 1, "Bash": 2, "Edit": 1}
+    assert res["totals"]["tool_calls"] == 4
+
+
+def _cli(*args):
+    return subprocess.run(
+        [sys.executable, "-X", "utf8", "-m", "governance_tools.repeated_read_report", *args],
+        cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8",
+    )
+
+
+def test_cli_human_output_and_exit_code(tmp_path):
+    p = _write_transcript(tmp_path, [_read("a.py"), _read("a.py"), _read("b.py")])
+    proc = _cli(str(p), "--format", "human")
+    assert proc.returncode == 0, proc.stderr
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    assert any(ln.strip() == "repeats=1 reads=2 a.py" or ln.strip().endswith("repeats=1 reads=2 a.py")
+               for ln in lines), proc.stdout
+    assert any("repeats=0 reads=1 b.py" in ln for ln in lines), proc.stdout
+
+
+def test_cli_json_default_and_limit(tmp_path):
+    p = _write_transcript(tmp_path, [_read("a.py"), _read("a.py"), _read("b.py"), _read("b.py"), _read("c.py")])
+    proc = _cli(str(p), "--limit", "1")
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert len(data["top"]) == 1
+    assert data["totals"]["repeat_events"] == 2
+
+
+def test_cli_corrupt_lines_still_exit_zero(tmp_path):
+    p = _write_transcript(tmp_path, [_read("a.py"), "garbage"])
+    proc = _cli(str(p), "--format", "json")
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["skipped_lines"] == 1
