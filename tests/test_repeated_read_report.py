@@ -5,7 +5,8 @@ Spec
 ``analyze_transcript(path) -> dict`` reads a Claude Code transcript JSONL (one
 JSON object per line; assistant entries carry ``message.content`` items with
 ``type == "tool_use"``, ``name``, ``id``, ``input``). Corrupt lines are counted
-in ``skipped_lines`` and are never fatal. Non-assistant entries and
+in ``skipped_lines`` and are never fatal, including lines that are not
+valid UTF-8 (each line is decoded on its own). Non-assistant entries and
 ``tool_result`` content are ignored.
 
 Read events
@@ -24,7 +25,8 @@ Write events (invalidate the path's "already read" state)
   * Bash: ``> FILE``, ``>> FILE``, ``tee FILE``, ``sed -i ... FILE``,
     ``git checkout -- FILE``; ``git apply`` invalidates ALL paths
     (conservative). ``python`` heredoc scripts are unknown and do NOT
-    invalidate.
+    invalidate; heredoc bodies (``<<WORD`` / ``<<'WORD'`` / ``<<-WORD`` up to the
+    terminator line) are never parsed as shell, so ``>`` inside them is no write.
 
 Path normalization: backslashes -> ``/``; drive paths (``C:/...``) are
 lower-cased; leading ``./`` stripped; relative paths stay relative (case kept).
@@ -363,3 +365,26 @@ def test_cli_corrupt_lines_still_exit_zero(tmp_path):
     proc = _cli(str(p), "--format", "json")
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["skipped_lines"] == 1
+
+
+# Added after the W10 independent review (2026-12-10).
+def test_python_heredoc_with_redirect_like_text_does_not_invalidate(tmp_path):
+    script = "python - <<'PY'\nx > y.py\nprint(1) >> a.py\nPY"
+    res = _run(tmp_path, [_read("a.py"), _read("y.py"), _bash(script), _read("a.py"), _read("y.py")])
+    assert _p(res, "a.py")["repeats"] == 1 and _p(res, "a.py")["writes"] == 0
+    assert _p(res, "y.py")["repeats"] == 1 and _p(res, "y.py")["writes"] == 0
+
+
+def test_command_after_heredoc_terminator_is_still_parsed(tmp_path):
+    script = "cat > /dev/null <<EOF\nignored > b.py\nEOF\necho hi > a.py"
+    res = _run(tmp_path, [_read("a.py"), _bash(script), _read("a.py")])
+    assert _p(res, "a.py")["repeats"] == 0 and _p(res, "a.py")["writes"] == 1
+
+
+def test_invalid_utf8_line_is_skipped_and_later_lines_still_count(tmp_path):
+    p = tmp_path / "t.jsonl"
+    good = json.dumps(_read("a.py")).encode("utf-8")
+    p.write_bytes(good + b"\n" + b"\xff\xfe{\"bad\": 1}\n" + good + b"\n")
+    res = analyze_transcript(p)
+    assert res["skipped_lines"] == 1
+    assert _p(res, "a.py")["repeats"] == 1
