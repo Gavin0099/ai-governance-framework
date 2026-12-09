@@ -110,6 +110,10 @@ def patch(old, new, path="counter.txt"):
             f"@@ -1 +1 @@\n-{old}\n+{new}\n")
 
 
+def _scratch_cleanup(command):
+    return command[1:3] == ["-I", "-c"] and "os.listdir(sys.argv[1])" in command[3]
+
+
 @pytest.mark.parametrize("case", ["accepted", "repair", "unsafe_path", "sandbox_block", "test_failure", "blocked_review"])
 def test_bounded_product_flow_with_real_git_and_t0_oracle(product, monkeypatch, case):
     root, candidate, head = product
@@ -117,9 +121,15 @@ def test_bounded_product_flow_with_real_git_and_t0_oracle(product, monkeypatch, 
     launched = []
     git_exe = shutil.which("git")
 
-    def sandbox(_cwd, _git_exe, command=None):
+    scratches = []
+
+    def sandbox(_cwd, _git_exe, command=None, *, scratch=None):
         if command is not None:
+            assert scratch is not None and scratch.is_dir()
+            assert candidate.resolve() not in scratch.parents and root.resolve() not in scratch.parents
+            scratches.append(scratch)
             return command
+        assert scratch is None
         return [git_exe, "--version"] if case == "sandbox_block" else [git_exe, "rev-parse", "HEAD"]
 
     monkeypatch.setattr(delivery, "_sandbox", sandbox)
@@ -189,6 +199,7 @@ def test_bounded_product_flow_with_real_git_and_t0_oracle(product, monkeypatch, 
     if case in {"repair", "accepted"}:
         assert result["review"]["candidate_for_commit"], json.dumps(result["advance"], indent=2)
         assert outcomes["test"] == "COMPLETED"
+        assert scratches and not any(path.exists() for path in scratches)
         assert outcomes["correct"] == ("COMPLETED" if case == "repair" else "SKIPPED")
         assert outcomes["rereview"] == ("COMPLETED" if case == "repair" else "SKIPPED")
         assert (candidate / "counter.txt").read_text(encoding="utf-8").strip() == ("3" if case == "repair" else "2")
@@ -260,9 +271,11 @@ def test_independent_implementations_overlap_and_join_at_product_test(product, m
     reviews = []
     test_commands = []
 
-    def sandbox(_cwd, git_exe, command=None):
+    def sandbox(_cwd, git_exe, command=None, **_kwargs):
         if command is None:
             return [git_exe, "rev-parse", "HEAD"]
+        if _scratch_cleanup(command):
+            return command
         test_commands.append(command)
         return command
 
@@ -354,9 +367,11 @@ def test_product_assertions_repair_once_and_retest_before_independent_review(pro
     launches = []
     test_runs = []
 
-    def sandbox(_cwd, git_exe, command=None):
+    def sandbox(_cwd, git_exe, command=None, **_kwargs):
         if command is None:
             return [git_exe, "rev-parse", "HEAD"]
+        if _scratch_cleanup(command):
+            return command
         test_runs.append(command)
         if case == "runner_error":
             return [sys.executable, "-c", "raise PermissionError('unavailable test environment')"]
@@ -507,3 +522,63 @@ def test_controller_git_calls_disable_configured_fsmonitor(tmp_path):
 
     assert delivery._snapshot(root, head, {"tracked.txt"}) == ""
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("case", ["git_crlf_checkout", "edited_crlf_checkout", "crlf_git_would_not_write"])
+def test_test_file_bytes_accept_only_git_checkout_conversion(product, monkeypatch, case):
+    # Live C3 run: Git for Windows defaults to core.autocrlf=true, so the
+    # checkout holds CRLF bytes for an LF blob and delivery stopped before dispatch.
+    _, candidate, _ = product
+    plan = make_plan(product, repair=False)
+    target = candidate / "test_counter.py"
+    if case == "crlf_git_would_not_write":
+        target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
+    else:
+        common = Path(git(candidate, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        (common / "info").mkdir(exist_ok=True)
+        (common / "info" / "attributes").write_bytes(b"test_counter.py text eol=crlf\n")
+        target.unlink()
+        git(candidate, "checkout", "--", "test_counter.py")
+        assert b"\r\n" in target.read_bytes()
+        if case == "edited_crlf_checkout":
+            target.write_bytes(target.read_bytes() + b"assert True\r\n")
+    monkeypatch.setattr(delivery, "advance", lambda *args, **kwargs: {"reached": True})
+
+    if case == "git_crlf_checkout":
+        assert advance(product, plan) == {"reached": True}
+    else:
+        with pytest.raises(ValueError, match="tracked product test bytes differ"):
+            advance(product, plan)
+
+
+def test_t0_scratch_profile_grants_write_to_one_directory_only(monkeypatch, tmp_path):
+    base = ["codex.exe", "sandbox", "--permission-profile", ":read-only", "--cd", "repo",
+            "--", "git", "rev-parse", "--verify", "HEAD"]
+    monkeypatch.setattr(delivery, "_codex_sandbox_command", lambda _repo, _git: list(base))
+    assert delivery._sandbox(Path("repo"), "git") == base
+    assert delivery._sandbox(Path("repo"), "git", ["py", "-m", "pytest"]) == [*base[:-4], "py", "-m", "pytest"]
+    scratch = tmp_path / "cf-t0-x"
+    argv = delivery._sandbox(Path("repo"), "git", ["py", "-m", "pytest"], scratch=scratch)
+    profile = delivery._T0_SCRATCH_PROFILE
+    assert argv == [
+        "codex.exe", "sandbox",
+        "-c", f'permissions.{profile}.extends=":read-only"',
+        "-c", f'permissions.{profile}.filesystem={{{json.dumps(scratch.as_posix())}="write"}}',
+        "--permission-profile", profile, "--cd", "repo", "--", "py", "-m", "pytest",
+    ]
+    assert ":read-only" not in argv[argv.index("--permission-profile") + 1]
+
+
+def test_t0_scratch_points_temp_variables_at_the_granted_directory(monkeypatch, tmp_path):
+    seen = {}
+
+    def bounded(argv, stdin, cwd, timeout, env):
+        seen.update(env)
+        return subprocess.CompletedProcess(argv, 0, "1 passed in 0.01s", "")
+
+    monkeypatch.setattr(delivery, "_run_bounded_codex", bounded)
+    delivery._run_t0(tmp_path, ["py"], timeout=5, scratch=tmp_path)
+    assert {seen[key] for key in ("TEMP", "TMP", "TMPDIR")} == {str(tmp_path)}
+    seen.clear()
+    delivery._run_t0(tmp_path, ["py"], timeout=5)
+    assert all(seen.get(key) != str(tmp_path) for key in ("TEMP", "TMP", "TMPDIR"))
