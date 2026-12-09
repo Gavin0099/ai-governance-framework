@@ -659,9 +659,26 @@ def advance_delivery(
                                     timeout=120, scratch=scratch)
                 finally:
                     record["test_scratch_removed"] = _clear_scratch(worktree, git_exe, python_exe, scratch)
+                # Record each audit before its drift check so a held receipt keeps the evidence.
                 record.update(checks=audit, test_files=list(test_files))
                 if before != bound_snapshot():
                     raise ValueError("test altered the candidate worktree")
+                if (audit["status"] != "COMPLETED"
+                        and classify_product_test_failure(audit, test_files) is None):
+                    record["unqualified_test_runs"] = [audit]
+                    scratch = Path(mkdtemp(prefix="cf-t0-")).resolve()
+                    try:
+                        if scratch == worktree.resolve() or worktree.resolve() in scratch.parents:
+                            raise ValueError("test scratch directory must be outside the candidate worktree")
+                        audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd, scratch=scratch),
+                                        timeout=120, scratch=scratch)
+                        record["checks"] = audit
+                    finally:
+                        record["test_scratch_removed"] = (_clear_scratch(worktree, git_exe, python_exe, scratch)
+                                                          and record["test_scratch_removed"])
+                        # The retry is checked for drift even when it ends in an exception.
+                        if before != bound_snapshot():
+                            raise ValueError("test altered the candidate worktree")
                 if audit["status"] == "COMPLETED":
                     result.update(status="COMPLETED", review_candidate={
                         "target": _digest(patch), "evidence_refs": [ref],
