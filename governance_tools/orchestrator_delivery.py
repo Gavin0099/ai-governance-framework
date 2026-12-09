@@ -451,41 +451,58 @@ def _review_test_evidence(
                     lines.pop()
             except UnicodeDecodeError:
                 continue
+            # Each window keeps its focus: the first changed or token-matched line.
             if section == "candidate_outputs":
-                windows = [(max(1, start - 12), min(len(lines), end + 12))
-                           for start, end in ranges.get(name, [])]
+                windows = [(max(1, start - 12), min(len(lines), end + 12), start)
+                           for start, end in ranges.get(name, []) if start <= len(lines)]
             else:
-                windows = [(max(1, number - 6), min(len(lines), number + 6))
+                windows = [(max(1, number - 6), min(len(lines), number + 6), number)
                            for number, line in enumerate(lines, 1)
                            if any(token in line for token in relevant)]
             merged = []
-            for start, end in sorted(windows):
+            for start, end, focus in sorted(windows):
                 if start > end:
                     continue
                 if merged and start <= merged[-1][1] + 1:
-                    merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end), merged[-1][2])
                 else:
-                    merged.append((start, end))
+                    merged.append((start, end, focus))
             if section == "oracle_sources":
                 merged = merged[:8]
             detail["excerpts"] = [{"start_line": start, "text": "\n".join(lines[start - 1:end])}
-                                  for start, end in merged]
-            # Shorten the last excerpt from its end before dropping it, so a large
-            # merged region still keeps its first changed lines when space allows.
-            # Size is measured on the rendered JSON, so search on whole lines.
+                                  for start, end, _ in merged]
+            focuses = [focus for _, _, focus in merged]
+
+            def fits(excerpt, rows, first, low, high):
+                excerpt.update(start_line=first + low, text="\n".join(rows[low:high]))
+                return len(render()) <= _MAX_EVIDENCE_BYTES
+
+            # Shorten the last excerpt before dropping it: first its leading context,
+            # then its end, so the focus line stays while space allows. Size is the
+            # rendered JSON, so the searches move whole lines.
             while detail["excerpts"] and len(render()) > _MAX_EVIDENCE_BYTES:
                 last = detail["excerpts"][-1]
-                rows = last["text"].split("\n")
-                low, high = 0, len(rows) - 1
+                rows, first = last["text"].split("\n"), last["start_line"]
+                focus = focuses[len(detail["excerpts"]) - 1] - first
+                if fits(last, rows, first, focus, len(rows)):
+                    low, high = 0, focus
+                    while low < high:
+                        middle = (low + high) // 2
+                        if fits(last, rows, first, middle, len(rows)):
+                            high = middle
+                        else:
+                            low = middle + 1
+                    fits(last, rows, first, low, len(rows))
+                    continue
+                low, high = 0, len(rows) - focus - 1
                 while low < high:
                     middle = (low + high + 1) // 2
-                    last["text"] = "\n".join(rows[:middle])
-                    if len(render()) <= _MAX_EVIDENCE_BYTES:
+                    if fits(last, rows, first, focus, focus + middle):
                         low = middle
                     else:
                         high = middle - 1
                 if low:
-                    last["text"] = "\n".join(rows[:low])
+                    fits(last, rows, first, focus, focus + low)
                 else:
                     detail["excerpts"].pop()
             if not detail["excerpts"]:

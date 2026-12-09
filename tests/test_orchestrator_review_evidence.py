@@ -135,6 +135,19 @@ def test_header_tab_after_a_path_with_spaces_is_not_part_of_the_name(tmp_path):
     assert _line(excerpts, 1000) == "value_1000 = 'spaced'"
 
 
+def test_long_leading_context_is_trimmed_before_the_changed_line(tmp_path):
+    module = [f"value_{index} = '" + "x" * 2000 + "'" for index in range(1, 2001)]
+    module[999] = "value_1000 = 'focus'"
+    _write(tmp_path, "module.py", module)
+    _write(tmp_path, "test_module.py", ["def test_value():", "    assert True"])
+
+    summary, _ = _evidence(tmp_path, ["module.py"], ["test_module.py"],
+                           _hunk("module.py", 1000, "value_1000 = 'old'", "value_1000 = 'focus'"))
+
+    excerpts = summary["candidate_outputs"]["module.py"]["excerpts"]
+    assert _line(excerpts, 1000) == "value_1000 = 'focus'"
+
+
 def test_escaped_text_is_shortened_by_rendered_size_not_dropped(tmp_path):
     # Each non-ASCII character renders as a six-byte JSON escape.
     module = [f"value_{index} = '" + "é" * 40 + "'" for index in range(1, 4001)]
