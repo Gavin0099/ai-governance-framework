@@ -57,7 +57,7 @@ from governance_tools.model_select_router import (
 _KINDS = {
     "T0": {"git_sha", "sha", "git_status", "status", "git_diff", "ci", "test_run", "arithmetic"},
     "T1": {"summary", "summarize", "list", "format", "lookup"},
-    "T2": {"implement", "implementation", "bugfix", "refactor", "review", "code_review", "test_author"},
+    "T2": {"implement", "implementation", "bugfix", "refactor", "review", "code_review", "test_author", "spec_analysis", "integration", "performance", "ui"},
     "T3": {"security", "architecture", "governance_authority", "ambiguous_root_cause"},
 }
 _PATTERNS = (
@@ -86,7 +86,7 @@ def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> 
 
     Kinds describe the operation being performed, not topics mentioned in its
     inputs. L2 raises model work to T3 but never raises deterministic T0 work.
-    Unrecognized kinds fall back to the description; unknown text uses T2.
+    Unrecognized kinds fall back to the description and are named in the reason; unknown text uses T2.
     """
     if not isinstance(task_description, str) or not task_description.strip():
         raise ValueError("task_description must be a non-empty string")
@@ -106,6 +106,8 @@ def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> 
         if tier is None and re.fullmatch(r"[\d\s.+*/%()=-]+", description) and re.search(r"\d", description):
             tier = "T0"
         reason = f"description: {tier}" if tier else "conservative fallback: T2"
+        if kind is not None:
+            reason += f"; unrecognized task_kind: {kind}"
         tier = tier or "T2"
     if tier != "T0" and risk_level and risk_level.strip().upper() == "L2":
         return "T3", f"{reason}; L2 judgment requires T3"
