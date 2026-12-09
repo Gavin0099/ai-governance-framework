@@ -393,3 +393,18 @@ def test_newest_run_without_head_sha_gives_unknown_branch_state():
              "createdAt": "2026-12-09T15:00:00Z"}]
     b = collect(Fake({}, runs), [])["branch"]
     assert b["head"] is None and b["green"] is None
+
+
+# Added after the W09 run-3 independent review (2026-12-10).
+@pytest.mark.parametrize("status", ["IN_PROGRESS", "QUEUED", "PENDING", None])
+def test_checkrun_not_completed_is_not_ready_even_with_success_conclusion(status):
+    e = collect(Fake({1: pr_json(1, checks=[cr("Full Test Suite", conclusion="SUCCESS", status=status)])}, []),
+                [1])["prs"][0]
+    assert e["ready"] is False
+
+
+def test_unnamed_runs_are_not_collapsed_into_one_workflow():
+    runs = [run_json(2, MAIN_SHA, name=None, created="2026-12-09T16:00:00Z"),
+            run_json(1, MAIN_SHA, name=None, conclusion="failure", created="2026-12-09T15:00:00Z")]
+    b = collect(Fake({}, runs), [])["branch"]
+    assert b["green"] is not True
