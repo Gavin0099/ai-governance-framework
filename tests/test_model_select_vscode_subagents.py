@@ -404,3 +404,49 @@ def test_subagent_tool_hooks_without_parent_agent_id_are_bound_by_their_task_cal
 
     with pytest.raises(ValueError, match="copilot_event_session_mismatch"):
         _telemetry(tmp_path, events)
+
+
+# Sixth independent review (2026-12-09).
+
+
+def test_an_event_naming_main_and_a_subagent_is_rejected(tmp_path):
+    events = _events()
+    main_record = next(event for event in events
+                       if event["type"] == "session.usage_record" and "agentId" not in event)
+    main_record["agentId"] = "main"
+    main_record["data"]["agentId"] = HAIKU
+
+    with pytest.raises(ValueError, match="copilot_model_unattributed"):
+        _telemetry(tmp_path, events)
+
+
+def test_a_main_hook_about_a_subagent_must_name_main_as_parent(tmp_path):
+    events = _events()
+    hook = next(event for event in events if event["type"] == "hook.start"
+                and event["data"]["hookType"] == "subagentStart" and "agentId" not in event)
+    del hook["data"]["input"]["parentAgentId"]
+
+    with pytest.raises(ValueError, match="copilot_event_session_mismatch"):
+        _telemetry(tmp_path, events)
+
+
+def test_a_subagent_without_usage_has_no_stream_binding(tmp_path):
+    events = _events()
+    task = next(event for event in events if event["type"] == "tool.execution_start"
+                and event["data"].get("toolName") == "task")
+    started = next(event for event in events if event["type"] == "subagent.started")
+    tool = next(event for event in events if event["type"] == "tool.execution_start"
+                and event.get("agentId") == HAIKU)
+    extra = "0f0f0f0f-0000-4000-8000-000000000000"
+    position = events.index(started) + 1
+    events[position:position] = [
+        {**task, "id": "extra-task", "data": {**task["data"], "toolCallId": "call_extra"}},
+        {**started, "id": "extra-start", "agentId": extra, "data": {**started["data"], "toolCallId": "call_extra"}},
+        {**tool, "id": "extra-tool", "agentId": extra,
+         "data": {**tool["data"], "toolCallId": "call_extra_tool", "parentToolCallId": "call_extra",
+                  "ownerNativeSessionId": "0f0f0f0f-1111-4000-8000-000000000000"}},
+    ]
+
+    agent = _telemetry(tmp_path, events)["model_evidence"]["agents"][extra]
+
+    assert agent["models"] == {} and agent["accounting_source_bound"] is None

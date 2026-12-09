@@ -479,10 +479,11 @@ def _copilot_event_agent(event):
     holders = [event, data]
     if isinstance(data.get("usage"), dict):
         holders.append(data["usage"])
-    agents = {holder["agentId"] for holder in holders if holder.get("agentId") not in (None, "main")}
+    agents = {holder["agentId"] for holder in holders if holder.get("agentId") is not None}
     if len(agents) > 1:
         raise ValueError("copilot_model_unattributed")
-    return next(iter(agents), None)
+    agent = next(iter(agents), None)
+    return None if agent == "main" else agent
 
 
 def _copilot_bound_subagents(events):
@@ -561,7 +562,7 @@ def _copilot_agents_from_calls(calls, call_agents, events, models):
                          "configured_effort": lifecycle.get("subagent.configured", {}).get("reasoningEffort"),
                          # True: the accounting stream equals the native session of the
                          # agent's own tool calls; None: no tool call recorded it.
-                         "accounting_source_bound": True if native_sessions[agent] is not None else None,
+                         "accounting_source_bound": True if rows and native_sessions[agent] is not None else None,
                          "model_matches_request": None if requested is None or not rows else set(rows) == {requested}}
     return agents
 
@@ -782,7 +783,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
         elif (event.get("type") == "hook.start" and isinstance(inner, dict)
               and inner.get("agentId") not in (None, "main")):
             # A main hook about a sub-agent must name a started bound sub-agent of this session.
-            if (inner["agentId"] not in started_subagents or inner.get("parentAgentId", sid) != sid
+            if (inner["agentId"] not in started_subagents or inner.get("parentAgentId") != sid
                     or inner.get("sessionId", sid) != sid):
                 raise ValueError("copilot_event_session_mismatch")
         for holder in (event, data, inner if isinstance(inner, dict) else {}):
