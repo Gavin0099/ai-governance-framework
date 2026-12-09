@@ -52,7 +52,8 @@ listed runs; keep only runs for that SHA; per workflow name keep the latest run
 (by createdAt). green = all kept runs completed with conclusion in
 {success, skipped, neutral}; no runs -> head None, runs [], green None. If the
 newest run has no headSha the head is unknown: head None and green None (runs
-without a headSha are never grouped as one commit).
+without a headSha are never grouped as one commit). Any run missing createdAt
+makes the order unknown: green None.
 
 Errors: runner exception for one PR -> entry {"number": N, "error": str(exc)};
 other PRs still processed. ``main`` returns 1 if any PR entry has an error (or
@@ -408,3 +409,15 @@ def test_unnamed_runs_are_not_collapsed_into_one_workflow():
             run_json(1, MAIN_SHA, name=None, conclusion="failure", created="2026-12-09T15:00:00Z")]
     b = collect(Fake({}, runs), [])["branch"]
     assert b["green"] is not True
+
+
+# Added after the W09 run-4 independent review (2026-12-10).
+@pytest.mark.parametrize("missing", ["createdAt", "databaseId_and_createdAt"])
+def test_run_without_ordering_fields_makes_branch_state_unknown(missing):
+    bad = run_json(2, MAIN_SHA, conclusion="failure", created="2026-12-09T16:00:00Z")
+    del bad["createdAt"]
+    if missing == "databaseId_and_createdAt":
+        del bad["databaseId"]
+    runs = [bad, run_json(1, MAIN_SHA, created="2026-12-09T15:00:00Z")]
+    b = collect(Fake({}, runs), [])["branch"]
+    assert b["green"] is None
