@@ -634,6 +634,7 @@ def test_repeated_injected_observations_produce_identical_audits(policy):
 @pytest.mark.parametrize("platform,kind,command,fixture", [
     ("claude", "summary", ["claude.cmd", "-p", "--model", "haiku", "--output-format", "json"], CLAUDE),
     ("codex", "summary", ["codex.cmd", "exec", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=low",
+                          "--disable", "multi_agent",
                           "-C", str(ROOT), "-s", "read-only", "--json", "-"], CODEX),
 ])
 def test_live_model_executor_uses_selected_profile_safe_argv_and_stdin(policy, tmp_path, platform, kind, command, fixture):
@@ -783,6 +784,22 @@ def live_codex(policy, sessions, stdout=None, **kwargs):
                                         codex_sessions_root=sessions, max_escalations=0, **kwargs)
     assert run.call_count == 1
     return result
+
+
+def test_codex_subagent_activity_holds_because_its_usage_is_outside_the_audit(policy, tmp_path):
+    # A dispatched Codex run that starts its own sub-agents spends tokens in other
+    # threads; that usage never reaches this audit, so the run cannot be accepted.
+    sessions = tmp_path / "sessions"
+    write_jsonl(sessions / "01/rollout-2026-thread-1.jsonl",
+                [{"type": "turn_context", "payload": {"model": "gpt-6-luna"}}])
+    collab = {"type": "item.completed", "item": {
+        "id": "item_4", "type": "collab_tool_call", "tool": "wait", "sender_thread_id": "thread-1",
+        "receiver_thread_ids": [], "status": "completed"}}
+    events = [{"type": "thread.started", "thread_id": "thread-1"}, collab, CODEX[-1]]
+    result = live_codex(policy, sessions, stdout="\n".join(json.dumps(event) for event in events))
+    assert result["status"] == "HOLD" and result["hold_reason"] == "codex_subagent_usage_unattributed"
+    assert "codex_subagent_usage_unattributed" in result["attempts"][0]["telemetry_error"]
+    assert result["attempts"][0]["usage"]["input_tokens"] == 120
 
 
 @pytest.mark.parametrize("field", ["payload", "top", "both"])
