@@ -211,3 +211,81 @@ def test_shutdown_watermarks_must_cover_every_accounting_stream():
 
     with pytest.raises(ValueError, match="vscode_native_usage_watermark_invalid"):
         dispatch._match_vscode_dispatch_usage(events, SID)
+
+
+# Second independent review (2026-12-09): binding must respect event order,
+# a sub-agent hook must name its own parent and task call whatever sessionId
+# it carries, an agent has exactly one start, and a checkpointed session
+# cannot hide a call without nano-AIU after the last checkpoint.
+
+
+def _move_before_task_start(events, predicate):
+    moved = next(event for event in events if predicate(event))
+    events.remove(moved)
+    task = next(i for i, event in enumerate(events) if event["type"] == "tool.execution_start"
+                and event["data"].get("toolName") == "task")
+    events.insert(task, moved)
+    return events
+
+
+def test_subagent_hook_before_its_start_is_rejected(tmp_path):
+    events = _move_before_task_start(_events(), lambda e: e["type"] == "hook.start" and e.get("agentId") == HAIKU)
+
+    with pytest.raises(ValueError, match="copilot_event_session_mismatch"):
+        _telemetry(tmp_path, events)
+
+
+def test_subagent_usage_before_its_start_is_rejected():
+    events = _move_before_task_start(
+        _events(), lambda e: e["type"] == "assistant.turn_start" and e.get("agentId") == HAIKU)
+
+    with pytest.raises(ValueError, match="vscode_native_turn_mismatch"):
+        dispatch._match_vscode_dispatch_usage(events, SID)
+
+
+@pytest.mark.parametrize("field, value", [("parentAgentId", "0e0e0e0e-0000-4000-8000-000000000000"),
+                                          ("agentId", HYDROGEN)])
+def test_subagent_hook_with_main_session_id_still_checks_its_parent(tmp_path, field, value):
+    events = _events()
+    hook = _hook(events, "userPromptSubmitted", HAIKU)
+    hook["data"]["input"]["sessionId"] = SID
+    hook["data"]["input"][field] = value
+
+    with pytest.raises(ValueError, match="copilot_event_session_mismatch"):
+        _telemetry(tmp_path, events)
+
+
+def test_a_second_start_for_the_same_agent_unbinds_it(tmp_path):
+    events = _events()
+    started = next(event for event in events
+                   if event["type"] == "subagent.started" and event.get("agentId") == HAIKU)
+    events.insert(events.index(started) + 1, {**started, "id": "duplicate-start",
+                                              "data": {**started["data"], "model": "gpt-6-luna"}})
+
+    with pytest.raises(ValueError, match="copilot_event_session_mismatch"):
+        _telemetry(tmp_path, events)
+
+
+def test_a_call_after_the_last_checkpoint_needs_nano_aiu(tmp_path):
+    events = _events()
+    checkpoint = next(event for event in events if event["type"] == "session.usage_checkpoint")
+    last = [event for event in events if event["type"] == "session.usage_record"][-1]
+    events.remove(checkpoint)
+    checkpoint["data"]["totalNanoAiu"] -= last["data"]["usage"]["copilotUsage"]["totalNanoAiu"]
+    events.insert(events.index(last), checkpoint)
+    last["data"]["usage"].pop("copilotUsage")
+
+    with pytest.raises(ValueError, match="vscode_native_usage_checkpoint_unverifiable"):
+        _telemetry(tmp_path, events)
+
+
+def test_a_repeated_completion_leaves_the_dispatched_model_unknown(tmp_path):
+    events = _events()
+    done = next(event for event in events
+                if event["type"] == "subagent.completed" and event.get("agentId") == HAIKU)
+    events.insert(events.index(done) + 1, {**done, "id": "duplicate-done",
+                                           "data": {**done["data"], "firstDispatchedModel": "gpt-6-luna"}})
+
+    agent = _telemetry(tmp_path, events)["model_evidence"]["agents"][HAIKU]
+
+    assert agent["dispatched_model"] is None

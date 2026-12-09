@@ -470,19 +470,21 @@ def _copilot_agents(agent_metrics, model_metrics, session_usage, models, observe
 
 
 def _copilot_bound_subagents(events):
-    tasks = {event.get("data", {}).get("toolCallId") for event in events
-             if event.get("type") == "tool.execution_start" and event.get("agentId") is None
-             and isinstance(event.get("data"), dict) and event["data"].get("toolName") == "task"
-             and isinstance(event["data"].get("toolCallId"), str) and event["data"]["toolCallId"].strip()}
-    bindings = {}
+    """Sub-agents started exactly once by an earlier main-agent task call, one agent per call."""
+    tasks, starts = set(), {}
     for event in events:
         data = event.get("data")
         agent = event.get("agentId")
-        if (event.get("type") == "subagent.started" and isinstance(data, dict)
-                and isinstance(agent, str) and agent.strip() and agent != "main"
-                and data.get("toolCallId") in tasks):
-            bindings.setdefault(agent, set()).add(data["toolCallId"])
-    return {agent: next(iter(ids)) for agent, ids in bindings.items() if len(ids) == 1}
+        if not isinstance(data, dict):
+            continue
+        if (event.get("type") == "tool.execution_start" and agent is None and data.get("toolName") == "task"
+                and isinstance(data.get("toolCallId"), str) and data["toolCallId"].strip()):
+            tasks.add(data["toolCallId"])
+        elif event.get("type") == "subagent.started" and isinstance(agent, str) and agent.strip() and agent != "main":
+            starts.setdefault(agent, []).append(data.get("toolCallId") if data.get("toolCallId") in tasks else None)
+    calls = [ids[0] for ids in starts.values() if len(ids) == 1 and ids[0] is not None]
+    return {agent: ids[0] for agent, ids in starts.items()
+            if len(ids) == 1 and ids[0] is not None and calls.count(ids[0]) == 1}
 
 
 def _copilot_subagent_native_sessions(events, bindings):
@@ -518,9 +520,13 @@ def _copilot_agents_from_calls(calls, call_agents, events, models):
             continue
         if agent not in bindings:
             raise ValueError("copilot_model_unattributed")
-        lifecycle = {event["type"]: event["data"] for event in events
-                     if event.get("agentId") == agent and event.get("type") in
-                     {"subagent.started", "subagent.completed", "subagent.configured"}}
+        lifecycle = {}
+        for event in events:
+            if event.get("agentId") == agent and event.get("type") in {
+                    "subagent.started", "subagent.completed", "subagent.configured"}:
+                lifecycle.setdefault(event["type"], []).append(event["data"])
+        # A repeated lifecycle event is ambiguous; report its fields as unknown.
+        lifecycle = {kind: rows[0] if len(rows) == 1 else {} for kind, rows in lifecycle.items()}
         started = lifecycle.get("subagent.started", {})
         name = started.get("agentName")
         if not isinstance(name, str) or not name.strip():
@@ -561,13 +567,17 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attributi
     counts = {session_id: 0}
     watermarks = None
     shutdown = False
+    checkpointed = False
+    started = set()
     for event in events:
         kind, data = event.get("type"), event["data"]
         if shutdown:
             raise ValueError("vscode_event_after_shutdown")
         agent = event.get("agentId")
+        if kind == "subagent.started" and agent in bindings:
+            started.add(agent)
         if kind in {"assistant.turn_start", "assistant.turn_end", "session.usage_record"}:
-            if agent is not None and agent not in bindings:
+            if agent is not None and agent not in started:
                 raise ValueError("vscode_native_turn_mismatch")
             state = turns.setdefault(agent, {"active": None, "completed": False, "usage": False, "seen": set()})
         if kind == "assistant.turn_start":
@@ -584,6 +594,7 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attributi
                 raise ValueError("vscode_native_turn_mismatch")
             state["completed"] = True
         elif kind == "session.usage_checkpoint" and "totalNanoAiu" in data:
+            checkpointed = True
             rows = [call["usage"] for call in verified]
             if any(row.get("nano_aiu") is None for row in rows):
                 raise ValueError("vscode_native_usage_checkpoint_unverifiable")
@@ -651,6 +662,8 @@ def _match_vscode_dispatch_usage(events, session_id, model_calls=None, attributi
             state["usage"] = True
             state["completed"] = False
 
+    if checkpointed and any(call["usage"].get("nano_aiu") is None for call in verified):
+        raise ValueError("vscode_native_usage_checkpoint_unverifiable")
     if (pending or not verified or any(not state["completed"] for state in turns.values())
             or (watermarks is not None and any(counts[source] != value for source, value in watermarks.items()))):
         raise ValueError("vscode_native_usage_missing_or_ambiguous")
@@ -714,6 +727,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     observed_subagents, subagent_invocations = set(), set()
     invocation_agents = {}
     bound_subagents = _copilot_bound_subagents(events)
+    started_subagents = set()
     legacy_observations, native_observations = [], []
     for event in events:
         data = event.get("data")
@@ -724,17 +738,26 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 raise ValueError("copilot_event_id_ambiguous")
             event_ids.add(event["id"])
         inner, context = data.get("input", {}), data.get("context", {})
+        agent = event.get("agentId")
+        if event.get("type") == "subagent.started" and agent in bound_subagents:
+            started_subagents.add(agent)
+        own_hook = None
+        if agent in bound_subagents:
+            # A bound sub-agent's events start after its subagent.started. Its
+            # hooks carry its own sessionId and must name main as parent and
+            # its own task call, whatever sessionId they carry.
+            if agent not in started_subagents:
+                raise ValueError("copilot_event_session_mismatch")
+            if event.get("type") == "hook.start":
+                if (not isinstance(inner, dict) or inner.get("sessionId", agent) != agent
+                        or inner.get("agentId", agent) != agent or inner.get("parentAgentId", sid) != sid
+                        or data.get("parentToolCallId") != bound_subagents[agent]):
+                    raise ValueError("copilot_event_session_mismatch")
+                own_hook = inner
         for holder in (event, data, inner if isinstance(inner, dict) else {}):
             for key in ("sessionId", "session_id"):
-                if key in holder and holder[key] != sid:
-                    agent = event.get("agentId")
-                    allowed = (holder is inner and key == "sessionId" and event.get("type") == "hook.start"
-                               and agent in bound_subagents and holder[key] == agent
-                               and inner.get("agentId", agent) == agent
-                               and inner.get("parentAgentId", sid) == sid
-                               and data.get("parentToolCallId") == bound_subagents[agent])
-                    if not allowed:
-                        raise ValueError("copilot_event_session_mismatch")
+                if key in holder and holder[key] != sid and not (holder is own_hook and key == "sessionId"):
+                    raise ValueError("copilot_event_session_mismatch")
         for holder, keys in ((data, ("workingDirectory",)), (inner, ("cwd",)), (context, ("cwd", "gitRoot"))):
             if isinstance(holder, dict):
                 for key in keys:
