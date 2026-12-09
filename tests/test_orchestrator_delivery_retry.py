@@ -102,3 +102,25 @@ def test_candidate_drift_holds_without_retry_and_keeps_the_test_audit(product, m
     assert outcomes["test"] == "HOLD" and attempt["reason"] == "test altered the candidate worktree"
     assert len(runs) == 1 and "unqualified_test_runs" not in receipt
     assert receipt["checks"]["status"] != "COMPLETED"
+
+
+def test_retry_that_raises_after_altering_the_candidate_is_held_as_drift(product, monkeypatch):
+    original = delivery._run_t0
+    calls = []
+
+    def run_t0(cwd, command, *args, **kwargs):
+        if _scratch_cleanup(command) or kwargs.get("timeout") == 15:
+            return original(cwd, command, *args, **kwargs)
+        calls.append(command)
+        if len(calls) == 2:
+            (product[1] / "counter.txt").write_bytes(b"9\n")
+            raise OSError("sandbox host lost during retry")
+        return original(cwd, command, *args, **kwargs)
+
+    monkeypatch.setattr(delivery, "_run_t0", run_t0)
+    denial = [sys.executable, "-c", "raise PermissionError('transient sandbox denial')"]
+    outcomes, attempt, receipt, runs, scratches = _run_with_test_commands(
+        product, monkeypatch, [denial, None], patch(1, 2))
+    assert outcomes["test"] == "HOLD" and attempt["reason"] == "test altered the candidate worktree"
+    assert len(calls) == 2 and len(receipt["unqualified_test_runs"]) == 1
+    assert not any(path.exists() for path in scratches)

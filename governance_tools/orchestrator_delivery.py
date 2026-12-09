@@ -672,12 +672,13 @@ def advance_delivery(
                             raise ValueError("test scratch directory must be outside the candidate worktree")
                         audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd, scratch=scratch),
                                         timeout=120, scratch=scratch)
+                        record["checks"] = audit
                     finally:
                         record["test_scratch_removed"] = (_clear_scratch(worktree, git_exe, python_exe, scratch)
                                                           and record["test_scratch_removed"])
-                    record["checks"] = audit
-                    if before != bound_snapshot():
-                        raise ValueError("test altered the candidate worktree")
+                        # The retry is checked for drift even when it ends in an exception.
+                        if before != bound_snapshot():
+                            raise ValueError("test altered the candidate worktree")
                 if audit["status"] == "COMPLETED":
                     result.update(status="COMPLETED", review_candidate={
                         "target": _digest(patch), "evidence_refs": [ref],
