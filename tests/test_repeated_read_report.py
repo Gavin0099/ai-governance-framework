@@ -406,6 +406,18 @@ def test_fd_redirections_create_no_phantom_reads(tmp_path, suffix):
     assert "/dev/null" not in res["paths"] or res["paths"]["/dev/null"]["reads"] == 0
 
 
+@pytest.mark.parametrize("cmd", ["cat 2 >out.txt", "cat 2 2>/dev/null"])
+def test_digit_filename_before_spaced_redirect_is_still_read(tmp_path, cmd):
+    res = _run(tmp_path, [_bash(cmd), _bash(cmd)])
+    assert _p(res, "2")["repeats"] == 1
+
+
+def test_noclobber_redirect_is_a_write_not_a_read(tmp_path):
+    res = _run(tmp_path, [_read("f.txt"), _bash("cat a.py >| f.txt"), _read("f.txt")])
+    assert "|" not in res["paths"] and ">|" not in res["paths"]
+    assert _p(res, "f.txt")["writes"] == 1 and _p(res, "f.txt")["repeats"] == 0
+
+
 def test_quoted_heredoc_marker_is_not_a_heredoc(tmp_path):
     res = _run(tmp_path, [_read("a.py"), _bash("echo '<<EOF'\ncat a.py")])
     assert _p(res, "a.py")["repeats"] == 1

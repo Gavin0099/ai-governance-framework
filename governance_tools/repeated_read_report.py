@@ -31,7 +31,8 @@ def _shell_lines(command):
                                 bool(match.group(1))))
 
 
-_REDIRECT = re.compile(r"^(?:&>>?|>>?&?|<&?|<<-?|<>)$")
+_REDIRECT = re.compile(r"^(?:&>>?|>>?&?|>\||<&?|<<-?|<>)$")
+_FD_PREFIX = re.compile(r"(^|[\s;&|])\d+(?=[<>])")
 _HEREDOC = re.compile(r"<<(-?)(?!<)\s*(?:'([^']+)'|\"([^\"]+)\"|([^\s;|&<>]+))")
 
 
@@ -55,6 +56,9 @@ def _unquoted_heredoc_starts(line):
 
 
 def _tokens(line):
+    # A file-descriptor number written directly against a redirection
+    # (2>, 1>&2, 3<&0) is not an operand; "cat 2 >out" still reads "2".
+    line = _FD_PREFIX.sub(r"\1", line)
     try:
         lexer = shlex.shlex(line, posix=True, punctuation_chars="|&;<>")
         lexer.whitespace_split = True
@@ -96,9 +100,6 @@ def _bash_events(command):
                     segments.append(current)
                 current = []
             elif _REDIRECT.match(token):
-                # A file-descriptor number before the operator (2>, 1>&) is not an operand.
-                if current and isinstance(current[-1], str) and current[-1].isdigit():
-                    current.pop()
                 if i + 1 < len(tokens):
                     target = tokens[i + 1]
                     duplicates_fd = token.endswith("&") and (target.isdigit() or target == "-")
