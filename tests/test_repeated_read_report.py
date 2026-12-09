@@ -388,3 +388,15 @@ def test_invalid_utf8_line_is_skipped_and_later_lines_still_count(tmp_path):
     res = analyze_transcript(p)
     assert res["skipped_lines"] == 1
     assert _p(res, "a.py")["repeats"] == 1
+
+
+# Added after the W10 run-5 independent review (2026-12-10).
+def test_deeply_nested_json_line_is_skipped_not_fatal(tmp_path):
+    res = _run(tmp_path, [_read("a.py"), "[" * 100000, _read("a.py")])
+    assert res["skipped_lines"] == 1
+    assert _p(res, "a.py")["repeats"] == 1
+
+
+def test_quoted_heredoc_marker_is_not_a_heredoc(tmp_path):
+    res = _run(tmp_path, [_read("a.py"), _bash("echo '<<EOF'\ncat a.py")])
+    assert _p(res, "a.py")["repeats"] == 1
