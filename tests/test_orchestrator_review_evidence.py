@@ -47,6 +47,7 @@ def _line(excerpts, number):
 
 def test_large_files_carry_bound_excerpts_of_the_change_and_its_oracle(tmp_path):
     module = [f"value_{index} = {index}" for index in range(1, 2001)]
+    module[4] = "value_5 = 5  # page break  inside a line"
     module[999] = "value_1000 = 'lean_marker'"
     _write(tmp_path, "module.py", module)
     oracle = [f"# filler line {index}" for index in range(1, 2001)]
@@ -82,5 +83,6 @@ def test_many_changed_regions_stay_within_the_evidence_budget(tmp_path):
 
     candidate = summary["candidate_outputs"]["module.py"]
     assert candidate["status"] == "omitted_size" and candidate["sha256"] == files["module.py"][0]
-    assert _line(candidate.get("excerpts", []), 10) in {None, "value_10 = 'changed_10'"}
+    # A merged region larger than the budget is shortened, not dropped.
+    assert _line(candidate["excerpts"], 10) == "value_10 = 'changed_10'"
     assert summary["oracle_sources"]["test_module.py"]["status"] == "included"

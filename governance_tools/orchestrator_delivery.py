@@ -413,7 +413,10 @@ def _review_test_evidence(
             if hashlib.sha256(raw).hexdigest() != detail["sha256"]:
                 raise ValueError("review evidence file changed while it was read")
             try:
-                lines = raw.decode("utf-8").splitlines()
+                # Number lines as Git does: only LF ends a line.
+                lines = [line.removesuffix("\r") for line in raw.decode("utf-8").split("\n")]
+                if lines and lines[-1] == "":
+                    lines.pop()
             except UnicodeDecodeError:
                 continue
             if section == "candidate_outputs":
@@ -435,8 +438,17 @@ def _review_test_evidence(
                 merged = merged[:8]
             detail["excerpts"] = [{"start_line": start, "text": "\n".join(lines[start - 1:end])}
                                   for start, end in merged]
+            # Shorten the last excerpt from its end before dropping it, so a large
+            # merged region still keeps its first changed lines when space allows.
             while detail["excerpts"] and len(render()) > _MAX_EVIDENCE_BYTES:
-                detail["excerpts"].pop()
+                last = detail["excerpts"][-1]
+                excess = len(render()) - _MAX_EVIDENCE_BYTES
+                cut = last["text"][:max(0, len(last["text"]) - excess)]
+                cut = cut[:cut.rfind("\n")] if "\n" in cut and cut != last["text"] else ""
+                if cut:
+                    last["text"] = cut
+                else:
+                    detail["excerpts"].pop()
             if not detail["excerpts"]:
                 del detail["excerpts"]
     return render()
