@@ -329,9 +329,26 @@ def _review_join_provenance(test_route: dict, items: dict, evidence: dict, bound
     return proposals
 
 
+def _git_unquote(text: str) -> str:
+    """Decode a Git C-quoted path body (octal byte escapes and simple escapes)."""
+    simple = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+    out, index = bytearray(), 0
+    while index < len(text):
+        if text[index] == "\\" and re.fullmatch(r"[0-7]{3}", text[index + 1:index + 4]):
+            out.append(int(text[index + 1:index + 4], 8) & 0xFF)
+            index += 4
+        elif text[index] == "\\" and text[index + 1:index + 2] in simple:
+            out.append(simple[text[index + 1]])
+            index += 2
+        else:
+            out += text[index].encode("utf-8")
+            index += 1
+    return out.decode("utf-8", "replace")
+
+
 def _review_test_evidence(
     worktree: Path, evidence: dict, scope: set[str], test_files: tuple[str, ...], files_digest: str,
-    proposals: list[dict],
+    proposals: list[dict], *, patch: str,
 ) -> str:
     """Add bounded oracle source and exact output bytes to the existing review evidence."""
     files = _scoped_files(worktree, scope.union(test_files))
@@ -383,6 +400,119 @@ def _review_test_evidence(
             if len(render()) > _MAX_EVIDENCE_BYTES:
                 del entries[name]
                 summary["omitted_file_metadata"] = True
+    changes = {}
+    new_line = 0
+    added = []
+    removed = []
+    current = None
+    in_header = False
+    for line in patch.split("\n"):
+        # File headers sit between "diff --git" and the first hunk; inside a hunk,
+        # an added line whose content starts with "++ " also begins with "+++ ".
+        if line.startswith("diff --git "):
+            in_header, current = True, None
+        elif in_header and line.startswith("--- "):
+            continue
+        elif in_header and line.startswith("+++ "):
+            # Git ends an unquoted header with a tab when the path contains spaces.
+            header = line[4:].removesuffix("\t")
+            if len(header) > 1 and header.startswith('"') and header.endswith('"'):
+                # Git C-quotes unusual paths (non-ASCII, tabs); decode them back to UTF-8.
+                header = _git_unquote(header[1:-1])
+            current = header[2:] if header.startswith("b/") else None
+        elif line.startswith("@@ "):
+            in_header = False
+            match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+            new_line = int(match.group(1)) if match else 0
+        elif in_header:
+            continue
+        elif line.startswith("+"):
+            # Anchor excerpts on the lines that changed, not on hunk context.
+            added.append(line[1:])
+            if current is not None and new_line:
+                changes.setdefault(current, []).append(new_line)
+            new_line += 1 if new_line else 0
+        elif line.startswith("-"):
+            removed.append(line[1:])
+            if current is not None and new_line:
+                changes.setdefault(current, []).append(new_line)
+        elif line.startswith(" ") and new_line:
+            new_line += 1
+
+    def tokens(lines):
+        return set(re.findall(r"[A-Za-z_][A-Za-z_0-9]{3,}|(?<=[\"'])[^\"'\n]{4,}(?=[\"'])", "\n".join(lines)))
+
+    relevant = {token for token in tokens(added) if not any(token in line for line in removed)}
+    for section in ("candidate_outputs", "oracle_sources"):
+        for name, detail in sorted(summary[section].items()):
+            if detail["status"] != "omitted_size":
+                continue
+            raw = _safe_path(worktree, name).read_bytes()
+            if hashlib.sha256(raw).hexdigest() != detail["sha256"]:
+                raise ValueError("review evidence file changed while it was read")
+            try:
+                # Number lines as Git does: only LF ends a line, and other bytes stay as they are.
+                lines = raw.decode("utf-8").split("\n")
+                if lines and lines[-1] == "":
+                    lines.pop()
+            except UnicodeDecodeError:
+                continue
+            # Each window keeps its focus: the first changed or token-matched line.
+            if section == "candidate_outputs":
+                windows = [(max(1, number - 12), min(len(lines), number + 12), min(number, len(lines)))
+                           for number in changes.get(name, []) if lines]
+            else:
+                windows = [(max(1, number - 6), min(len(lines), number + 6), number)
+                           for number, line in enumerate(lines, 1)
+                           if any(token in line for token in relevant)]
+            merged = []
+            for start, end, focus in sorted(windows):
+                if start > end:
+                    continue
+                if merged and start <= merged[-1][1] + 1:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end), merged[-1][2])
+                else:
+                    merged.append((start, end, focus))
+            if section == "oracle_sources":
+                merged = merged[:8]
+            detail["excerpts"] = [{"start_line": start, "text": "\n".join(lines[start - 1:end])}
+                                  for start, end, _ in merged]
+            focuses = [focus for _, _, focus in merged]
+
+            def fits(excerpt, rows, first, low, high):
+                excerpt.update(start_line=first + low, text="\n".join(rows[low:high]))
+                return len(render()) <= _MAX_EVIDENCE_BYTES
+
+            # Shorten the last excerpt before dropping it: first its leading context,
+            # then its end, so the focus line stays while space allows. Size is the
+            # rendered JSON, so the searches move whole lines.
+            while detail["excerpts"] and len(render()) > _MAX_EVIDENCE_BYTES:
+                last = detail["excerpts"][-1]
+                rows, first = last["text"].split("\n"), last["start_line"]
+                focus = focuses[len(detail["excerpts"]) - 1] - first
+                if fits(last, rows, first, focus, len(rows)):
+                    low, high = 0, focus
+                    while low < high:
+                        middle = (low + high) // 2
+                        if fits(last, rows, first, middle, len(rows)):
+                            high = middle
+                        else:
+                            low = middle + 1
+                    fits(last, rows, first, low, len(rows))
+                    continue
+                low, high = 0, len(rows) - focus - 1
+                while low < high:
+                    middle = (low + high + 1) // 2
+                    if fits(last, rows, first, focus, focus + middle):
+                        low = middle
+                    else:
+                        high = middle - 1
+                if low:
+                    fits(last, rows, first, focus, focus + low)
+                else:
+                    detail["excerpts"].pop()
+            if not detail["excerpts"]:
+                del detail["excerpts"]
     return render()
 
 
@@ -729,7 +859,7 @@ def advance_delivery(
                             or evidence["checks"]["status"] != "COMPLETED"):
                         raise ValueError("test receipt does not bind this candidate")
                     proposals = _review_join_provenance(routes[_route_key(test)], items, evidence, bound_receipt)
-                    summary = _review_test_evidence(worktree, evidence, scope, test_files, file_digest, proposals)
+                    summary = _review_test_evidence(worktree, evidence, scope, test_files, file_digest, proposals, patch=patch)
                     outcome = review_patch(**common, target=frozen["target"], patch=patch,
                                            evidence_refs=tuple(frozen["evidence_refs"]),
                                            evidence_text={frozen["evidence_refs"][0]: summary})
