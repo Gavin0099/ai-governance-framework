@@ -155,7 +155,7 @@ def test_classify_risk_and_kind_normalization_and_conservative_fallback():
     assert dispatch.classify_task_tier("security text", task_kind="summary")[0] == "T1"
     assert dispatch.classify_task_tier("summary", risk_level=" L2 ")[0] == "T3"
     assert dispatch.classify_task_tier("security", risk_level="L0")[0] == "T3"
-    assert dispatch.classify_task_tier("opaque", task_kind="unknown") == ("T2", "conservative fallback: T2")
+    assert dispatch.classify_task_tier("opaque", task_kind="unknown") == ("T2", "conservative fallback: T2; unrecognized task_kind: unknown")
     assert dispatch.classify_task_tier("haiku sonnet gpt-6-luna")[0] == "T2"
 
 
@@ -2925,3 +2925,16 @@ def test_native_jsonl_preserves_decimal_text(tmp_path):
     path.write_text('{"cost_usd":0.10000000000000001}\n', encoding="utf-8")
     event, = dispatch._read_jsonl(path)
     assert str(event["cost_usd"]) == "0.10000000000000001"
+
+# D1-D7 (2026-12-09) passed kinds such as integration or ui; they were dropped
+# without a trace and the route showed only a text-based T2. An unrecognized
+# kind must stay visible, and common engineering kinds must be recognized.
+def test_unrecognized_task_kind_is_named_in_the_reason():
+    assert dispatch.classify_task_tier("Implement the decoder", task_kind="pcie_magic") == (
+        "T2", "description: T2; unrecognized task_kind: pcie_magic")
+
+
+@pytest.mark.parametrize("kind", ["spec_analysis", "integration", "performance", "ui"])
+def test_common_engineering_kinds_are_explicit_t2_and_l2_raises_them(kind):
+    assert dispatch.classify_task_tier("opaque", task_kind=kind) == ("T2", f"task_kind: {kind}")
+    assert dispatch.classify_task_tier("opaque", task_kind=kind, risk_level="L2")[0] == "T3"
