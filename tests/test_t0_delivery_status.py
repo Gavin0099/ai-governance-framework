@@ -39,16 +39,20 @@ PR entry keys: number, title, state, draft, head (full SHA), head_short (first 8
 base, merge_state, merge_commit (oid string or None), checks (dict mapping
 conclusion-or-status -> count; CheckRun uses ``conclusion`` falling back to
 ``status``; StatusContext uses ``state``), ready (bool).
-ready = state=="OPEN" and not draft and merge_state=="CLEAN" and no check in
-{FAILURE, CANCELLED, TIMED_OUT, ACTION_REQUIRED, ERROR, PENDING, IN_PROGRESS,
-QUEUED, EXPECTED}. SUCCESS/SKIPPED/NEUTRAL are fine.
+ready = state=="OPEN" and not draft and merge_state=="CLEAN" and
+statusCheckRollup is a list (missing or null -> unknown -> not ready) and every
+check value is one of SUCCESS/SKIPPED/NEUTRAL (an allowlist: any other value,
+e.g. FAILURE, PENDING, or a completed CheckRun with a null conclusion that falls
+back to status COMPLETED, makes ready False). An empty list is allowed.
 Missing/unknown JSON fields -> None (never guessed). A check with no usable
 key is counted under "UNKNOWN" and makes ready False.
 
 Branch: take the newest headSha (by createdAt, ties by databaseId) among the
 listed runs; keep only runs for that SHA; per workflow name keep the latest run
 (by createdAt). green = all kept runs completed with conclusion in
-{success, skipped, neutral}; no runs -> head None, runs [], green None.
+{success, skipped, neutral}; no runs -> head None, runs [], green None. If the
+newest run has no headSha the head is unknown: head None and green None (runs
+without a headSha are never grouped as one commit).
 
 Errors: runner exception for one PR -> entry {"number": N, "error": str(exc)};
 other PRs still processed. ``main`` returns 1 if any PR entry has an error (or
@@ -355,3 +359,37 @@ def test_branch_run_missing_fields_are_none():
     assert b["runs"][0]["status"] is None
     assert b["runs"][0]["conclusion"] is None
     assert b["green"] is False
+
+
+# Added after the W09 independent review (2026-12-10): unknown data must never
+# produce a positive status.
+def test_completed_checkrun_without_conclusion_is_not_ready():
+    e = collect(Fake({1: pr_json(1, checks=[cr("Full Test Suite", conclusion=None)])}, []),
+                [1])["prs"][0]
+    assert e["checks"] == {"COMPLETED": 1}
+    assert e["ready"] is False
+
+
+@pytest.mark.parametrize("rollup", [None, "missing"])
+def test_missing_or_null_rollup_is_not_ready(rollup):
+    data = pr_json(1)
+    if rollup == "missing":
+        del data["statusCheckRollup"]
+    else:
+        data["statusCheckRollup"] = None
+    e = collect(Fake({1: data}, []), [1])["prs"][0]
+    assert e["ready"] is False
+
+
+def test_empty_rollup_list_is_allowed():
+    e = collect(Fake({1: pr_json(1, checks=[])}, []), [1])["prs"][0]
+    assert e["checks"] == {} and e["ready"] is True
+
+
+def test_newest_run_without_head_sha_gives_unknown_branch_state():
+    runs = [{"databaseId": 2, "name": "A", "status": "completed", "conclusion": "success",
+             "createdAt": "2026-12-09T16:00:00Z"},
+            {"databaseId": 1, "name": "B", "status": "completed", "conclusion": "success",
+             "createdAt": "2026-12-09T15:00:00Z"}]
+    b = collect(Fake({}, runs), [])["branch"]
+    assert b["head"] is None and b["green"] is None
