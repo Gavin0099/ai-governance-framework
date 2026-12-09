@@ -825,6 +825,107 @@ def verify_vscode_session_telemetry(repo_root, session_id, *, expected_profile=N
     return result
 
 
+def read_vscode_chat_session(path, *, expected_profile=None) -> dict:
+    """Replay a VS Code chatSessions/<sid>.jsonl log and report its models.
+
+    Main requests carry the server's resolvedModel. Sub-agent models are what
+    VS Code dispatched (host record), never a server-confirmed model, so
+    host_record_match can be True while verified stays False.
+    """
+    state = {}
+    with open(path, encoding="utf-8") as session:
+        for line in session:
+            o = json.loads(line)
+            kind = o["kind"]
+            if kind == 0:
+                state = o["v"]
+            elif kind in (1, 2):
+                parent = state
+                for key in o["k"][:-1]:
+                    parent = parent[key]
+                last = o["k"][-1]
+                if kind == 1:
+                    if "v" in o:
+                        parent[last] = o["v"]
+                    elif isinstance(parent, list):
+                        if -len(parent) <= last < len(parent):
+                            del parent[last]
+                    else:
+                        parent.pop(last, None)
+                else:
+                    arr = parent[last]
+                    if o.get("i") is not None:
+                        del arr[o["i"]:]
+                    # VS Code pushes the items of v (push(...v)), so a list is spread.
+                    if "v" in o:
+                        value = o["v"]
+                        arr.extend(value if isinstance(value, list) else [value])
+            else:
+                raise ValueError(f"Unknown session operation kind: {kind}")
+
+    requests = []
+    subagents = []
+    for n, req in enumerate(state["requests"]):
+        requests.append({
+            "index": n,
+            "requested_model": req.get("modelId"),
+            "resolved_model": ((req.get("result") or {}).get("metadata") or {}).get("resolvedModel"),
+            "prompt_tokens": req.get("promptTokens"),
+            "output_tokens": req.get("completionTokens"),
+            "credits": req.get("copilotCredits"),
+        })
+        for item in req.get("response") or []:
+            if not isinstance(item, dict):
+                continue
+            tsd = item.get("toolSpecificData")
+            if not isinstance(tsd, dict) or tsd.get("kind") != "subagent":
+                continue
+            host = tsd.get("modelId")
+            bare = host.split("/", 1)[-1] if host else None
+            matches = None if expected_profile is None or bare in (None, "auto") else bare == expected_profile
+            subagents.append({
+                "request_index": n,
+                "agent_name": tsd.get("agentName"),
+                "host_model": host,
+                "host_model_name": tsd.get("modelName"),
+                "matches_expected": matches,
+                "model_verified": False,
+            })
+
+    matches = [agent["matches_expected"] for agent in subagents]
+    host_record_match = (None if expected_profile is None or not subagents or None in matches
+                         else all(matches))
+    if False in matches:
+        host_record_match = False
+    # verified means every model in the session is server-confirmed. Sub-agents
+    # carry only the host record, so a session with any sub-agent never is.
+    if not requests:
+        reason = "no_requests"
+    elif any(not req["resolved_model"] for req in requests):
+        reason = "request_model_unresolved"
+    elif expected_profile is not None and not subagents:
+        reason = "no_subagents"
+    elif False in matches:
+        reason = "subagent_model_mismatch"
+    elif expected_profile is not None and None in matches:
+        reason = "subagent_model_unknown"
+    elif subagents:
+        reason = "subagent_model_host_record_only"
+    else:
+        reason = None
+    return {
+        "source": "vscode_chat_session",
+        "session_id": state.get("sessionId"),
+        "expected_profile": expected_profile,
+        "requests": requests,
+        "subagents": subagents,
+        "subagent_model_evidence": "host_record",
+        "host_record_match": host_record_match,
+        "verified": reason is None,
+        "reason": reason,
+    }
+
+
 _CLAUDE_MODEL_USAGE = {
     "input_tokens": "inputTokens",
     "output_tokens": "outputTokens",
