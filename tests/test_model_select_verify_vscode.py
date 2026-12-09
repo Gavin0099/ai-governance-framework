@@ -51,3 +51,89 @@ def test_missing_envelope_is_reported_by_the_real_verifier(tmp_path, capsys):
     assert code == 1
     assert result["verified"] is False and result["model_verified"] is False
     assert result["effective_model"] is None and result["reason"]
+
+
+# Native VS Code chat sub-agents are not in ~/.copilot/session-state, so the
+# verifier above cannot see them. VS Code writes each chat to
+# workspaceStorage/<ws>/chatSessions/<sid>.jsonl as a snapshot (kind 0) then
+# mutations: kind 1 sets k to v (no v clears it), kind 2 appends v at k after
+# truncating to i (no v only truncates). Each runSubagent call records the
+# model VS Code dispatched; only main requests carry a server resolvedModel.
+
+def _write_chat(path, lines):
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _subagent(agent, model_id, name):
+    return {"kind": "toolInvocationSerialized", "toolId": "runSubagent", "toolCallId": f"call-{agent}",
+            "toolSpecificData": {"kind": "subagent", "agentName": agent, "description": "d", "prompt": "secret",
+                                 "modelId": model_id, "modelName": name}}
+
+
+def _chat(tmp_path, sub_models, *, resolved="gemini-4-neon"):
+    request = {"requestId": "r0", "modelId": "copilot/gemini-4-neon", "response": []}
+    return _write_chat(tmp_path / "s1.jsonl", [
+        {"kind": 0, "v": {"sessionId": "s1", "requests": [], "inputState": {"modelConfiguration": {"x": 1}}}},
+        {"kind": 2, "k": ["requests"], "v": [request]},
+        {"kind": 2, "k": ["requests", 0, "response"], "v": [{"kind": "markdownContent", "value": "draft"}]},
+        {"kind": 2, "k": ["requests", 0, "response"], "i": 0},
+        {"kind": 2, "k": ["requests", 0, "response"],
+         "v": [_subagent(f"a{n}", model_id, name) for n, (model_id, name) in enumerate(sub_models)]},
+        {"kind": 1, "k": ["inputState", "modelConfiguration"]},
+        {"kind": 1, "k": ["requests", 0, "promptTokens"], "v": 1200},
+        {"kind": 1, "k": ["requests", 0, "completionTokens"], "v": 80},
+        {"kind": 1, "k": ["requests", 0, "copilotCredits"], "v": 4.5},
+        {"kind": 1, "k": ["requests", 0, "result"],
+         "v": {"metadata": {"resolvedModel": resolved}} if resolved else {"metadata": {}}},
+    ])
+
+
+def test_chat_session_reports_requests_and_subagent_host_models(tmp_path):
+    path = _chat(tmp_path, [("copilot/gemini-4-hydrogen", "Gemini 4 Hydrogen")])
+
+    result = dispatch.read_vscode_chat_session(path, expected_profile="gemini-4-hydrogen")
+
+    assert result["source"] == "vscode_chat_session" and result["session_id"] == "s1"
+    assert result["requests"] == [{"index": 0, "requested_model": "copilot/gemini-4-neon",
+                                   "resolved_model": "gemini-4-neon", "prompt_tokens": 1200,
+                                   "output_tokens": 80, "credits": 4.5}]
+    assert result["subagents"] == [{"request_index": 0, "agent_name": "a0", "host_model": "copilot/gemini-4-hydrogen",
+                                    "host_model_name": "Gemini 4 Hydrogen", "matches_expected": True,
+                                    "model_verified": False}]
+    assert result["subagent_model_evidence"] == "host_record"
+    assert result["verified"] is True and result["reason"] is None
+    assert "secret" not in json.dumps(result)
+
+
+def test_chat_session_mismatch_auto_and_missing_server_model_are_not_verified(tmp_path):
+    mismatch = dispatch.read_vscode_chat_session(
+        _chat(tmp_path, [("copilot/gemini-4-neon", "Gemini 4 Neon")]), expected_profile="gemini-4-hydrogen")
+    assert mismatch["subagents"][0]["matches_expected"] is False
+    assert mismatch["verified"] is False and mismatch["reason"] == "subagent_model_mismatch"
+
+    auto = dispatch.read_vscode_chat_session(
+        _chat(tmp_path, [("copilot/auto", "Auto")]), expected_profile="gemini-4-hydrogen")
+    assert auto["subagents"][0]["matches_expected"] is None
+    assert auto["verified"] is False and auto["reason"] == "subagent_model_unknown"
+
+    missing = dispatch.read_vscode_chat_session(_chat(tmp_path, [], resolved=None))
+    assert missing["requests"][0]["resolved_model"] is None
+    assert missing["verified"] is False and missing["reason"] == "request_model_unresolved"
+
+
+def test_chat_session_without_expectation_reports_host_models_only(tmp_path):
+    result = dispatch.read_vscode_chat_session(_chat(tmp_path, [(None, None)]))
+
+    assert result["subagents"][0]["host_model"] is None
+    assert result["subagents"][0]["matches_expected"] is None
+    assert result["verified"] is True
+
+
+def test_cli_chat_session_mode_prints_the_report_and_needs_no_session_id(tmp_path, capsys):
+    path = _chat(tmp_path, [("copilot/gemini-4-neon", "Gemini 4 Neon")])
+
+    code = cli.main(["--chat-session", str(path), "--expected-profile", "gemini-4-hydrogen"])
+
+    assert code == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "subagent_model_mismatch"
