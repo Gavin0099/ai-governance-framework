@@ -400,7 +400,8 @@ def _review_test_evidence(
             if len(render()) > _MAX_EVIDENCE_BYTES:
                 del entries[name]
                 summary["omitted_file_metadata"] = True
-    ranges = {}
+    changes = {}
+    new_line = 0
     added = []
     removed = []
     current = None
@@ -422,16 +423,21 @@ def _review_test_evidence(
         elif line.startswith("@@ "):
             in_header = False
             match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
-            if match and current is not None:
-                start = int(match.group(1))
-                count = int(match.group(2)) if match.group(2) is not None else 1
-                ranges.setdefault(current, []).append((start, start + max(count, 1) - 1))
+            new_line = int(match.group(1)) if match else 0
         elif in_header:
             continue
         elif line.startswith("+"):
+            # Anchor excerpts on the lines that changed, not on hunk context.
             added.append(line[1:])
+            if current is not None and new_line:
+                changes.setdefault(current, []).append(new_line)
+            new_line += 1 if new_line else 0
         elif line.startswith("-"):
             removed.append(line[1:])
+            if current is not None and new_line:
+                changes.setdefault(current, []).append(new_line)
+        elif line.startswith(" ") and new_line:
+            new_line += 1
 
     def tokens(lines):
         return set(re.findall(r"[A-Za-z_][A-Za-z_0-9]{3,}|(?<=[\"'])[^\"'\n]{4,}(?=[\"'])", "\n".join(lines)))
@@ -453,8 +459,8 @@ def _review_test_evidence(
                 continue
             # Each window keeps its focus: the first changed or token-matched line.
             if section == "candidate_outputs":
-                windows = [(max(1, start - 12), min(len(lines), end + 12), start)
-                           for start, end in ranges.get(name, []) if start <= len(lines)]
+                windows = [(max(1, number - 12), min(len(lines), number + 12), min(number, len(lines)))
+                           for number in changes.get(name, []) if lines]
             else:
                 windows = [(max(1, number - 6), min(len(lines), number + 6), number)
                            for number, line in enumerate(lines, 1)

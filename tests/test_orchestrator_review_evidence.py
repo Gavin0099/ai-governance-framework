@@ -148,6 +148,23 @@ def test_long_leading_context_is_trimmed_before_the_changed_line(tmp_path):
     assert _line(excerpts, 1000) == "value_1000 = 'focus'"
 
 
+def test_hunk_context_lines_are_not_mistaken_for_the_change(tmp_path):
+    module = [f"value_{index} = '" + "x" * 6000 + "'" for index in range(1, 2001)]
+    module[999] = "value_1000 = 'focus'"
+    _write(tmp_path, "module.py", module)
+    _write(tmp_path, "test_module.py", ["def test_value():", "    assert True"])
+    context = [" " + module[index] for index in range(996, 999)]
+    after = [" " + module[index] for index in range(1000, 1003)]
+    patch = ("diff --git a/module.py b/module.py\n--- a/module.py\n+++ b/module.py\n"
+             "@@ -997,7 +997,7 @@\n" + "\n".join(context) + "\n-value_1000 = 'old'\n+value_1000 = 'focus'\n"
+             + "\n".join(after) + "\n")
+
+    summary, _ = _evidence(tmp_path, ["module.py"], ["test_module.py"], patch)
+
+    excerpts = summary["candidate_outputs"]["module.py"]["excerpts"]
+    assert _line(excerpts, 1000) == "value_1000 = 'focus'"
+
+
 def test_escaped_text_is_shortened_by_rendered_size_not_dropped(tmp_path):
     # Each non-ASCII character renders as a six-byte JSON escape.
     module = [f"value_{index} = '" + "é" * 40 + "'" for index in range(1, 4001)]
