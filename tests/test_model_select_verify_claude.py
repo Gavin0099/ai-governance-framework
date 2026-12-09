@@ -120,8 +120,8 @@ def test_real_requested_vs_effective_per_agent(real):
     assert len(agents) == 4
     expect = {
         SONNET: ("sonnet", "general-purpose", ["claude-sonnet-5-5"]),
-        OPUS: ("opus", None, ["claude-opus-5-5"]),
-        HAIKU: ("haiku", None, ["claude-haiku-5-5"]),
+        OPUS: ("opus", "general-purpose", ["claude-opus-5-5"]),
+        HAIKU: ("haiku", "general-purpose", ["claude-haiku-5-5"]),
         INHERIT: (None, None, ["claude-opus-5-5"]),
     }
     for (tool, aid), (req, stype, eff) in expect.items():
