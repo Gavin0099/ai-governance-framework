@@ -57,7 +57,7 @@ from governance_tools.model_select_router import (
 _KINDS = {
     "T0": {"git_sha", "sha", "git_status", "status", "git_diff", "ci", "test_run", "arithmetic"},
     "T1": {"summary", "summarize", "list", "format", "lookup"},
-    "T2": {"implement", "implementation", "bugfix", "refactor", "review", "test_author"},
+    "T2": {"implement", "implementation", "bugfix", "refactor", "review", "code_review", "test_author"},
     "T3": {"security", "architecture", "governance_authority", "ambiguous_root_cause"},
 }
 _PATTERNS = (

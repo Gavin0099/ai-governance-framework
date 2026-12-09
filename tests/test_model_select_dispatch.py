@@ -105,6 +105,14 @@ def test_classify_explicit_kinds_without_model_hints(kind, tier):
     assert dispatch.classify_task_tier(kind)[0] == tier
 
 
+def test_router_code_review_role_is_an_explicit_t2_kind():
+    # A live run passed the router's role name; the description fallback matched "list" and chose T1.
+    text = "List the findings for this patch"
+    assert dispatch.classify_task_tier(text)[0] == "T1"
+    assert dispatch.classify_task_tier(text, task_kind="code_review") == ("T2", "task_kind: code_review")
+    assert dispatch.classify_task_tier(text, task_kind="Code-Review") == ("T2", "task_kind: code_review")
+
+
 @pytest.mark.parametrize("text,tier", [
     ("Retrieve git SHA", "T0"), ("git status --short", "T0"), ("Query CI", "T0"),
     ("Check CI status", "T0"), ("Run the tests", "T0"), ("pytest tests/test_x.py", "T0"),
