@@ -397,6 +397,15 @@ def test_deeply_nested_json_line_is_skipped_not_fatal(tmp_path):
     assert _p(res, "a.py")["repeats"] == 1
 
 
+@pytest.mark.parametrize("suffix", ["2>&1", "2>/dev/null", "&>/dev/null", "1>&2", ">/dev/null 2>&1"])
+def test_fd_redirections_create_no_phantom_reads(tmp_path, suffix):
+    # Independent review 2026-12-10: "cat a.py 2>&1" counted "2", ">&", "1" as files.
+    res = _run(tmp_path, [_bash(f"cat a.py {suffix}"), _bash(f"cat a.py {suffix}")])
+    assert set(res["paths"]) <= {"a.py", "/dev/null"}
+    assert _p(res, "a.py")["repeats"] == 1
+    assert "/dev/null" not in res["paths"] or res["paths"]["/dev/null"]["reads"] == 0
+
+
 def test_quoted_heredoc_marker_is_not_a_heredoc(tmp_path):
     res = _run(tmp_path, [_read("a.py"), _bash("echo '<<EOF'\ncat a.py")])
     assert _p(res, "a.py")["repeats"] == 1

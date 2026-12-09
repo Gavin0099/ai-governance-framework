@@ -31,6 +31,7 @@ def _shell_lines(command):
                                 bool(match.group(1))))
 
 
+_REDIRECT = re.compile(r"^(?:&>>?|>>?&?|<&?|<<-?|<>)$")
 _HEREDOC = re.compile(r"<<(-?)(?!<)\s*(?:'([^']+)'|\"([^\"]+)\"|([^\s;|&<>]+))")
 
 
@@ -94,10 +95,15 @@ def _bash_events(command):
                 if current:
                     segments.append(current)
                 current = []
-            elif token in (">", ">>", "<", "<<", "<<-"):
+            elif _REDIRECT.match(token):
+                # A file-descriptor number before the operator (2>, 1>&) is not an operand.
+                if current and isinstance(current[-1], str) and current[-1].isdigit():
+                    current.pop()
                 if i + 1 < len(tokens):
-                    if token in (">", ">>"):
-                        current.append(("write", tokens[i + 1]))
+                    target = tokens[i + 1]
+                    duplicates_fd = token.endswith("&") and (target.isdigit() or target == "-")
+                    if ">" in token and not duplicates_fd:
+                        current.append(("write", target))
                     i += 1
             else:
                 current.append(token)
