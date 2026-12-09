@@ -642,6 +642,7 @@ def test_repeated_injected_observations_produce_identical_audits(policy):
 @pytest.mark.parametrize("platform,kind,command,fixture", [
     ("claude", "summary", ["claude.cmd", "-p", "--model", "haiku", "--output-format", "json"], CLAUDE),
     ("codex", "summary", ["codex.cmd", "exec", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=low",
+                          "--disable", "multi_agent",
                           "-C", str(ROOT), "-s", "read-only", "--json", "-"], CODEX),
 ])
 def test_live_model_executor_uses_selected_profile_safe_argv_and_stdin(policy, tmp_path, platform, kind, command, fixture):
@@ -791,6 +792,56 @@ def live_codex(policy, sessions, stdout=None, **kwargs):
                                         codex_sessions_root=sessions, max_escalations=0, **kwargs)
     assert run.call_count == 1
     return result
+
+
+def test_codex_subagent_activity_holds_because_its_usage_is_outside_the_audit(policy, tmp_path):
+    # A dispatched Codex run that starts its own sub-agents spends tokens in other
+    # threads; that usage never reaches this audit, so the run cannot be accepted.
+    sessions = tmp_path / "sessions"
+    write_jsonl(sessions / "01/rollout-2026-thread-1.jsonl",
+                [{"type": "turn_context", "payload": {"model": "gpt-6-luna"}}])
+    collab = {"type": "item.completed", "item": {
+        "id": "item_4", "type": "collab_tool_call", "tool": "wait", "sender_thread_id": "thread-1",
+        "receiver_thread_ids": [], "status": "completed"}}
+    events = [{"type": "thread.started", "thread_id": "thread-1"}, collab, CODEX[-1]]
+    result = live_codex(policy, sessions, stdout="\n".join(json.dumps(event) for event in events))
+    assert result["status"] == "HOLD" and result["hold_reason"] == "codex_subagent_usage_unattributed"
+    assert "codex_subagent_usage_unattributed" in result["attempts"][0]["telemetry_error"]
+    assert result["attempts"][0]["usage"]["input_tokens"] == 120
+
+
+def test_codex_subagent_activity_still_holds_among_non_json_output_lines(policy, tmp_path):
+    sessions = tmp_path / "sessions"
+    write_jsonl(sessions / "01/rollout-2026-thread-1.jsonl",
+                [{"type": "turn_context", "payload": {"model": "gpt-6-luna"}}])
+    collab = {"type": "item.started", "item": {"id": "item_4", "type": "collab_tool_call", "tool": "spawn_agent"}}
+    lines = [json.dumps({"type": "thread.started", "thread_id": "thread-1"}), "not json {",
+             json.dumps(collab), "", json.dumps(CODEX[-1])]
+    result = live_codex(policy, sessions, stdout="\n".join(lines))
+    assert result["status"] == "HOLD" and result["hold_reason"] == "codex_subagent_usage_unattributed"
+
+
+def test_codex_output_without_subagent_activity_is_not_held(policy, tmp_path):
+    sessions = tmp_path / "sessions"
+    write_jsonl(sessions / "01/rollout-2026-thread-1.jsonl",
+                [{"type": "turn_context", "payload": {"model": "gpt-6-luna"}}])
+    message = {"type": "item.completed", "item": {"type": "agent_message", "text": "collab_tool_call"}}
+    events = [{"type": "thread.started", "thread_id": "thread-1"}, message, CODEX[-1]]
+    result = live_codex(policy, sessions, stdout="\n".join(json.dumps(event) for event in events))
+    assert result["status"] == "COMPLETED" and "telemetry_error" not in result["attempts"][0]
+
+
+def test_codex_subagent_hold_is_not_hidden_by_a_model_evidence_failure(policy, tmp_path):
+    sessions = tmp_path / "sessions"
+    write_jsonl(sessions / "01/rollout-2026-thread-1.jsonl",
+                [{"type": "turn_context", "payload": {"model": "unexpected-model"}}])
+    collab = {"type": "item.completed", "item": {"id": "item_4", "type": "collab_tool_call", "tool": "wait"}}
+    events = [{"type": "thread.started", "thread_id": "thread-1"}, collab, CODEX[-1]]
+    result = live_codex(policy, sessions, stdout="\n".join(json.dumps(event) for event in events))
+    error = result["attempts"][0]["telemetry_error"]
+    assert result["status"] == "HOLD" and result["hold_reason"] == "codex_subagent_usage_unattributed"
+    assert "codex_profile_mismatch" in error or "codex_model_missing_or_conflicting" in error
+    assert result["attempts"][0]["usage"]["input_tokens"] == 120
 
 
 @pytest.mark.parametrize("field", ["payload", "top", "both"])
