@@ -113,7 +113,10 @@ classified and dispatched through the executor on its own. Codex CLI classified
 and called the executor, but inside a `workspace-write` sandbox without network
 the nested `codex exec` never started, and `codex exec` has no native subagent
 tool; report the stage model as unknown there. Copilot CLI kept the work on its
-session model and has no prompt-context hook, so its routing is not automatic.
+session model; it had no prompt-context hook in those runs. A per-prompt route
+hint is now installed with `python -m governance_tools.model_select_hooks install
+--platform copilot --repo <consumer>`; whether Copilot CLI then routes without
+a model hint is not yet observed (#401 R2).
 
 ## VS Code Agent Host dispatch
 
