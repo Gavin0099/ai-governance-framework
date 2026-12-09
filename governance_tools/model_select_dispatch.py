@@ -57,7 +57,7 @@ from governance_tools.model_select_router import (
 _KINDS = {
     "T0": {"git_sha", "sha", "git_status", "status", "git_diff", "ci", "test_run", "arithmetic"},
     "T1": {"summary", "summarize", "list", "format", "lookup"},
-    "T2": {"implement", "implementation", "bugfix", "refactor", "review", "code_review", "test_author"},
+    "T2": {"implement", "implementation", "bugfix", "refactor", "review", "code_review", "test_author", "spec_analysis", "integration", "performance", "ui"},
     "T3": {"security", "architecture", "governance_authority", "ambiguous_root_cause"},
 }
 _PATTERNS = (
@@ -86,7 +86,7 @@ def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> 
 
     Kinds describe the operation being performed, not topics mentioned in its
     inputs. L2 raises model work to T3 but never raises deterministic T0 work.
-    Unrecognized kinds fall back to the description; unknown text uses T2.
+    Unrecognized kinds fall back to the description and are named in the reason; unknown text uses T2.
     """
     if not isinstance(task_description, str) or not task_description.strip():
         raise ValueError("task_description must be a non-empty string")
@@ -106,6 +106,8 @@ def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> 
         if tier is None and re.fullmatch(r"[\d\s.+*/%()=-]+", description) and re.search(r"\d", description):
             tier = "T0"
         reason = f"description: {tier}" if tier else "conservative fallback: T2"
+        if kind is not None:
+            reason += f"; unrecognized task_kind: {kind}"
         tier = tier or "T2"
     if tier != "T0" and risk_level and risk_level.strip().upper() == "L2":
         return "T3", f"{reason}; L2 judgment requires T3"
@@ -1005,6 +1007,107 @@ def verify_vscode_session_telemetry(repo_root, session_id, *, expected_profile=N
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
         result["reason"] = f"{type(exc).__name__}: {exc}"
     return result
+
+
+def read_vscode_chat_session(path, *, expected_profile=None) -> dict:
+    """Replay a VS Code chatSessions/<sid>.jsonl log and report its models.
+
+    Main requests carry the server's resolvedModel. Sub-agent models are what
+    VS Code dispatched (host record), never a server-confirmed model, so
+    host_record_match can be True while verified stays False.
+    """
+    state = {}
+    with open(path, encoding="utf-8") as session:
+        for line in session:
+            o = json.loads(line)
+            kind = o["kind"]
+            if kind == 0:
+                state = o["v"]
+            elif kind in (1, 2):
+                parent = state
+                for key in o["k"][:-1]:
+                    parent = parent[key]
+                last = o["k"][-1]
+                if kind == 1:
+                    if "v" in o:
+                        parent[last] = o["v"]
+                    elif isinstance(parent, list):
+                        if -len(parent) <= last < len(parent):
+                            del parent[last]
+                    else:
+                        parent.pop(last, None)
+                else:
+                    arr = parent[last]
+                    if o.get("i") is not None:
+                        del arr[o["i"]:]
+                    # VS Code pushes the items of v (push(...v)), so a list is spread.
+                    if "v" in o:
+                        value = o["v"]
+                        arr.extend(value if isinstance(value, list) else [value])
+            else:
+                raise ValueError(f"Unknown session operation kind: {kind}")
+
+    requests = []
+    subagents = []
+    for n, req in enumerate(state["requests"]):
+        requests.append({
+            "index": n,
+            "requested_model": req.get("modelId"),
+            "resolved_model": ((req.get("result") or {}).get("metadata") or {}).get("resolvedModel"),
+            "prompt_tokens": req.get("promptTokens"),
+            "output_tokens": req.get("completionTokens"),
+            "credits": req.get("copilotCredits"),
+        })
+        for item in req.get("response") or []:
+            if not isinstance(item, dict):
+                continue
+            tsd = item.get("toolSpecificData")
+            if not isinstance(tsd, dict) or tsd.get("kind") != "subagent":
+                continue
+            host = tsd.get("modelId")
+            bare = host.split("/", 1)[-1] if host else None
+            matches = None if expected_profile is None or bare in (None, "auto") else bare == expected_profile
+            subagents.append({
+                "request_index": n,
+                "agent_name": tsd.get("agentName"),
+                "host_model": host,
+                "host_model_name": tsd.get("modelName"),
+                "matches_expected": matches,
+                "model_verified": False,
+            })
+
+    matches = [agent["matches_expected"] for agent in subagents]
+    host_record_match = (None if expected_profile is None or not subagents or None in matches
+                         else all(matches))
+    if False in matches:
+        host_record_match = False
+    # verified means every model in the session is server-confirmed. Sub-agents
+    # carry only the host record, so a session with any sub-agent never is.
+    if not requests:
+        reason = "no_requests"
+    elif any(not req["resolved_model"] for req in requests):
+        reason = "request_model_unresolved"
+    elif expected_profile is not None and not subagents:
+        reason = "no_subagents"
+    elif False in matches:
+        reason = "subagent_model_mismatch"
+    elif expected_profile is not None and None in matches:
+        reason = "subagent_model_unknown"
+    elif subagents:
+        reason = "subagent_model_host_record_only"
+    else:
+        reason = None
+    return {
+        "source": "vscode_chat_session",
+        "session_id": state.get("sessionId"),
+        "expected_profile": expected_profile,
+        "requests": requests,
+        "subagents": subagents,
+        "subagent_model_evidence": "host_record",
+        "host_record_match": host_record_match,
+        "verified": reason is None,
+        "reason": reason,
+    }
 
 
 _CLAUDE_MODEL_USAGE = {
