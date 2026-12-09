@@ -63,3 +63,13 @@ def test_explicit_task_kind_matches_policy():
 def test_clear_policy_violation(item):
     tier, reason = classify_task_tier(item["text"])
     assert tier == item["expected_tier"], f"{item['policy_ref']} | got {tier} ({reason}) for {item['text']!r}"
+
+
+# Added after the W04 independent review (2026-12-10): a request that also
+# asks for test writing or debugging must not fall to T0 through a new T0 term.
+@pytest.mark.parametrize("text", [
+    "write a test file and run the tracked test",
+    "debug the failure and sum the readings",
+])
+def test_compound_request_with_authoring_work_is_not_t0(text):
+    assert classify_task_tier(text)[0] != "T0"
