@@ -29,6 +29,17 @@ from runtime_hooks.core.memory_delivery import build_memory_delivery
 
 
 _PATCH_LIMIT = 48_000
+# Patch format failures that earn one bounded re-request, each with the only
+# text the implementer sees about it.
+_PATCH_FORMAT_HINTS = (
+    ("corrupt patch", "git reported a corrupt patch (bad hunk header or line counts)"),
+    ("dev/null: No such file or directory",
+     "git reported 'dev/null: No such file or directory': a new file needs "
+     "'new file mode 100644' before '--- /dev/null'"),
+    ("patch failed", "git reported that the patch failed against the base"),
+    ("does not apply", "git reported that the patch does not apply to the base"),
+    ("not a bounded textual unified patch", "the output was not a bounded textual unified patch"),
+)
 _PROTECTED = {".git", ".gitattributes", ".gitmodules", ".codex", ".agents", "agents.md", "memory", "artifacts"}
 _TEST_POLICY = {"pytest.py", "pytest", "conftest.py", "pytest.ini", ".pytest.ini", "pyproject.toml",
                 "setup.cfg", "tox.ini", "sitecustomize.py", "usercustomize.py"}
@@ -835,18 +846,49 @@ def advance_delivery(
                             common["task"] += "\nVerified working-state data:\n" + context["payload"]
                     if "repair_for" in route:
                         common["task"] = repair_task(common["task"], route, items, patch, file_digest)
-                    outcome = request_patch(**common, allowed_paths=tuple(route["write_paths"]))
-                    record["native"] = outcome
-                    if outcome["status"] == "COMPLETED":
-                        if before != bound_snapshot():
-                            raise ValueError("worktree changed during native implementation")
-                        observation = _native_observation(state, route, profile, attempt_id, outcome, ref, started)
-                        _apply(worktree, outcome["patch"], set(route["write_paths"]), check_only=True)
-                        record.update(base_commit=expected_head, base_patch_sha256=_digest(patch),
-                                      base_files_sha256=file_digest, write_paths=sorted(route["write_paths"]))
-                        result.update(status="COMPLETED", observation=observation)
-                    else:
-                        result["reason"] = outcome["reason"]
+                    for attempt in range(2):
+                        outcome = request_patch(**common, allowed_paths=tuple(route["write_paths"]))
+                        record["native"] = outcome
+                        format_error = None
+                        if outcome["status"] == "COMPLETED":
+                            if before != bound_snapshot():
+                                raise ValueError("worktree changed during native implementation")
+                            observation = _native_observation(state, route, profile, attempt_id, outcome, ref, started)
+                            try:
+                                _apply(worktree, outcome["patch"], set(route["write_paths"]), check_only=True)
+                            except ValueError as error:
+                                message = str(error)
+                                if ("Git apply failed" not in message or not any(
+                                        marker in message for marker in (
+                                            "corrupt patch", "patch failed", "does not apply",
+                                            "dev/null: No such file or directory"))):
+                                    raise
+                                format_error = message
+                            if format_error is None:
+                                record.update(base_commit=expected_head, base_patch_sha256=_digest(patch),
+                                              base_files_sha256=file_digest, write_paths=sorted(route["write_paths"]))
+                                result.update(status="COMPLETED", observation=observation)
+                                break
+                        else:
+                            result["reason"] = outcome["reason"]
+                            if "not a bounded textual unified patch" in outcome["reason"]:
+                                format_error = outcome["reason"]
+                            else:
+                                break
+                        if (attempt or route["budget_remaining"] < 2 * profile["estimated_cost"]):
+                            result["reason"] = format_error
+                            break
+                        # Only a fixed class description reaches the implementer: raw git
+                        # output can carry path text, which must not become instructions.
+                        diagnostic = next(text for marker, text in _PATCH_FORMAT_HINTS
+                                          if marker in format_error)
+                        line = re.search(r"corrupt patch at line (\d{1,7})\b", format_error)
+                        if line:
+                            diagnostic += f" (at patch line {line.group(1)})"
+                        record["patch_format_retry"] = {"attempts": 2, "first_error": diagnostic}
+                        common["task"] += ("\nYour previous patch could not be applied: " + diagnostic
+                                           + ". Return the complete change again as one valid unified diff.")
+                        result.pop("reason", None)
                 else:
                     test = items[_route_key(route["freeze_from"])]
                     frozen = test["review_candidate"]
