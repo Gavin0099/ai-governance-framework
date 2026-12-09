@@ -102,7 +102,9 @@ def test_chat_session_reports_requests_and_subagent_host_models(tmp_path):
                                     "host_model_name": "Gemini 4 Hydrogen", "matches_expected": True,
                                     "model_verified": False}]
     assert result["subagent_model_evidence"] == "host_record"
-    assert result["verified"] is True and result["reason"] is None
+    # A matching host record is not a verified model: only the server reports one.
+    assert result["host_record_match"] is True
+    assert result["verified"] is False and result["reason"] == "subagent_model_host_record_only"
     assert "secret" not in json.dumps(result)
 
 
@@ -110,11 +112,13 @@ def test_chat_session_mismatch_auto_and_missing_server_model_are_not_verified(tm
     mismatch = dispatch.read_vscode_chat_session(
         _chat(tmp_path, [("copilot/gemini-4-neon", "Gemini 4 Neon")]), expected_profile="gemini-4-hydrogen")
     assert mismatch["subagents"][0]["matches_expected"] is False
+    assert mismatch["host_record_match"] is False
     assert mismatch["verified"] is False and mismatch["reason"] == "subagent_model_mismatch"
 
     auto = dispatch.read_vscode_chat_session(
         _chat(tmp_path, [("copilot/auto", "Auto")]), expected_profile="gemini-4-hydrogen")
     assert auto["subagents"][0]["matches_expected"] is None
+    assert auto["host_record_match"] is None
     assert auto["verified"] is False and auto["reason"] == "subagent_model_unknown"
 
     missing = dispatch.read_vscode_chat_session(_chat(tmp_path, [], resolved=None))
@@ -127,7 +131,20 @@ def test_chat_session_without_expectation_reports_host_models_only(tmp_path):
 
     assert result["subagents"][0]["host_model"] is None
     assert result["subagents"][0]["matches_expected"] is None
-    assert result["verified"] is True
+    assert result["host_record_match"] is None
+    assert result["verified"] is False and result["reason"] == "subagent_model_host_record_only"
+
+
+def test_only_a_session_of_server_resolved_main_requests_is_verified(tmp_path):
+    main_only = dispatch.read_vscode_chat_session(_chat(tmp_path, []))
+    assert main_only["verified"] is True and main_only["reason"] is None
+
+    nothing_to_match = dispatch.read_vscode_chat_session(_chat(tmp_path, []), expected_profile="gemini-4-hydrogen")
+    assert nothing_to_match["verified"] is False and nothing_to_match["reason"] == "no_subagents"
+
+    empty = _write_chat(tmp_path / "empty.jsonl", [{"kind": 0, "v": {"sessionId": "e", "requests": []}}])
+    result = dispatch.read_vscode_chat_session(empty)
+    assert result["requests"] == [] and result["verified"] is False and result["reason"] == "no_requests"
 
 
 def test_cli_chat_session_mode_prints_the_report_and_needs_no_session_id(tmp_path, capsys):
