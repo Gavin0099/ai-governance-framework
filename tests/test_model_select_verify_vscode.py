@@ -125,6 +125,9 @@ def test_chat_session_mismatch_auto_and_missing_server_model_are_not_verified(tm
     assert missing["requests"][0]["resolved_model"] is None
     assert missing["verified"] is False and missing["reason"] == "request_model_unresolved"
 
+    blank = dispatch.read_vscode_chat_session(_chat(tmp_path, [], resolved=""))
+    assert blank["verified"] is False and blank["reason"] == "request_model_unresolved"
+
 
 def test_chat_session_without_expectation_reports_host_models_only(tmp_path):
     result = dispatch.read_vscode_chat_session(_chat(tmp_path, [(None, None)]))

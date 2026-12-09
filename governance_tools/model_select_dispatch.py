@@ -854,6 +854,7 @@ def read_vscode_chat_session(path, *, expected_profile=None) -> dict:
                     arr = parent[last]
                     if o.get("i") is not None:
                         del arr[o["i"]:]
+                    # VS Code pushes the items of v (push(...v)), so a list is spread.
                     if "v" in o:
                         value = o["v"]
                         arr.extend(value if isinstance(value, list) else [value])
@@ -898,7 +899,7 @@ def read_vscode_chat_session(path, *, expected_profile=None) -> dict:
     # carry only the host record, so a session with any sub-agent never is.
     if not requests:
         reason = "no_requests"
-    elif any(req["resolved_model"] is None for req in requests):
+    elif any(not req["resolved_model"] for req in requests):
         reason = "request_model_unresolved"
     elif expected_profile is not None and not subagents:
         reason = "no_subagents"
