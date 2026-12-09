@@ -103,3 +103,35 @@ def test_quoted_git_paths_and_carriage_returns_keep_their_excerpts(tmp_path):
 
     excerpts = summary["candidate_outputs"][name]["excerpts"]
     assert _line(excerpts, 1000) == "value_1000 = 'quoted'\r"
+
+
+def test_added_line_starting_with_plus_plus_is_not_a_file_header(tmp_path):
+    module = [f"value_{index} = {index}" for index in range(1, 2001)]
+    module[99] = "++ counter"
+    module[1499] = "value_1500 = 'later'"
+    _write(tmp_path, "module.py", module)
+    _write(tmp_path, "test_module.py", ["def test_value():", "    assert True"])
+    patch = (_hunk("module.py", 100, "value_100 = 100", "++ counter")
+             + "@@ -1500 +1500 @@\n-value_1500 = 1500\n+value_1500 = 'later'\n")
+
+    summary, _ = _evidence(tmp_path, ["module.py"], ["test_module.py"], patch)
+
+    excerpts = summary["candidate_outputs"]["module.py"]["excerpts"]
+    assert _line(excerpts, 100) == "++ counter"
+    assert _line(excerpts, 1500) == "value_1500 = 'later'"
+
+
+def test_escaped_text_is_shortened_by_rendered_size_not_dropped(tmp_path):
+    # Each non-ASCII character renders as a six-byte JSON escape.
+    module = [f"value_{index} = '" + "é" * 40 + "'" for index in range(1, 4001)]
+    patch = ""
+    for number in range(10, 4001, 20):
+        module[number - 1] = f"value_{number} = 'changed_{number}'"
+        patch += _hunk("module.py", number, f"value_{number} = 'old'", f"value_{number} = 'changed_{number}'")
+    _write(tmp_path, "module.py", module)
+    _write(tmp_path, "test_module.py", ["def test_value():", "    assert True"])
+
+    summary, _ = _evidence(tmp_path, ["module.py"], ["test_module.py"], patch)
+
+    excerpts = summary["candidate_outputs"]["module.py"]["excerpts"]
+    assert _line(excerpts, 10) == "value_10 = 'changed_10'"

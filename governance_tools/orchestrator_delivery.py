@@ -404,22 +404,32 @@ def _review_test_evidence(
     added = []
     removed = []
     current = None
+    in_header = False
     for line in patch.split("\n"):
-        if line.startswith("+++ "):
+        # File headers sit between "diff --git" and the first hunk; inside a hunk,
+        # an added line whose content starts with "++ " also begins with "+++ ".
+        if line.startswith("diff --git "):
+            in_header, current = True, None
+        elif in_header and line.startswith("--- "):
+            continue
+        elif in_header and line.startswith("+++ "):
             header = line[4:]
             if len(header) > 1 and header.startswith('"') and header.endswith('"'):
                 # Git C-quotes unusual paths (non-ASCII, tabs); decode them back to UTF-8.
                 header = _git_unquote(header[1:-1])
             current = header[2:] if header.startswith("b/") else None
-        elif line.startswith("@@ ") and current is not None:
+        elif line.startswith("@@ "):
+            in_header = False
             match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
-            if match:
+            if match and current is not None:
                 start = int(match.group(1))
                 count = int(match.group(2)) if match.group(2) is not None else 1
                 ranges.setdefault(current, []).append((start, start + max(count, 1) - 1))
-        elif line.startswith("+") and not line.startswith("+++"):
+        elif in_header:
+            continue
+        elif line.startswith("+"):
             added.append(line[1:])
-        elif line.startswith("-") and not line.startswith("---"):
+        elif line.startswith("-"):
             removed.append(line[1:])
 
     def tokens(lines):
@@ -461,13 +471,20 @@ def _review_test_evidence(
                                   for start, end in merged]
             # Shorten the last excerpt from its end before dropping it, so a large
             # merged region still keeps its first changed lines when space allows.
+            # Size is measured on the rendered JSON, so search on whole lines.
             while detail["excerpts"] and len(render()) > _MAX_EVIDENCE_BYTES:
                 last = detail["excerpts"][-1]
-                excess = len(render()) - _MAX_EVIDENCE_BYTES
-                cut = last["text"][:max(0, len(last["text"]) - excess)]
-                cut = cut[:cut.rfind("\n")] if "\n" in cut and cut != last["text"] else ""
-                if cut:
-                    last["text"] = cut
+                rows = last["text"].split("\n")
+                low, high = 0, len(rows) - 1
+                while low < high:
+                    middle = (low + high + 1) // 2
+                    last["text"] = "\n".join(rows[:middle])
+                    if len(render()) <= _MAX_EVIDENCE_BYTES:
+                        low = middle
+                    else:
+                        high = middle - 1
+                if low:
+                    last["text"] = "\n".join(rows[:low])
                 else:
                     detail["excerpts"].pop()
             if not detail["excerpts"]:
