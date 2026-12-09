@@ -369,3 +369,38 @@ def test_a_main_hook_about_an_unbound_agent_is_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="copilot_event_session_mismatch"):
         _telemetry(tmp_path, events)
+
+
+# Fifth independent review (2026-12-09): a started sub-agent without usage
+# records stays in the report with no billed model.
+
+
+def test_a_started_subagent_without_usage_is_reported_as_unknown(tmp_path):
+    events = _events()
+    task = next(event for event in events if event["type"] == "tool.execution_start"
+                and event["data"].get("toolName") == "task")
+    started = next(event for event in events if event["type"] == "subagent.started")
+    extra = "0f0f0f0f-0000-4000-8000-000000000000"
+    position = events.index(started) + 1
+    events[position:position] = [
+        {**task, "id": "extra-task", "data": {**task["data"], "toolCallId": "call_extra"}},
+        {**started, "id": "extra-start", "agentId": extra,
+         "data": {**started["data"], "toolCallId": "call_extra", "model": "gpt-6-luna"}},
+    ]
+
+    agent = _telemetry(tmp_path, events)["model_evidence"]["agents"][extra]
+
+    assert agent["models"] == {} and agent["requested_model"] == "gpt-6-luna"
+    assert agent["model_matches_request"] is None and agent["accounting_source_bound"] is None
+
+
+def test_subagent_tool_hooks_without_parent_agent_id_are_bound_by_their_task_call(tmp_path):
+    # The recorded preToolUse/postToolUse hooks of a sub-agent carry no
+    # parentAgentId; their parent is the main task call named in parentToolCallId.
+    events = _events()
+    hook = _hook(events, "preToolUse", HAIKU)
+    assert "parentAgentId" not in hook["data"]["input"]
+    hook["data"]["parentToolCallId"] = HYDROGEN_CALL
+
+    with pytest.raises(ValueError, match="copilot_event_session_mismatch"):
+        _telemetry(tmp_path, events)

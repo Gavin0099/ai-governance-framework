@@ -529,6 +529,10 @@ def _copilot_agents_from_calls(calls, call_agents, events, models):
         raise ValueError("copilot_model_unattributed")
     bindings = _copilot_bound_subagents(events)
     native_sessions = _copilot_subagent_native_sessions(events, bindings)
+    # A started sub-agent without usage records is still reported, with no
+    # billed model, so its usage stays visibly unknown instead of vanishing.
+    for agent in bindings:
+        grouped.setdefault(agent, {})
     agents = {}
     for agent, model_rows in grouped.items():
         rows = {model: _sum_usage(usages, _COPILOT_USAGE_KEYS) for model, usages in model_rows.items()}
@@ -558,7 +562,7 @@ def _copilot_agents_from_calls(calls, call_agents, events, models):
                          # True: the accounting stream equals the native session of the
                          # agent's own tool calls; None: no tool call recorded it.
                          "accounting_source_bound": True if native_sessions[agent] is not None else None,
-                         "model_matches_request": None if requested is None else set(rows) == {requested}}
+                         "model_matches_request": None if requested is None or not rows else set(rows) == {requested}}
     return agents
 
 
