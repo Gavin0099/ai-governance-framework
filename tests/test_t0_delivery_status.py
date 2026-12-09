@@ -39,7 +39,8 @@ PR entry keys: number, title, state, draft, head (full SHA), head_short (first 8
 base, merge_state, merge_commit (oid string or None), checks (dict mapping
 conclusion-or-status -> count; CheckRun uses ``conclusion`` falling back to
 ``status``; StatusContext uses ``state``), ready (bool).
-ready = state=="OPEN" and not draft and merge_state=="CLEAN" and
+ready = state=="OPEN" and not draft and merge_state=="CLEAN" and a non-empty
+head SHA (an unknown head is never ready) and
 statusCheckRollup is a list (missing or null -> unknown -> not ready) and every
 check value is one of SUCCESS/SKIPPED/NEUTRAL (an allowlist: any other value,
 e.g. FAILURE, PENDING, or a completed CheckRun with a null conclusion that falls
@@ -421,3 +422,11 @@ def test_run_without_ordering_fields_makes_branch_state_unknown(missing):
     runs = [bad, run_json(1, MAIN_SHA, created="2026-12-09T15:00:00Z")]
     b = collect(Fake({}, runs), [])["branch"]
     assert b["green"] is None
+
+
+# Pinned after the W09 run-5 review questioned it: fail closed on an unknown head.
+def test_missing_head_is_not_ready():
+    data = pr_json(1, checks=[])
+    data["headRefOid"] = None
+    e = collect(Fake({1: data}, []), [1])["prs"][0]
+    assert e["ready"] is False
