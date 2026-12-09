@@ -322,3 +322,50 @@ def test_calls_after_the_last_checkpoint_leave_the_total_unreconciled(tmp_path):
 
     assert result["usage"]["nano_aiu"] == 25830799000
     assert result["model_evidence"]["usage_checkpoint_reconciled"] is None
+
+
+# Fourth independent review (2026-12-09): an agent id is read from every place
+# the verifier recognizes it, not only the event's top level.
+
+FOREIGN = "0e0e0e0e-0000-4000-8000-000000000000"
+
+
+def test_a_hook_naming_its_agent_only_in_data_is_still_checked(tmp_path):
+    events = _events()
+    hook = _hook(events, "userPromptSubmitted", HAIKU)
+    del hook["agentId"]
+    hook["data"]["agentId"] = HAIKU
+    hook["data"]["input"]["sessionId"] = SID
+    hook["data"]["input"]["parentAgentId"] = FOREIGN
+
+    with pytest.raises(ValueError, match="copilot_event_session_mismatch"):
+        _telemetry(tmp_path, events)
+
+
+def test_a_usage_record_naming_a_foreign_agent_in_usage_is_rejected(tmp_path):
+    events = _events()
+    main_record = next(event for event in events
+                       if event["type"] == "session.usage_record" and "agentId" not in event)
+    main_record["data"]["usage"]["agentId"] = FOREIGN
+
+    with pytest.raises(ValueError, match="copilot_model_unattributed|vscode_native_turn_mismatch"):
+        _telemetry(tmp_path, events)
+
+
+def test_conflicting_agent_ids_on_one_event_are_rejected(tmp_path):
+    events = _events()
+    hook = _hook(events, "userPromptSubmitted", HAIKU)
+    hook["data"]["agentId"] = HYDROGEN
+
+    with pytest.raises(ValueError, match="copilot_model_unattributed"):
+        _telemetry(tmp_path, events)
+
+
+def test_a_main_hook_about_an_unbound_agent_is_rejected(tmp_path):
+    events = _events()
+    hook = next(event for event in events if event["type"] == "hook.start"
+                and event["data"]["hookType"] == "subagentStart" and "agentId" not in event)
+    hook["data"]["input"]["agentId"] = FOREIGN
+
+    with pytest.raises(ValueError, match="copilot_event_session_mismatch"):
+        _telemetry(tmp_path, events)
