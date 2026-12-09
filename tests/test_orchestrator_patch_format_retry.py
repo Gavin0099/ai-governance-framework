@@ -21,7 +21,10 @@ Change point (smallest)
 
 Specified behavior
     * FORMAT failure = (a) ``_apply`` raising a ValueError whose text contains
-      "corrupt patch" or "patch failed" / "does not apply" from ``git apply``, or
+      "corrupt patch" or "patch failed" / "does not apply" from ``git apply``,
+      or "dev/null: No such file or directory" (a new-file diff whose header has
+      ``--- /dev/null`` but no ``new file mode`` line; observed 2026-12-10 in
+      Batch 1 units W09 and W10, both first attempts), or
       (b) request_patch HOLD whose reason contains
       "not a bounded textual unified patch".
       Path/scope failures ("unapproved or repeated file", header not allowed,
@@ -210,3 +213,25 @@ def test_exhausted_budget_blocks_the_retry(product, monkeypatch):
 def test_sufficient_budget_allows_the_retry(product, monkeypatch):
     _, stages, calls, _ = _run(product, monkeypatch, [MALFORMED, patch(1, 2)], budget=2)
     assert len(calls) == 2 and stages["implement"]["status"] == "COMPLETED"
+
+
+# Observed 2026-12-10 (Batch 1 W09/W10 run 1): Codex wrote a new file as
+# "diff --git a/P b/P" + "--- /dev/null" without "new file mode 100644".
+NEW_FILE_ERROR = "Git apply failed (1): error: dev/null: No such file or directory"
+
+
+def test_observed_new_file_header_error_is_a_format_failure_and_retried_once(product, monkeypatch):
+    original = delivery._apply
+    seen = []
+
+    def apply_once_broken(*args, **kwargs):
+        seen.append(1)
+        if len(seen) == 1:
+            raise ValueError(NEW_FILE_ERROR)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(delivery, "_apply", apply_once_broken)
+    result, stages, calls, reviews = _run(product, monkeypatch, [patch(1, 2), patch(1, 2)])
+    assert len(calls) == 2 and stages["implement"]["status"] == "COMPLETED"
+    assert "dev/null: No such file or directory" in calls[1]["task"]
+    assert _receipt(product, result)["patch_format_retry"]["attempts"] == 2
