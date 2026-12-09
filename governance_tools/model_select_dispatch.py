@@ -64,7 +64,9 @@ _PATTERNS = (
     ("T3", r"\b(?:security|architecture|data integrity|governance[-_ ]authority|root[-_ ]cause)\b"),
     ("T2", r"\b(?:implement(?:ation)?|bugfix|fix(?:ing)?|refactor(?:ing)?|review|test[-_ ]author|write\s+(?:(?:a|an|the|new)\s+)?tests?|author tests?|debug(?:ging)?)\b"),
     ("T1", r"\b(?:summary|summarize|list|format|lookup|look up)\b"),
-    ("T0", r"\b(?:git\s+(?:sha|status|diff|rev-parse)|commit\s+sha|ci\s+(?:status|query)|query\s+ci|check\s+ci|test[-_ ]run|run\s+(?:the\s+)?(?:(?:approved|tracked)\s+)*tests?|pytest|arithmetic|(?:sum|average)\s+(?:the\s+)?(?:\w+\s+)*readings)\b"),
+    ("T0", r"\b(?:git\s+(?:sha|status|diff|rev-parse)|commit\s+sha|ci\s+(?:status|query)|query\s+ci|check\s+ci|test[-_ ]run|run\s+(?:the\s+)?(?:(?:approved|tracked)\s+)*tests?|pytest|arithmetic)\b"),
+    # Only a request that IS the sum ("Sum the weekly readings..."), not one that builds it.
+    ("T0", r"^\s*(?:please\s+)?(?:sum|average)\s+(?:the\s+)?(?:\w+\s+)*readings\b"),
     # Chinese task wording (the owner writes zh-TW); \b does not apply to CJK.
     ("T3", r"安全(?:審查|性|漏洞|風險)|資安|架構|資料完整性|治理權限|根本原因|根因"),
     ("T2", r"實作|修正|修好|修復|修改|重構|審查|檢閱|除錯|寫測試|補測試"),

@@ -73,3 +73,11 @@ def test_clear_policy_violation(item):
 ])
 def test_compound_request_with_authoring_work_is_not_t0(text):
     assert classify_task_tier(text)[0] != "T0"
+
+
+@pytest.mark.parametrize("text", [
+    "build a parser to sum readings",
+    "add a feature to average the sensor readings",
+])
+def test_building_a_summing_feature_is_not_t0(text):
+    assert classify_task_tier(text)[0] != "T0"
