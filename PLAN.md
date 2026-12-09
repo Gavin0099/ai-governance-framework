@@ -38,22 +38,22 @@ Claim ceiling: M0154 still holds. Batch 1 runs on the existing PLAN, Task Packet
 | M5 Autonomous engineering | Mission-level delivery with bounded repair and recovery | W14 W15 W16 | #280 (start trigger #279 closed unmerged); #247 pending owner decision on #426 scope |
 | M6 G4 outcome validation | Evidence that governance raises engineering output | none | G4-S1/S2, #363, #342 and #404 remain owner-held |
 
-- [>] W01 PLAN sync and this Mission table.
+- [x] W01 PLAN sync and this Mission table. Done in #479.
 - [x] W02 Model Select capability matrix (evidence map, not acceptance).
-- [ ] W03 Registry and candidate table consistency; stale route-hint policy text.
-- [ ] W04 T0-T3 classification accuracy on real task text, no model calls.
-- [ ] W05 Claude Code sub-agent effective model and usage from existing transcripts.
-- [ ] W06 Bounded re-dispatch after a patch-format HOLD.
-- [ ] W07 Cost baseline per completed work item.
-- [ ] W08 Main-agent token source breakdown.
-- [ ] W09 T0 batched Git, CI and PR status query.
-- [ ] W10 Repeated-read detection.
-- [ ] W11 Framework AGENTS.md slimming with before/after measurement.
-- [ ] W12 `tests/test_rekor_provider.py` skips when the optional `tuf` package is absent.
-- [ ] W13 Evidence packs for owner disposition of #327 and #299 (no issue is closed by this sprint).
-- [ ] W14 Orchestrator resume and multi-packet status, from observed Batch 1 gaps.
-- [ ] W15 Reviewer answer-key negative test (#329), at most 6 reviewer runs.
-- [ ] W16 Batch 1 scale acceptance report (completion, loss, recovery, cost, rework, owner interventions per unit).
+- [x] W03 Registry and candidate table consistency; stale route-hint policy text. Done in #479; the one unqualified adopted route (Codex T3 gpt-6.2-sol/xhigh) is an owner decision.
+- [>] W04 T0-T3 classification accuracy on real task text, no model calls. In #481.
+- [>] W05 Claude Code sub-agent effective model and usage from existing transcripts. In #481.
+- [>] W06 Bounded re-dispatch after a patch-format HOLD. In #481.
+- [x] W07 Cost baseline per completed work item. Summarized in docs/status/g4-batch1-acceptance-2026-12-10.md.
+- [x] W08 Main-agent token source breakdown. Summarized in the Batch 1 acceptance report.
+- [>] W09 T0 batched Git, CI and PR status query. In #480.
+- [>] W10 Repeated-read detection. In #480.
+- [x] W11 Framework AGENTS.md slimming with before/after measurement. Closed without change: about 0.6% is safe to cut, and the owner ruled S1-A NO_FRAMEWORK_CHANGE on 2026-11-27.
+- [x] W12 `tests/test_rekor_provider.py` skips when the optional `tuf` package is absent. Closed without change: `tuf` is a pinned requirement that CI installs; the local failure was a missing package.
+- [x] W13 Evidence packs for owner disposition of #327 and #299 (no issue is closed by this sprint). Both packs recommend keeping the issue open.
+- [>] W14 Orchestrator resume and multi-packet status, from observed Batch 1 gaps. Multi-packet status in #480; native resume is not claimed.
+- [x] W15 Reviewer answer-key negative test (#329), at most 6 reviewer runs. 3 of 3 test-missed defects found; 1 of 5 runs failed the evidence contract.
+- [x] W16 Batch 1 scale acceptance report (completion, loss, recovery, cost, rework, owner interventions per unit). docs/status/g4-batch1-acceptance-2026-12-10.md.
 
 ### Previous sprint (2026-11-17), superseded by Batch 1 and retained verbatim
 

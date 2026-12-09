@@ -16,7 +16,7 @@ from governance_tools import state_generator
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "PLAN.md"
 OPEN_RANGES = {
-    41: 41, 43: 43, 44: 44, 45: 45, 46: 46, 47: 47, 48: 48, 49: 49, 50: 50, 51: 51, 52: 52, 53: 53, 54: 54, 55: 55, 56: 56,
+    44: 44, 45: 45, 46: 46, 49: 49, 50: 50, 54: 54,
     61: 61, 2136: 2149, 2157: 2164, 2172: 2184, 2197: 2203,
     2211: 2216, 2224: 2229, 2237: 2248, 2268: 2272, 2280: 2287,
     2295: 2298, 2306: 2309, 2317: 2324, 2342: 2345, 2353: 2360,
@@ -200,9 +200,9 @@ def test_real_plan_legacy_keys_keep_types_and_phase_e_uses_current_sprint(real_s
     for key, kind in expected.items():
         assert isinstance(real_summary[key], kind)
     assert real_summary["current_phase"]["id"] == "PhaseE"
-    assert len(real_summary["open_sprint_items"]) == 16
+    assert len(real_summary["open_sprint_items"]) == 7
     assert real_summary["open_phase_e_tasks"] == real_summary["open_sprint_items"]
-    assert "PLAN sync" in real_summary["open_sprint_items"][0]
+    assert "W04" in real_summary["open_sprint_items"][0]
     assert any("reviewable" in item for item in real_summary["open_sprint_items"])
 
 
