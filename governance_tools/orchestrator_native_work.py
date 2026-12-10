@@ -116,7 +116,13 @@ def _review(payload: dict, task_id: str, target: str, references: tuple[str, ...
         raise ValueError("review result does not bind the exact task and candidate")
     inspected = _text_values(payload["inspected_evidence_refs"], "inspected evidence references")
     if set(inspected) != set(references):
-        raise ValueError("review result did not account for the exact supplied evidence")
+        findings = payload["findings"]
+        clean_accept = payload["verdict"] == "ACCEPT" and isinstance(findings, list) and not any(
+            not isinstance(item, dict) or item.get("severity") not in ("P2", "P3") for item in findings)
+        # Only a clean ACCEPT keeps the exact reason Common Flow may re-ask on; a rejecting
+        # or blocking review must not be re-asked away (review P1 on #483).
+        raise ValueError("review result did not account for the exact supplied evidence"
+                         + ("" if clean_accept else " and is not a clean ACCEPT"))
     verdict = payload["verdict"]
     if not isinstance(verdict, str) or verdict not in _REVIEW_VERDICTS:
         raise ValueError("review result contains an unsupported verdict")
