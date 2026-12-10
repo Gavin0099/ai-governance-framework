@@ -44,6 +44,8 @@ from __future__ import annotations
 import json
 import shutil
 
+import pytest
+
 from governance_tools import orchestrator_delivery as delivery
 from governance_tools.orchestrator_native_work import _review
 from governance_tools.orchestrator_packet import materialize_packet
@@ -217,3 +219,46 @@ def test_other_native_hold_is_not_retried(product, monkeypatch):
 def test_first_time_accept_has_no_retry_field(product, monkeypatch):
     result, _, reviews = _run(product, monkeypatch, [exact])
     assert len(reviews) == 1 and "review_evidence_retry" not in _receipt(product, result)
+
+
+# Codex review P1 on #483: _review checks evidence accounting before the verdict, so a
+# rejecting review with mistyped refs produced the same HOLD reason and was re-asked away.
+def _changes_with_bogus_refs(task_id, target, refs):
+    return _payload(task_id, target, [BOGUS], verdict="CHANGES_REQUESTED", reason="real defect", findings=[
+        {"severity": "P1", "file": "counter.txt", "issue": "wrong value", "recommendation": "fix it"}])
+
+
+def _accept_with_p1_and_bogus_refs(task_id, target, refs):
+    return _payload(task_id, target, [BOGUS], findings=[
+        {"severity": "P1", "file": "counter.txt", "issue": "wrong value", "recommendation": "fix it"}])
+
+
+def _blocked_with_bogus_refs(task_id, target, refs):
+    return _payload(task_id, target, [BOGUS], verdict="BLOCKED", reason="cannot review")
+
+
+@pytest.mark.parametrize("first", [_changes_with_bogus_refs, _accept_with_p1_and_bogus_refs,
+                                   _blocked_with_bogus_refs])
+def test_rejecting_review_with_mistyped_refs_is_not_retried(product, monkeypatch, first):
+    result, stages, reviews = _run(product, monkeypatch, [first, exact])
+    assert len(reviews) == 1
+    assert stages["review"]["status"] == "HOLD"
+    assert not result["review"].get("candidate_for_commit")
+    assert "review_evidence_retry" not in _receipt(product, result)
+
+
+def test_only_a_clean_accept_keeps_the_retryable_reason():
+    target = "a" * 64
+    for shape in (_changes_with_bogus_refs, _accept_with_p1_and_bogus_refs, _blocked_with_bogus_refs):
+        try:
+            _review(shape("t", target, ()), "t", target, ("x",))
+        except ValueError as error:
+            assert REASON in str(error) and str(error) != REASON, shape.__name__
+        else:
+            raise AssertionError(shape.__name__)
+    clean_p2 = _payload("t", target, [BOGUS], findings=[
+        {"severity": "P2", "file": "f", "issue": "minor", "recommendation": "later"}])
+    try:
+        _review(clean_p2, "t", target, ("x",))
+    except ValueError as error:
+        assert str(error) == REASON
