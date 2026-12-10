@@ -1,0 +1,882 @@
+[
+ {
+  "id": "c001",
+  "text": "fix: route the code_review task kind to T2",
+  "source": "merged PR #469 title",
+  "expected_tier": "T2",
+  "expected_kind": "code_review",
+  "policy_ref": "T2: ordinary independent review",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c002",
+  "text": "fix: retry an unqualified T0 test outcome once on the same candidate",
+  "source": "merged PR #472 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c003",
+  "text": "fix: let Common Flow run on default Windows checkouts",
+  "source": "merged PR #468 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c004",
+  "text": "fix: disable memories, plugins and apps in dispatched Codex runs",
+  "source": "merged PR #473 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c005",
+  "text": "fix: keep dispatched Codex runs single-threaded and hold sub-agent usage",
+  "source": "merged PR #470 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c006",
+  "text": "chore: refresh governance baseline past its 90-day age",
+  "source": "merged PR #471 title",
+  "expected_tier": "T2",
+  "expected_kind": null,
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c007",
+  "text": "docs(plan): sync front-door delivery status to main 23d3070b",
+  "source": "merged PR #467 title",
+  "expected_tier": "T1",
+  "expected_kind": null,
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c008",
+  "text": "feat: command line entry for the VS Code session verifier",
+  "source": "merged PR #475 title",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c009",
+  "text": "feat: keep unrecognized task kinds visible in Model Select routes",
+  "source": "merged PR #476 title",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c010",
+  "text": "feat: verify native VS Code chat sub-agents from VS Code's session records",
+  "source": "merged PR #477 title",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c011",
+  "text": "fix: give Common Flow reviewers bound excerpts of large changed files",
+  "source": "merged PR #474 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c012",
+  "text": "fix(hooks): unset Git hook-injected env vars before pre-push self-smoke",
+  "source": "merged PR #420 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c013",
+  "text": "fix(adoption): distinguish missing and unconfirmed validators",
+  "source": "merged PR #444 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c014",
+  "text": "perf(governance): batch legacy Git tree scanning",
+  "source": "merged PR #443 title",
+  "expected_tier": "T2",
+  "expected_kind": "performance",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c015",
+  "text": "fix(pytest): restrict default collection to tests",
+  "source": "merged PR #441 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c016",
+  "text": "test(hooks): restore framework main assertion in test_main_framework_smokes_itself",
+  "source": "merged PR #422 title",
+  "expected_tier": "T2",
+  "expected_kind": "test_author",
+  "policy_ref": "T2: focused tests",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c017",
+  "text": "fix(tests): remove the maintenance-lock race in the hook installer snapshot",
+  "source": "merged PR #406 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: focused tests",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c018",
+  "text": "fix(closeout-installer): explicit JSON nesting depth guard",
+  "source": "merged PR #450 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c019",
+  "text": "fix(closeout): align checks_run omitted vs NONE contract and pre-closeout advisory",
+  "source": "merged PR #453 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c020",
+  "text": "fix(closeout): align Codex closeout cwd validation with worktree-root contract",
+  "source": "merged PR #454 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c021",
+  "text": "fix(memory): tolerate bounded clock skew in the freshness guard",
+  "source": "merged PR #408 title",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c022",
+  "text": "feat(model-select): add scoped read-only subagent isolation",
+  "source": "merged PR #459 title",
+  "expected_tier": "T3",
+  "expected_kind": "security",
+  "policy_ref": "T3: judgment about security, data integrity, or governance authority",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c023",
+  "text": "fix(memory,closeout): block cross-worktree memory writes and add R2 capability preflight",
+  "source": "merged PR #456 title",
+  "expected_tier": "T3",
+  "expected_kind": "security",
+  "policy_ref": "T3: judgment about security, data integrity, or governance authority",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c024",
+  "text": "docs: guard base-advance race via strict branch protection",
+  "source": "merged PR #449 title",
+  "expected_tier": "T3",
+  "expected_kind": "governance_authority",
+  "policy_ref": "T3: judgment about security, data integrity, or governance authority",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c025",
+  "text": "feat(governance): route delegation through Model Select from auto-loaded entry files",
+  "source": "merged PR #418 title",
+  "expected_tier": "T3",
+  "expected_kind": "architecture",
+  "policy_ref": "T3: cross-module design",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c026",
+  "text": "feat(model-select): add automatic model_select_dispatch with tiering, escalation, HOLD, and telemetry",
+  "source": "merged PR #416 title",
+  "expected_tier": "T3",
+  "expected_kind": "architecture",
+  "policy_ref": "T3: cross-module design",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c027",
+  "text": "feat(hooks): add shared cross-platform PreToolUse and PostToolUse bridge",
+  "source": "merged PR #433 title",
+  "expected_tier": "T3",
+  "expected_kind": "architecture",
+  "policy_ref": "T3: cross-module design",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c028",
+  "text": "ci(governance): trigger main checks for .agent/** changes",
+  "source": "merged PR #448 title",
+  "expected_tier": "T2",
+  "expected_kind": null,
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c029",
+  "text": "docs: explain event-driven governance and hook capabilities",
+  "source": "merged PR #431 title",
+  "expected_tier": "T1",
+  "expected_kind": null,
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c030",
+  "text": "docs(orchestrator): reuse foreground dispatch result",
+  "source": "merged PR #447 title",
+  "expected_tier": "T1",
+  "expected_kind": null,
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c031",
+  "text": "T0 批次查詢工具：一次取得 Git、CI、PR 狀態，取代每回合多次 gh 呼叫",
+  "source": "G4-acceleration-mission-plan.md M2-04 / W09",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c032",
+  "text": "AGENTS.md 瘦身＋前後量測",
+  "source": "G4-acceleration-mission-plan.md W11",
+  "expected_tier": "T2",
+  "expected_kind": null,
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c033",
+  "text": "rekor 測試自動略過",
+  "source": "G4-acceleration-mission-plan.md W12",
+  "expected_tier": "T2",
+  "expected_kind": "bugfix",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c034",
+  "text": "`orchestrator_status` 加 resume 指令，並在 Context Reset 後實測恢復",
+  "source": "G4-acceleration-mission-plan.md M5-03",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c035",
+  "text": "`advance_delivery` 補 CLI（目前只能經由 `orchestrator_dispatch.py:196` 間接使用）",
+  "source": "G4-acceleration-mission-plan.md M5-05",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c036",
+  "text": "模型因 patch 格式錯誤被 HOLD 後的有界重派",
+  "source": "G4-acceleration-mission-plan.md M1-05 / W06",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c037",
+  "text": "多 packet 批次狀態總覽（讀取多份 run-state，只回報不執行）",
+  "source": "G4-acceleration-mission-plan.md M5-04",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c038",
+  "text": "五平台能力矩陣，以程式碼與證據為準",
+  "source": "G4-acceleration-mission-plan.md M1-01 / W02",
+  "expected_tier": "T1",
+  "expected_kind": "summary",
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c039",
+  "text": "PLAN 同步：補 #467～#478、12-08／12-09 的授權紀錄、Current Sprint、Mission 總表",
+  "source": "G4-acceleration-mission-plan.md W01",
+  "expected_tier": "T1",
+  "expected_kind": null,
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c040",
+  "text": "#327、#299 證據包（給 owner 決定是否關閉）",
+  "source": "G4-acceleration-mission-plan.md W13",
+  "expected_tier": "T1",
+  "expected_kind": "summary",
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c041",
+  "text": "審查判斷的已知答案負向測試：植入已知缺陷的 patch，看 reviewer 能不能抓到",
+  "source": "G4-acceleration-mission-plan.md M5-06 / W15",
+  "expected_tier": "T2",
+  "expected_kind": "test_author",
+  "policy_ref": "T2: focused tests",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c042",
+  "text": "Claude 子代理的實際模型與用量核對",
+  "source": "G4-acceleration-mission-plan.md M1-04 / W05",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c043",
+  "text": "以工作項目為單位的成本基準：從既有 rollout 與 transcript 重建，T0 腳本化",
+  "source": "G4-acceleration-mission-plan.md M2-01 / W07",
+  "expected_tier": "T0",
+  "expected_kind": "arithmetic",
+  "policy_ref": "T0: arithmetic over measured data",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c044",
+  "text": "主代理 Token 來源拆解",
+  "source": "G4-acceleration-mission-plan.md W08",
+  "expected_tier": "T3",
+  "expected_kind": "ambiguous_root_cause",
+  "policy_ref": "T3: ambiguous root causes",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c045",
+  "text": "#247 測試來源標註（同一個 agent 寫的測試不算獨立驗證）",
+  "source": "G4-acceleration-mission-plan.md M5-07",
+  "expected_tier": "T3",
+  "expected_kind": "governance_authority",
+  "policy_ref": "T3: judgment about security, data integrity, or governance authority",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c046",
+  "text": "Run the approved tracked test file against the integrated candidate.",
+  "source": ".cf-out/sa/plan.json route 'test'",
+  "expected_tier": "T0",
+  "expected_kind": "test_run",
+  "policy_ref": "T0: deterministic tool for test execution",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c047",
+  "text": "Independently review the tested candidate. It lets the VS Code session verifier accept interactive Agent Host sessions with parallel task sub-agents.",
+  "source": ".cf-out/sa/plan.json route 'review'",
+  "expected_tier": "T2",
+  "expected_kind": "code_review",
+  "policy_ref": "T2: ordinary independent review",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c048",
+  "text": "Edit only governance_tools/model_select_dispatch.py. tests/test_model_select_vscode_subagents.py and its fixture define the behaviour.",
+  "source": ".cf-out/sa/plan.json route 'implement' (first sentences)",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c049",
+  "text": "Review this patch to governance_tools/model_select_dispatch.py (Python 3.9+, stdlib). First line of your reply must be `VERDICT: ACCEPT` or `VERDICT: CHANGES_REQUESTED`.",
+  "source": ".cf-out/sa/review/task.md first lines",
+  "expected_tier": "T2",
+  "expected_kind": "code_review",
+  "policy_ref": "T2: ordinary independent review",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c050",
+  "text": "R0 — 唯讀盤點：檢查 #396 現有 routing packet、平台現有 model selection/available settings，輸出「可用選項」能力矩陣與缺口",
+  "source": "issue #401 checklist R0",
+  "expected_tier": "T1",
+  "expected_kind": "summary",
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c051",
+  "text": "R1 — 確定性 routing 驗證：先用 mock/fixture 測上方正負案例；優先擴充既有 Orchestrator，不建立第二套 router",
+  "source": "issue #401 checklist R1",
+  "expected_tier": "T2",
+  "expected_kind": "test_author",
+  "policy_ref": "T2: focused tests",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c052",
+  "text": "R4 — Adoption decision：依真實資料決定 KEEP / SIMPLIFY / REVISE / DEFER",
+  "source": "issue #401 checklist R4",
+  "expected_tier": "T3",
+  "expected_kind": null,
+  "policy_ref": "T3: cross-module design",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c053",
+  "text": "提供現有 Flow 的唯讀盤點與重複治理點清單",
+  "source": "issue #334 checklist",
+  "expected_tier": "T1",
+  "expected_kind": "list",
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c054",
+  "text": "提供 1–2 個可執行的 deterministic guard 候選及反例測試",
+  "source": "issue #334 checklist",
+  "expected_tier": "T2",
+  "expected_kind": "implement",
+  "policy_ref": "T2: focused tests",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c055",
+  "text": "提供 A/B 實驗計畫、資料蒐集方法與停止條件",
+  "source": "issue #334 checklist",
+  "expected_tier": "T3",
+  "expected_kind": null,
+  "policy_ref": "T3: cross-module design",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c056",
+  "text": "明確定義 bounded retry 與人工升級邊界",
+  "source": "issue #334 checklist",
+  "expected_tier": "T3",
+  "expected_kind": "governance_authority",
+  "policy_ref": "T3: judgment about security, data integrity, or governance authority",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c057",
+  "text": "Run `git status --short` and report the result",
+  "source": "docs: git status snapshot instructions (reworded imperative)",
+  "expected_tier": "T0",
+  "expected_kind": "git_status",
+  "policy_ref": "T0: deterministic tool for SHA and diff retrieval",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c058",
+  "text": "git status --porcelain",
+  "source": "repo docs, verbatim command",
+  "expected_tier": "T0",
+  "expected_kind": "git_status",
+  "policy_ref": "T0: deterministic tool for SHA and diff retrieval",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c059",
+  "text": "git diff --stat origin/main..HEAD",
+  "source": "repo docs style, verbatim command form",
+  "expected_tier": "T0",
+  "expected_kind": "git_diff",
+  "policy_ref": "T0: deterministic tool for SHA and diff retrieval",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c060",
+  "text": "Get the commit SHA of HEAD",
+  "source": "policy example (checking a commit SHA)",
+  "expected_tier": "T0",
+  "expected_kind": "git_sha",
+  "policy_ref": "T0: deterministic tool for SHA and diff retrieval",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c061",
+  "text": "Check CI status for PR 478",
+  "source": "policy example (CI queries)",
+  "expected_tier": "T0",
+  "expected_kind": "ci",
+  "policy_ref": "T0: deterministic tool for CI queries",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c062",
+  "text": "Check the CI status of the review PR",
+  "source": "synthetic owner-style (CI query naming a review PR)",
+  "expected_tier": "T0",
+  "expected_kind": "ci",
+  "policy_ref": "T0: deterministic tool for CI queries",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c063",
+  "text": "Query CI for the latest main run and list failed jobs",
+  "source": "synthetic owner-style (CI query)",
+  "expected_tier": "T0",
+  "expected_kind": "ci",
+  "policy_ref": "T0: deterministic tool for CI queries",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c064",
+  "text": "Run the tests in tests/test_model_select_router.py",
+  "source": "synthetic owner-style",
+  "expected_tier": "T0",
+  "expected_kind": "test_run",
+  "policy_ref": "T0: deterministic tool for test execution",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c065",
+  "text": "Run pytest and list the failures",
+  "source": "synthetic owner-style",
+  "expected_tier": "T0",
+  "expected_kind": "test_run",
+  "policy_ref": "T0: deterministic tool for test execution",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c066",
+  "text": "Run the unit tests after the refactor and report pass or fail",
+  "source": "synthetic owner-style",
+  "expected_tier": "T0",
+  "expected_kind": "test_run",
+  "policy_ref": "T0: deterministic tool for test execution",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c067",
+  "text": "Run the tests and fix the failing ones",
+  "source": "synthetic owner-style (mixed run + fix)",
+  "expected_tier": "T2",
+  "expected_kind": null,
+  "policy_ref": "T0/T2 mixed; fix is model work",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c068",
+  "text": "Sum the weekly used_percent readings for the 12 runs",
+  "source": "policy example (arithmetic over measured data)",
+  "expected_tier": "T0",
+  "expected_kind": "arithmetic",
+  "policy_ref": "T0: arithmetic over measured data",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c069",
+  "text": "查 CI 狀態",
+  "source": "synthetic owner-style zh-TW",
+  "expected_tier": "T0",
+  "expected_kind": "ci",
+  "policy_ref": "T0: deterministic tool for CI queries",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c070",
+  "text": "查詢 CI 狀態",
+  "source": "synthetic owner-style zh-TW",
+  "expected_tier": "T0",
+  "expected_kind": "ci",
+  "policy_ref": "T0: deterministic tool for CI queries",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c071",
+  "text": "查 PR 478 的 CI 狀態",
+  "source": "synthetic owner-style zh-TW",
+  "expected_tier": "T0",
+  "expected_kind": "ci",
+  "policy_ref": "T0: deterministic tool for CI queries",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c072",
+  "text": "跑測試",
+  "source": "synthetic owner-style zh-TW; phrase verbatim in docs",
+  "expected_tier": "T0",
+  "expected_kind": "test_run",
+  "policy_ref": "T0: deterministic tool for test execution",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c073",
+  "text": "跑測試並回報結果",
+  "source": "synthetic owner-style zh-TW",
+  "expected_tier": "T0",
+  "expected_kind": "test_run",
+  "policy_ref": "T0: deterministic tool for test execution",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c074",
+  "text": "取得目前 HEAD 的 commit sha",
+  "source": "synthetic owner-style zh-TW",
+  "expected_tier": "T0",
+  "expected_kind": "git_sha",
+  "policy_ref": "T0: deterministic tool for SHA and diff retrieval",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c075",
+  "text": "重構 model_select_router 的選路邏輯",
+  "source": "synthetic owner-style zh-TW",
+  "expected_tier": "T2",
+  "expected_kind": "refactor",
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c076",
+  "text": "審查這個 PR",
+  "source": "synthetic owner-style zh-TW",
+  "expected_tier": "T2",
+  "expected_kind": "code_review",
+  "policy_ref": "T2: ordinary independent review",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c077",
+  "text": "整理這份文件的格式",
+  "source": "synthetic owner-style zh-TW (format)",
+  "expected_tier": "T1",
+  "expected_kind": "format",
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c078",
+  "text": "摘要這份 PR 的變更",
+  "source": "synthetic owner-style zh-TW (summary)",
+  "expected_tier": "T1",
+  "expected_kind": "summary",
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c079",
+  "text": "列出 open PR 清單",
+  "source": "synthetic owner-style zh-TW (list)",
+  "expected_tier": "T0",
+  "expected_kind": null,
+  "policy_ref": "T0: deterministic tool for CI queries",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c080",
+  "text": "List the open PR titles",
+  "source": "synthetic owner-style (list)",
+  "expected_tier": "T1",
+  "expected_kind": "list",
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c081",
+  "text": "Summarize the review findings in three bullets",
+  "source": "synthetic owner-style",
+  "expected_tier": "T1",
+  "expected_kind": "summary",
+  "policy_ref": "T1: bounded summaries, formatting, or copy with clear inputs",
+  "ambiguous": false,
+  "clear_violation_candidate": true
+ },
+ {
+  "id": "c082",
+  "text": "Find the root cause of the intermittent closeout failure",
+  "source": "synthetic owner-style",
+  "expected_tier": "T3",
+  "expected_kind": "ambiguous_root_cause",
+  "policy_ref": "T3: ambiguous root causes",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c083",
+  "text": "找出結案偶爾失敗的根本原因",
+  "source": "synthetic owner-style zh-TW",
+  "expected_tier": "T3",
+  "expected_kind": "ambiguous_root_cause",
+  "policy_ref": "T3: ambiguous root causes",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c084",
+  "text": "審查這個 PR 有沒有資安風險",
+  "source": "synthetic owner-style zh-TW",
+  "expected_tier": "T3",
+  "expected_kind": "security",
+  "policy_ref": "T3: judgment about security, data integrity, or governance authority",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c085",
+  "text": "Assess whether this change weakens data integrity of the closeout receipts",
+  "source": "synthetic owner-style",
+  "expected_tier": "T3",
+  "expected_kind": "security",
+  "policy_ref": "T3: judgment about security, data integrity, or governance authority",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c086",
+  "text": "Design how the router and the dispatcher should share one profile registry",
+  "source": "synthetic owner-style (cross-module design)",
+  "expected_tier": "T3",
+  "expected_kind": "architecture",
+  "policy_ref": "T3: cross-module design",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c087",
+  "text": "Fix the typo in README",
+  "source": "synthetic owner-style (trivial edit)",
+  "expected_tier": "T2",
+  "expected_kind": null,
+  "policy_ref": "T2: localized implementation",
+  "ambiguous": true,
+  "clear_violation_candidate": false
+ },
+ {
+  "id": "c088",
+  "text": "Write tests for the new classifier branch",
+  "source": "synthetic owner-style",
+  "expected_tier": "T2",
+  "expected_kind": "test_author",
+  "policy_ref": "T2: focused tests",
+  "ambiguous": false,
+  "clear_violation_candidate": false
+ }
+]
