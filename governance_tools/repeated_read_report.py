@@ -25,7 +25,6 @@ def _shell_lines(command):
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 pending.pop(0)
             continue
-        parts.append(line)
         index = 0
         while index < len(line):
             char = line[index]
@@ -37,7 +36,11 @@ def _shell_lines(command):
                     quote = None
             elif char in ("'", '"'):
                 quote = char
+            elif char == "#" and (index == 0 or line[index - 1] in " \t;|&<>()"):
+                line = line[:index]
+                break
             index += 1
+        parts.append(line)
         if quote:
             continue
         line = "\n".join(parts)
@@ -71,6 +74,12 @@ def _unquoted_heredoc_starts(line):
                 quote = None
         elif char in ("'", '"'):
             quote = char
+        elif char == "#" and (index == 0 or line[index - 1] in " \t\n;|&<>()"):
+            end = line.find("\n", index)
+            if end == -1:
+                break
+            index = end + 1
+            continue
         elif line.startswith("<<", index):
             if not line.startswith("<<<", index) and (index == 0 or line[index - 1] != "<"):
                 yield index
