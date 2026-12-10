@@ -1414,15 +1414,15 @@ TOOL_GRANTS = ("read", "verify", "write")
 _COMMAND_PREFIX = re.compile(r"[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*")
 
 
-def _read_native_output(stream):
+def _read_native_output(stream, limit=_NATIVE_OUTPUT_LIMIT):
     size = os.fstat(stream.fileno()).st_size
-    if size > _NATIVE_OUTPUT_LIMIT:
+    if size > limit:
         raise ValueError("native_output_limit_exceeded")
     stream.seek(0)
     return stream.read(size).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
+def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None, output_limit=_NATIVE_OUTPUT_LIMIT):
     # On Windows a descendant may hold inherited output pipes open even
     # after the parent has been killed. Files avoid an unbounded pipe drain.
     with TemporaryFile() as stdin, TemporaryFile() as stdout, TemporaryFile() as stderr:
@@ -1437,7 +1437,7 @@ def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
             error = subprocess.TimeoutExpired if stopped else _NativeProcessTreeUnconfirmed
             raise error(command, timeout) from exc
         return subprocess.CompletedProcess(command, rc,
-                                           _read_native_output(stdout), _read_native_output(stderr))
+                                           _read_native_output(stdout, output_limit), _read_native_output(stderr, output_limit))
 
 
 class _NativeProcessTreeUnconfirmed(subprocess.TimeoutExpired):

@@ -28,6 +28,7 @@ from runtime_hooks.core._bound_session_start import has_memory_delivery_opt_in
 from runtime_hooks.core.memory_delivery import build_memory_delivery
 
 
+_GIT_OUTPUT_LIMIT = 64 * 1024 * 1024
 _PATCH_LIMIT = 48_000
 # Patch format failures that earn one bounded re-request, each with the only
 # text the implementer sees about it.
@@ -68,7 +69,7 @@ def _safe_path(root: Path, name: str) -> Path:
 def _git(worktree: Path, *args: str, code: int = 0, stdin: str = "") -> str:
     argv = ["git", "--no-replace-objects", "--literal-pathspecs", "--no-optional-locks",
             "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", *args]
-    process = _run_bounded_codex(argv, stdin, worktree, timeout=30, env=_git_environment())
+    process = _run_bounded_codex(argv, stdin, worktree, timeout=30, env=_git_environment(), output_limit=_GIT_OUTPUT_LIMIT)
     if process.returncode not in {0, code}:
         raise ValueError(f"Git {args[0]} failed ({process.returncode}): {process.stderr.strip()[:300]}")
     return process.stdout
