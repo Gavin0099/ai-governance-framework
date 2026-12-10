@@ -905,6 +905,16 @@ def advance_delivery(
                     outcome = review_patch(**common, target=frozen["target"], patch=patch,
                                            evidence_refs=tuple(frozen["evidence_refs"]),
                                            evidence_text={frozen["evidence_refs"][0]: summary})
+                    if (outcome["status"] == "HOLD"
+                            and outcome["reason"] == "review result did not account for the exact supplied evidence"
+                            and route["budget_remaining"] >= 2 * profile["estimated_cost"]):
+                        record["review_evidence_retry"] = {"attempts": 2, "first_error": outcome["reason"]}
+                        retry_common = dict(common)
+                        retry_common["task"] += ("\ninspected_evidence_refs must list exactly these refs: "
+                                                 + ", ".join(frozen["evidence_refs"]) + ".")
+                        outcome = review_patch(**retry_common, target=frozen["target"], patch=patch,
+                                               evidence_refs=tuple(frozen["evidence_refs"]),
+                                               evidence_text={frozen["evidence_refs"][0]: summary})
                     record.update(native=outcome, scoped_files_sha256=file_digest)
                     if before != bound_snapshot():
                         raise ValueError("candidate drifted during independent review")
