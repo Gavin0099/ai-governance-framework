@@ -181,6 +181,7 @@ def test_dispatch_selects_real_route_before_executor_and_returns_full_audit(poli
     assert result == {
         "status": "COMPLETED", "executed": True, "initial_tier": "T1", "final_tier": "T1",
         "tier_reason": "description: T1", "escalated": False, "escalation_count": 0,
+        "same_tier_retry_count": 0,
         "final_profile": "gpt-6-luna", "final_effort": "low", "final_effective_model": "gpt-6-luna",
         "model_verified": True, "hold_reason": None, "capability_limit": None, "total_cost_usd": 0.25, "total_duration_ms": 10,
         "execution_mode": "legacy_operator", "tool_grant": None, "allowed_commands": [],
