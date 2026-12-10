@@ -1,7 +1,10 @@
 """Collect pull request and branch CI delivery status."""
 
 import argparse
+import html
 import json
+import os
+import re
 import subprocess
 
 
@@ -115,13 +118,117 @@ def collect_status(prs, branch="main", repo=None, runner=None):
     return result
 
 
+def merge_check(pr, expect_head, repo=None, runner=None):
+    if not isinstance(expect_head, str) or not re.fullmatch(r"[0-9a-f]{40}", expect_head):
+        raise ValueError("expect_head must be a full lowercase SHA")
+    runner = _runner if runner is None else runner
+    suffix = ["--repo", repo] if repo is not None else []
+    entry = _pr(json.loads(runner(
+        ["gh", "pr", "view", str(pr), "--json", PR_FIELDS] + suffix)))
+    head = entry["head"]
+    reasons = []
+    if head != expect_head:
+        reasons.append("head_mismatch")
+    if not entry["ready"]:
+        reasons.append("pr_not_ready")
+
+    query = ("query($owner:String!,$name:String!,$number:Int!){"
+             "repository(owner:$owner,name:$name){pullRequest(number:$number){"
+             "reviewThreads(first:100){pageInfo{hasNextPage} nodes{"
+             "isResolved isOutdated comments(first:1){nodes{body path}}}}}}}")
+    owner, name = repo.split("/", 1) if repo is not None else ("{owner}", "{repo}")
+    argv = ["gh", "api", "graphql", "-f", "query=" + query,
+            "-F", "owner=" + owner, "-F", "name=" + name,
+            "-F", "number=" + str(pr)]
+    blocking = []
+    unresolved = 0
+    try:
+        response = json.loads(runner(argv))
+        if not isinstance(response, dict) or response.get("errors"):
+            raise ValueError("GraphQL errors")
+        threads = response["data"]["repository"]["pullRequest"]["reviewThreads"]
+        if threads["pageInfo"]["hasNextPage"] is not False:
+            raise ValueError("Incomplete review threads")
+        nodes = threads["nodes"]
+        if not isinstance(nodes, list):
+            raise ValueError("Invalid review threads")
+        for thread in nodes:
+            if not isinstance(thread, dict) or not isinstance(thread.get("isResolved"), bool):
+                raise ValueError("Invalid review thread")
+            comments = thread["comments"]["nodes"]
+            if not isinstance(comments, list) or not comments or not isinstance(comments[0], dict):
+                raise ValueError("Missing review comment")
+            body, path = comments[0].get("body"), comments[0].get("path")
+            if not isinstance(body, str) or (path is not None and not isinstance(path, str)):
+                raise ValueError("Invalid review comment")
+            if thread["isResolved"] is True:
+                continue
+            unresolved += 1
+            if re.search(r"\bP[01]\b", body):
+                line = next((line.strip() for line in body.splitlines() if line.strip()), "")
+                line = re.sub(r"!\[[^]]*\]\([^)]*\)", "", line)
+                line = re.sub(r"\[([^]]+)\]\([^)]*\)", r"\1", line)
+                line = re.sub(r"<[^>]*>", "", line)
+                line = html.unescape(re.sub(r"[*_`~#]", "", line)).strip()
+                blocking.append({"path": path, "title": line[:120]})
+    except Exception:
+        unresolved = None
+        blocking = []
+        reasons.append("review_threads_unknown")
+    count = len(blocking) if unresolved is not None else None
+    if count:
+        reasons.append("unresolved_blocking_review")
+    return {"number": pr, "expect_head": expect_head, "head": head,
+            "head_matches": head == expect_head, "pr": entry,
+            "unresolved_threads": unresolved, "unresolved_blocking": count,
+            "blocking": blocking, "reasons": reasons, "ready": not reasons}
+
+
 def main(argv=None, runner=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo")
+    parser.add_argument("--merge-check", action="store_true")
+    parser.add_argument("--expect-head")
     parser.add_argument("--pr", action="append", type=int, default=[])
     parser.add_argument("--branch", default="main")
     parser.add_argument("--format", choices=("json", "human"), default="json")
     args = parser.parse_args(argv)
+    if args.merge_check:
+        if (len(args.pr) != 1 or not isinstance(args.expect_head, str) or
+                not re.fullmatch(r"[0-9a-f]{40}", args.expect_head)):
+            parser.error("--merge-check requires one --pr and a full lowercase --expect-head")
+    if args.repo is not None and os.path.isdir(args.repo):
+        directory = os.path.abspath(args.repo)
+        original_runner = _runner if runner is None else runner
+
+        def directory_runner(command):
+            previous = os.getcwd()
+            try:
+                os.chdir(directory)
+                return original_runner(command)
+            finally:
+                os.chdir(previous)
+
+        runner = directory_runner
+        args.repo = None
+    if args.merge_check:
+        try:
+            result = merge_check(args.pr[0], args.expect_head, repo=args.repo, runner=runner)
+        except Exception as exc:
+            print("#{} ERROR {}".format(args.pr[0], exc))
+            return 1
+        if args.format == "json":
+            print(json.dumps(result))
+        elif result["ready"]:
+            print("#{} MERGE-READY {}".format(args.pr[0], result["head"][:8]))
+        else:
+            head = result["head"]
+            print("#{} NOT-READY {} reasons={}".format(
+                args.pr[0], head[:8] if isinstance(head, str) and head else "-",
+                ",".join(result["reasons"])))
+            for item in result["blocking"]:
+                print("  blocking {}: {}".format(item["path"], item["title"]))
+        return 0 if result["ready"] else 3
     result = collect_status(args.pr, branch=args.branch, repo=args.repo, runner=runner)
     if args.format == "json":
         print(json.dumps(result))
