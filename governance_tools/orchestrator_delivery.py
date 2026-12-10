@@ -874,6 +874,18 @@ def advance_delivery(
                             if "not a bounded textual unified patch" in outcome["reason"]:
                                 format_error = outcome["reason"]
                             else:
+                                attempts = outcome.get("audit", {}).get("attempts", [])
+                                last = attempts[-1] if attempts else {}
+                                if (outcome["status"] == "HOLD"
+                                        and isinstance(last.get("stderr"), str)
+                                        and last["stderr"].startswith("native dispatch timed out")
+                                        and last.get("process_tree_stopped") is True
+                                        and not attempt
+                                        and route["budget_remaining"] >= 2 * profile["estimated_cost"]):
+                                    record["dispatch_timeout_retry"] = {
+                                        "attempts": 2, "first_error": "native dispatch timed out"}
+                                    result.pop("reason", None)
+                                    continue
                                 break
                         if (attempt or route["budget_remaining"] < 2 * profile["estimated_cost"]):
                             result["reason"] = format_error

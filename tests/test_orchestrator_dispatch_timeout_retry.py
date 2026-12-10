@@ -161,12 +161,15 @@ SLEEPER = [sys.executable, "-c", "import time; time.sleep(30)"]
 
 
 def test_bounded_codex_timeout_with_confirmed_tree_stop_raises_plain_timeout(tmp_path, monkeypatch):
+    # Deterministic stand-in: inside a Codex sandbox taskkill cannot confirm the
+    # stop (observed in O300 B2 c1 run 1), so the real stopper is not used here.
     stops = []
-    real = dispatch._stop_native_process_tree
 
     def stop(process):
         stops.append(process.pid)
-        return real(process)
+        process.kill()
+        process.wait(timeout=5)
+        return True
 
     monkeypatch.setattr(dispatch, "_stop_native_process_tree", stop)
     with pytest.raises(subprocess.TimeoutExpired) as caught:
