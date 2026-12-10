@@ -9,7 +9,7 @@ import sys
 def _git(repo, *args):
     try:
         return subprocess.run(
-            ["git", "-C", str(repo), *args], capture_output=True,
+            ["git", "--no-replace-objects", "-C", str(repo), *args], capture_output=True,
             text=True, encoding="utf-8", errors="replace", check=False,
         )
     except OSError as exc:
