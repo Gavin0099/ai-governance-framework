@@ -1436,6 +1436,12 @@ def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None, output_limit=
             stopped = _stop_native_process_tree(proc)
             error = subprocess.TimeoutExpired if stopped else _NativeProcessTreeUnconfirmed
             raise error(command, timeout) from exc
+        except BaseException:
+            try:
+                _stop_native_process_tree(proc)
+            except BaseException:
+                pass
+            raise
         return subprocess.CompletedProcess(command, rc,
                                            _read_native_output(stdout, output_limit), _read_native_output(stderr, output_limit))
 
