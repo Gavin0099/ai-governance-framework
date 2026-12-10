@@ -17,18 +17,39 @@ def _path(value):
 def _shell_lines(command):
     """Discard heredoc bodies while retaining commands following terminators."""
     pending = []
+    parts = []
+    quote = None
     for line in command.splitlines():
         if pending:
             delimiter, strip_tabs = pending[0]
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 pending.pop(0)
             continue
+        parts.append(line)
+        index = 0
+        while index < len(line):
+            char = line[index]
+            if quote == '"' and char == "\\" and index + 1 < len(line):
+                index += 2
+                continue
+            if quote:
+                if char == quote:
+                    quote = None
+            elif char in ("'", '"'):
+                quote = char
+            index += 1
+        if quote:
+            continue
+        line = "\n".join(parts)
+        parts = []
         yield line
         for start in _unquoted_heredoc_starts(line):
             match = _HEREDOC.match(line, start)
             if match:
                 pending.append((match.group(2) or match.group(3) or match.group(4),
                                 bool(match.group(1))))
+    if parts:
+        yield "\n".join(parts)
 
 
 _REDIRECT = re.compile(r"^(?:&>>?|>>?&?|>\||<&?|<<-?|<>)$")
@@ -43,6 +64,9 @@ def _unquoted_heredoc_starts(line):
     while index < len(line):
         char = line[index]
         if quote:
+            if quote == '"' and char == "\\" and index + 1 < len(line):
+                index += 2
+                continue
             if char == quote:
                 quote = None
         elif char in ("'", '"'):
@@ -59,15 +83,41 @@ def _tokens(line):
     # A file-descriptor number written directly against a redirection
     # (2>, 1>&2, 3<&0) is not an operand; "cat 2 >out" still reads "2".
     line = _FD_PREFIX.sub(r"\1", line)
+    # Protect escaped double quotes while keeping backslashes in Windows paths.
+    marker = "\0"
+    while marker in line:
+        marker += "\0"
+    chars = []
+    quote = None
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote == '"' and char == "\\" and index + 1 < len(line):
+            following = line[index + 1]
+            if following == '"':
+                chars.append(marker)
+                index += 2
+                continue
+            if following == "\\":
+                chars.extend((char, following))
+                index += 2
+                continue
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        chars.append(char)
+        index += 1
     try:
-        lexer = shlex.shlex(line, posix=True, punctuation_chars="|&;<>")
+        lexer = shlex.shlex("".join(chars), posix=True, punctuation_chars="|&;<>")
         lexer.whitespace_split = True
         lexer.commenters = ""
         # Preserve Windows path separators outside quotes as well.
         lexer.escape = ""
-        return list(lexer)
+        return [token.replace(marker, '"') for token in lexer]
     except ValueError:
-        return line.split()
+        return []
 
 
 def _operands(args, options_with_values=()):
