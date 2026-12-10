@@ -883,7 +883,9 @@ def advance_delivery(
                                         and not attempt
                                         and route["budget_remaining"] >= 2 * profile["estimated_cost"]):
                                     record["dispatch_timeout_retry"] = {
-                                        "attempts": 2, "first_error": "native dispatch timed out"}
+                                        "attempts": 2, "first_error": "native dispatch timed out",
+                                        "first_attempt": {key: last.get(key) for key in (
+                                            "route", "rc", "dispatch_uncertain", "process_tree_stopped")}}
                                     result.pop("reason", None)
                                     continue
                                 break

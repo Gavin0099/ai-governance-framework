@@ -29,7 +29,8 @@ Change points (smallest)
        profile, allowed_paths and excluded_sessions, only when
        route["budget_remaining"] >= 2 * profile["estimated_cost"].
        The receipt records ``dispatch_timeout_retry`` =
-       {"attempts": 2, "first_error": "native dispatch timed out"}.
+       {"attempts": 2, "first_error": "native dispatch timed out", "first_attempt":
+       {route, rc, dispatch_uncertain, process_tree_stopped} of the stalled attempt}.
     * At most one extra request per dispatch whatever the cause: a timeout retry
       followed by a malformed patch, or a format retry followed by a timeout, ends
       HOLD after exactly two requests.
@@ -105,7 +106,11 @@ def test_timeout_then_valid_patch_completes_with_one_identical_extra_request(pro
     for key in ("task", "tier", "profile", "allowed_paths", "excluded_sessions"):
         assert calls[1][key] == calls[0][key]
     receipt = _receipt(product, result)
-    assert receipt["dispatch_timeout_retry"] == {"attempts": 2, "first_error": "native dispatch timed out"}
+    retry = receipt["dispatch_timeout_retry"]
+    assert (retry["attempts"], retry["first_error"]) == (2, "native dispatch timed out")
+    # Review P3: the stalled first attempt stays in the receipt, not only a constant.
+    assert retry["first_attempt"] == {"route": None, "rc": 1, "dispatch_uncertain": True,
+                                      "process_tree_stopped": True}
     assert (product[1] / "counter.txt").read_bytes() == b"2\n"
 
 
