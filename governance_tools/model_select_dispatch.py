@@ -1889,7 +1889,11 @@ def _failure_class(attempt):
     if attempt["rc"] == 0:
         if reason.startswith("format:"):
             return "format"
-        if reason and not reason.startswith(("acceptance_check_error:", "telemetry_verification_failed:")):
+        if (
+            reason
+            and reason != "acceptance_command_timeout"
+            and not reason.startswith(("acceptance_check_error:", "telemetry_verification_failed:"))
+        ):
             return "capability"
     else:
         stderr = attempt["stderr"].lower()

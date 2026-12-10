@@ -21,13 +21,14 @@ Contract for ``model_select_dispatch.dispatch_task``. Every rejected attempt get
 4. ``format``: rc == 0 and the acceptance reason starts with ``format:`` (declared
    ``--format-pattern`` / ``cli_acceptance_check(format_patterns=...)``).
    -> one same-tier retry; the task text gains a reminder naming the format.
-5. ``capability``: rc == 0 and any other explicit rejection reason that is not
-   ``acceptance_check_error:`` or ``telemetry_verification_failed:`` (content pattern
-   ``acceptance_pattern_missing:``, ``acceptance_command_failed:``, a custom reason).
+5. ``capability``: rc == 0 and an explicit rejection such as a content pattern
+   miss (``acceptance_pattern_missing:``), ``acceptance_command_failed:``, or
+   a custom reason. Verifier infrastructure failures fall under ``unknown``.
    -> existing strict / escalation logic, unchanged.
 6. ``unknown``: everything else (rc != 0 without a signal above, executor exceptions
-   without a signal, ``acceptance_check_error:``, ``telemetry_verification_failed:``,
-   HTTP 429 / rate limits).  -> HOLD ``unclassified_failure``; never escalates.
+   without a signal, ``acceptance_command_timeout``, ``acceptance_check_error:``,
+   ``telemetry_verification_failed:``, HTTP 429 / rate limits).
+   -> HOLD ``unclassified_failure``; never escalates.
 
 Retry budget: one same-tier retry per task, shared by ``transient`` and ``format``.
 A second transient/format failure HOLDs as ``transient_environment_failure_persisted``
@@ -44,6 +45,7 @@ route (no model) is never retried or HOLDed by classification: its exit status i
 the product verdict (Common Flow repairs on FAILED).
 """
 import copy
+import subprocess
 from unittest.mock import Mock, patch
 
 import pytest
@@ -278,6 +280,25 @@ def test_acceptance_check_error_holds_unclassified(policy):
     result, escalate = run(policy, scripted(obs(), obs()), acceptance=broken)
     assert result["attempts"][0]["acceptance_reason"].startswith("acceptance_check_error:")
     assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
+    escalate.assert_not_called()
+
+
+def test_acceptance_command_timeout_holds_without_escalating(policy):
+    command = ["validate-response"]
+    check = dispatch.cli_acceptance_check(command=command, timeout_seconds=30)
+    executor = scripted(obs(), obs("gpt-6.1-terra"))
+    with patch.object(
+        dispatch, "_run_native_command", side_effect=subprocess.TimeoutExpired(command, 30)
+    ):
+        result, escalate = run(policy, executor, acceptance=check, max_escalations=1)
+
+    assert result["escalation_count"] == 0
+    assert result["same_tier_retry_count"] == 0
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
+    assert executor.call_count == 1
+    attempt, = result["attempts"]
+    assert attempt["acceptance_reason"] == "acceptance_command_timeout"
+    assert attempt["failure_class"] == "unknown"
     escalate.assert_not_called()
 
 
