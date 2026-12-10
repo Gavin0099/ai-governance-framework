@@ -213,3 +213,39 @@ def test_live_executor_reports_whether_the_stalled_tree_was_stopped(tmp_path, mo
     assert result["rc"] == 1 and result["dispatch_uncertain"] is True
     assert result["stderr"] == "native dispatch timed out"
     assert result["process_tree_stopped"] is stopped
+
+
+# PR #490 review (Codex bot P2): subprocess.run used to kill the child on ANY
+# exception from the wait. With Popen + start_new_session the POSIX child no
+# longer gets the terminal's SIGINT, so a KeyboardInterrupt (or any other
+# non-timeout exception) during the wait must stop the native process tree
+# with _stop_native_process_tree before the exception propagates unchanged.
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+def test_interrupted_bounded_codex_wait_stops_the_tree_and_reraises(tmp_path, monkeypatch, error):
+    stops = []
+    popen = subprocess.Popen
+
+    class Interrupted:
+        def __init__(self, *args, **kwargs):
+            self.real = popen(SLEEPER, stdin=kwargs["stdin"], stdout=kwargs["stdout"],
+                              stderr=kwargs["stderr"], cwd=kwargs.get("cwd"))
+            self.pid = self.real.pid
+
+        def wait(self, timeout=None):
+            raise error()
+
+        def kill(self):
+            self.real.kill()
+
+    def stop(process):
+        stops.append(process.pid)
+        process.real.kill()
+        process.real.wait(timeout=5)
+        return True
+
+    monkeypatch.setattr(dispatch.subprocess, "Popen", Interrupted)
+    monkeypatch.setattr(dispatch, "_stop_native_process_tree", stop)
+    with pytest.raises(error):
+        dispatch._run_bounded_codex(["codex"], "", tmp_path, timeout=30)
+    assert len(stops) == 1
