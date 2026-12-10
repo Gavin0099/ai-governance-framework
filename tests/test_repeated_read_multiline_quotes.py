@@ -71,3 +71,14 @@ def test_single_line_commands_are_unchanged():
     assert _reads("cat a.txt b.txt") == ["a.txt", "b.txt"]
     assert _reads('cat "with space.txt"') == ["with space.txt"]
     assert _reads("head -n 5 x.py | grep foo") == ["x.py"]
+
+
+# Codex review P1 (run 1): inside double quotes a backslash escapes the quote, so an
+# escaped quote does not close the argument and the next lines are still quoted.
+def test_escaped_double_quote_keeps_the_argument_open():
+    assert _reads('echo "foo \\"\ncat secret.txt\n"') == []
+    assert _reads('echo "a \\" b"\ncat real.txt') == ["real.txt"]
+
+
+def test_backslash_is_literal_inside_single_quotes():
+    assert _reads("echo 'C:\path\'\ncat real.txt") == ["real.txt"]
