@@ -86,7 +86,8 @@ def verify_claude_session(transcript_path, subagent_dir=None):
                                "calls": None, "linked": False})
             if line.get("type") == "user" and block.get("type") == "tool_result":
                 tool = block.get("tool_use_id")
-                aid = (line.get("toolUseResult") or {}).get("agentId")
+                tool_result = line.get("toolUseResult")
+                aid = tool_result.get("agentId") if isinstance(tool_result, dict) else None
                 if tool and aid:
                     results.setdefault(tool, set()).add(aid)
 
