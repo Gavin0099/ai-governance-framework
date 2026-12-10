@@ -176,3 +176,20 @@ def test_cli_build_and_verify_exit_codes(repo, capsys):
     capsys.readouterr()
     assert bi.main(["build", "--repo", str(repo), "--base", "main", "--member", "1=nothex",
                     "--branch", "b2"]) == 2
+
+
+# Codex review P2 on #487: a member equal to the current chain tip (e.g. a PR head that
+# already became the base by fast-forward) makes commit-tree drop the duplicate parent,
+# so build reported BUILT for a single-parent commit that verify rejects.
+def test_member_equal_to_the_base_is_rejected_before_any_branch_exists(repo):
+    base = git(repo, "rev-parse", "main")
+    with pytest.raises(ValueError):
+        bi.build(repo, "main", [(1, base)], "batch")
+    assert git(repo, "branch", "--list", "batch") == ""
+
+
+def test_every_built_batch_verifies(repo):
+    a = branch_commit(repo, "pa", "a.txt", "a2\n")
+    base = git(repo, "rev-parse", "main")
+    result = bi.build(repo, "main", [(1, a)], "batch")
+    assert bi.verify(repo, base, result["head"], [(1, a)])["status"] == "VERIFIED"
