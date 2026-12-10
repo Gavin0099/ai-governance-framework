@@ -64,6 +64,8 @@ def build(repo, base, members, branch):
     current = base
     merged = []
     for pr, sha in members:
+        if sha == current:
+            raise ValueError("member is equal to current chain tip")
         tree = _merge_tree(repo, current, sha)
         if tree is None:
             return {"status": "CONFLICT", "base": base, "head": None,
