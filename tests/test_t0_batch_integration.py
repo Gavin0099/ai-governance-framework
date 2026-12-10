@@ -193,3 +193,22 @@ def test_every_built_batch_verifies(repo):
     base = git(repo, "rev-parse", "main")
     result = bi.build(repo, "main", [(1, a)], "batch")
     assert bi.verify(repo, base, result["head"], [(1, a)])["status"] == "VERIFIED"
+
+
+# Codex review P1 (run 3): git replacement refs must not affect verification. A
+# replace ref can make a forged head look like a valid batch merge.
+def test_replacement_refs_cannot_make_a_forged_head_verify(repo):
+    base, a, b, head = _built(repo)
+    tree = git(repo, "rev-parse", f"{head}^{{tree}}")
+    forged = git(repo, "commit-tree", tree, "-p", base, "-m", "not a batch")
+    git(repo, "replace", forged, head)
+    assert bi.verify(repo, base, forged, [(1, a), (2, b)])["status"] == "MISMATCH"
+
+
+def test_replacement_refs_cannot_hide_a_member_conflict(repo):
+    a = branch_commit(repo, "pa", "a.txt", "left\n")
+    c = branch_commit(repo, "pc", "a.txt", "right\n")
+    clean = branch_commit(repo, "pd", "b.txt", "b2\n")
+    git(repo, "replace", c, clean)
+    result = bi.build(repo, "main", [(1, a), (3, c)], "batch")
+    assert result["status"] == "CONFLICT"
