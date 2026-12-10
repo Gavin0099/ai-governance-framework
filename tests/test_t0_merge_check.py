@@ -227,3 +227,13 @@ def test_cli_without_merge_check_is_unchanged(capsys):
         return json.dumps(_pr()) if argv[1] == "pr" else "[]"
     assert t0.main(["--pr", "483"], runner=runner) == 0
     assert len(calls) == 2 and all(a[1] != "api" for a in calls)
+
+
+# Codex review P1 (run 1): a GraphQL response carrying "errors" is a partial or failed
+# query, even when it also carries parseable reviewThreads data.
+def test_graphql_errors_make_review_threads_unknown():
+    partial = _threads()
+    partial["errors"] = [{"message": "Resource limits exceeded"}]
+    result = t0.merge_check(483, SHA, runner=Fake(_pr(), partial))
+    assert result["ready"] is False and "review_threads_unknown" in result["reasons"]
+    assert result["unresolved_threads"] is None
