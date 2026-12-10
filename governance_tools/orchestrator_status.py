@@ -778,6 +778,54 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 _save_advance_state(state_path, source, section, state)
 
 
+def evaluate_many(paths):
+    """Evaluate packet statuses without changing their linked Run States."""
+    packets = []
+    summary = {"total": 0, "by_status": {}, "next": [], "terminal": [], "errors": []}
+    for path in paths:
+        path_text = str(path)
+        summary["total"] += 1
+        try:
+            packet_path = Path(path)
+            task_id, routing = _packet(packet_path.read_text(encoding="utf-8"))
+            run_state = packet_path.parent / routing["run_state"]
+            state = _json_block(_section(run_state, "routing observations"))
+            result = evaluate(task_id, routing, state)
+            routes = routing["routes"]
+            attempts = state.get("advance", {}).get("attempts", [])
+            by_route = {_route_key(attempt): attempt["status"] for attempt in attempts}
+            if len(by_route) != len(attempts):
+                # advance() never records two attempts for one route; a ledger
+                # that does cannot be summarized without hiding one of them.
+                raise ValueError("Run State advance ledger has duplicate route attempts")
+            statuses = {attempt["status"] for attempt in attempts}
+            if "FAILED" in statuses:
+                status = "FAILED"
+            elif "HOLD" in statuses:
+                status = "HOLD"
+            elif "RESERVED" in statuses:
+                status = "RUNNING"
+            elif any(_route_key(route) not in by_route and all(
+                    by_route.get(_route_key(dep)) == "COMPLETED"
+                    for dep in route.get("depends_on", [])) for route in routes):
+                status = "READY"
+            elif all(by_route.get(_route_key(route)) == "COMPLETED" for route in routes):
+                status = "COMPLETED"
+            else:
+                status = "WAITING"
+            packets.append({**result, "task_packet": path_text, "status": status})
+            counts = summary["by_status"]
+            counts[status] = counts.get(status, 0) + 1
+            if status == "READY":
+                summary["next"].append(task_id)
+            if status in {"COMPLETED", "FAILED"}:
+                summary["terminal"].append(task_id)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
+            packets.append({"task_packet": path_text, "error": str(error)})
+            summary["errors"].append(path_text)
+    return {"packets": packets, "summary": summary}
+
+
 def _read_native_events(path, approved_digest, provenance):
     if path is None:
         if approved_digest is not None or provenance is not None:
@@ -795,14 +843,22 @@ def _read_native_events(path, approved_digest, provenance):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--task-packet", required=True, type=Path)
+    parser.add_argument("--task-packet", required=True, action="append")
     parser.add_argument("--native-events", type=Path, help="Optional, separately collected native event candidates")
     parser.add_argument("--approved-native-sha256", help="Exact digest checked by the controller")
     parser.add_argument("--approved-native-provenance", help="Original native capture independently checked by the controller")
     args = parser.parse_args(argv)
+    if len(args.task_packet) > 1:
+        if any(value is not None for value in (
+                args.native_events, args.approved_native_sha256, args.approved_native_provenance)):
+            parser.error("native event options require a single task packet")
+        status = evaluate_many(args.task_packet)
+        print(json.dumps(status, indent=2))
+        return 2 if status["summary"]["errors"] else 0
+    packet_path = Path(args.task_packet[0])
     try:
-        task_id, routing = _packet(args.task_packet.read_text(encoding="utf-8"))
-        run_state = args.task_packet.parent / routing["run_state"]
+        task_id, routing = _packet(packet_path.read_text(encoding="utf-8"))
+        run_state = packet_path.parent / routing["run_state"]
         state = _json_block(_section(run_state, "routing observations"))
         report, provenance = _read_native_events(
             args.native_events, args.approved_native_sha256, args.approved_native_provenance,
