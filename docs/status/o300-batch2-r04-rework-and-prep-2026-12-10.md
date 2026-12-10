@@ -310,3 +310,15 @@ starts #426.
    hook install, and whether to fix the stale `D:/` Stop hook path).
 5. **Opening the two PRs:** framework R04 (after the re-fix) and Bookstore batch
    `79e8b8ed`. Each triggers one Codex cloud review.
+
+## 5. Implementation (owner resumed Codex, 2026-12-10)
+
+- Spec tests first: `tests/test_model_select_same_tier_reask.py` rewritten to the §2 classification (commit before the fix).
+- Codex unit `r4b` through Common Flow + Model Select: implement COMPLETED, T0 COMPLETED (42/42 spec tests). The independent reviewer stopped at BLOCKED: the bounded evidence excerpt did not show the whole dispatch loop. That is a limit on what evidence the reviewer got, not a defect finding. Claude checked the full loop by hand: one `same_tier_retries` counter and a single `escalate_route` call, reachable only when `failure_class == "capability"` or the route is deterministic T0 (where escalation is a tier-limit HOLD, never a model call).
+- Integration found one gap that the spec did not cover. A deterministic T0 route (no model) that exits non-zero was classified `unknown` and HOLDed. That broke Common Flow's product-test repair loop, which expects FAILED: 4 orchestrator and session-end test files failed, while all of them pass on clean main. Fix: deterministic routes keep the terminal-tier path. Their exit status is the product verdict. Pinned by `test_deterministic_t0_failure_keeps_product_verdict`.
+- Old tests in `tests/test_model_select_dispatch.py` were changed to match the contract:
+  - Escalation-mechanics tests now use explicit capability rejections, and every original assertion is kept.
+  - Fail-closed tests now expect HOLD with the specific reason instead of FAILED.
+  - No test was deleted.
+- Follow-up, not done: a deterministic T0 run that fails with `ModuleNotFoundError` (the b1-3 `python -I` case in R08) is still reported as a product FAILED. Telling that apart from a real product import failure needs its own evidence rule.
+- Cost: the r4b local Codex cost is UNKNOWN. No balance sample was taken after the run. The balance sample at the run's start was 29022.59.

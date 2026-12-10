@@ -39,7 +39,9 @@ Unchanged: unconfirmed dispatch (``dispatch_uncertain``) HOLDs before
 classification (the completion-event requirement is not relaxed); scoped-read and
 telemetry HOLDs come first; a strict explicit profile still HOLDs as
 ``strict_profile_escalation_blocked`` on a capability failure, while
-permission/dependency/unknown HOLD with their own reason.
+permission/dependency/unknown HOLD with their own reason. A deterministic T0
+route (no model) is never retried or HOLDed by classification: its exit status is
+the product verdict (Common Flow repairs on FAILED).
 """
 import copy
 from unittest.mock import Mock, patch
@@ -314,3 +316,12 @@ def test_cli_format_pattern_is_reserved_for_operators(capsys):
                             "--format-pattern", VERDICT])
     assert rc != 0 and "agent dispatch reserves" in capsys.readouterr().out
     execute.assert_not_called()
+
+
+def test_deterministic_t0_failure_keeps_product_verdict(policy):
+    executor = scripted({**obs("deterministic", rc=1, stderr="1 failed"), "usage": None}, obs("deterministic"))
+    result = dispatch.dispatch_task("run tests", platform="codex", task_kind="test_run", policy_path=policy,
+                                    max_escalations=0, deterministic_cmd=["python", "-m", "pytest"], executor=executor)
+    assert result["status"] == "FAILED" and executor.call_count == 1
+    assert result["hold_reason"] is None and result["same_tier_retry_count"] == 0
+    assert result["attempts"][0]["failure_class"] == "unknown"

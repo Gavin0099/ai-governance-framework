@@ -1889,6 +1889,8 @@ def _failure_class(attempt):
     if attempt["rc"] == 0:
         if reason.startswith("format:"):
             return "format"
+        if reason and not reason.startswith(("acceptance_check_error:", "telemetry_verification_failed:")):
+            return "capability"
     else:
         stderr = attempt["stderr"].lower()
         if any(signal in stderr for signal in (
@@ -1898,11 +1900,15 @@ def _failure_class(attempt):
             return "permission"
         if any(signal in stderr for signal in (
             "filenotfounderror", "modulenotfounderror", "no module named", "command not found",
-            "is not recognized as an internal or external command", "enoent", "connectionerror",
-            "econnreset", "econnrefused", "could not resolve host",
+            "is not recognized as an internal or external command", "enoent",
         )):
-            return "environment"
-    return "capability"
+            return "dependency"
+        if any(signal in stderr for signal in (
+            "econnreset", "econnrefused", "etimedout", "could not resolve host",
+            "temporary failure in name resolution",
+        )) or re.search(r"\b(?:502|503|504)\b", stderr):
+            return "transient"
+    return "unknown"
 
 
 def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count, hold_reason=None, *,
@@ -2060,12 +2066,18 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         if attempt.get("dispatch_uncertain") is True:
             hold = "executor_timeout_unconfirmed_cleanup" if attempt.get("timed_out") else f"{platform}_dispatch_unconfirmed"
             return audit("HOLD", tier, reason, route, attempts, escalations, hold)
-        # Format, environment and permission failures are not evidence of a weaker
-        # model: re-ask once per task on the same route instead of escalating.
         cls = attempt["failure_class"]
-        if cls != "capability":
+        # A deterministic T0 command has no model to retry or replace: its exit
+        # status is the product verdict, so it keeps the terminal-tier path.
+        if cls != "capability" and route["effective_profile"] != "deterministic":
+            holds = {"permission": "permission_denied", "dependency": "environment_dependency_missing",
+                     "unknown": "unclassified_failure"}
+            if cls in holds:
+                return audit("HOLD", tier, reason, route, attempts, escalations, holds[cls])
             if same_tier_retries:
-                return audit("HOLD", tier, reason, route, attempts, escalations, f"{cls}_failure_persisted")
+                hold = ("transient_environment_failure_persisted" if cls == "transient"
+                        else "format_failure_persisted")
+                return audit("HOLD", tier, reason, route, attempts, escalations, hold)
             same_tier_retries = 1
             if cls == "format":
                 attempt_task = (f"{task_description}\n\nYour previous answer did not meet the required output "
