@@ -483,6 +483,9 @@ def _copilot_event_agent(event):
     holders = [event, data]
     if isinstance(data.get("usage"), dict):
         holders.append(data["usage"])
+    if any(value is not None and (not isinstance(value, str) or not value.strip())
+           for value in (holder.get("agentId") for holder in holders)):
+        raise ValueError("copilot_model_unattributed")
     agents = {holder["agentId"] for holder in holders if holder.get("agentId") is not None}
     if len(agents) > 1:
         raise ValueError("copilot_model_unattributed")
@@ -492,7 +495,7 @@ def _copilot_event_agent(event):
 
 def _copilot_bound_subagents(events):
     """Sub-agents started exactly once by an earlier main-agent task call, one agent per call."""
-    tasks, starts = set(), {}
+    tasks, starts, duplicates = set(), {}, set()
     for event in events:
         data = event.get("data")
         if not isinstance(data, dict):
@@ -500,12 +503,13 @@ def _copilot_bound_subagents(events):
         agent = _copilot_event_agent(event)
         if (event.get("type") == "tool.execution_start" and agent is None and data.get("toolName") == "task"
                 and isinstance(data.get("toolCallId"), str) and data["toolCallId"].strip()):
+            if data["toolCallId"] in tasks: duplicates.add(data["toolCallId"])
             tasks.add(data["toolCallId"])
         elif event.get("type") == "subagent.started" and isinstance(agent, str) and agent.strip() and agent != "main":
             starts.setdefault(agent, []).append(data.get("toolCallId") if data.get("toolCallId") in tasks else None)
     calls = [ids[0] for ids in starts.values() if len(ids) == 1 and ids[0] is not None]
     return {agent: ids[0] for agent, ids in starts.items()
-            if len(ids) == 1 and ids[0] is not None and calls.count(ids[0]) == 1}
+            if len(ids) == 1 and ids[0] is not None and ids[0] not in duplicates and calls.count(ids[0]) == 1}
 
 
 def _copilot_subagent_native_sessions(events, bindings):
