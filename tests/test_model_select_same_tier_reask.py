@@ -1,47 +1,45 @@
-"""Spec: non-capability failures re-ask once at the same tier (O300 Batch 2 R04).
+"""Spec: classify rejected attempts; escalate only on confirmed capability failure (O300 Batch 2 R04).
 
-Owner decision 2026-12-10: a format failure, an environment failure or a
-permission failure is not evidence that the model is too weak, so it must not
-escalate to a stronger (more expensive) tier. Observed case: Antigravity T2
-answered a review correctly but omitted the ``VERDICT:`` line; the dispatcher
-escalated to T3 xhigh (22 generations, 5.66M cache-read) and failed the same way.
+Owner decision 2026-12-10, aligned with ``.agent/model-routing.md`` "Replacement
+and hold" (escalate only on concrete capability evidence; diagnose environment
+and permission failures on their own evidence). Observed case: Antigravity T2
+answered correctly but omitted the ``VERDICT:`` line and was escalated to T3.
 
-Contract pinned here, for ``model_select_dispatch.dispatch_task``:
+Contract for ``model_select_dispatch.dispatch_task``. Every rejected attempt gets
+``failure_class``; classes are evaluated in this order (case-insensitive):
 
-* Every rejected attempt carries ``failure_class``: one of ``format``,
-  ``environment``, ``permission`` or ``capability``. Accepted attempts carry none.
-  - ``format``: the executor exited 0 and the acceptance reason starts with
-    ``format:``. The built-in check reports a missing *format* pattern
-    (``cli_acceptance_check(format_patterns=...)``, CLI ``--format-pattern``) as
-    ``format: missing pattern <regex>``; custom checks use the same prefix.
-    A missing *content* pattern (``--accept-pattern``) stays
-    ``acceptance_pattern_missing: ...`` and is a capability failure, because a
-    content check (for example "most severe finding is line 18") measures
-    answer quality, not layout.
-  - ``permission``: non-zero exit or executor exception whose stderr names a
-    permission/authorization denial (``PermissionError``, ``permission denied``,
-    ``access is denied``, ``EACCES``, ``EPERM``, ``unauthorized``, ``forbidden``,
-    HTTP 401/403).
-  - ``environment``: non-zero exit or executor exception whose stderr names a
-    missing tool/module or a network failure (``FileNotFoundError``,
-    ``ModuleNotFoundError``, ``No module named``, ``command not found``,
-    ``is not recognized as an internal or external command``, ``ENOENT``,
-    ``ConnectionError``, ``ECONNRESET``, ``ECONNREFUSED``, ``Could not resolve host``).
-  - ``capability``: every other rejection (unchanged behaviour: escalate).
-  Permission is checked before environment.
-* A non-capability failure re-asks ONCE per task with the same route (same
-  tier, same profile); ``escalation_count`` does not change. A format re-ask
-  appends a reminder naming the missing format to the original task text;
-  environment and permission re-asks reuse the original task text.
-* If the re-ask is accepted the task COMPLETES at the original tier.
-* If the re-ask fails with a non-capability class again, the task HOLDs with
-  ``hold_reason == f"{failure_class}_failure_persisted"`` and never escalates.
-* If the re-ask fails with ``capability``, normal escalation resumes.
-* The audit always carries ``same_tier_retry_count`` (0 or 1).
-* A strict explicit profile may use the same-tier re-ask (the profile does not
-  change); after it, strict behaviour is unchanged.
-* Unconfirmed dispatch (``dispatch_uncertain``) still HOLDs immediately with no
-  re-ask: the completion-event requirement is not relaxed.
+1. ``permission``: rc != 0 and stderr has ``PermissionError``, ``permission denied``,
+   ``access is denied``, ``EACCES``, ``EPERM``, ``unauthorized``, ``forbidden`` or
+   HTTP ``401``/``403``.  -> HOLD ``permission_denied`` at once, no retry.
+2. ``dependency``: rc != 0 and stderr has ``ModuleNotFoundError``, ``No module named``,
+   ``FileNotFoundError``, ``command not found``,
+   ``is not recognized as an internal or external command`` or ``ENOENT``.
+   -> HOLD ``environment_dependency_missing``, no retry.
+3. ``transient``: rc != 0 and stderr has ``ECONNRESET``, ``ECONNREFUSED``, ``ETIMEDOUT``,
+   ``Could not resolve host``, ``Temporary failure in name resolution`` or HTTP
+   ``502``/``503``/``504``.  -> one same-tier retry with the original task text.
+4. ``format``: rc == 0 and the acceptance reason starts with ``format:`` (declared
+   ``--format-pattern`` / ``cli_acceptance_check(format_patterns=...)``).
+   -> one same-tier retry; the task text gains a reminder naming the format.
+5. ``capability``: rc == 0 and any other explicit rejection reason that is not
+   ``acceptance_check_error:`` or ``telemetry_verification_failed:`` (content pattern
+   ``acceptance_pattern_missing:``, ``acceptance_command_failed:``, a custom reason).
+   -> existing strict / escalation logic, unchanged.
+6. ``unknown``: everything else (rc != 0 without a signal above, executor exceptions
+   without a signal, ``acceptance_check_error:``, ``telemetry_verification_failed:``,
+   HTTP 429 / rate limits).  -> HOLD ``unclassified_failure``; never escalates.
+
+Retry budget: one same-tier retry per task, shared by ``transient`` and ``format``.
+A second transient/format failure HOLDs as ``transient_environment_failure_persisted``
+/ ``format_failure_persisted``. The same route (tier and profile) is reused and
+``escalation_count`` does not change. The audit always carries
+``same_tier_retry_count`` (0 or 1).
+
+Unchanged: unconfirmed dispatch (``dispatch_uncertain``) HOLDs before
+classification (the completion-event requirement is not relaxed); scoped-read and
+telemetry HOLDs come first; a strict explicit profile still HOLDs as
+``strict_profile_escalation_blocked`` on a capability failure, while
+permission/dependency/unknown HOLD with their own reason.
 """
 import copy
 from unittest.mock import Mock, patch
@@ -99,150 +97,31 @@ def run(policy, executor, acceptance=missing_verdict, **kwargs):
     return result, escalate
 
 
+def missing_verdict(attempt):
+    return (True, None) if "VERDICT: ACCEPT" in attempt["stdout"] else (
+        False, f"format: missing pattern {VERDICT}")
+
+
+# --- format ---------------------------------------------------------------
+
 def test_format_failure_reasks_same_tier_with_reminder_and_completes(policy):
     executor = scripted(obs(stdout="looks good"), obs(stdout="looks good\nVERDICT: ACCEPT"))
     result, escalate = run(policy, executor)
-    assert result["status"] == "COMPLETED"
-    assert result["escalation_count"] == 0 and result["escalated"] is False
-    assert result["same_tier_retry_count"] == 1
-    assert result["initial_tier"] == result["final_tier"] == "T1"
-    routes = [a["route"] for a in result["attempts"]]
-    assert routes[0] == routes[1] and routes[0]["effective_profile"] == "gpt-6-luna"
+    assert result["status"] == "COMPLETED" and result["escalation_count"] == 0
+    assert result["same_tier_retry_count"] == 1 and result["final_tier"] == "T1"
+    assert result["attempts"][0]["route"] == result["attempts"][1]["route"]
     assert result["attempts"][0]["failure_class"] == "format"
     assert "failure_class" not in result["attempts"][1]
-    first_task, second_task = (call.args[1] for call in executor.call_args_list)
-    assert first_task == "Summarize input"
-    assert second_task.startswith("Summarize input") and second_task != first_task
-    assert VERDICT in second_task
+    first, second = (call.args[1] for call in executor.call_args_list)
+    assert first == "Summarize input" and second.startswith("Summarize input") and VERDICT in second
     escalate.assert_not_called()
 
 
-def test_custom_format_reason_prefix_is_a_format_failure(policy):
-    acceptance = Mock(side_effect=[(False, "format: missing JSON block"), (True, None)])
-    result, escalate = run(policy, scripted(obs(), obs()), acceptance=acceptance)
-    assert result["status"] == "COMPLETED" and result["same_tier_retry_count"] == 1
-    assert result["attempts"][0]["failure_class"] == "format"
+def test_builtin_format_pattern_drives_same_tier_reask(policy):
+    check = dispatch.cli_acceptance_check(format_patterns=[VERDICT])
+    result, escalate = run(policy, scripted(obs(stdout="ok"), obs(stdout="VERDICT: ACCEPT")), acceptance=check)
+    assert result["status"] == "COMPLETED" and result["attempts"][0]["failure_class"] == "format"
     escalate.assert_not_called()
-
-
-def test_repeated_format_failure_holds_without_escalation(policy):
-    executor = scripted(obs(stdout="no verdict"), obs(stdout="still no verdict"), obs(stdout="VERDICT: ACCEPT"))
-    result, escalate = run(policy, executor)
-    assert result["status"] == "HOLD" and result["hold_reason"] == "format_failure_persisted"
-    assert executor.call_count == 2 and result["escalation_count"] == 0
-    assert result["final_tier"] == "T1" and result["same_tier_retry_count"] == 1
-    assert [a["failure_class"] for a in result["attempts"]] == ["format", "format"]
-    escalate.assert_not_called()
-
-
-@pytest.mark.parametrize("stderr,expected", [
-    ("PermissionError: [Errno 13] Permission denied: 'x'", "permission"),
-    ("Error: Access is denied.", "permission"),
-    ("request failed: 403 Forbidden", "permission"),
-    ("HTTP 401 Unauthorized", "permission"),
-    ("EACCES: open failed", "permission"),
-    ("FileNotFoundError: [WinError 2] The system cannot find the file specified", "environment"),
-    ("ModuleNotFoundError: No module named 'yaml'", "environment"),
-    ("'codex' is not recognized as an internal or external command", "environment"),
-    ("bash: gh: command not found", "environment"),
-    ("fatal: unable to access: Could not resolve host: github.com", "environment"),
-    ("ConnectionError: ECONNRESET", "environment"),
-])
-def test_environment_and_permission_failures_reask_original_task_then_complete(policy, stderr, expected):
-    executor = scripted(obs(rc=1, stderr=stderr), obs())
-    result, escalate = run(policy, executor, acceptance=None)
-    assert result["status"] == "COMPLETED" and result["escalation_count"] == 0
-    assert result["same_tier_retry_count"] == 1
-    assert result["attempts"][0]["failure_class"] == expected
-    assert [call.args[1] for call in executor.call_args_list] == ["Summarize input", "Summarize input"]
-    assert result["attempts"][0]["route"] == result["attempts"][1]["route"]
-    escalate.assert_not_called()
-
-
-def test_executor_exception_with_environment_signal_is_environment(policy):
-    executor = Mock(side_effect=[FileNotFoundError("CLI missing"), copy.deepcopy(obs())])
-    result, escalate = run(policy, executor, acceptance=None)
-    assert result["attempts"][0]["failure_class"] == "environment"
-    assert result["status"] == "COMPLETED" and result["escalation_count"] == 0
-    escalate.assert_not_called()
-
-
-@pytest.mark.parametrize("stderr,cls", [
-    ("PermissionError: denied", "permission"), ("ModuleNotFoundError: No module named 'yaml'", "environment")])
-def test_repeated_environment_or_permission_failure_holds(policy, stderr, cls):
-    executor = scripted(obs(rc=1, stderr=stderr), obs(rc=1, stderr=stderr), obs())
-    result, escalate = run(policy, executor, acceptance=None)
-    assert result["status"] == "HOLD" and result["hold_reason"] == f"{cls}_failure_persisted"
-    assert executor.call_count == 2 and result["escalation_count"] == 0
-    escalate.assert_not_called()
-
-
-def test_capability_failure_still_escalates_without_reask(policy):
-    executor = scripted(obs(rc=7), obs("gpt-6.1-terra"))
-    result, escalate = run(policy, executor, acceptance=None)
-    assert result["status"] == "COMPLETED" and result["escalation_count"] == 1
-    assert result["same_tier_retry_count"] == 0
-    assert result["attempts"][0]["failure_class"] == "capability"
-    assert result["final_tier"] == "T2" and escalate.call_count == 1
-
-
-def test_capability_rejection_reason_escalates(policy):
-    acceptance = Mock(side_effect=[(False, "source fidelity failure"), (True, None)])
-    result, escalate = run(policy, scripted(obs(), obs("gpt-6.1-terra")), acceptance=acceptance)
-    assert result["attempts"][0]["failure_class"] == "capability"
-    assert result["escalation_count"] == 1 and result["same_tier_retry_count"] == 0
-
-
-def test_reask_then_capability_failure_resumes_escalation(policy):
-    acceptance = Mock(side_effect=[(False, f"format: missing pattern {VERDICT}"),
-                                   (False, "wrong answer"), (True, None)])
-    executor = scripted(obs(), obs(), obs("gpt-6.1-terra"))
-    result, escalate = run(policy, executor, acceptance=acceptance)
-    assert result["status"] == "COMPLETED" and executor.call_count == 3
-    assert [a["failure_class"] for a in result["attempts"][:2]] == ["format", "capability"]
-    assert result["same_tier_retry_count"] == 1 and result["escalation_count"] == 1
-    assert result["final_tier"] == "T2"
-
-
-def test_reask_budget_is_once_per_task(policy):
-    # format at T1 (re-ask), capability at T1 (escalate), format at T2: no second re-ask -> HOLD.
-    acceptance = Mock(side_effect=[(False, f"format: missing pattern {VERDICT}"), (False, "wrong answer"),
-                                   (False, f"format: missing pattern {VERDICT}"), (True, None)])
-    executor = scripted(obs(), obs(), obs("gpt-6.1-terra"), obs("gpt-6.1-terra"))
-    result, _ = run(policy, executor, acceptance=acceptance)
-    assert result["status"] == "HOLD" and result["hold_reason"] == "format_failure_persisted"
-    assert executor.call_count == 3 and result["same_tier_retry_count"] == 1
-    assert result["escalation_count"] == 1 and result["final_tier"] == "T2"
-
-
-def test_max_escalations_zero_still_allows_same_tier_reask(policy):
-    executor = scripted(obs(stdout="x"), obs(stdout="VERDICT: ACCEPT"))
-    result, _ = run(policy, executor, max_escalations=0)
-    assert result["status"] == "COMPLETED" and result["same_tier_retry_count"] == 1
-
-
-def test_strict_profile_may_reask_same_profile_then_holds_as_before(policy):
-    executor = scripted(obs(stdout="x"), obs(stdout="y"))
-    result, escalate = run(policy, executor, requested_profile="gpt-6-luna", strict_profile=True)
-    assert executor.call_count == 2 and result["same_tier_retry_count"] == 1
-    assert result["status"] == "HOLD" and result["hold_reason"] == "format_failure_persisted"
-    assert {a["route"]["effective_profile"] for a in result["attempts"]} == {"gpt-6-luna"}
-    escalate.assert_not_called()
-
-
-def test_dispatch_uncertain_still_holds_immediately_without_reask(policy):
-    uncertain = {**obs(rc=1, stderr="native dispatch timed out"), "dispatch_uncertain": True}
-    executor = scripted(uncertain, obs())
-    result, escalate = run(policy, executor, acceptance=None)
-    assert result["status"] == "HOLD" and executor.call_count == 1
-    assert result["same_tier_retry_count"] == 0
-    escalate.assert_not_called()
-
-
-def test_accepted_first_attempt_reports_zero_retries(policy):
-    result, _ = run(policy, scripted(obs(stdout="VERDICT: ACCEPT")))
-    assert result["status"] == "COMPLETED" and result["same_tier_retry_count"] == 0
-    assert "failure_class" not in result["attempts"][0]
 
 
 def test_builtin_format_pattern_reports_format_before_content():
@@ -250,25 +129,183 @@ def test_builtin_format_pattern_reports_format_before_content():
     assert check({"stdout": "line 18"}) == (False, f"format: missing pattern {VERDICT}")
     assert check({"stdout": "VERDICT: ACCEPT"}) == (False, "acceptance_pattern_missing: line 18")
     assert check({"stdout": "VERDICT: ACCEPT\nline 18"}) == (True, None)
-    assert dispatch.cli_acceptance_check(format_patterns=[VERDICT]) is not None
 
 
-def test_builtin_format_pattern_drives_same_tier_reask(policy):
-    executor = scripted(obs(stdout="looks good"), obs(stdout="VERDICT: ACCEPT"))
-    check = dispatch.cli_acceptance_check(format_patterns=[VERDICT])
-    result, escalate = run(policy, executor, acceptance=check)
-    assert result["status"] == "COMPLETED" and result["same_tier_retry_count"] == 1
-    assert result["attempts"][0]["failure_class"] == "format" and result["escalation_count"] == 0
+def test_repeated_format_failure_holds_without_escalation(policy):
+    executor = scripted(obs(stdout="no"), obs(stdout="still no"), obs(stdout="VERDICT: ACCEPT"))
+    result, escalate = run(policy, executor)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "format_failure_persisted"
+    assert executor.call_count == 2 and result["escalation_count"] == 0
     escalate.assert_not_called()
 
 
-def test_missing_content_pattern_is_capability_and_escalates(policy):
-    executor = scripted(obs(stdout="ranked line 18 as MEDIUM"), obs("gpt-6.1-terra", stdout="most severe: line 18"))
-    check = dispatch.cli_acceptance_check([r"most severe\D{0,20}18"])
-    result, escalate = run(policy, executor, acceptance=check)
+# --- permission and dependency: HOLD at once --------------------------------
+
+PERMISSION = ["PermissionError: [Errno 13] Permission denied: 'x'", "Error: Access is denied.",
+              "request failed: 403 Forbidden", "HTTP 401 Unauthorized", "EACCES: open failed",
+              "EPERM: operation not permitted"]
+DEPENDENCY = ["ModuleNotFoundError: No module named 'yaml'",
+              "FileNotFoundError: [WinError 2] The system cannot find the file specified",
+              "'codex' is not recognized as an internal or external command", "bash: gh: command not found",
+              "spawn codex ENOENT"]
+
+
+@pytest.mark.parametrize("stderr", PERMISSION)
+def test_permission_failure_holds_immediately(policy, stderr):
+    result, escalate = run(policy, scripted(obs(rc=1, stderr=stderr), obs()), acceptance=None)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "permission_denied"
+    assert len(result["attempts"]) == 1 and result["attempts"][0]["failure_class"] == "permission"
+    assert result["same_tier_retry_count"] == 0 and result["escalation_count"] == 0
+    escalate.assert_not_called()
+
+
+@pytest.mark.parametrize("stderr", DEPENDENCY)
+def test_missing_dependency_holds_without_retry(policy, stderr):
+    result, escalate = run(policy, scripted(obs(rc=1, stderr=stderr), obs()), acceptance=None)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "environment_dependency_missing"
+    assert len(result["attempts"]) == 1 and result["attempts"][0]["failure_class"] == "dependency"
+    escalate.assert_not_called()
+
+
+def test_executor_exception_with_dependency_signal_holds(policy):
+    executor = Mock(side_effect=[FileNotFoundError("CLI missing"), copy.deepcopy(obs())])
+    result, escalate = run(policy, executor, acceptance=None)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "environment_dependency_missing"
+    assert executor.call_count == 1
+    escalate.assert_not_called()
+
+
+def test_permission_is_checked_before_dependency(policy):
+    stderr = "PermissionError: denied while loading; ModuleNotFoundError: No module named 'x'"
+    result, _ = run(policy, scripted(obs(rc=1, stderr=stderr)), acceptance=None)
+    assert result["attempts"][0]["failure_class"] == "permission"
+
+
+# --- transient: one retry only when positively recoverable ------------------
+
+TRANSIENT = ["ConnectionError: ECONNRESET", "connect ECONNREFUSED 127.0.0.1:443", "read ETIMEDOUT",
+             "fatal: unable to access: Could not resolve host: github.com",
+             "Temporary failure in name resolution", "HTTP 502 Bad Gateway", "503 Service Unavailable",
+             "upstream returned 504"]
+
+
+@pytest.mark.parametrize("stderr", TRANSIENT)
+def test_transient_failure_retries_once_with_original_task(policy, stderr):
+    executor = scripted(obs(rc=1, stderr=stderr), obs())
+    result, escalate = run(policy, executor, acceptance=None)
+    assert result["status"] == "COMPLETED" and result["same_tier_retry_count"] == 1
+    assert result["attempts"][0]["failure_class"] == "transient"
+    assert [call.args[1] for call in executor.call_args_list] == ["Summarize input", "Summarize input"]
+    assert result["attempts"][0]["route"] == result["attempts"][1]["route"]
+    escalate.assert_not_called()
+
+
+def test_repeated_transient_failure_holds(policy):
+    executor = scripted(obs(rc=1, stderr="ECONNRESET"), obs(rc=1, stderr="ECONNRESET"), obs())
+    result, escalate = run(policy, executor, acceptance=None)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "transient_environment_failure_persisted"
+    assert executor.call_count == 2
+    escalate.assert_not_called()
+
+
+@pytest.mark.parametrize("stderr", ["HTTP 429 Too Many Requests", "rate limit exceeded"])
+def test_rate_limit_is_not_transient_and_holds_unclassified(policy, stderr):
+    result, escalate = run(policy, scripted(obs(rc=1, stderr=stderr), obs()), acceptance=None)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
+    assert len(result["attempts"]) == 1
+    escalate.assert_not_called()
+
+
+def test_retry_budget_is_shared_between_format_and_transient(policy):
+    acceptance = Mock(side_effect=[(False, f"format: missing pattern {VERDICT}"), (True, None)])
+    executor = scripted(obs(stdout="x"), obs(rc=1, stderr="ECONNRESET"), obs())
+    result, escalate = run(policy, executor, acceptance=acceptance)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "transient_environment_failure_persisted"
+    assert executor.call_count == 2 and result["same_tier_retry_count"] == 1
+    escalate.assert_not_called()
+
+
+# --- capability: the only class that escalates -----------------------------
+
+@pytest.mark.parametrize("reason", ["acceptance_pattern_missing: most severe", "acceptance_command_failed: 1",
+                                    "source fidelity failure"])
+def test_explicit_rejection_is_capability_and_escalates(policy, reason):
+    acceptance = Mock(side_effect=[(False, reason), (True, None)])
+    result, escalate = run(policy, scripted(obs(), obs("gpt-6.1-terra")), acceptance=acceptance)
     assert result["attempts"][0]["failure_class"] == "capability"
     assert result["status"] == "COMPLETED" and result["escalation_count"] == 1
-    assert result["same_tier_retry_count"] == 0
+    assert result["same_tier_retry_count"] == 0 and escalate.call_count == 1
+
+
+def test_capability_after_format_retry_escalates(policy):
+    acceptance = Mock(side_effect=[(False, f"format: missing pattern {VERDICT}"), (False, "wrong answer"), (True, None)])
+    result, _ = run(policy, scripted(obs(), obs(), obs("gpt-6.1-terra")), acceptance=acceptance)
+    assert [a["failure_class"] for a in result["attempts"][:2]] == ["format", "capability"]
+    assert result["status"] == "COMPLETED" and result["escalation_count"] == 1 and result["final_tier"] == "T2"
+
+
+def test_strict_profile_capability_failure_keeps_strict_hold(policy):
+    acceptance = Mock(return_value=(False, "wrong answer"))
+    result, escalate = run(policy, scripted(obs()), acceptance=acceptance,
+                           requested_profile="gpt-6-luna", strict_profile=True)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "strict_profile_escalation_blocked"
+    escalate.assert_not_called()
+
+
+# --- unknown: HOLD, never escalate ----------------------------------------
+
+def test_unrecognized_nonzero_exit_holds_unclassified(policy):
+    result, escalate = run(policy, scripted(obs(rc=7), obs("gpt-6.1-terra")), acceptance=None)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
+    assert result["attempts"][0]["failure_class"] == "unknown"
+    assert len(result["attempts"]) == 1 and result["escalation_count"] == 0
+    escalate.assert_not_called()
+
+
+def test_unrecognized_executor_exception_holds_unclassified(policy):
+    executor = Mock(side_effect=[RuntimeError("boom"), copy.deepcopy(obs())])
+    result, escalate = run(policy, executor, acceptance=None)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
+    assert executor.call_count == 1
+    escalate.assert_not_called()
+
+
+def test_acceptance_check_error_holds_unclassified(policy):
+    def broken(attempt):
+        raise RuntimeError("check crashed")
+    result, escalate = run(policy, scripted(obs(), obs()), acceptance=broken)
+    assert result["attempts"][0]["acceptance_reason"].startswith("acceptance_check_error:")
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
+    escalate.assert_not_called()
+
+
+def test_telemetry_verification_failure_holds_unclassified(policy):
+    bad = {**obs(), "telemetry_error": "ValueError: usage mismatch"}
+    result, escalate = run(policy, scripted(bad, obs()), acceptance=None)
+    assert result["attempts"][0]["acceptance_reason"].startswith("telemetry_verification_failed:")
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
+    escalate.assert_not_called()
+
+
+def test_strict_profile_unknown_failure_holds_with_its_own_reason(policy):
+    result, _ = run(policy, scripted(obs(rc=7)), acceptance=None, requested_profile="gpt-6-luna", strict_profile=True)
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
+
+
+# --- unchanged boundaries --------------------------------------------------
+
+def test_dispatch_uncertain_still_holds_before_classification(policy):
+    uncertain = {**obs(rc=1, stderr="native dispatch timed out"), "dispatch_uncertain": True}
+    result, escalate = run(policy, scripted(uncertain, obs()), acceptance=None)
+    assert result["status"] == "HOLD" and len(result["attempts"]) == 1
+    assert result["hold_reason"] != "unclassified_failure" and result["same_tier_retry_count"] == 0
+    escalate.assert_not_called()
+
+
+def test_accepted_first_attempt_reports_zero_retries(policy):
+    result, _ = run(policy, scripted(obs(stdout="VERDICT: ACCEPT")))
+    assert result["status"] == "COMPLETED" and result["same_tier_retry_count"] == 0
+    assert "failure_class" not in result["attempts"][0]
 
 
 def test_cli_format_pattern_is_reserved_for_operators(capsys):
