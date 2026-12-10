@@ -81,4 +81,4 @@ def test_escaped_double_quote_keeps_the_argument_open():
 
 
 def test_backslash_is_literal_inside_single_quotes():
-    assert _reads("echo 'C:\path\'\ncat real.txt") == ["real.txt"]
+    assert _reads("echo 'C:\\path\\'\ncat real.txt") == ["real.txt"]
