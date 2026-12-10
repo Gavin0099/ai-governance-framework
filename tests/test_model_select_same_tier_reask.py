@@ -11,8 +11,13 @@ Contract pinned here, for ``model_select_dispatch.dispatch_task``:
 * Every rejected attempt carries ``failure_class``: one of ``format``,
   ``environment``, ``permission`` or ``capability``. Accepted attempts carry none.
   - ``format``: the executor exited 0 and the acceptance reason starts with
-    ``acceptance_pattern_missing:`` (the built-in pattern check) or ``format:``
-    (convention for custom acceptance checks).
+    ``format:``. The built-in check reports a missing *format* pattern
+    (``cli_acceptance_check(format_patterns=...)``, CLI ``--format-pattern``) as
+    ``format: missing pattern <regex>``; custom checks use the same prefix.
+    A missing *content* pattern (``--accept-pattern``) stays
+    ``acceptance_pattern_missing: ...`` and is a capability failure, because a
+    content check (for example "most severe finding is line 18") measures
+    answer quality, not layout.
   - ``permission``: non-zero exit or executor exception whose stderr names a
     permission/authorization denial (``PermissionError``, ``permission denied``,
     ``access is denied``, ``EACCES``, ``EPERM``, ``unauthorized``, ``forbidden``,
@@ -84,7 +89,7 @@ def scripted(*results):
 
 def missing_verdict(attempt):
     return (True, None) if "VERDICT: ACCEPT" in attempt["stdout"] else (
-        False, f"acceptance_pattern_missing: {VERDICT}")
+        False, f"format: missing pattern {VERDICT}")
 
 
 def run(policy, executor, acceptance=missing_verdict, **kwargs):
@@ -189,7 +194,7 @@ def test_capability_rejection_reason_escalates(policy):
 
 
 def test_reask_then_capability_failure_resumes_escalation(policy):
-    acceptance = Mock(side_effect=[(False, f"acceptance_pattern_missing: {VERDICT}"),
+    acceptance = Mock(side_effect=[(False, f"format: missing pattern {VERDICT}"),
                                    (False, "wrong answer"), (True, None)])
     executor = scripted(obs(), obs(), obs("gpt-6.1-terra"))
     result, escalate = run(policy, executor, acceptance=acceptance)
@@ -201,8 +206,8 @@ def test_reask_then_capability_failure_resumes_escalation(policy):
 
 def test_reask_budget_is_once_per_task(policy):
     # format at T1 (re-ask), capability at T1 (escalate), format at T2: no second re-ask -> HOLD.
-    acceptance = Mock(side_effect=[(False, f"acceptance_pattern_missing: {VERDICT}"), (False, "wrong answer"),
-                                   (False, f"acceptance_pattern_missing: {VERDICT}"), (True, None)])
+    acceptance = Mock(side_effect=[(False, f"format: missing pattern {VERDICT}"), (False, "wrong answer"),
+                                   (False, f"format: missing pattern {VERDICT}"), (True, None)])
     executor = scripted(obs(), obs(), obs("gpt-6.1-terra"), obs("gpt-6.1-terra"))
     result, _ = run(policy, executor, acceptance=acceptance)
     assert result["status"] == "HOLD" and result["hold_reason"] == "format_failure_persisted"
@@ -238,3 +243,37 @@ def test_accepted_first_attempt_reports_zero_retries(policy):
     result, _ = run(policy, scripted(obs(stdout="VERDICT: ACCEPT")))
     assert result["status"] == "COMPLETED" and result["same_tier_retry_count"] == 0
     assert "failure_class" not in result["attempts"][0]
+
+
+def test_builtin_format_pattern_reports_format_before_content():
+    check = dispatch.cli_acceptance_check([r"line 18"], format_patterns=[VERDICT])
+    assert check({"stdout": "line 18"}) == (False, f"format: missing pattern {VERDICT}")
+    assert check({"stdout": "VERDICT: ACCEPT"}) == (False, "acceptance_pattern_missing: line 18")
+    assert check({"stdout": "VERDICT: ACCEPT\nline 18"}) == (True, None)
+    assert dispatch.cli_acceptance_check(format_patterns=[VERDICT]) is not None
+
+
+def test_builtin_format_pattern_drives_same_tier_reask(policy):
+    executor = scripted(obs(stdout="looks good"), obs(stdout="VERDICT: ACCEPT"))
+    check = dispatch.cli_acceptance_check(format_patterns=[VERDICT])
+    result, escalate = run(policy, executor, acceptance=check)
+    assert result["status"] == "COMPLETED" and result["same_tier_retry_count"] == 1
+    assert result["attempts"][0]["failure_class"] == "format" and result["escalation_count"] == 0
+    escalate.assert_not_called()
+
+
+def test_missing_content_pattern_is_capability_and_escalates(policy):
+    executor = scripted(obs(stdout="ranked line 18 as MEDIUM"), obs("gpt-6.1-terra", stdout="most severe: line 18"))
+    check = dispatch.cli_acceptance_check([r"most severe\D{0,20}18"])
+    result, escalate = run(policy, executor, acceptance=check)
+    assert result["attempts"][0]["failure_class"] == "capability"
+    assert result["status"] == "COMPLETED" and result["escalation_count"] == 1
+    assert result["same_tier_retry_count"] == 0
+
+
+def test_cli_format_pattern_is_reserved_for_operators(capsys):
+    with patch.object(dispatch, "_live_executor") as execute:
+        rc = dispatch.main(["--task", "Summarize input", "--platform", "codex", "--agent", "--tool-grant", "read",
+                            "--format-pattern", VERDICT])
+    assert rc != 0 and "agent dispatch reserves" in capsys.readouterr().out
+    execute.assert_not_called()

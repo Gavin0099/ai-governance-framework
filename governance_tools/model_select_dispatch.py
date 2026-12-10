@@ -1646,9 +1646,17 @@ def answer_text(attempt) -> str:
     return ("" if events else stdout) if answer is None else answer
 
 
-def cli_acceptance_check(patterns=(), command=None, *, cwd=None, timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
+def cli_acceptance_check(patterns=(), command=None, *, format_patterns=(), cwd=None,
+                         timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
+    """Build an acceptance check from content patterns, format patterns and a command.
+
+    A missing format pattern (for example a required ``VERDICT:`` line) is
+    reported as ``format: ...`` and is re-asked at the same tier; a missing
+    content pattern stays ``acceptance_pattern_missing: ...`` and escalates.
+    """
     try:
         compiled = [re.compile(pattern) for pattern in patterns]
+        formats = [re.compile(pattern) for pattern in format_patterns]
     except (re.error, TypeError) as exc:
         raise ValueError(f"invalid acceptance pattern: {exc}") from exc
     if command is not None and (not isinstance(command, list) or not command
@@ -1656,11 +1664,14 @@ def cli_acceptance_check(patterns=(), command=None, *, cwd=None, timeout_seconds
         raise ValueError("acceptance command must be a non-empty JSON array of strings")
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be a positive finite number")
-    if not compiled and command is None:
+    if not compiled and not formats and command is None:
         return None
 
     def check(attempt):
         text = answer_text(attempt)
+        for pattern in formats:
+            if not pattern.search(text):
+                return False, f"format: missing pattern {pattern.pattern}"
         for pattern in compiled:
             if not pattern.search(text):
                 return False, f"acceptance_pattern_missing: {pattern.pattern}"
@@ -1872,8 +1883,30 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
     return attempt
 
 
+def _failure_class(attempt):
+    """Classify a rejected attempt without inferring capability from infrastructure failures."""
+    reason = (attempt.get("acceptance_reason") or "").lower()
+    if attempt["rc"] == 0:
+        if reason.startswith("format:"):
+            return "format"
+    else:
+        stderr = attempt["stderr"].lower()
+        if any(signal in stderr for signal in (
+            "permissionerror", "permission denied", "access is denied", "eacces", "eperm",
+            "unauthorized", "forbidden",
+        )) or re.search(r"\b(?:401|403)\b", stderr):
+            return "permission"
+        if any(signal in stderr for signal in (
+            "filenotfounderror", "modulenotfounderror", "no module named", "command not found",
+            "is not recognized as an internal or external command", "enoent", "connectionerror",
+            "econnreset", "econnrefused", "could not resolve host",
+        )):
+            return "environment"
+    return "capability"
+
+
 def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count, hold_reason=None, *,
-           tool_grant=None, allowed_commands=(), execution_mode="legacy_operator"):
+           same_tier_retry_count=0, tool_grant=None, allowed_commands=(), execution_mode="legacy_operator"):
     last = attempts[-1] if attempts else None
 
     def total(key):
@@ -1890,6 +1923,7 @@ def _audit(status, initial_tier, tier_reason, route, attempts, escalation_count,
         "tier_reason": tier_reason,
         "escalated": escalation_count > 0,
         "escalation_count": escalation_count,
+        "same_tier_retry_count": same_tier_retry_count,
         "final_profile": last["route"]["effective_profile"] if last else route["effective_profile"],
         # The registered effort to apply; None when the profile sets none.
         "final_effort": (last["route"] if last else route).get("effective_effort"),
@@ -1972,9 +2006,13 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     route = select_route(platform, tier, requested_profile=requested_profile,
                          strict_profile=strict_profile, available_profiles=available_profiles,
                          policy_path=policy_path, account_mode=account_mode, vscode_profiles=vscode_profiles)
-    audit = partial(_audit, tool_grant=tool_grant, allowed_commands=allowed_commands,
-                    execution_mode=execution_mode)
-    attempts, escalations = [], 0
+    attempts, escalations, same_tier_retries = [], 0, 0
+
+    def audit(*args, **kwargs):
+        return _audit(*args, same_tier_retry_count=same_tier_retries, tool_grant=tool_grant,
+                      allowed_commands=allowed_commands, execution_mode=execution_mode, **kwargs)
+
+    attempt_task = task_description
     while True:
         hold_reason = route["hold_reason"]
         if route["decision"] == "HOLD" or (tier == "T0" and route["effective_profile"] != "deterministic"):
@@ -2003,10 +2041,13 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                 _live_executor, codex_sessions_root=codex_sessions_root, copilot_state_root=copilot_state_root,
                 antigravity_conversations_root=antigravity_conversations_root, **executor_limits)
             execution_cwd = str(Path.cwd() if cwd is None else cwd)
-        attempt = _attempt(route, task_description, execution_cwd, deterministic_cmd, execute, acceptance_check,
+        attempt = _attempt(route, attempt_task, execution_cwd, deterministic_cmd, execute, acceptance_check,
                            require_model=scoped_read or (strict_profile and requested_profile is not None),
                            scoped_read=scoped_read)
         attempts.append(attempt)
+        attempt_task = task_description
+        if not attempt["accepted"]:
+            attempt["failure_class"] = _failure_class(attempt)
         if scoped_read and not attempt["accepted"]:
             return audit("HOLD", tier, reason, route, attempts, escalations,
                          attempt.get("scoped_hold", "scoped_inference_unconfirmed"))
@@ -2019,6 +2060,18 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         if attempt.get("dispatch_uncertain") is True:
             hold = "executor_timeout_unconfirmed_cleanup" if attempt.get("timed_out") else f"{platform}_dispatch_unconfirmed"
             return audit("HOLD", tier, reason, route, attempts, escalations, hold)
+        # Format, environment and permission failures are not evidence of a weaker
+        # model: re-ask once per task on the same route instead of escalating.
+        cls = attempt["failure_class"]
+        if cls != "capability":
+            if same_tier_retries:
+                return audit("HOLD", tier, reason, route, attempts, escalations, f"{cls}_failure_persisted")
+            same_tier_retries = 1
+            if cls == "format":
+                attempt_task = (f"{task_description}\n\nYour previous answer did not meet the required output "
+                                f"format ({attempt['acceptance_reason']}). Do the same task again and follow "
+                                "that format exactly.")
+            continue
         if strict_profile and requested_profile is not None:
             return audit("HOLD", tier, reason, route, attempts, escalations, "strict_profile_escalation_blocked")
         if escalations >= max_escalations:
@@ -2065,6 +2118,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-escalations", type=int, default=2)
     parser.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--accept-pattern", action="append", default=[])
+    parser.add_argument("--format-pattern", action="append", default=[],
+                        help="required output-format regex; a miss is re-asked once at the same tier")
     parser.add_argument("--accept-cmd-json")
     parser.add_argument("--deterministic-cmd", nargs=argparse.REMAINDER,
                         help="T0 command argv; must be the last option")
@@ -2080,9 +2135,10 @@ def main(argv: list[str] | None = None) -> int:
     task = args.pop("task")
     required_text = args.pop("require_output_text")
     patterns, accept_cmd = args.pop("accept_pattern"), args.pop("accept_cmd_json")
+    format_patterns = args.pop("format_pattern")
     try:
         if args["invocation_source"] == "agent" and (
-            out is not None or patterns or accept_cmd is not None or required_text is not None
+            out is not None or patterns or format_patterns or accept_cmd is not None or required_text is not None
             or args["deterministic_cmd"] is not None
             or any(args.get(name) is not None for name in _AGENT_FILESYSTEM_INPUTS)
         ):
@@ -2090,7 +2146,8 @@ def main(argv: list[str] | None = None) -> int:
         if args["policy_path"] is None:
             args["policy_path"] = DEFAULT_POLICY_PATH
         command = json.loads(accept_cmd) if accept_cmd is not None else None
-        cli_check = cli_acceptance_check(patterns, command, cwd=args["cwd"], timeout_seconds=args["timeout_seconds"])
+        cli_check = cli_acceptance_check(patterns, command, format_patterns=format_patterns, cwd=args["cwd"],
+                                         timeout_seconds=args["timeout_seconds"])
         if required_text is not None and (not required_text or args["platform"] != "vscode"):
             raise ValueError("--require-output-text requires platform vscode and non-empty text")
         args["vscode_profiles"] = parse_vscode_profiles(args["vscode_profiles"])

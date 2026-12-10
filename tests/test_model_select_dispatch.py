@@ -703,7 +703,9 @@ def test_missing_deterministic_command_or_unsupported_executor_fails_without_pro
 def test_native_spawn_failure_is_audited_and_capped(policy):
     with patch.object(dispatch, "_run_native_command", side_effect=FileNotFoundError("missing CLI")) as run:
         result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, max_escalations=0)
-    assert result["status"] == "FAILED" and run.call_count == 1
+    # R04: a missing CLI is an environment failure: one same-tier re-ask, then HOLD.
+    assert result["status"] == "HOLD" and run.call_count == 2
+    assert result["hold_reason"] == "environment_failure_persisted"
     assert "FileNotFoundError: missing CLI" in result["attempts"][0]["stderr"]
 
 
