@@ -82,3 +82,17 @@ def test_escaped_double_quote_keeps_the_argument_open():
 
 def test_backslash_is_literal_inside_single_quotes():
     assert _reads("echo 'C:\\path\\'\ncat real.txt") == ["real.txt"]
+
+
+# Independent review P2: quotes inside an unquoted shell comment do not open a span; a
+# word starting with "#" outside quotes ends the scanned part of that physical line.
+def test_apostrophe_in_a_comment_line_does_not_swallow_later_reads():
+    assert _reads("cat a.txt\n# don't touch\ncat b.txt\ncat c.txt") == ["a.txt", "b.txt", "c.txt"]
+
+
+def test_apostrophe_in_a_trailing_comment_does_not_swallow_later_reads():
+    assert _reads("cat a.txt\ncat b.txt # it's\ncat c.txt") == ["a.txt", "b.txt", "c.txt"]
+
+
+def test_hash_inside_a_word_or_quote_is_not_a_comment():
+    assert _reads('cat a#b.txt; python -c "\n# not a comment, it\'s code\n"; cat c.txt') == ["a#b.txt", "c.txt"]
