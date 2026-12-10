@@ -100,7 +100,10 @@ def verify_claude_session(transcript_path, subagent_dir=None):
                 meta_path = file.with_name("agent-" + aid + ".meta.json")
                 meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else None
                 valid = bool(lines) and all(
-                    line.get("agentId") == aid and line.get("isSidechain") is True
+                    line.get("agentId") == aid
+                    and (line.get("isSidechain") is True or
+                         ("isSidechain" not in line and
+                          line.get("type") not in ("user", "assistant", "attachment")))
                     and (not line.get("sessionId") or
                          (len(sessions) == 1 and line["sessionId"] in sessions))
                     for line in lines)
