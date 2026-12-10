@@ -1414,24 +1414,36 @@ TOOL_GRANTS = ("read", "verify", "write")
 _COMMAND_PREFIX = re.compile(r"[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*")
 
 
-def _read_native_output(stream):
+def _read_native_output(stream, limit=_NATIVE_OUTPUT_LIMIT):
     size = os.fstat(stream.fileno()).st_size
-    if size > _NATIVE_OUTPUT_LIMIT:
+    if size > limit:
         raise ValueError("native_output_limit_exceeded")
     stream.seek(0)
     return stream.read(size).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None):
+def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None, output_limit=_NATIVE_OUTPUT_LIMIT):
     # On Windows a descendant may hold inherited output pipes open even
     # after the parent has been killed. Files avoid an unbounded pipe drain.
     with TemporaryFile() as stdin, TemporaryFile() as stdout, TemporaryFile() as stderr:
         stdin.write(prompt.encode("utf-8"))
         stdin.seek(0)
-        proc = subprocess.run(command, stdin=stdin, stdout=stdout, stderr=stderr,
-                              cwd=cwd, timeout=timeout, shell=False, env=env)
-        return subprocess.CompletedProcess(proc.args, proc.returncode,
-                                           _read_native_output(stdout), _read_native_output(stderr))
+        proc = subprocess.Popen(command, stdin=stdin, stdout=stdout, stderr=stderr,
+                                cwd=cwd, shell=False, env=env, start_new_session=os.name != "nt")
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            stopped = _stop_native_process_tree(proc)
+            error = subprocess.TimeoutExpired if stopped else _NativeProcessTreeUnconfirmed
+            raise error(command, timeout) from exc
+        except BaseException:
+            try:
+                _stop_native_process_tree(proc)
+            except BaseException:
+                pass
+            raise
+        return subprocess.CompletedProcess(command, rc,
+                                           _read_native_output(stdout, output_limit), _read_native_output(stderr, output_limit))
 
 
 class _NativeProcessTreeUnconfirmed(subprocess.TimeoutExpired):
@@ -1739,8 +1751,9 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     else:
         try:
             completed = _run_bounded_codex(command, prompt, cwd, timeout)
-        except subprocess.TimeoutExpired:
-            return {"rc": 1, "stderr": "native dispatch timed out", "dispatch_uncertain": True}
+        except subprocess.TimeoutExpired as exc:
+            return {"rc": 1, "stderr": "native dispatch timed out", "dispatch_uncertain": True,
+                    "process_tree_stopped": not isinstance(exc, _NativeProcessTreeUnconfirmed)}
     result = {"rc": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
     if timed_out:
         result["timed_out"] = True
@@ -1824,7 +1837,8 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
             for key in ("scoped_hold", "isolation_evidence"):
                 if key in result:
                     attempt[key] = copy.deepcopy(result[key])
-        for key in ("model_evidence", "telemetry_error", "dispatch_uncertain", "timed_out"):
+        for key in ("model_evidence", "telemetry_error", "dispatch_uncertain", "timed_out",
+                    "process_tree_stopped"):
             if key in result:
                 attempt[key] = copy.deepcopy(result[key])
     except Exception as exc:

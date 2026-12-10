@@ -86,7 +86,8 @@ def verify_claude_session(transcript_path, subagent_dir=None):
                                "calls": None, "linked": False})
             if line.get("type") == "user" and block.get("type") == "tool_result":
                 tool = block.get("tool_use_id")
-                aid = (line.get("toolUseResult") or {}).get("agentId")
+                tool_result = line.get("toolUseResult")
+                aid = tool_result.get("agentId") if isinstance(tool_result, dict) else None
                 if tool and aid:
                     results.setdefault(tool, set()).add(aid)
 
@@ -99,7 +100,10 @@ def verify_claude_session(transcript_path, subagent_dir=None):
                 meta_path = file.with_name("agent-" + aid + ".meta.json")
                 meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else None
                 valid = bool(lines) and all(
-                    line.get("agentId") == aid and line.get("isSidechain") is True
+                    line.get("agentId") == aid
+                    and (line.get("isSidechain") is True or
+                         ("isSidechain" not in line and
+                          line.get("type") not in ("user", "assistant", "attachment")))
                     and (not line.get("sessionId") or
                          (len(sessions) == 1 and line["sessionId"] in sessions))
                     for line in lines)

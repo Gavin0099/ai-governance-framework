@@ -163,20 +163,30 @@ def test_previously_completed_run_holds_after_worktree_head_changes(worktree):
 
 def test_foreground_codex_timeout_leaves_hold_without_replacement(tmp_path, monkeypatch):
     launches = []
-    run = subprocess.run
+    popen = subprocess.Popen
 
-    def timed_out(command, *args, **kwargs):
-        if command[:2] == ["codex-fixture", "exec"]:
+    # The bounded Codex runner waits on a Popen and stops the process tree on
+    # timeout (O300 B2 W15-W17), so the fixture times out the wait instead of run().
+    class TimedOut:
+        def __init__(self, command, *args, **kwargs):
             launches.append(command)
-            assert kwargs["timeout"] == 120
+            assert "timeout" not in kwargs and "capture_output" not in kwargs
             assert kwargs["stdin"].read() == b"Lookup"
-            assert "capture_output" not in kwargs
             assert kwargs["stdout"].fileno() >= 0 and kwargs["stderr"].fileno() >= 0
-            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-        return run(command, *args, **kwargs)
+            self.command = command
+
+        def wait(self, timeout=None):
+            assert timeout == 120
+            raise subprocess.TimeoutExpired(self.command, timeout)
+
+    def fake_popen(command, *args, **kwargs):
+        if command[:2] == ["codex-fixture", "exec"]:
+            return TimedOut(command, *args, **kwargs)
+        return popen(command, *args, **kwargs)
 
     monkeypatch.setattr(model_select_dispatch, "_cli", lambda _: "codex-fixture")
-    monkeypatch.setattr(model_select_dispatch.subprocess, "run", timed_out)
+    monkeypatch.setattr(model_select_dispatch.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(model_select_dispatch, "_stop_native_process_tree", lambda _process: True)
     audit = model_select_dispatch.dispatch_task(
         "Lookup", platform="codex", cwd=tmp_path, task_kind="lookup",
         codex_timeout=120,
