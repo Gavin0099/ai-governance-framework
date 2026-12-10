@@ -82,6 +82,18 @@ def observation(model="gpt-6-luna", *, rc=0, cost=0.25, duration=10):
                       "reasoning_tokens": 2, "cost_usd": cost, "duration_ms": duration}}
 
 
+def capability_check(failures=None, reason="wrong answer"):
+    """Acceptance callback whose rejections are R04 capability failures.
+
+    The first ``failures`` attempts (all of them when None) exit 0 but are
+    rejected on content, the only failure class that escalates.
+    """
+    def check(attempt):
+        return (False, reason) if failures is None or check_mock.call_count <= failures else (True, "ok")
+    check_mock = Mock(side_effect=check)
+    return check_mock
+
+
 def write_jsonl(path, events):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
@@ -181,6 +193,7 @@ def test_dispatch_selects_real_route_before_executor_and_returns_full_audit(poli
     assert result == {
         "status": "COMPLETED", "executed": True, "initial_tier": "T1", "final_tier": "T1",
         "tier_reason": "description: T1", "escalated": False, "escalation_count": 0,
+        "same_tier_retry_count": 0,
         "final_profile": "gpt-6-luna", "final_effort": "low", "final_effective_model": "gpt-6-luna",
         "model_verified": True, "hold_reason": None, "capability_limit": None, "total_cost_usd": 0.25, "total_duration_ms": 10,
         "execution_mode": "legacy_operator", "tool_grant": None, "allowed_commands": [],
@@ -241,16 +254,19 @@ def test_dispatch_rejected_attempt_escalates_with_same_task_and_acceptance(polic
     assert acceptance.call_count == 2
 
 
-def test_dispatch_nonzero_exit_escalates_without_running_acceptance_on_failure(policy):
+def test_dispatch_nonzero_exit_without_signal_holds_unclassified_without_running_acceptance(policy):
+    # R04: a nonzero exit without a recognized signal is "unknown", never capability evidence.
     executor = scripted(observation(rc=7), observation("gpt-6.1-terra"))
     acceptance = Mock(return_value=(True, "ok"))
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
                                     executor=executor, acceptance_check=acceptance)
-    assert result["status"] == "COMPLETED" and len(result["attempts"]) == 2
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
+    assert len(result["attempts"]) == executor.call_count == 1
     assert result["attempts"][0]["rc"] == 7
     assert result["attempts"][0]["acceptance_reason"] == "executor_exit: 7"
-    assert result["final_profile"] == "gpt-6.1-terra" and result["model_verified"] is True
-    acceptance.assert_called_once()
+    assert result["attempts"][0]["failure_class"] == "unknown"
+    assert result["escalation_count"] == 0 and result["final_profile"] == "gpt-6-luna"
+    acceptance.assert_not_called()
 
 
 @pytest.mark.parametrize("platform,profile,model", [
@@ -265,7 +281,10 @@ def test_dispatch_strict_requested_profile_holds_after_failure(policy, platform,
         result = dispatch.dispatch_task("summary", platform=platform, policy_path=policy,
                                         requested_profile=profile, strict_profile=True,
                                         executor=executor, acceptance_check=acceptance, max_escalations=limit)
-    assert result["status"] == "HOLD" and result["hold_reason"] == "strict_profile_escalation_blocked"
+    # R04: a strict profile blocks escalation on a capability failure (rc == 0, rejected);
+    # an unrecognized nonzero exit HOLDs with its own reason.
+    expected = "strict_profile_escalation_blocked" if rc == 0 else "unclassified_failure"
+    assert result["status"] == "HOLD" and result["hold_reason"] == expected
     assert result["executed"] is True and len(result["attempts"]) == executor.call_count == 1
     assert result["escalation_count"] == 0 and result["escalated"] is False
     assert result["final_tier"] == "T1" and result["final_profile"] == profile
@@ -276,8 +295,9 @@ def test_dispatch_strict_requested_profile_holds_after_failure(policy, platform,
 
 @pytest.mark.parametrize("kwargs", [{"requested_profile": "gpt-6-luna"}, {"strict_profile": True}])
 def test_dispatch_escalation_remains_available_without_strict_explicit_request(policy, kwargs):
-    executor = scripted(observation(rc=1), observation("gpt-6.1-terra"))
-    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=executor, **kwargs)
+    executor = scripted(observation(), observation("gpt-6.1-terra"))
+    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=executor,
+                                    acceptance_check=capability_check(1), **kwargs)
     assert result["status"] == "COMPLETED" and executor.call_count == 2
     assert result["escalation_count"] == 1 and result["final_profile"] == "gpt-6.1-terra"
 
@@ -285,9 +305,9 @@ def test_dispatch_escalation_remains_available_without_strict_explicit_request(p
 @pytest.mark.parametrize("limit,expected_status,count", [
     (0, "FAILED", 1), (1, "FAILED", 2), (2, "FAILED", 3), (3, "HOLD", 3), (8, "HOLD", 3)])
 def test_dispatch_escalation_cap_and_no_stronger_profile(policy, limit, expected_status, count):
-    executor = scripted(observation(rc=1), observation("gpt-6.1-terra", rc=1), observation("gpt-6.2-sol", rc=1))
+    executor = scripted(observation(), observation("gpt-6.1-terra"), observation("gpt-6.2-sol"))
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
-                                    executor=executor, max_escalations=limit)
+                                    executor=executor, acceptance_check=capability_check(), max_escalations=limit)
     assert result["status"] == expected_status and executor.call_count == count
     assert len(result["attempts"]) == count and result["escalation_count"] == count - 1
     if expected_status == "HOLD":
@@ -299,18 +319,20 @@ def test_dispatch_escalation_cap_and_no_stronger_profile(policy, limit, expected
 
 @pytest.mark.parametrize("kind,profile", [("git_sha", "deterministic"), ("security", "gpt-6.1-terra")])
 def test_dispatch_terminal_tiers_hold_after_failure_without_reexecution(policy, kind, profile):
-    executor = scripted(observation(profile, rc=1))
-    result = dispatch.dispatch_task("operation", task_kind=kind, platform="codex", policy_path=policy, executor=executor)
+    executor = scripted(observation(profile))
+    result = dispatch.dispatch_task("operation", task_kind=kind, platform="codex", policy_path=policy, executor=executor,
+                                    acceptance_check=capability_check())
     assert result["status"] == "HOLD" and result["hold_reason"] == "escalation_tier_limit"
     assert len(result["attempts"]) == 1 and executor.call_count == 1
     assert result["escalation_count"] == 0 and result["escalated"] is False
 
 
 def test_dispatch_higher_initial_fallback_is_not_repeated_as_an_escalation(policy):
-    executor = scripted(observation("claude-sonnet-5", rc=1))
+    executor = scripted(observation("claude-sonnet-5"))
     result = dispatch.dispatch_task("summary", platform="claude", available_profiles=["sonnet"],
-                                    policy_path=policy, executor=executor)
+                                    policy_path=policy, executor=executor, acceptance_check=capability_check())
     assert result["status"] == "HOLD" and result["escalation_count"] == 0
+    assert result["attempts"][0]["failure_class"] == "capability"
     assert result["attempts"][0]["route"]["decision"] == "FALLBACK"
     assert result["final_profile"] == "sonnet" and executor.call_count == 1
 
@@ -345,16 +367,18 @@ def test_dispatch_invalid_arguments_never_start_live_executor(policy, kwargs):
 def test_dispatch_malformed_executor_result_is_audited_failure(policy, result):
     audit = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
                                   executor=scripted(result), max_escalations=0)
-    assert audit["status"] == "FAILED" and audit["executed"] is True
+    assert audit["status"] == "HOLD" and audit["hold_reason"] == "unclassified_failure"
+    assert audit["executed"] is True
     assert audit["attempts"][0]["rc"] == 1 and "ValueError" in audit["attempts"][0]["stderr"]
     assert audit["model_verified"] is False and audit["total_cost_usd"] is None
     json.dumps(audit, allow_nan=False)
 
 
-def test_dispatch_executor_exception_is_recorded_then_replaced(policy):
+def test_dispatch_executor_exception_is_recorded_then_holds_as_missing_dependency(policy):
     executor = Mock(side_effect=[FileNotFoundError("CLI missing"), observation("gpt-6.1-terra")])
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=executor)
-    assert result["status"] == "COMPLETED" and len(result["attempts"]) == 2
+    assert result["status"] == "HOLD" and result["hold_reason"] == "environment_dependency_missing"
+    assert len(result["attempts"]) == executor.call_count == 1 and result["escalation_count"] == 0
     assert "CLI missing" in result["attempts"][0]["stderr"]
     assert result["total_cost_usd"] is None and result["total_duration_ms"] is None
 
@@ -363,27 +387,33 @@ def test_dispatch_executor_exception_is_recorded_then_replaced(policy):
 def test_dispatch_bad_acceptance_result_is_rejected_and_audited(policy, verdict):
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
                                     executor=scripted(observation()), acceptance_check=lambda a: verdict, max_escalations=0)
-    assert result["status"] == "FAILED"
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
     assert result["attempts"][0]["acceptance_reason"].startswith("acceptance_check_error:")
 
 
-def test_dispatch_acceptance_exception_escalates_and_callbacks_cannot_mutate_audit(policy):
+def test_dispatch_acceptance_exception_holds_and_callbacks_cannot_mutate_audit(policy):
     def execute(route, task, **kwargs):
         route["effective_profile"] = "untrusted mutation"
         return observation()
 
+    calls = []
+
     def reject(attempt):
         attempt["route"]["effective_profile"] = "untrusted mutation"
         attempt["usage"]["cost_usd"] = 999
-        raise RuntimeError("check failed")
+        calls.append(attempt)
+        if len(calls) == 1:
+            return False, "wrong answer"  # capability failure: escalates
+        raise RuntimeError("check failed")  # acceptance_check_error: unknown, HOLD
 
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=execute,
                                     acceptance_check=reject, max_escalations=1)
-    assert result["status"] == "FAILED" and result["escalation_count"] == 1
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
+    assert result["escalation_count"] == 1 and len(result["attempts"]) == 2
     assert result["attempts"][0]["route"]["effective_profile"] == "gpt-6-luna"
     assert result["attempts"][1]["route"]["effective_profile"] == "gpt-6.1-terra"
     assert result["total_cost_usd"] == 0.5
-    assert "RuntimeError: check failed" in result["attempts"][0]["acceptance_reason"]
+    assert "RuntimeError: check failed" in result["attempts"][1]["acceptance_reason"]
 
 
 @pytest.mark.parametrize("platform,kind,model,verified", [
@@ -574,8 +604,9 @@ def test_unknown_turn_measurement_propagates_without_losing_other_totals(policy,
 ])
 def test_turn_without_usage_cannot_disappear_from_attempt_or_dispatch_totals(policy, incomplete):
     events = [{"type": "turn.completed", "usage": observation()["usage"]}, incomplete]
-    executor = scripted({"rc": 1, "stdout": json.dumps(events)}, observation("gpt-6.1-terra"))
-    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=executor)
+    executor = scripted({"rc": 0, "stdout": json.dumps(events)}, observation("gpt-6.1-terra"))
+    result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, executor=executor,
+                                    acceptance_check=capability_check(1))
     assert result["status"] == "COMPLETED" and len(result["attempts"]) == 2
     assert all(value is None for value in result["attempts"][0]["usage"].values())
     assert result["total_cost_usd"] is None and result["total_duration_ms"] is None
@@ -628,7 +659,8 @@ def test_usage_overflow_cannot_break_json_audit(policy):
 
 def test_unknown_cost_of_any_attempt_does_not_disappear_from_total(policy):
     result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy,
-                                    executor=scripted(observation(rc=1, cost=None), observation("gpt-6.1-terra", cost=0.4)))
+                                    executor=scripted(observation(cost=None), observation("gpt-6.1-terra", cost=0.4)),
+                                    acceptance_check=capability_check(1))
     assert result["status"] == "COMPLETED" and result["total_cost_usd"] is None
     assert result["attempts"][1]["usage"]["cost_usd"] == 0.4
 
@@ -695,14 +727,18 @@ def test_missing_deterministic_command_or_unsupported_executor_fails_without_pro
     monkeypatch.setattr(dispatch.shutil, "which", lambda name: None)
     with patch.object(dispatch, "_run_native_command") as run:
         result = dispatch.dispatch_task("operation", task_kind=kind, platform=platform, policy_path=policy, max_escalations=0)
-    assert result["status"] == "FAILED" and result["attempts"][0]["rc"] == 1
+    # A deterministic T0 failure keeps the product verdict; a model route HOLDs unclassified.
+    expected = ("FAILED", None) if kind == "git_sha" else ("HOLD", "unclassified_failure")
+    assert (result["status"], result["hold_reason"]) == expected and result["attempts"][0]["rc"] == 1
     run.assert_not_called()
 
 
 def test_native_spawn_failure_is_audited_and_capped(policy):
     with patch.object(dispatch, "_run_native_command", side_effect=FileNotFoundError("missing CLI")) as run:
         result = dispatch.dispatch_task("summary", platform="codex", policy_path=policy, max_escalations=0)
-    assert result["status"] == "FAILED" and run.call_count == 1
+    # R04: a missing CLI is a dependency failure: HOLD at once, no re-ask, no escalation.
+    assert result["status"] == "HOLD" and run.call_count == 1
+    assert result["hold_reason"] == "environment_dependency_missing" and result["escalation_count"] == 0
     assert "FileNotFoundError: missing CLI" in result["attempts"][0]["stderr"]
 
 
@@ -939,7 +975,7 @@ def test_codex_missing_conflicting_or_wrong_profile_native_evidence_rejects_succ
     write_jsonl(tmp_path / "rollout-fixed-thread-1.jsonl", events)
     acceptance = Mock(return_value=(True, "cannot override identity failure"))
     result = live_codex(policy, tmp_path, codex_stdout(model=stdout_model), acceptance_check=acceptance)
-    assert result["status"] == "FAILED" and result["model_verified"] is False
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure" and result["model_verified"] is False
     assert result["attempts"][0]["accepted"] is False
     assert result["attempts"][0]["acceptance_reason"].startswith("telemetry_verification_failed:")
     assert result["attempts"][0]["usage"]["input_tokens"] == 120
@@ -950,7 +986,7 @@ def test_codex_conflict_across_matching_files_cannot_be_hidden_by_stdout(policy,
     write_jsonl(tmp_path / "a/rollout-a-thread-1.jsonl", [{"model": "gpt-6-luna"}])
     write_jsonl(tmp_path / "b/rollout-b-thread-1.jsonl", [{"model": "gpt-6.1-terra"}])
     result = live_codex(policy, tmp_path, codex_stdout(model="gpt-6-luna"))
-    assert result["status"] == "FAILED" and result["final_effective_model"] is None
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure" and result["final_effective_model"] is None
     assert result["attempts"][0]["model_evidence"]["observed_models"] == ["gpt-6-luna", "gpt-6.1-terra"]
 
 
@@ -961,7 +997,7 @@ def test_codex_missing_empty_or_malformed_rollout_fails_closed(policy, tmp_path,
     if content is not None:
         (tmp_path / "rollout-fixed-thread-1.jsonl").write_text(content, encoding="utf-8")
     result = live_codex(policy, tmp_path, codex_stdout(model="gpt-6-luna"))
-    assert result["status"] == "FAILED" and not result["model_verified"]
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure" and not result["model_verified"]
     assert result["attempts"][0]["rc"] == 0
 
 
@@ -969,7 +1005,7 @@ def test_codex_missing_empty_or_malformed_rollout_fails_closed(policy, tmp_path,
 def test_codex_invalid_thread_id_never_selects_rollout(policy, tmp_path, sid):
     with patch.object(dispatch.os, "scandir") as lookup:
         result = live_codex(policy, tmp_path, codex_stdout(sid))
-    assert result["status"] == "FAILED" and not result["model_verified"]
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure" and not result["model_verified"]
     lookup.assert_not_called()
 
 
@@ -980,7 +1016,7 @@ def test_codex_invalid_thread_id_never_selects_rollout(policy, tmp_path, sid):
 def test_codex_missing_or_ambiguous_thread_binding_is_not_replaced_by_latest_rollout(policy, tmp_path, started):
     write_jsonl(tmp_path / "rollout-fixed-a.jsonl", [{"model": "gpt-6-luna"}])
     result = live_codex(policy, tmp_path, "\n".join(json.dumps(event) for event in started))
-    assert result["status"] == "FAILED" and not result["model_verified"]
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure" and not result["model_verified"]
 
 
 COPILOT_SID = "12345678-1234-1234-1234-123456789abc"
@@ -1076,7 +1112,7 @@ def test_copilot_cmd_metacharacters_never_reach_batch_wrapper_argv(
     # wrapper without the npm native package is never executed.
     assert lookup.call_args_list[0].args == ("copilot.exe",)
     assert all(call.args[0] in ("copilot.exe", "copilot.cmd") for call in lookup.call_args_list)
-    assert result["status"] == "FAILED" and not result["model_verified"]
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure" and not result["model_verified"]
     assert "copilot_native_executable_required" in result["attempts"][0]["stderr"]
 
 
@@ -1116,7 +1152,7 @@ def test_npm_shim_runs_the_packaged_native_binary_never_the_shim(policy, tmp_pat
     assert command[0] == str(native) and command[0].endswith("copilot.exe")
     assert str(shim) not in command
     assert command[5:7] == ["-p", "summary&ver|echo pwned %PATH%"]
-    assert result["status"] == "FAILED" and result["attempts"][0]["rc"] == 1
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure" and result["attempts"][0]["rc"] == 1
 
 
 def test_npm_shim_without_native_package_is_refused(policy, tmp_path):
@@ -1156,7 +1192,7 @@ def test_builtin_copilot_never_resumes_an_existing_generated_id(policy, tmp_path
     with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch, "_run_native_command") as run:
         result = dispatch.dispatch_task("summary", platform="copilot", policy_path=policy,
                                         copilot_state_root=tmp_path, max_escalations=0)
-    assert result["status"] == "FAILED" and "already_exists" in result["attempts"][0]["stderr"]
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure" and "already_exists" in result["attempts"][0]["stderr"]
     run.assert_not_called()
 
 
@@ -1170,7 +1206,7 @@ def test_builtin_copilot_rejects_wrong_surface_or_missing_native_session(policy,
     with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), patch.object(dispatch, "_run_native_command", side_effect=run):
         result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=tmp_path / "state", max_escalations=0, acceptance_check=acceptance)
-    assert result["status"] == "FAILED" and not result["model_verified"]
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure" and not result["model_verified"]
     assert result["attempts"][0]["rc"] == 0 and not result["attempts"][0]["accepted"]
     acceptance.assert_not_called()
 
@@ -1311,8 +1347,9 @@ def test_antigravity_dispatch_native_tiers_with_observed_models(policy, kind, pr
 
 
 def test_antigravity_dispatch_escalates_through_each_native_profile(policy):
-    executor = scripted(observation("gemini-4-hydrogen-low", rc=1), observation("gemini-4-hydrogen-medium", rc=1), observation("gemini-4-hydrogen-xhigh"))
-    result = dispatch.dispatch_task("summary", platform="antigravity", policy_path=policy, executor=executor)
+    executor = scripted(observation("gemini-4-hydrogen-low"), observation("gemini-4-hydrogen-medium"), observation("gemini-4-hydrogen-xhigh"))
+    result = dispatch.dispatch_task("summary", platform="antigravity", policy_path=policy, executor=executor,
+                                    acceptance_check=capability_check(2))
     assert result["status"] == "COMPLETED" and result["model_verified"] is True
     assert result["escalation_count"] == 2 and result["final_tier"] == "T3"
     assert [a["route"]["effective_profile"] for a in result["attempts"]] == ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh"]
@@ -1320,9 +1357,9 @@ def test_antigravity_dispatch_escalates_through_each_native_profile(policy):
 
 @pytest.mark.parametrize("profile", ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh"])
 def test_antigravity_strict_failure_holds_without_substitution(policy, profile):
-    executor = scripted(observation(profile, rc=1))
+    executor = scripted(observation(profile))
     result = dispatch.dispatch_task("summary", platform="antigravity", policy_path=policy, requested_profile=profile,
-                                    strict_profile=True, executor=executor)
+                                    strict_profile=True, executor=executor, acceptance_check=capability_check())
     assert result["status"] == "HOLD" and result["hold_reason"] == "strict_profile_escalation_blocked"
     assert result["escalation_count"] == 0 and executor.call_count == 1
 
@@ -1444,10 +1481,11 @@ def test_copilot_native_escalation_keeps_each_sessions_identity_and_usage(policy
         tier = "balance" if first else "intelligence"
         model = COPILOT_MODEL if first else "gpt-6-luna"
         copilot_state(state, tmp_path, sid=sid, events=copilot_events(tmp_path, sid, response=model, tier=tier))
-        return subprocess.CompletedProcess(command, 7 if first else 0, "answer", "failed" if first else "")
+        return subprocess.CompletedProcess(command, 0, "answer", "")
+    acceptance = capability_check(1)
     with patch.object(dispatch.uuid, "uuid4", side_effect=sids), patch.object(dispatch, "_run_native_command", side_effect=run) as execute:
         result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
-                                        copilot_state_root=state, account_mode="auto_only")
+                                        copilot_state_root=state, account_mode="auto_only", acceptance_check=acceptance)
     assert result["status"] == "COMPLETED" and result["model_verified"] is True and execute.call_count == 2
     assert result["escalation_count"] == 1 and result["final_profile"] == "auto:intelligence"
     assert [a["model_evidence"]["session_id"] for a in result["attempts"]] == sids
@@ -1462,7 +1500,7 @@ def test_codex_rollout_path_escape_cannot_supply_model(policy, tmp_path):
         return tmp_path.parent / "outside.jsonl" if candidate == path else resolve(candidate, *args, **kwargs)
     with patch.object(Path, "resolve", resolved):
         result = live_codex(policy, tmp_path)
-    assert result["status"] == "FAILED" and "path_mismatch" in result["attempts"][0]["telemetry_error"]
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure" and "path_mismatch" in result["attempts"][0]["telemetry_error"]
 
 
 
@@ -1549,11 +1587,11 @@ def test_auto_only_flexible_request_holds_with_zero_calls_when_no_authorized_aut
 
 @pytest.mark.parametrize("requested", [None, "gpt-6-luna"])
 def test_auto_only_dispatch_escalates_balance_to_intelligence_then_holds_without_third_call(policy, requested):
-    executor = scripted(observation("gpt-6-luna", rc=1), observation("claude-sonnet-5", rc=1))
+    executor = scripted(observation("gpt-6-luna"), observation("claude-sonnet-5"))
     audit = dispatch.dispatch_task(
         "summary", platform="copilot", requested_profile=requested, account_mode="auto_only",
         available_profiles=iter(["gpt-6-luna", "claude-sonnet-5", "auto:balance", "auto:intelligence"]),
-        policy_path=policy, executor=executor,
+        policy_path=policy, executor=executor, acceptance_check=capability_check(),
     )
     assert audit["status"] == "HOLD" and audit["hold_reason"] == "no_stronger_profile_available"
     assert audit["final_tier"] == "T3" and audit["final_profile"] == "auto:intelligence"
@@ -1567,10 +1605,10 @@ def test_auto_only_dispatch_escalates_balance_to_intelligence_then_holds_without
 
 
 def test_auto_only_dispatch_holds_after_balance_when_intelligence_is_unavailable(policy):
-    executor = scripted(observation("gpt-6-luna", rc=1))
+    executor = scripted(observation("gpt-6-luna"))
     audit = dispatch.dispatch_task(
         "summary", platform="copilot", available_profiles=["gpt-6-luna", "auto:balance"],
-        account_mode="auto_only", policy_path=policy, executor=executor,
+        account_mode="auto_only", policy_path=policy, executor=executor, acceptance_check=capability_check(),
     )
     assert audit["status"] == "HOLD" and audit["hold_reason"] == "no_stronger_profile_available"
     assert audit["final_profile"] == "auto:balance" and audit["escalation_count"] == 0
@@ -1892,7 +1930,7 @@ def test_vscode_node_does_not_execute_cwd_decoy(tmp_path, monkeypatch):
     run.assert_not_called()
 
 
-def test_executor_timeout_is_rejected_and_escalates_with_partial_output(policy, tmp_path):
+def test_executor_timeout_is_rejected_with_partial_output_and_holds_unclassified(policy, tmp_path):
     calls = []
 
     def run(command, **kwargs):
@@ -1905,11 +1943,12 @@ def test_executor_timeout_is_rejected_and_escalates_with_partial_output(policy, 
         result = dispatch.dispatch_task("summary", platform="claude", task_kind="summary", cwd=tmp_path,
                                         policy_path=policy, timeout_seconds=7, max_escalations=1)
     first = result["attempts"][0]
-    assert calls == [7, 7] and first["timed_out"] is True and first["rc"] == 124
+    # R04: a timeout without a recognized signal is "unknown": HOLD, no second call.
+    assert calls == [7] and first["timed_out"] is True and first["rc"] == 124
     assert first["acceptance_reason"] == "executor_timeout" and not first["accepted"]
     assert first["stdout"] == "partial" and "stuck" in first["stderr"]
     assert "executor_timeout" in first["stderr"]
-    assert result["escalation_count"] == 1 and result["status"] == "COMPLETED"
+    assert result["escalation_count"] == 0 and result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
 
 
 def _taskkill_denied_by_host(run, taskkill) -> bool:
@@ -2679,7 +2718,8 @@ def test_fixed_model_rejects_a_subagent_switch(policy, tmp_path, native_copilot)
     events[0]["data"]["selectedModel"] = COPILOT_MODEL
     result, _ = run_copilot(policy, tmp_path, events, task_kind="summary", requested_profile=COPILOT_MODEL,
                             strict_profile=True, available_profiles=[COPILOT_MODEL])
-    assert result["status"] == "HOLD" and result["hold_reason"] == "strict_profile_escalation_blocked"
+    # R04: telemetry_verification_failed is "unknown", so it HOLDs with its own reason.
+    assert result["status"] == "HOLD" and result["hold_reason"] == "unclassified_failure"
     assert result["attempts"][0]["telemetry_error"].endswith("copilot_profile_mismatch")
 
 
