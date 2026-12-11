@@ -149,8 +149,20 @@ def watch(repo, run_id, head, log_path, *, deadline_seconds=900, interval=60):
         return 2
 
 
+def main(args):
+    if len(args) != 4:
+        print("usage: watch_ci.py OWNER/REPO RUN_ID FULL_SHA LOG_PATH", file=sys.stderr)
+        return 2
+    try:
+        return watch(*args)
+    except (OSError, ValueError) as error:
+        # The log itself may be unusable; report the observation error to stderr.
+        print(f"observation failed: {error}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(watch(*sys.argv[1:]))
+    sys.exit(main(sys.argv[1:]))
 ```
 
 Exit 0 requires the bound run to report both `completed` and `success`. Exit 1

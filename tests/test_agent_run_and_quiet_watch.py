@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 from types import SimpleNamespace
+from unittest.mock import mock_open
 
 import pytest
 
@@ -15,11 +17,15 @@ GUIDE = Path(__file__).resolve().parents[1] / "docs/agent-run-and-quiet-watch.md
 HEAD = "a" * 40
 
 
+def examples():
+    return re.findall(r"^```python\n(.*?)^```$", GUIDE.read_text(encoding="utf-8"),
+                      flags=re.MULTILINE | re.DOTALL)
+
+
 @pytest.fixture
 def guide():
     namespace = {"__name__": "guide"}
-    for block in re.findall(r"^```python\n(.*?)^```$", GUIDE.read_text(encoding="utf-8"),
-                            flags=re.MULTILINE | re.DOTALL):
+    for block in examples():
         exec(compile(block, str(GUIDE), "exec"), namespace)
     return namespace
 
@@ -99,3 +105,26 @@ def test_repeated_pending_reaches_deadline_without_success(observe, capsys):
     code, log = observe([observation(), observation()], deadline=7)
     assert code == 2 and log[-1].endswith("deadline expired")
     assert capsys.readouterr().out.splitlines() == ["attempt 1 in_progress"]
+
+
+@pytest.mark.parametrize("args", [
+    [], ["owner/repo", "7", "short"], ["owner/repo", "bad-id", HEAD], ["owner/repo", "7", HEAD],
+])
+def test_cli_reports_bad_arguments_and_unusable_log_as_observation_errors(tmp_path, args):
+    log = tmp_path / "missing-parent" / "watch.log"
+    result = subprocess.run([sys.executable, "-I", "-c", examples()[1], *args, str(log)],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 2
+    assert "usage:" in result.stderr or "observation failed:" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_cli_falls_back_to_stderr_when_writing_the_log_fails(guide, monkeypatch, capsys):
+    opened = mock_open()
+    opened.return_value.write.side_effect = OSError("write failed")
+    monkeypatch.setattr(Path, "open", opened)
+    result = SimpleNamespace(stdout=json.dumps(observation("completed", "success")))
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: result)
+    assert guide["main"](["owner/repo", "7", HEAD, "watch.log"]) == 2
+    message = capsys.readouterr()
+    assert "write failed" in message.err and "success" not in message.out
