@@ -3466,7 +3466,7 @@ Batch 2 F01–F10 remain the current delivery and acceptance set. Carry forward 
 | --- | --- | --- |
 | F11 T0 use in natural work | M2/M3 · S1, S9b | Continue F04 and W01–W06. Use the existing batched Git, CI, PR, HEAD and test-state commands in live authorized work, including #90's merge preflight. |
 | F12 Remove repeat operations | M2/M4 · S0–S2 | Use existing controller baselines and the merged repeated-read report. Rank observed repeated actions by attributable cost and use existing deterministic operations first. |
-| F13 Assemble evidence | M2/M3 · S1/S3 | Reuse existing test results, SHA checks, receipt readers and evidence references. Check identity and completeness on a real candidate. |
+| F13 Assemble evidence | M2/M3 · S1/S3 | Before submitting F13 evidence, run `python -m scripts.o300_f13_receipt_preflight --consumer-root <consumer> --expect-sha256 <original-test-receipt-digest>` from the Framework root. On HOLD, keep the old evidence and obtain a new test run for a stale receipt. Continue the existing candidate identity, content and independent verification checks after this step. |
 | F14 Review preflight | M1/M3/M5 · S3, S9a–S9b | Reuse deterministic format, scope and check-state verification. Route the exact candidate to independent review. |
 | F15 Measure T0 benefit | M2/M6 · S1/S6 | Compare equal outcomes, including process start, validation and failure-handling costs. Use F07/F20 for formal comparisons. |
 | F16 Native Model Select | M1 · S4, [#401 R2](https://github.com/Gavin0099/ai-governance-framework/issues/401) | Continue F03 and W07–W14. Reuse Claude and Antigravity evidence within its scope. Verify remaining native routes, actual models and attribution. |
