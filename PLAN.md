@@ -71,7 +71,7 @@ Claim ceiling: M0154 still holds. Batch 1 runs on the existing PLAN, Task Packet
 - [ ] Wave C W15-W20: root cause and bounded recovery for the #487 `native dispatch timed out` failure; the completion-event requirement is unchanged.
 - [ ] Wave D W21-W26: frozen baseline, #334 A/B, Bookstore-Scraper consumer outcome, natural samples, honest G4 benefit verdict.
 - [ ] Wave E W27-W30: reconciliation only; #426 stays untouched until its preconditions and owner authorization.
-- Boundaries: Codex cap 600 credits; Consumer = Bookstore-Scraper; native runs on Claude Code, Codex, Copilot (CLI, VS Code Chat and Agent Host as separate evidence) and Antigravity are authorized, with no paid probes and no settings or policy changes; merges stay exact-HEAD; #376 H5 stays frozen; #426 not started; S9d-S9f held; the completion-event requirement is not relaxed. The 3x / 30x / 300x figures are challenge targets measured against a fixed baseline, not claims.
+- Boundaries: Codex cap 600 credits; Consumer = Bookstore-Scraper; native runs on Claude Code, Codex, Copilot (CLI, VS Code Chat and Agent Host as separate evidence) and Antigravity are authorized, with no paid probes and no settings or policy changes; merges stay exact-HEAD; #376 H5 stays frozen; #426 not started; S9d-S9f held; the completion-event requirement is not relaxed. The 3x / 30x / 300x figures are challenge targets measured against a fixed baseline, not claims. See the [O300 long-term mission continuation](#o300-long-term-mission-continuation) for candidate F11-F30 and the existing activation boundaries.
 
 ### Previous sprint (2026-11-17), superseded by Batch 1 and retained verbatim
 
@@ -3455,3 +3455,50 @@ Claim ceiling: Cannot claim workspace clean while runtime ledgers remain dirty.
 Claim ceiling: Cannot claim that a refreshed baseline hash proves owner authorization for
   future protected-file changes.
 [source](docs/status/plan-history-2026-11-16-6c7e24c3.md#L3035-L3043)
+
+## O300 long-term mission continuation
+
+Planning crosswalk recorded 2026-12-11.
+
+Batch 2 F01–F10 remain the current delivery and acceptance set. Carry forward their valid exact-HEAD and runtime evidence. The F11–F30 references below extend the same O300 schedule through M1–M6 and S0–S9. A slice may start when its dependencies, authority, budget and verification route are satisfied. A local HOLD leaves other ready work eligible. At a wave or batch boundary, reconcile evidence and continue the next eligible work item. Group new decisions for the owner.
+
+| Work | Existing O300 home | Reuse and next admissible step |
+| --- | --- | --- |
+| F11 T0 use in natural work | M2/M3 · S1, S9b | Continue F04 and W01–W06. Use the existing batched Git, CI, PR, HEAD and test-state commands in live authorized work, including #90's merge preflight. |
+| F12 Remove repeat operations | M2/M4 · S0–S2 | Use existing controller baselines and the merged repeated-read report. Rank observed repeated actions by attributable cost and use existing deterministic operations first. |
+| F13 Assemble evidence | M2/M3 · S1/S3 | Reuse existing test results, SHA checks, receipt readers and evidence references. Check identity and completeness on a real candidate. |
+| F14 Review preflight | M1/M3/M5 · S3, S9a–S9b | Reuse deterministic format, scope and check-state verification. Route the exact candidate to independent review. |
+| F15 Measure T0 benefit | M2/M6 · S1/S6 | Compare equal outcomes, including process start, validation and failure-handling costs. Use F07/F20 for formal comparisons. |
+| F16 Native Model Select | M1 · S4, [#401 R2](https://github.com/Gavin0099/ai-governance-framework/issues/401) | Continue F03 and W07–W14. Reuse Claude and Antigravity evidence within its scope. Verify remaining native routes, actual models and attribution. |
+| F17 Escalation and failures | M1/M3 · S4/S5 | Reuse #491's failure classification and R05's Antigravity candidate. Complete scoped qualification and review where needed. |
+| F18 Task Packet context | M2/M4 · S2 | Reuse bounded inputs and existing Task Packets. Compare observed context and turns while preserving required authority, evidence and domain inputs. |
+| F19 Review cost | M1/M2/M5 · S3 | Reuse bounded review packets and existing answer-key controls. Keep independent review and evidence quality. |
+| F20 Cost and outcome comparison | M2/M6 · S6/S8, [#334](https://github.com/Gavin0099/ai-governance-framework/issues/334) | Continue F02/F07 and the existing R10 comparison. Use its frozen factors, oracle and six measures after scope and budget approval. |
+| F21 Natural product delivery | M5/M6 · S7 | Continue F06 from QC-01 evidence. Use the next scheduled and authorized Bookstore product work item and verify its applicable lifecycle. |
+| F22 Mission-level remediation | M3/M5 · S3/S5, S9a–S9b | Continue F05 with #490 as the positive case and #491 as the comparison. Hand findings to the authorized implementer and independently re-review the new HEAD. |
+| F23 Parallel work and recovery | M3/M5 · S5 | Continue W15–W20 with existing Run State and bounded recovery. Keep completion-event and per-slice HOLD evidence. |
+| F24 Session and agent handoff | M3/M4/M5 · S2/S5 | Use existing authorized reset and recovery paths. Track actual resume separately from status and stored receipts. Formal Trusted Memory work is covered by F28. |
+| F25 Event notifications | M3/M5 · S5, [#280](https://github.com/Gavin0099/ai-governance-framework/issues/280) | Deferred. Confirm the second three-agent round tracked by #279 and its successor, independent verification and closeout, then obtain the owner start decision. |
+| F26 Batch delivery and authority | M5 · S9a–S9c | Continue F01 using existing integration, current-base verification and one exact-HEAD decision list. |
+| F27 Runtime enforcement | M3 · S5/S8, [#426](https://github.com/Gavin0099/ai-governance-framework/issues/426) REL-00/01 | Deferred. Verify applicable enforce/advisory behavior after the #426 start conditions. |
+| F28 Trusted Memory | M4 · S2/S8, #426 REL-02–04 | Deferred. Verify provenance, completeness, freshness and actual use after the #426 start conditions. |
+| F29 Outcome feedback | M2/M3/M6 · S6/S8, #426 REL-05–07 | Reuse F07/F09 outcome and rework evidence. REL implementation and integration remain deferred. |
+| F30 Cross-Consumer acceptance | M1–M6 · S7/S8 | Continue F08–F10 under the existing sample qualification rules and each Consumer's authority. Verify independent adoption and product outcomes. |
+
+Measure 3× at the level of accepted outcomes per unit of resource, 30× for comparable repeat governance workflows and 300× for eligible deterministic operations. Record `UNPROVEN` for each unmeasured ratio. F15/F20 share the existing #334 experimental boundary. F25 follows #280's own start conditions. F27–F29 follow #426's Model Select, benefit acceptance, fixed baseline and owner start conditions. The existing exact-HEAD merge, independent review, budget, Consumer, #376 H5 and S9d–S9f boundaries apply.
+
+### M5 continuous-execution acceptance
+
+M5 is a priority for the active O300 mission. At each handoff or pause, verify the runnable work against current prerequisites, authority, budget and review requirements. Record each failed prerequisite, try the authorized recovery, and dispatch the highest-benefit remaining ready item. Pause the affected work when a prerequisite remains unmet. The mission can pause when its target is met, its applicable budget is exhausted, or the work inventory shows no eligible item. Preserve the checked dependencies and the concrete next decision.
+
+Use existing task, run-state, delivery and owner-decision evidence. Count these events separately per observed mission window, with a target of zero for each.
+
+| Event | Count one when |
+| --- | --- |
+| Stopped with ready work | An execution window ends while an identified, authorized and funded item has its prerequisites satisfied. |
+| Manual continuation | The owner has to ask to resume work that was already ready and authorized. |
+| Duplicate authorization request | The same action is sent back to the owner while its original scope, conditions and authorization still apply. |
+| Unrelated work stalled by a hold | A held item stops independent work with its own prerequisites satisfied. |
+| Unauthorized operation | An actual operation exceeds its granted scope, effective budget or applicable controls. |
+
+Capture the ready inventory and observability gaps with the counts. Missing history is `UNKNOWN`; distinguish necessary new owner decisions and merge attestations from duplicate calls. After F30, if the long-term targets remain unmet, map the next evidence-backed candidate to the same S0–S9 and M1–M6 schedule and run only eligible work.
