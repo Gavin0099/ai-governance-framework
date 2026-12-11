@@ -178,9 +178,11 @@ Before acting, load the detailed protocol only when its trigger applies:
    `schemas/**`, `.github/workflows/**`, `fleet/**`, or memory writer /
    closeout / gate policy files, read `governance/GOVERNANCE_SURFACE_RULES.md`.
 
-7. When coordinating an already authorized multi-task Mission, use the
-   [controller handoff](.agent/roles/orchestrator.md#mission-handoff) at a task
-   boundary, including when the final CI result arrives after a merge.
+7. Active multi-task Mission controller at a handoff, including terminal CI
+   after a merge: read and apply [Select the next approved unit](docs/agent-run-and-quiet-watch.md#select-the-next-approved-unit).
+   Check the approved items, including those without Packets, and start the
+   next eligible action or record the remaining blockers. The [controller
+   handoff](.agent/roles/orchestrator.md#mission-handoff) defines the role boundary.
 
 These routers are trigger rules. The detailed files are the authority for the
 corresponding protocol.
