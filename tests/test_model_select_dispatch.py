@@ -1700,8 +1700,8 @@ def agy_conversation(root, *, called=("gemini-4-hydrogen",), configured="gemini-
     db.close()
 
 
-def agy_stdout(status="SUCCESS"):
-    return "log line\n" + json.dumps({"conversation_id": AGY_CID, "status": status, "response": "ok",
+def agy_stdout(status="SUCCESS", response="ok"):
+    return "log line\n" + json.dumps({"conversation_id": AGY_CID, "status": status, "response": response,
                                       "usage": {"input_tokens": 7, "output_tokens": 2, "thinking_tokens": 5}})
 
 
@@ -1739,6 +1739,33 @@ def test_antigravity_live_executor_passes_model_and_verifies(tmp_path, monkeypat
     argv = run.call_args.args[0]
     assert argv[argv.index("--model") + 1] == "gemini-4-hydrogen-medium" and run.call_args.kwargs["input"] is None
     assert result["effective_model"] == "gemini-4-hydrogen-medium" and "telemetry_error" not in result
+
+
+@pytest.mark.parametrize("response, expected", [
+    ("VERDICT: ACCEPT\nVerified invariants.", "COMPLETED"),
+    ("No verdict line.", "HOLD"),
+])
+def test_antigravity_checks_format_on_verified_answer(policy, tmp_path, monkeypatch, response, expected):
+    agy_conversation(tmp_path, configured="gemini-4-hydrogen-medium")
+    monkeypatch.setenv("MODEL_SELECT_AGY_BIN", str(tmp_path / "agy.exe"))
+    stdout = agy_stdout(response=response)
+    check = dispatch.cli_acceptance_check(format_patterns=[r"^VERDICT: ACCEPT(?:\r?\n|$)"])
+    with patch.object(dispatch, "_run_native_command",
+                      return_value=subprocess.CompletedProcess([], 0, stdout, "")) as run:
+        result = dispatch.dispatch_task(
+            "Review the invariant", platform="antigravity", task_kind="code_review",
+            policy_path=policy, cwd=tmp_path, acceptance_check=check,
+            antigravity_conversations_root=tmp_path, max_escalations=1,
+        )
+
+    assert result["status"] == expected
+    assert result["escalation_count"] == 0 and result["model_verified"]
+    assert all(attempt["stdout"] == stdout for attempt in result["attempts"])
+    if expected == "COMPLETED":
+        assert run.call_count == 1 and result["same_tier_retry_count"] == 0
+    else:
+        assert run.call_count == 2 and result["hold_reason"] == "format_failure_persisted"
+        assert result["same_tier_retry_count"] == 1
 
 
 def test_antigravity_live_executor_passes_neon_high_and_verifies(tmp_path, monkeypatch):
