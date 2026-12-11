@@ -178,12 +178,6 @@ Before acting, load the detailed protocol only when its trigger applies:
    `schemas/**`, `.github/workflows/**`, `fleet/**`, or memory writer /
    closeout / gate policy files, read `governance/GOVERNANCE_SURFACE_RULES.md`.
 
-7. Active multi-task Mission controller at a handoff, including terminal CI
-   after a merge: read and apply [Select the next approved unit](docs/agent-run-and-quiet-watch.md#select-the-next-approved-unit).
-   Check the approved items, including those without Packets, and start the
-   next eligible action or record the remaining blockers. The [controller
-   handoff](.agent/roles/orchestrator.md#mission-handoff) defines the role boundary.
-
 These routers are trigger rules. The detailed files are the authority for the
 corresponding protocol.
 
@@ -378,6 +372,13 @@ pull request, or a new task; each still needs its own explicit authorization.
 Closeout candidate, canonical record, and memory are verified separately. A
 successful closeout on one platform is not evidence for any other platform.
 <!-- ai-governance:session-end-closeout END -->
+
+### Active Mission controller handoff
+
+At a task handoff, terminal CI, or local HOLD, an active multi-task Mission
+controller applies [Select the next approved unit](docs/agent-run-and-quiet-watch.md#select-the-next-approved-unit).
+Include approved items without Packets. Start the next eligible action, or
+record its blockers under the [controller handoff](.agent/roles/orchestrator.md#mission-handoff).
 
 ### 5. Scope-Matched Validation
 
