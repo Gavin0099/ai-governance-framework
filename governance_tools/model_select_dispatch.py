@@ -1235,8 +1235,7 @@ _AGY_MODEL_RE = re.compile(rb"gemini-[0-9.]+-[a-z]+(?:-[a-z]+)*|claude-[a-z]+-5-
 _AGY_GENERATION_ROW_MAX = 20000
 
 
-def _antigravity_evidence(stdout, conversations_root, profile):
-    """Bind the run to its conversation record and verify the called model."""
+def _antigravity_result(stdout):
     lines = [line for line in stdout.splitlines() if line.strip().startswith("{")]
     try:
         payload = json.loads(lines[-1])
@@ -1244,6 +1243,12 @@ def _antigravity_evidence(stdout, conversations_root, profile):
         raise ValueError("antigravity_result_missing") from exc
     if not isinstance(payload, dict) or payload.get("status") != "SUCCESS":
         raise ValueError("antigravity_result_not_success")
+    return payload
+
+
+def _antigravity_evidence(stdout, conversations_root, profile):
+    """Bind the run to its conversation record and verify the called model."""
+    payload = _antigravity_result(stdout)
     cid = _safe_session_id(payload.get("conversation_id"))
     root = (Path(conversations_root).expanduser() if conversations_root is not None
             else Path.home() / ".gemini" / "antigravity-cli" / "conversations").resolve()
@@ -1627,8 +1632,18 @@ def _text(value):
     return value if isinstance(value, str) else ""
 
 
-def answer_text(attempt) -> str:
-    stdout = attempt.get("stdout", "") if isinstance(attempt, Mapping) else ""
+def _answer_text(attempt) -> str | None:
+    if not isinstance(attempt, Mapping):
+        return ""
+    stdout = attempt.get("stdout", "")
+    evidence = attempt.get("model_evidence")
+    if isinstance(evidence, Mapping) and evidence.get("provider") == "antigravity":
+        try:
+            response = _antigravity_result(stdout).get("response")
+        except ValueError:
+            return None
+        return response if isinstance(response, str) else None
+
     answer = None
     events = _json_events(stdout)
     for event in events:
@@ -1643,7 +1658,11 @@ def answer_text(attempt) -> str:
             answer = event["result"]
         elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
             answer = item["text"]
-    return ("" if events else stdout) if answer is None else answer
+    return ("" if events else _text(stdout)) if answer is None else answer
+
+
+def answer_text(attempt) -> str:
+    return _answer_text(attempt) or ""
 
 
 def cli_acceptance_check(patterns=(), command=None, *, format_patterns=(), cwd=None,
@@ -1668,7 +1687,9 @@ def cli_acceptance_check(patterns=(), command=None, *, format_patterns=(), cwd=N
         return None
 
     def check(attempt):
-        text = answer_text(attempt)
+        text = _answer_text(attempt)
+        if text is None and (formats or compiled):
+            return False, "format: missing or invalid Antigravity response"
         for pattern in formats:
             if not pattern.search(text):
                 return False, f"format: missing pattern {pattern.pattern}"
