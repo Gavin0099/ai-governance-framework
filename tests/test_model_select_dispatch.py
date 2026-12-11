@@ -1768,6 +1768,27 @@ def test_antigravity_checks_format_on_verified_answer(policy, tmp_path, monkeypa
         assert result["same_tier_retry_count"] == 1
 
 
+@pytest.mark.parametrize("response", [{}, {"response": None}, {"response": {"text": "not a response"}}])
+def test_antigravity_invalid_response_cannot_match_empty_format(policy, tmp_path, monkeypatch, response):
+    agy_conversation(tmp_path, configured="gemini-4-hydrogen-medium")
+    monkeypatch.setenv("MODEL_SELECT_AGY_BIN", str(tmp_path / "agy.exe"))
+    stdout = json.dumps({"conversation_id": AGY_CID, "status": "SUCCESS", **response})
+    check = dispatch.cli_acceptance_check(format_patterns=[r"^$"])
+    with patch.object(dispatch, "_run_native_command",
+                      return_value=subprocess.CompletedProcess([], 0, stdout, "")) as run:
+        result = dispatch.dispatch_task(
+            "Review the invariant", platform="antigravity", task_kind="code_review",
+            policy_path=policy, cwd=tmp_path, acceptance_check=check,
+            antigravity_conversations_root=tmp_path, max_escalations=1,
+        )
+
+    assert result["status"] == "HOLD"
+    assert result["hold_reason"] == "format_failure_persisted"
+    assert result["model_verified"] and result["escalation_count"] == 0
+    assert result["same_tier_retry_count"] == 1 and run.call_count == 2
+    assert all(attempt["stdout"] == stdout for attempt in result["attempts"])
+
+
 def test_antigravity_live_executor_passes_neon_high_and_verifies(tmp_path, monkeypatch):
     agy_conversation(tmp_path / "conv", called=("gemini-4-neon",), configured="gemini-4-neon-high")
     monkeypatch.setenv("MODEL_SELECT_AGY_BIN", str(tmp_path / "agy.exe"))

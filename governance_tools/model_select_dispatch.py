@@ -1632,7 +1632,7 @@ def _text(value):
     return value if isinstance(value, str) else ""
 
 
-def answer_text(attempt) -> str:
+def _answer_text(attempt) -> str | None:
     if not isinstance(attempt, Mapping):
         return ""
     stdout = attempt.get("stdout", "")
@@ -1641,8 +1641,8 @@ def answer_text(attempt) -> str:
         try:
             response = _antigravity_result(stdout).get("response")
         except ValueError:
-            return ""
-        return response if isinstance(response, str) else ""
+            return None
+        return response if isinstance(response, str) else None
 
     answer = None
     events = _json_events(stdout)
@@ -1658,7 +1658,11 @@ def answer_text(attempt) -> str:
             answer = event["result"]
         elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
             answer = item["text"]
-    return ("" if events else stdout) if answer is None else answer
+    return ("" if events else _text(stdout)) if answer is None else answer
+
+
+def answer_text(attempt) -> str:
+    return _answer_text(attempt) or ""
 
 
 def cli_acceptance_check(patterns=(), command=None, *, format_patterns=(), cwd=None,
@@ -1683,7 +1687,9 @@ def cli_acceptance_check(patterns=(), command=None, *, format_patterns=(), cwd=N
         return None
 
     def check(attempt):
-        text = answer_text(attempt)
+        text = _answer_text(attempt)
+        if text is None and (formats or compiled):
+            return False, "format: missing or invalid Antigravity response"
         for pattern in formats:
             if not pattern.search(text):
                 return False, f"format: missing pattern {pattern.pattern}"
