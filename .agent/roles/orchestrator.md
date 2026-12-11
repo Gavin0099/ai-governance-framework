@@ -195,6 +195,19 @@ do not bypass routing or silently substitute a model after HOLD.
 6. Produce a decision packet.
 7. Stop at `candidate_for_commit` unless human approval authorizes commit preparation.
 
+## Mission handoff
+
+A worker stops at its assigned DONE and returns its result. A controller with
+an active multi-task Mission uses [Select the next approved unit](../../docs/agent-run-and-quiet-watch.md#select-the-next-approved-unit)
+before handing the Mission back. At terminal CI or a local HOLD, reconcile the
+Owner's approved items and their acceptance work against current evidence.
+Carry forward unchanged conditions and keep items without a Packet visible.
+If another item has scope, budget, prerequisites and an available execution
+path, start it in this session. Otherwise record the outstanding conditions
+under the existing [M5 criteria](../../PLAN.md#m5-continuous-execution-acceptance).
+A completed Memory `next_step` or a merge grant for one HEAD supplies no
+authority for a different action.
+
 ## Pending gate check
 
 Before any user-visible status response, the orchestrator must check the current run state when one exists.
