@@ -86,13 +86,20 @@ def test_unavailable_freshness_policy_holds(tmp_path, receipt, policy):
     assert invoke(tmp_path, digest) == 1
 
 
-def test_receipt_replaced_during_check_holds(tmp_path, receipt, monkeypatch):
+@pytest.mark.parametrize("replacement_count", [2, 10])
+def test_receipt_replaced_during_check_holds(tmp_path, receipt, monkeypatch, replacement_count):
     digest = write_result(receipt)
+    original_stat = receipt.stat()
     read_summary = preflight.quick_closeout._test_evidence
 
-    def replace_then_read(path):
-        write_result(path, count=10)
-        return read_summary(path)
+    def replace_then_read(snapshot):
+        write_result(receipt, count=replacement_count)
+        os.utime(receipt, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+        if replacement_count == 2:
+            assert receipt.stat().st_size == original_stat.st_size
+        summary, warnings, errors = read_summary(snapshot)
+        assert summary["passed"] == 1
+        return summary, warnings, errors
 
     monkeypatch.setattr(preflight.quick_closeout, "_test_evidence", replace_then_read)
     assert invoke(tmp_path, digest) == 1
