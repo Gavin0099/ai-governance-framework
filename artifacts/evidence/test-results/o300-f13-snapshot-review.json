@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B -m pytest -p no:cacheprovider -q tests/test_o300_f13_receipt_preflight.py tests/test_gate_policy.py::test_strict_stale_warns_and_still_evaluates_disposition tests/test_gate_policy.py::test_strict_stale_warns_but_does_not_block_if_no_blocking_failures",
+  "exit_code": 0,
+  "started_at": "2026-12-11T06:35:03Z",
+  "finished_at": "2026-12-11T06:35:07Z",
+  "runner": "pytest",
+  "linked_commit": "38be55cf423e4a07b33dddd6936f14bbdde24e50",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/o300-f13-snapshot-review.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}
