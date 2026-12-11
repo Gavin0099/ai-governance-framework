@@ -26,6 +26,43 @@ codex exec --json -C <repo> -s workspace-write --add-dir <git-dir> -o <out>/last
 - Start it as a background task and let the harness notify you when it exits.
   Do not poll it with `sleep`.
 
+### Select the next approved unit
+
+Take the expected units from the approved Mission and its acceptance items.
+Include local diagnostics inside a slice. Keep an item visible even if it has
+no Task Packet yet. Building this list by globbing existing packets would
+silently drop exactly the work you need to find.
+
+From the framework root, pass that independent mapping of unique task IDs to
+packet paths (or `None`) to the existing read-only batch evaluator:
+
+```python
+from governance_tools.orchestrator_status import evaluate_many
+
+
+def inspect_inventory(expected):
+    batch = evaluate_many(path for path in expected.values() if path is not None)
+    packets = {row["task_packet"]: row for row in batch["packets"]}
+    for task_id, path in expected.items():
+        if path is None:
+            yield task_id, "UNKNOWN", "no packet assigned"
+            continue
+        row = packets[str(path)]
+        if "error" in row:
+            yield task_id, "UNKNOWN", row["error"]
+        elif row["task_id"] != task_id:
+            yield task_id, "UNKNOWN", f"packet identifies {row['task_id']}"
+        else:
+            yield task_id, row["status"], ""
+```
+
+Read each unresolved item alongside the independent results. A `READY` row
+means its route dependencies permit an attempt. Check its current authority,
+budget and runtime before dispatch. For a diagnostic without a packet, check
+its existing authorization and normal entry point. An empty `summary.next`
+only describes the supplied packets. Account for the remaining acceptance
+items before reporting that the Mission has no work it can run.
+
 ## 2. Judge from the repository, not from the report
 
 When the run ends, check git and rerun the DONE check yourself. The agent's
@@ -40,30 +77,82 @@ final text is a claim, not evidence.
 
 ## 3. Watch a PR, CI or review quietly
 
-Poll at a pace that matches how fast the state changes, about once a minute
-for CI and review. Then:
+Prefer the harness's completion notification for a running agent. For review,
+follow the reviewer role's poll limit and read comments for the exact head.
+For CI, bind to one workflow run and its full head SHA. A passing run covers
+that workflow only. Each independent required check still needs its own result.
 
-- **Log every poll** to a local file, one line per poll.
-- **Notify only** when the state changes, when a terminal result appears, or
-  after 3 polls in a row with no change. The 3-poll message is a stall report,
-  not a failure.
-- **Bind to the exact head SHA.** Read every bot comment for that SHA, not only
-  the latest comment. A later comment can be about an older head.
-- **Stop by itself** at a terminal state: review finished for this head and no
-  check pending, the PR merged or closed, or a time limit.
-- Keep the log file name outside any pattern the watcher deletes on start.
+The following foreground example uses the installed GitHub CLI and Python's
+standard library. Save the block as a local script and pass the repository,
+run ID and full SHA with a log path. It logs each observation, prints changed
+states and gives one stall notice per stretch of three unchanged polls.
+The caller can deliver those events or just wait for the process to exit.
+For example, run `python watch_ci.py OWNER/REPO RUN_ID FULL_SHA watch.log`
+once as a supervised task and let the harness deliver its exit.
 
-```bash
-LOG=<out>/watch.log; prev=""; same=0
-while :; do
-  state=$(<command that prints one line of state for the exact head SHA>)
-  echo "$(date -u +%H:%M:%S) $state" >> "$LOG"
-  if [ "$state" != "$prev" ]; then echo "$state"; prev=$state; same=0; else same=$((same + 1)); fi
-  [ "$same" -eq 3 ] && echo "no change for 3 polls: $state"
-  case "$state" in *terminal*) echo "DONE"; exit 0;; esac
-  sleep 60
-done
+```python
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+
+def watch(repo, run_id, head, log_path, *, deadline_seconds=900, interval=60):
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", head) or not str(run_id).isdigit():
+        raise ValueError("supply the full head SHA and numeric workflow run ID")
+    command = ["gh", "run", "view", str(run_id), "--repo", repo, "--json",
+               "databaseId,headSha,attempt,status,conclusion"]
+    deadline = time.monotonic() + deadline_seconds
+    previous = None
+    unchanged = 0
+    with Path(log_path).open("a", encoding="utf-8") as log:
+        def record(message):
+            print(f"{time.time():.0f} {repo} {run_id} {head} {message}", file=log, flush=True)
+
+        try:
+            while (remaining := deadline - time.monotonic()) > 0:
+                result = subprocess.run(command, capture_output=True, text=True,
+                                        check=True, timeout=remaining)
+                if time.monotonic() >= deadline:
+                    break
+                run = json.loads(result.stdout)
+                if str(run["databaseId"]) != str(run_id) or run["headSha"] != head.lower():
+                    raise ValueError("workflow run or head differs from the requested binding")
+                attempt, status, conclusion = run["attempt"], run["status"], run["conclusion"]
+                if type(attempt) is not int or attempt < 1 or not isinstance(status, str) or not status:
+                    raise ValueError("incomplete workflow state")
+                if status == "completed" and (not isinstance(conclusion, str) or not conclusion):
+                    raise ValueError("completed workflow has no conclusion")
+                state = (attempt, status, conclusion)
+                message = f"attempt {attempt} {status} {conclusion or ''}".rstrip()
+                record(message)
+                if state != previous:
+                    print(message, flush=True)
+                    previous, unchanged = state, 0
+                else:
+                    unchanged += 1
+                    if unchanged == 3:
+                        print(f"unchanged for three polls: {message}", flush=True)
+                if status == "completed":
+                    return 0 if conclusion == "success" else 1
+                time.sleep(max(0, min(interval, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+            record(f"observation failed: {error}")
+            print(f"observation failed: {error}", file=sys.stderr)
+            return 2
+        record("deadline expired")
+        print("deadline expired", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(watch(*sys.argv[1:]))
 ```
 
-Run the watcher as a background task too. Its printed lines are the only
-notifications. The log is there if you need the full history.
+Exit 0 requires the bound run to report both `completed` and `success`. Exit 1
+means the run completed with another conclusion. Exit 2 means the observation
+failed or the time limit expired. In those cases keep the log for diagnosis.
