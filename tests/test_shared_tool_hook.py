@@ -1,11 +1,16 @@
 import json
+import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
 
 import pytest
+from tests.test_orchestrator_delivery import product, make_plan, route
+from governance_tools.orchestrator_packet import materialize_packet
+from governance_tools.orchestrator_status import advance
 
 SCRIPT = Path(__file__).resolve().parents[1] / "runtime_hooks/adapters/shared_tool_hook.py"
 REASON = "Destructive shell command blocked by the opt-in guard."
@@ -59,6 +64,107 @@ def test_codex_model_select_preserves_other_native_calls(overrides):
     args = {"task_name": "review", "message": "Review this patch", "fork_turns": "none", **overrides}
     payload = {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent", "tool_input": args}
     assert run("codex", "pre_tool_use", payload, model_select=True) == {}
+
+
+def test_codex_packet_bound_opaque_spawn_uses_unique_ready_route(product):
+    root, _, _ = product
+    packet = make_plan(product)
+    env = {"AI_GOVERNANCE_CODEX_TASK_PACKET": packet["task_packet"],
+           "AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256": packet["packet_sha256"]}
+    args = {"task_name": "counter-improvement", "message": "Carry out the approved unit.",
+            "fork_turns": "none"}
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent", "tool_input": args, "cwd": str(root)}
+    expected = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                       "updatedInput": {**args, "model": "gpt-6.1-terra", "reasoning_effort": "medium"}}}
+    assert run("codex", "pre_tool_use", payload, model_select=True, env_extra=env, cwd=root) == expected
+    assert run("codex", "pre_tool_use", payload, model_select=True, cwd=root) == {}
+    injected = {**args, "task_packet": packet["task_packet"], "packet_sha256": packet["packet_sha256"]}
+    assert run("codex", "pre_tool_use", {**payload, "tool_input": injected}, model_select=True, cwd=root) == {}
+    assert run("codex", "pre_tool_use", payload, model_select=True, cwd=root,
+               env_extra={**env, "AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256": "0" * 64}) == {}
+    assert run("codex", "pre_tool_use", {**payload, "tool_input": {**args, "task_name": "other"}},
+               model_select=True, env_extra=env, cwd=root) == {}
+    assert run("codex", "pre_tool_use", {**payload, "tool_input": {**args, "message": "Security review"}},
+               model_select=True, env_extra=env, cwd=root) == {}
+
+
+def test_codex_packet_bound_spawn_accepts_recorded_authority_after_t0(product):
+    root, other_worktree, head = product
+    initial = {"stage": "preflight", "operation": "verify_git_head", "role": "tester",
+               "tier": "T0", "task": "Verify git status", "risk_level": "L0", "provider": "openai",
+               "write_paths": [], "budget_remaining": 1, "depends_on": [],
+               "candidates": [{"id": "deterministic", "provider": "openai", "model": "deterministic",
+                               "effort": None, "tier": "T0", "allowed": True, "available": True,
+                               "estimated_cost": 1}]}
+    implementation = route("implement", "implement_patch", "implementer", ["counter.txt"],
+                           ("preflight", "tester"))
+    packet = materialize_packet(repo_root=root, output_dir=root / "memory" / "bound-route",
+        task_id="counter-improvement", requirement="Improve counter", done="Counter improved",
+        routes=[initial, implementation], controller_thread_id="main", controller_invocation_id="main-call",
+        allowed_paths=("counter.txt",), allowed_profiles=("gpt-6.1-terra",), expected_head=head)
+    authority = {"worktree": str(root), "expected_head": head}
+    result = advance(Path(packet["task_packet"]), approved_packet_sha256=packet["packet_sha256"],
+        authority_binding=authority, authorize=lambda task, item, profile: item["tier"] == "T0",
+        dispatch=lambda task, item, profile, attempt: {"status": "COMPLETED", "evidence_ref": "preflight.txt"})
+    assert [entry["status"] for entry in result["advance"]["routes"]] == ["COMPLETED", "HOLD"]
+    env = {"AI_GOVERNANCE_CODEX_TASK_PACKET": packet["task_packet"],
+           "AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256": packet["packet_sha256"]}
+    args = {"task_name": "counter-improvement", "message": "Carry out the approved unit.", "fork_turns": "none"}
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent", "tool_input": args}
+    updated = run("codex", "pre_tool_use", payload, model_select=True, env_extra=env, cwd=root)
+    assert updated["hookSpecificOutput"]["updatedInput"] == {
+        **args, "model": "gpt-6.1-terra", "reasoning_effort": "medium"}
+
+    copy_dir = other_worktree / "memory" / "bound-route"
+    copy_dir.mkdir(parents=True)
+    for source in (Path(packet["task_packet"]), Path(packet["run_state"])):
+        shutil.copyfile(source, copy_dir / source.name)
+    copied_env = {**env, "AI_GOVERNANCE_CODEX_TASK_PACKET": str(copy_dir / Path(packet["task_packet"]).name)}
+    assert run("codex", "pre_tool_use", payload, model_select=True, env_extra=copied_env, cwd=other_worktree) == {}
+
+
+def test_codex_packet_bound_spawn_rejects_ambiguous_ready_stages(product):
+    root, _, _ = product
+    packet = make_plan(product, parallel=True)
+    env = {"AI_GOVERNANCE_CODEX_TASK_PACKET": packet["task_packet"],
+           "AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256": packet["packet_sha256"]}
+    args = {"task_name": "counter-improvement", "message": "Carry out the approved unit.", "fork_turns": "none"}
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent", "tool_input": args}
+    assert run("codex", "pre_tool_use", payload, model_select=True, env_extra=env, cwd=root) == {}
+
+
+def test_codex_packet_bound_spawn_refuses_stale_head(product):
+    root, _, head = product
+    packet = make_plan(product)
+    path = Path(packet["task_packet"])
+    raw = path.read_text(encoding="utf-8")
+    assert head in raw
+    path.write_text(raw.replace(head, "f" * 40, 1), encoding="utf-8", newline="\n")
+    env = {"AI_GOVERNANCE_CODEX_TASK_PACKET": str(path),
+           "AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    args = {"task_name": "counter-improvement", "message": "Carry out the approved unit.", "fork_turns": "none"}
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent", "tool_input": args}
+    assert run("codex", "pre_tool_use", payload, model_select=True, env_extra=env, cwd=root) == {}
+
+
+@pytest.mark.parametrize(("original", "replacement"), [
+    ('"risk_level": "L1"', '"risk_level": "L2"'),
+    ('"allowed": true', '"allowed": false'),
+    ('"task": "Deliver implement"', '"task": "security review"'),
+    ('"tier": "T2"', '"tier": "T3", "tier": "T2"'),
+])
+def test_codex_packet_bound_spawn_preserves_high_risk_or_unqualified_route(product, original, replacement):
+    root, _, _ = product
+    packet = make_plan(product)
+    path = Path(packet["task_packet"])
+    raw = path.read_text(encoding="utf-8")
+    assert original in raw
+    path.write_text(raw.replace(original, replacement, 1), encoding="utf-8", newline="\n")
+    env = {"AI_GOVERNANCE_CODEX_TASK_PACKET": str(path),
+           "AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    args = {"task_name": "counter-improvement", "message": "Carry out the approved unit.", "fork_turns": "none"}
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent", "tool_input": args}
+    assert run("codex", "pre_tool_use", payload, model_select=True, env_extra=env, cwd=root) == {}
 
 
 @pytest.mark.parametrize("platform,payload,expected", [

@@ -72,10 +72,18 @@ final text is a claim, not evidence.
 
 - `git log --oneline <base>..HEAD` and `git status --short`: is the work
   committed on the slice branch, is the tree clean, did anything get pushed?
-- Rerun the DONE command. For a bug fix, also run the new test against the
-  pre-fix tree and confirm that it fails there.
+- Reuse a verified DONE result bound to the same candidate and check conditions.
+  Rerun the applicable check when either changes or the result is missing.
+  For a bug fix, use a targeted pre-fix failure to establish that the new test
+  catches the defect.
 - Check that the work did not grow beyond the slice: no unrequested renames,
   no new files outside it, no second task started.
+
+For short deterministic reads, batch independent T0 commands in one foreground
+tool call. Collect their exit codes and complete outputs inside that call, with
+a shared deadline, and return a compact decision summary once. Keep the
+relevant error detail available for failures. Use the supervised path below
+when the work outlasts the foreground deadline.
 
 ## 3. Watch a PR, CI or review quietly
 

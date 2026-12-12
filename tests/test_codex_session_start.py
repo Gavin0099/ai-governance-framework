@@ -174,6 +174,72 @@ def test_installer_refuses_changed_owned_binding(repo):
     assert path.read_bytes() == before
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows native transport")
+def test_self_hosted_portable_install_and_identity_lifecycle(repo, monkeypatch):
+    from governance_tools.codex_session_start_wiring import (
+        INSTALLED_CORRECTLY, assess_session_start_hooks, is_framework_session_start_hook,
+    )
+    from runtime_hooks.core._canonical_closeout import (
+        build_canonical_closeout, write_canonical_closeout, write_session_envelope,
+    )
+
+    # Disposable self-hosted checkout: the shim runs the real adapter, not a
+    # fabricated lifecycle result. No live hook configuration is changed.
+    entry = repo / "runtime_hooks/adapters/codex/session_start.py"
+    entry.parent.mkdir(parents=True)
+    framework = Path(__file__).resolve().parents[1]
+    entry.write_text(
+        "import sys\nsys.path.insert(0, " + repr(str(framework)) + ")\n"
+        "from runtime_hooks.adapters.codex.session_start import main\n"
+        "raise SystemExit(main())\n", encoding="utf-8")
+    monkeypatch.setattr(session_start, "FRAMEWORK_ROOT", repo)
+    assert install(repo)["portable"] is True
+    assert install(repo)["status"] == "already_installed"
+    hooks = json.loads((repo / ".codex/hooks.json").read_text())["hooks"]
+    group = hooks["SessionStart"][0]
+    hook = group["hooks"][0]
+    assert str(repo) not in hook["command"]
+    assert assess_session_start_hooks(hooks, repo, repo)[0] == INSTALLED_CORRECTLY
+    assert is_framework_session_start_hook(group, hook, repo)
+    command = hook["commandWindows"]
+    def invoke(payload):
+        return subprocess.run([shutil.which("powershell.exe"), "-NoProfile", "-Command",
+                               command + "; exit $LASTEXITCODE"], cwd=repo,
+                              input=json.dumps(payload), text=True, capture_output=True, timeout=20)
+    missing = invoke(event(repo, "resume", "missing-session"))
+    assert missing.returncode != 0
+    assert read_session_envelope("missing-session", repo) is None
+    # Use the same real envelope and canonical producers as the memory-delivery
+    # acceptance fixture. This is a synthetic source within the disposable repo.
+    now = datetime.now(timezone.utc)
+    write_session_envelope("source-session", repo, provider="codex",
+                           started_at=(now - timedelta(minutes=2)).isoformat(),
+                           bound_consumer_root=repo)
+    (repo / "evidence.txt").write_text("fixture evidence", encoding="utf-8")
+    canonical = build_canonical_closeout(
+        session_id="source-session", closed_at=(now - timedelta(minutes=1)).isoformat(),
+        candidate_payload={"task_intent": "Fixture task", "work_summary": "Fixture work completed",
+                           "tools_used": [], "artifacts_referenced": ["evidence.txt"], "open_risks": []},
+        existing_artifacts=frozenset({"evidence.txt"}), runtime_signals={},
+    )
+    assert canonical["closeout_status"] == "valid"
+    write_canonical_closeout(canonical, repo)
+    monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", "1")
+    started = invoke(event(repo))
+    assert started.returncode == 0, started.stderr
+    output = json.loads(started.stdout)["hookSpecificOutput"]
+    assert output["hookEventName"] == "SessionStart"
+    assert "source: canonical_closeout" in output["additionalContext"]
+    assert "verified_path_count: 2" in output["additionalContext"]
+    assert "verified_paths: []" in output["additionalContext"]
+    audit = json.loads(next(line for line in started.stderr.splitlines() if line.startswith('{')))
+    assert audit["memory_delivery"]["inject"] is True
+    assert audit["memory_delivery"]["reason"] == "verified"
+    original = read_session_envelope("known-session", repo)
+    assert invoke(event(repo, "resume")).returncode == 0
+    assert read_session_envelope("known-session", repo) == original
+
+
 def test_installer_preserves_invalid_json_for_inspection(repo):
     path = repo/".codex/hooks.json"; path.parent.mkdir(); path.write_text('{')
     with pytest.raises(ValueError):
