@@ -5844,3 +5844,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/cap5-affected-adapters-green.json -> exit_code=0; PASS: artifacts/evidence/test-results/cap5-plan-companion.json artifacts/evidence/test-results/cap5-plan-companion.txt.gz -> exit_code=0
 - Next action: Obtain final exact-HEAD independent review of the implementation and this companion, push both commits, open one integrated PR, and verify its actual-head CI/GitHub review. Report remote refs and review/CI state without creating another memory commit solely for push bookkeeping. Do not merge. Owner then decides whether to pursue actual Codex Stop diagnostics and missing native canonical stages; no additional paid Gemini run or live trust-index migration is authorized here.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:cc8aa789e8748e8f742b9b2653ed166bfbd705f80e220db55a597c2b4fcbac78 -->
+### Canonical memory checkpoint — o300-fallback-20261212
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `cc8aa789e8748e8f742b9b2653ed166bfbd705f80e220db55a597c2b4fcbac78`
+- Commit binding: `63b56c3b5200190305949500604e0dabba3d914f` (bound)
+- Record: O300 F23/F24: multi-packet status now uses the route eligibility and capacity rules of advance. An interrupted local process left a real reservation. On the same packet and checkpoint bytes the dispatcher completed the independent deterministic route and kept its dependent blocked. Independent review caught mixed reserved/failed and reserved/held packets hiding the outstanding result. The correction preserves that result and excludes a reserved packet from terminal. The non-author accepted the revised three files. No native full-Mission restart or formal merge qualification is claimed.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-fallback-progress.json -> exit_code=0
+- Next action: Advance the next authorized unit independently of any paid PR review trigger; keep the saved reservation for reconciliation.
+- PLAN reconciliation: `not_applicable`

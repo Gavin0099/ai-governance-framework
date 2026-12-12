@@ -711,3 +711,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: b1ac2b7b9660106080965b81ae107c646f2211fb
 - Test evidence: artifacts/evidence/test-results/pr415-shared-session-end-runtime-identity.json (4 passed, including the two cases that failed before the fix).
 - Daily record: memory/2026-12-02.md (memory_record, commit b1ac2b7b9660106080965b81ae107c646f2211fb)
+
+## CANDIDATE / UNREVIEWED: Mixed Run State could hide an eligible route (2026-12-12)
+- Root cause: multi-packet status prioritized recorded attempts and only checked dependency completion for unattempted routes. Batch selection could hide an independent local route and suggest an ineligible model.
+- Fix: apply the dispatcher's route decision and worker capacity in the read-only batch view. When no work can start, retain visible failures and holds and keep outstanding reservations out of the terminal list.
+- Fix commit: 63b56c3b5200190305949500604e0dabba3d914f
+- Test evidence: artifacts/evidence/test-results/receipt-o300-fallback-progress.json (38 passed).
+- Daily record: memory/2026-12-12.md for the same commit.
