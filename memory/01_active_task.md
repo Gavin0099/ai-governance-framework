@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- O300 F23/F24: 63b56c3b preserves per-route reservations and selects eligible siblings. Independent rereview accepted the corrected failure reporting. <!-- memory_record_projection:active-task-summary:cc8aa789e8748e8f742b9b2653ed166bfbd705f80e220db55a597c2b4fcbac78 -->
+- O300 F15: ab54ca10 attributes reviewer usage by thread. Five genuine reviewer turns now reconcile, scoped suite 68 passed/1 skipped; non-author review accepted. <!-- memory_record_projection:active-task-summary:b542d67078083ab35d4d65d501dbc145613b6226acb2e1576e54ad3f7cbf2bb2 -->

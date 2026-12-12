@@ -1,0 +1,51 @@
+{
+  "at": "2026-12-12T03:04:12.941974+00:00",
+  "scope": "Existing G4 Codex session parser replay on two temporal prefixes of the same actual controller session. Only token telemetry and session identity/model were projected; each prefix was parsed separately. No conversation content retained.",
+  "base": "881b8c1a89a0f8cb1c2077ae1c3cc181cfd5e6b3",
+  "files_sha256": {
+    "scripts/g4_work_item_observer.py": "b9bca914d1233799b2b46cd31a899e68bd47f6b96679b10a75c1f4e40a67c076",
+    "tests/test_g4_work_item_observer.py": "b97f84109cde60cbcb0f4c63dd8d6a389e029537bf3dccc6f54541cb03c0d507"
+  },
+  "source_prefix_sha256": "89ca3046b6b1d3d405fc5c84725201a2ef249436b871db7128f374846b24c4a8",
+  "source_lines_1_based": [
+    2910,
+    3303
+  ],
+  "oracle": "unique provider response_id for the resumed native turn and independent cumulative thread totals",
+  "unique_responses": 44,
+  "observer_delta": {
+    "base": {
+      "input_tokens": 5007078,
+      "cached_input_tokens": 4929024,
+      "output_tokens": 34311,
+      "reasoning_output_tokens": 11105,
+      "total_tokens": 5041389
+    },
+    "candidate": {
+      "input_tokens": 5253099,
+      "cached_input_tokens": 5174912,
+      "output_tokens": 38733,
+      "reasoning_output_tokens": 11105,
+      "total_tokens": 5291832
+    }
+  },
+  "missing_in_legacy": 250443,
+  "native_compaction_example_source_line": 3030,
+  "billing_or_full_mission_scope": false,
+  "validated_implementation_commit": "453555e31337341b1de02b5371cfbb84de697cfe",
+  "git_blobs": {
+    "scripts/g4_work_item_observer.py": "6b930cb442c77c15c04049da803524076b1e22d1",
+    "tests/test_g4_work_item_observer.py": "08f86cf2f4f9adea1a03fbf8a4e309c01c8f1640"
+  },
+  "non_author_review": {
+    "initial": "changes_requested",
+    "corrected": "accepted",
+    "diff_sha256": "ba6b84b53f7578d51738f184f64c1249b5c3a1745a555514d8d371051b0bfedb",
+    "verified_regressions": [
+      "conflicting cumulative component counts across files",
+      "non-object native record",
+      "unlisted session cost",
+      "conflicting role attribution"
+    ]
+  }
+}

@@ -5866,3 +5866,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-fallback-progress.json -> exit_code=0
 - Next action: Advance the next authorized unit independently of any paid PR review trigger; keep the saved reservation for reconciliation.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:dbd934f78fb46484e8d60957973dcfab3b49fafe63b180beda6aa025966ae803 -->
+### Canonical memory checkpoint — o300-f15-native-usage-20261212
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `dbd934f78fb46484e8d60957973dcfab3b49fafe63b180beda6aa025966ae803`
+- Commit binding: `453555e31337341b1de02b5371cfbb84de697cfe` (bound)
+- Record: O300 F15 fixed legacy-only Codex usage undercount in the read-only G4 observer. A separate reviewer requested changes for conflicting cumulative components, non-object native records, undeclared sessions, and ambiguous role ownership. Seven failing regressions covered these findings. The reviewer accepted corrected patch ba6b84b53f7578d51738f184f64c1249b5c3a1745a555514d8d371051b0bfedb at base 881b8c1a. The accepted two-file content was committed at 453555e31337341b1de02b5371cfbb84de697cfe. Scoped pytest: 67 passed, 1 external historical sample skipped. Runtime precommit: 236 passed. The 44-response replay recovered 250,443 omitted tokens and matched the native 5,291,832 total. Evidence: memory/evidence/o300-g4-native-usage/native-replay.json.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-g4-native-usage.json artifacts/evidence/test-results/receipt-o300-g4-native-usage.txt.gz -> exit_code=0
+- Next action: Keep the scoped candidate available under its existing Draft PR fee condition. Continue other eligible Mission work.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:b542d67078083ab35d4d65d501dbc145613b6226acb2e1576e54ad3f7cbf2bb2 -->
+### Canonical memory checkpoint — o300-f15-child-usage-20261212
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `b542d67078083ab35d4d65d501dbc145613b6226acb2e1576e54ad3f7cbf2bb2`
+- Commit binding: `ab54ca10bddc54f34eaaf2d6bc865091fcb15cbe` (bound)
+- Record: O300 F15 actual multi-role replay identified a false-incomplete result in the preceding candidate. The host shares session_id across parent and child while thread_id binds each thread cumulative. An independent reviewer accepted the incremental two-file diff ac4acf5a6f28e654f927ca4ef1ae67302315a122c8d47d11a247f396570397b9 on cc5630f8 after verifying same-parent sibling isolation and exclusion of foreign or missing thread IDs. Five actual reviewer turns (38 responses) preserved 4,708,323 known tokens and recovered their correct completeness status. Exact fix ab54ca10bddc54f34eaaf2d6bc865091fcb15cbe. See memory/evidence/o300-g4-native-usage/subagent-replay.json.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-g4-subagent-usage.json artifacts/evidence/test-results/receipt-o300-g4-subagent-usage.txt.gz -> exit_code=0
+- Next action: Rebind the three-candidate integration preview at the corrected remote tip. Draft PRs share the existing review-cost condition.
+- PLAN reconciliation: `not_applicable`
