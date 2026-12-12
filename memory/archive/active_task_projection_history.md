@@ -94,3 +94,11 @@ projection superseded them. History only; not current state.
 - Batch A Agent/Model PR #409 retains its reviewed candidate functionality. Reviewer approved the identical PLAN correction at 5101fb8d with 93 tests passing. The PR requires its own Owner merge decision. <!-- memory_record_projection:active-task-summary:2c5cdf8b4dd7ef5dce407c54a990e8a163fdbd2d359e14f7d6e6a992c5135a34 -->
 
 - Batch A #410 merged at e26ef94a; main CI and post-merge drift audit passed. #409 integrated main at 04551526, preserved both histories and passed 394 tests and independent engineering review. #409 awaits its own Owner merge decision. Batch B follows both merges. <!-- memory_record_projection:active-task-summary:4295bf8beb8beeaaeee11c1acbf2bb61c4e3efb9c27c5bd0d84393a8b692053e -->
+
+- CAP5 c792b84f: two adapter fixes, 352 affected + 97 PLAN tests passed. Complete native loops 0/6 (three evidenced CLI failures, three external blocks). Trust artifact verified; owner /hooks actual 1, conditional index migration needs +1. W1/W2 carried. Exact-HEAD review, one PR and CI pending; no merge. Evidence: artifacts/evidence/cap5-native-e2e-20261201/summary.json. <!-- memory_record_projection:active-task-summary:8a497f40c514717e44b744afe01dc50f77f9005c13e1e1a9ffb236ea2714a6b4 -->
+
+- O300 budget recovery: 1fbad582 committed after non-author remediation and rereview. 89 focused tests; R10 provider cap still held. <!-- memory_record_projection:active-task-summary:9946d6253369a5af296ee98d836e42326db62f0febeadcacee134025bd9899cd -->
+
+- O300 F23/F24: 63b56c3b preserves per-route reservations and selects eligible siblings. Independent rereview accepted the corrected failure reporting. <!-- memory_record_projection:active-task-summary:cc8aa789e8748e8f742b9b2653ed166bfbd705f80e220db55a597c2b4fcbac78 -->
+
+- F15 G4 now counts compaction on native Codex rollouts. Replay recovered 250,443 tokens. Non-author rereview accepted 453555e3 after four findings; candidate awaits the shared Draft PR cost condition. <!-- memory_record_projection:active-task-summary:dbd934f78fb46484e8d60957973dcfab3b49fafe63b180beda6aa025966ae803 -->
