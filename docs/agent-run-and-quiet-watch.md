@@ -56,10 +56,12 @@ def inspect_inventory(expected):
             yield task_id, row["status"], ""
 ```
 
-Read each unresolved item alongside the independent results. A `READY` row
-means its route dependencies permit an attempt. Check its current authority,
-budget and runtime before dispatch. For a diagnostic without a packet, check
-its existing authorization and normal entry point. An empty `summary.next`
+Read each unresolved item alongside the independent results. A `READY` packet
+has a free worker slot and at least one eligible route. A sibling can still
+have an unresolved attempt in Run State. On resume, let the dispatcher advance
+the eligible route and preserve any outstanding reservation for reconciliation.
+Check current authority, budget and runtime before dispatch. For a diagnostic
+without a packet, check its existing authorization and normal entry point. An empty `summary.next`
 only describes the supplied packets. Account for the remaining acceptance
 items before reporting that the Mission has no work it can run.
 

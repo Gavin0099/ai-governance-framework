@@ -5845,6 +5845,28 @@ boundary from which future accepted-design edits can be diffed.
 - Next action: Obtain final exact-HEAD independent review of the implementation and this companion, push both commits, open one integrated PR, and verify its actual-head CI/GitHub review. Report remote refs and review/CI state without creating another memory commit solely for push bookkeeping. Do not merge. Owner then decides whether to pursue actual Codex Stop diagnostics and missing native canonical stages; no additional paid Gemini run or live trust-index migration is authorized here.
 - PLAN reconciliation: `updated`
 
+<!-- memory_record_projection:review-log:9946d6253369a5af296ee98d836e42326db62f0febeadcacee134025bd9899cd -->
+### Canonical memory checkpoint — 01a264bd-3d4a-7fa1-8f9e-13ed085fca05
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `9946d6253369a5af296ee98d836e42326db62f0febeadcacee134025bd9899cd`
+- Commit binding: `1fbad582e42fc244a03ea94339794aff7640a0f7` (bound)
+- Record: O300 budget recovery: block sent or ambiguous failures, retain pending attempts through process exit, and reconcile a single verified receipt per attempt. Non-author /root/budget_review requested two P1 fixes and one P2 on the first diff, then accepted the corrected three-file fingerprint after replay prevention, pre-send evidence validation and atomic initial publication. Local 89 focused tests, 236 precommit tests and smoke passed. No real provider cap or wiring claim.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-budget-recovery.json -> exit_code=0
+- Next action: Verify the scope-bound Draft CI after the native forwarding conditions are confirmed.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:cc8aa789e8748e8f742b9b2653ed166bfbd705f80e220db55a597c2b4fcbac78 -->
+### Canonical memory checkpoint — o300-fallback-20261212
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `cc8aa789e8748e8f742b9b2653ed166bfbd705f80e220db55a597c2b4fcbac78`
+- Commit binding: `63b56c3b5200190305949500604e0dabba3d914f` (bound)
+- Record: O300 F23/F24: multi-packet status now uses the route eligibility and capacity rules of advance. An interrupted local process left a real reservation. On the same packet and checkpoint bytes the dispatcher completed the independent deterministic route and kept its dependent blocked. Independent review caught mixed reserved/failed and reserved/held packets hiding the outstanding result. The correction preserves that result and excludes a reserved packet from terminal. The non-author accepted the revised three files. No native full-Mission restart or formal merge qualification is claimed.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-fallback-progress.json -> exit_code=0
+- Next action: Advance the next authorized unit independently of any paid PR review trigger; keep the saved reservation for reconciliation.
+- PLAN reconciliation: `not_applicable`
+
 <!-- memory_record_projection:review-log:dbd934f78fb46484e8d60957973dcfab3b49fafe63b180beda6aa025966ae803 -->
 ### Canonical memory checkpoint — o300-f15-native-usage-20261212
 

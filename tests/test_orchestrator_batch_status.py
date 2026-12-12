@@ -22,18 +22,19 @@ Contract
     an error) and never stops the others.
   - ``status`` S is derived read-only from the packet routes and the Run State
     ``advance`` ledger (the same attempt records ``advance`` writes), with
-    precedence FAILED > HOLD > RUNNING > READY > COMPLETED > WAITING:
-      FAILED    some route attempt is FAILED
-      HOLD      some route attempt is HOLD (and none FAILED)
-      RUNNING   some route attempt is RESERVED (and none FAILED/HOLD)
-      READY     no attempt is FAILED/HOLD/RESERVED and some route has all its
-                dependencies COMPLETED and no attempt yet (runnable next stage)
-      COMPLETED every route has a COMPLETED attempt
+    precedence READY > FAILED > HOLD > RUNNING > COMPLETED > WAITING:
+      READY     some unattempted route has a selected profile, eligible
+                dependencies and a free worker slot
+      FAILED    a route attempt failed
+      HOLD      a route is held or blocked
+      RUNNING   a reservation is outstanding
+      COMPLETED every route completed or its conditional repair was skipped
       WAITING   anything else
   - ``summary``: ``total`` = number of packets given (errors included);
     ``by_status`` counts readable packets only (errors excluded);
     ``next`` = task_ids of READY packets in input order;
-    ``terminal`` = task_ids of COMPLETED or FAILED packets in input order
+    ``terminal`` = task_ids of COMPLETED or FAILED packets with no
+    outstanding reservation, in input order
     (HOLD is neither next nor terminal: it needs a human);
     ``errors`` = ``task_packet`` paths (as given) of unreadable packets.
 * Exit code (CLI, multi-packet): 0 when every packet was evaluated, 2 when any
@@ -91,10 +92,10 @@ def _attempt(stage, status, number):
     return attempt
 
 
-def make_packet(directory, task_id, attempts=()):
+def make_packet(directory, task_id, attempts=(), *, routes=ROUTES):
     """Write a real Task Packet and linked Run State; return the packet path."""
     directory.mkdir(parents=True, exist_ok=True)
-    routing = {"run_state": "run-state.md", "routes": ROUTES}
+    routing = {"run_state": "run-state.md", "routes": routes}
     packet = (f"## identity\n\n- task_id: {task_id}\n\n"
               f"## routing\n\n{FENCE}json\n{json.dumps(routing)}\n{FENCE}\n")
     packet_path = directory / "task.md"
@@ -175,6 +176,47 @@ def test_status_precedence_and_next_follow_input_order(tmp_path):
     assert summary["by_status"] == {"READY": 3, "RUNNING": 1, "FAILED": 1}
     assert summary["next"] == ["ready-1", "ready-4", "fresh-5"]
     assert summary["terminal"] == ["failed-3"]
+
+
+@pytest.mark.parametrize("blocked_status", ["FAILED", "HOLD", "RESERVED"])
+def test_independent_work_is_next_despite_a_blocked_sibling(tmp_path, blocked_status):
+    routes = [_route("blocked"), _route("dependent", "blocked"), _route("independent")]
+    path = make_packet(tmp_path, "mixed", [("blocked", blocked_status)], routes=routes)
+    state = (tmp_path / "run-state.md").read_bytes()
+
+    batch = orchestrator_status.evaluate_many([path])
+
+    assert batch["packets"][0]["status"] == "READY"
+    assert batch["summary"]["next"] == ["mixed"]
+    assert batch["summary"]["terminal"] == []
+    assert (tmp_path / "run-state.md").read_bytes() == state
+
+
+@pytest.mark.parametrize("outcome", ["FAILED", "HOLD"])
+def test_reservation_does_not_hide_an_unresolved_sibling_or_finish_the_packet(tmp_path, outcome):
+    routes = [_route("interrupted"), _route("other")]
+    path = make_packet(tmp_path, "mixed", [("interrupted", "RESERVED"), ("other", outcome)],
+                       routes=routes)
+    batch = orchestrator_status.evaluate_many([path])
+    assert batch["packets"][0]["status"] == outcome
+    assert batch["summary"]["next"] == batch["summary"]["terminal"] == []
+
+
+def test_full_reservation_capacity_prevents_another_start(tmp_path):
+    routes = [_route("first"), _route("second"), _route("next")]
+    path = make_packet(tmp_path, "occupied", [("first", "RESERVED"), ("second", "RESERVED")],
+                       routes=routes)
+    batch = orchestrator_status.evaluate_many([path])
+    assert batch["packets"][0]["status"] == "RUNNING"
+    assert batch["summary"]["next"] == []
+
+
+def test_route_over_its_packet_budget_is_held_before_dispatch(tmp_path):
+    route = {**_route("expensive"), "budget_remaining": 0}
+    path = make_packet(tmp_path, "over-budget", routes=[route])
+    batch = orchestrator_status.evaluate_many([path])
+    assert batch["packets"][0]["status"] == "HOLD"
+    assert batch["summary"]["next"] == []
 
 
 def test_unreadable_packets_become_error_entries_and_do_not_stop_the_batch(tmp_path, batch):
