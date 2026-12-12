@@ -154,6 +154,10 @@ existing tool hook to apply Model Select. Install with
 and use Codex's standard hook trust flow. Include any other managed options
 that the project already uses.
 
+If a scoped launcher sets a spawn-only matcher, use
+`^(spawn_agent|collaborationspawn_agent)$`. Codex 0.177.1 flattens its
+`collaboration` namespace into `collaborationspawn_agent` for this hook.
+
 A trusted launcher can give the hook an approved Task Packet by setting
 `AI_GOVERNANCE_CODEX_TASK_PACKET` to its absolute path and
 `AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256` to its exact digest in the Codex
