@@ -11,17 +11,54 @@ SCRIPT = Path(__file__).resolve().parents[1] / "runtime_hooks/adapters/shared_to
 REASON = "Destructive shell command blocked by the opt-in guard."
 
 
-def run(platform, event, payload, guard=False, env_extra=None, cwd=None):
+def run(platform, event, payload, guard=False, env_extra=None, cwd=None, *, model_select=False):
     env = os.environ.copy()
     env.pop("AI_GOVERNANCE_ENABLE_DESTRUCTIVE_GUARD", None)
     env.update(env_extra or {})
     command = [sys.executable, str(SCRIPT), "--platform", platform, "--event", event]
     if guard:
         command.append("--enable-destructive-guard")
+    if model_select:
+        command.append("--enable-codex-model-select")
     raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
     result = subprocess.run(command, input=raw, capture_output=True, env=env, cwd=cwd)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout.decode("utf-8"))
+
+
+@pytest.mark.parametrize(("description", "model", "effort"), [
+    ("Independently review the changed receipt reader", "gpt-6.1-terra", "medium"),
+    ("Summarize the linked results", "gpt-6-luna", "low"),
+])
+def test_codex_model_select_rewrites_qualified_native_calls(description, model, effort):
+    args = {"task_name": "delegated-check", "message": description,
+            "fork_turns": "none", "environment_ids": ["local"]}
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent", "tool_input": args}
+
+    assert run("codex", "pre_tool_use", payload) == {}
+    assert run("codex", "pre_tool_use", payload, model_select=True) == {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "updatedInput": {**args, "model": model, "reasoning_effort": effort},
+        },
+    }
+
+
+@pytest.mark.parametrize("overrides", [
+    {"model": "gpt-6.2-sol"},
+    {"reasoning_effort": "high"},
+    {"fork_turns": "all"},
+    {"fork_context": True},
+    {"agent_type": "worker"},
+    {"message": "Run the tests"},
+    {"message": "Security review"},
+    {"message": "Continue as discussed"},
+])
+def test_codex_model_select_preserves_other_native_calls(overrides):
+    args = {"task_name": "review", "message": "Review this patch", "fork_turns": "none", **overrides}
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent", "tool_input": args}
+    assert run("codex", "pre_tool_use", payload, model_select=True) == {}
 
 
 @pytest.mark.parametrize("platform,payload,expected", [

@@ -148,6 +148,18 @@ The native host controls model transport retries and tool permissions.
 
 ## Codex Desktop dispatch
 
+On a Codex host with function-tool input rewriting, a project can use its
+existing tool hook to apply Model Select. Install with
+`python -m governance_tools.hook_infra_installer install --repo <repo> --platform codex --enable-tool-hooks --enable-codex-model-select`
+and use Codex's standard hook trust flow. Include any other managed options
+that the project already uses.
+
+A `spawn_agent` call with `fork_turns: "none"` and no model or effort
+override gets the Router's model and effort when the task is classified and
+that profile is qualified. Calls with a custom role, explicit overrides, or
+inherited history keep their original parameters. Confirm effective model
+and effort from native evidence after dispatch.
+
 To apply an explicitly selected profile on a session that exposes `spawn_agent`
 and permits overrides, use `fork_turns: "none"` and pass the profile in the
 tool's `model` and `reasoning_effort` arguments. For an authorized inherited
