@@ -5888,3 +5888,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-g4-subagent-usage.json artifacts/evidence/test-results/receipt-o300-g4-subagent-usage.txt.gz -> exit_code=0
 - Next action: Rebind the three-candidate integration preview at the corrected remote tip. Draft PRs share the existing review-cost condition.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:1957abbccad86fc07089b0758751d184c0f2de11ed3c6ed552c547ffab222683 -->
+### Canonical memory checkpoint — o300-f16-native-effort-20261212
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `1957abbccad86fc07089b0758751d184c0f2de11ed3c6ed552c547ffab222683`
+- Commit binding: `5dd691ae771e0b16fb301ec4f9899547265fa8f6` (bound)
+- Record: O300 F16 Codex CLI now verifies native reasoning effort when reported, rejects mismatch/conflict or malformed effort, and retains observed usage without retrying known effort failure after transient exit. A non-author independently reviewed the exact code tree 61530a9f828f3d7e6830221bf4c28a6c15a87fb2 using the selected Terra/medium native route. Review found the transient retry issue; the revised tree passed incremental re-review. Legacy missing effort stays unverified. Desktop automatic wiring is separate.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-f16-native-effort.json artifacts/evidence/test-results/receipt-o300-f16-native-effort.txt.gz -> exit_code=0
+- Next action: Publish the reviewed code and validation evidence as one Draft, then verify its own CI. Preserve formal merge and R10 boundaries.
+- PLAN reconciliation: `not_applicable`

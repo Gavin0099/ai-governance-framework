@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "C:\\Users\\reiko\\AppData\\Local\\Programs\\Python\\Python313\\python.exe -B -X utf8 -m pytest -q -p no:cacheprovider tests/test_model_select_dispatch.py tests/test_model_select_router.py tests/test_orchestrator_native_work.py",
+  "exit_code": 0,
+  "started_at": "2026-12-12T08:49:15Z",
+  "finished_at": "2026-12-12T08:49:35Z",
+  "runner": "codex-local",
+  "linked_commit": "5dd691ae771e0b16fb301ec4f9899547265fa8f6",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-o300-f16-native-effort.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 1238,
+    "lines": 16,
+    "sha256": "bbcfb558552ec3699d10a2ee17ff9d68a820f220376f3ea2502d4ccdf0b9df42"
+  }
+}

@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- O300 F15: ab54ca10 attributes reviewer usage by thread. Five genuine reviewer turns now reconcile, scoped suite 68 passed/1 skipped; non-author review accepted. <!-- memory_record_projection:active-task-summary:b542d67078083ab35d4d65d501dbc145613b6226acb2e1576e54ad3f7cbf2bb2 -->
+- O300 F16: Codex native effort verification fixed and independently reviewed. The mismatch and retry cases fail closed; 1,033 focused integration cases passed. Desktop automatic binding remains a separate scope. <!-- memory_record_projection:active-task-summary:1957abbccad86fc07089b0758751d184c0f2de11ed3c6ed552c547ffab222683 -->

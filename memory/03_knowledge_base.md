@@ -740,3 +740,11 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: ab54ca10bddc54f34eaaf2d6bc865091fcb15cbe
 - Test evidence: artifacts/evidence/test-results/receipt-o300-g4-subagent-usage.json (68 passed, 1 external sample skipped); memory/evidence/o300-g4-native-usage/subagent-replay.json (5 real review turns).
 - Daily record: memory/2026-12-12.md (memory_record, same fix commit).
+
+## CANDIDATE / UNREVIEWED: Codex effort mismatch can be accepted
+
+- Root cause: The CLI verified the native model name while reporting requested effort as the route setting. A known effort mismatch followed by a transient process exit could be retried.
+- Fix: Read effort from the bound native turn context, retain its evidence, and hold on incompatible or malformed effort before retry. Legacy rollouts without effort still verify model identity only.
+- Fix commit: `5dd691ae771e0b16fb301ec4f9899547265fa8f6`
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-f16-native-effort.json artifacts/evidence/test-results/receipt-o300-f16-native-effort.txt.gz -> exit_code=0
+- Daily record: `memory/2026-12-12.md` (memory_record, commit `5dd691ae771e0b16fb301ec4f9899547265fa8f6`).
