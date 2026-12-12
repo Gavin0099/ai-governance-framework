@@ -157,7 +157,10 @@ def assess_external_repo(
         loaded = load_domain_contract(resolution.path)
         missing_docs = [item["path"] for item in loaded["documents"] if not item["exists"]]
         missing_overrides = [item["path"] for item in loaded["ai_behavior_override"] if not item["exists"]]
-        missing_validators = [item["path"] for item in loaded["validators"] if not item["exists"]]
+        missing_validators = [
+            item["path"] for item in loaded["validators"]
+            if not item["exists"] or not Path(item["path"]).is_file()
+        ]
         contract_raw = loaded["raw"]
         contract = {
             "source": resolution.source,
