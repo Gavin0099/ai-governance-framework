@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -X utf8 -m pytest -q tests/test_g4_work_item_observer.py",
+  "exit_code": 0,
+  "started_at": "2026-12-12T03:06:56Z",
+  "finished_at": "2026-12-12T03:06:58Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "453555e31337341b1de02b5371cfbb84de697cfe",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-o300-g4-native-usage.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 112,
+    "lines": 2,
+    "sha256": "7397bd3b0fe3dc3b0352222abf9e79a5086ce8430e461908fedc31974b2903cd"
+  }
+}

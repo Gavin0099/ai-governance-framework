@@ -5844,3 +5844,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/cap5-affected-adapters-green.json -> exit_code=0; PASS: artifacts/evidence/test-results/cap5-plan-companion.json artifacts/evidence/test-results/cap5-plan-companion.txt.gz -> exit_code=0
 - Next action: Obtain final exact-HEAD independent review of the implementation and this companion, push both commits, open one integrated PR, and verify its actual-head CI/GitHub review. Report remote refs and review/CI state without creating another memory commit solely for push bookkeeping. Do not merge. Owner then decides whether to pursue actual Codex Stop diagnostics and missing native canonical stages; no additional paid Gemini run or live trust-index migration is authorized here.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:dbd934f78fb46484e8d60957973dcfab3b49fafe63b180beda6aa025966ae803 -->
+### Canonical memory checkpoint — o300-f15-native-usage-20261212
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `dbd934f78fb46484e8d60957973dcfab3b49fafe63b180beda6aa025966ae803`
+- Commit binding: `453555e31337341b1de02b5371cfbb84de697cfe` (bound)
+- Record: O300 F15 fixed legacy-only Codex usage undercount in the read-only G4 observer. A separate reviewer requested changes for conflicting cumulative components, non-object native records, undeclared sessions, and ambiguous role ownership. Seven failing regressions covered these findings. The reviewer accepted corrected patch ba6b84b53f7578d51738f184f64c1249b5c3a1745a555514d8d371051b0bfedb at base 881b8c1a. The accepted two-file content was committed at 453555e31337341b1de02b5371cfbb84de697cfe. Scoped pytest: 67 passed, 1 external historical sample skipped. Runtime precommit: 236 passed. The 44-response replay recovered 250,443 omitted tokens and matched the native 5,291,832 total. Evidence: memory/evidence/o300-g4-native-usage/native-replay.json.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-g4-native-usage.json artifacts/evidence/test-results/receipt-o300-g4-native-usage.txt.gz -> exit_code=0
+- Next action: Keep the scoped candidate available under its existing Draft PR fee condition. Continue other eligible Mission work.
+- PLAN reconciliation: `not_applicable`

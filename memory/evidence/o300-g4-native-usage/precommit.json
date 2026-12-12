@@ -1,0 +1,21 @@
+{
+  "command": [
+    "bash",
+    "scripts/run-runtime-governance.sh",
+    "--mode",
+    "enforce",
+    "--pytest-arg",
+    "-q"
+  ],
+  "start": "2026-12-12T03:04:33.640287+00:00",
+  "finish": "2026-12-12T03:05:03.127146+00:00",
+  "exit_code": 0,
+  "offline_preflight": "Only inherited credential/http transport configuration was omitted from this local command. The normal guard ran against the verified checkout. Repository, user, and service settings were not modified.",
+  "summary": [
+    "236 passed in 24.95s",
+    "smoke_status=pass",
+    "pytest_status=pass"
+  ],
+  "source_sha256": "b9bca914d1233799b2b46cd31a899e68bd47f6b96679b10a75c1f4e40a67c076",
+  "output_sha256": "42274ac72ea20a036320c54f704f1351dcbb8f387907d0daba364a76e7bf8464"
+}
