@@ -18,32 +18,25 @@ reader does not mistake passing tests for proof the behaviour is safe.
 ## governance_tools/experiment_budget_guard.py
 
 Delivered as D3 tranche 1 (PR #393, merged at `fbb95590`). The module is a
-library with no call sites; these four gaps are why "the tests pass" does not
-mean the model-experiment budget-control gap is closed.
+library with no production call sites. Passing library tests do not establish
+an enforceable provider spending limit.
 
 The [Track D execution report in issue #334](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7253473126)
 reports that an accidental script import reran two Copilot CLI tasks, consuming
 six premium requests against the planned four. The original script and provider
-billing evidence have yet to be independently verified. The reproduction below
-covers overlapping calls in the guard.
+billing evidence have yet to be independently verified.
 
 ```text
-GAP: ExperimentBudgetGuard.run_guarded accounting for a charged-then-failed call
-REASON: fn() runs outside the accounting try block, because a callable that
-  charged and then raised cannot be distinguished from one that never charged
-  without provider-side cost data.
-RISK: a call that charges and then raises leaves no recorded spend, call count,
-  or audit event, so another call can be admitted. In a local simulation, two
-  attempts that raised against a cap of 1.0 left call_count 0,
-  unknown_spend_calls 0, exhausted False, and zero audit events. The exception
-  path is separate from the post-return accounting failure fixed in 472e4c71.
-  The proposed wiring target, skill_evaluation_lite_live.py model_call, raises
-  on a 600-second subprocess timeout. Such a timeout can occur after provider
-  usage. The simulation and the timeout path establish no actual provider
-  charges or frequency of charged failures.
-REMEDIATION: closed when a per-call cost signal from the provider, or an
-  explicit audited reconcile operation, lets a call that fails be accounted
-  for if it incurred a charge. MUST BE RESOLVED BEFORE ANY WIRING SLICE.
+RECOVERY: ExperimentBudgetGuard.run_guarded accounting for a charged-then-failed call
+A runner can preserve an attempt across process exit with a stable state_path.
+The guard records the attempt before dispatch and refuses new calls until it
+has a known disposition. RequestNotSentError requires evidence of a pre-send
+failure. RequestSentError or an ambiguous exception retains unknown spend.
+A caller-verified SpendReceipt must cover the same attempt and every configured
+cost unit before reconcile_spend can reopen any remaining budget. The same
+billing line cannot settle two attempts in one budget scope.
+The runner still owns verification of billing evidence and selection of the
+state file for the entire budget scope. The tests use local stubs.
 ```
 
 ```text
@@ -64,7 +57,7 @@ REMEDIATION: closed when a real per-call cost source exists and an extractor
 GAP: ExperimentBudgetGuard integration evidence
 REASON: the guard has no call sites, so there is no entrypoint to drive. TESTING.md
   section 6.3 is explicit that two passing unit tests are not integration evidence.
-RISK: 74 unit tests cover the guard's own logic, but nothing shows that a real
+RISK: the library tests cover the guard's own logic, but nothing shows that a real
   runner refuses the (N+1)th call, that a cap reaches the guard from the command
   line, or that a snapshot is persisted beside the run's artifacts. A reader can
   mistake the unit-test count for working budget control.
@@ -74,21 +67,15 @@ REMEDIATION: closed when a runner is wired, with one integration test per wired
 ```
 
 ```text
-GAP: ExperimentBudgetGuard concurrent callers
-REASON: the module disclaims synchronisation by design and reserves nothing at
-  check time; no concurrent or async experiment runner exists in this repository
-  to write an integration test against.
-RISK: check_before_call reserves nothing. Its decision can become stale before
-  record_spend because fn() runs between the check and accounting. On Windows
-  with CPython 3.12, eight threads each passed the check against a
-  max_premium_requests cap of 1.0 while a 50ms stub stood in for the request.
-  An independent check held the same eight stubs at a barrier until all had
-  entered fn(). Neither run contacted a provider. In the barrier check, spend
-  was 0 before release and 8.0 after accounting, eight times the configured cap.
-  A subsequent ninth call was blocked. The observed factor depends on how many
-  calls overlap and how much each records.
-REMEDIATION: closed when either admission atomically reserves an estimate and
-  settles it on completion, or explicit locking serializes the check, call,
-  and accounting for the same budget, together with a concurrent integration
-  test. Until then the guard is for sequential runners.
+GAP: ExperimentBudgetGuard independently configured callers
+REASON: run_guarded serializes admission for one instance or one shared state
+  file. Separate state files represent separate budgets. check_before_call
+  remains advisory and does not create an in-flight record.
+RISK: a runner that independently configures multiple state files for the same
+  budget, or uses check_before_call as dispatch authorization, can still admit
+  overlapping calls. Before guarded admission was serialized, a local test
+  admitted eight overlapping stubs against a premium-request cap of one.
+REMEDIATION: require real runners to share a state file for a shared budget and
+  drive run_guarded through each runner's integration test. A runner that needs
+  multiple in-flight calls under one cap needs explicit spending reservations.
 ```

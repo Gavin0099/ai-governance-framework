@@ -5844,3 +5844,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/cap5-affected-adapters-green.json -> exit_code=0; PASS: artifacts/evidence/test-results/cap5-plan-companion.json artifacts/evidence/test-results/cap5-plan-companion.txt.gz -> exit_code=0
 - Next action: Obtain final exact-HEAD independent review of the implementation and this companion, push both commits, open one integrated PR, and verify its actual-head CI/GitHub review. Report remote refs and review/CI state without creating another memory commit solely for push bookkeeping. Do not merge. Owner then decides whether to pursue actual Codex Stop diagnostics and missing native canonical stages; no additional paid Gemini run or live trust-index migration is authorized here.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:9946d6253369a5af296ee98d836e42326db62f0febeadcacee134025bd9899cd -->
+### Canonical memory checkpoint — 01a264bd-3d4a-7fa1-8f9e-13ed085fca05
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `9946d6253369a5af296ee98d836e42326db62f0febeadcacee134025bd9899cd`
+- Commit binding: `1fbad582e42fc244a03ea94339794aff7640a0f7` (bound)
+- Record: O300 budget recovery: block sent or ambiguous failures, retain pending attempts through process exit, and reconcile a single verified receipt per attempt. Non-author /root/budget_review requested two P1 fixes and one P2 on the first diff, then accepted the corrected three-file fingerprint after replay prevention, pre-send evidence validation and atomic initial publication. Local 89 focused tests, 236 precommit tests and smoke passed. No real provider cap or wiring claim.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-budget-recovery.json -> exit_code=0
+- Next action: Verify the scope-bound Draft CI after the native forwarding conditions are confirmed.
+- PLAN reconciliation: `not_applicable`

@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 from unittest.mock import Mock
@@ -27,6 +28,9 @@ from governance_tools.experiment_budget_guard import (
     BudgetExceededError,
     ExperimentBudgetGuard,
     ImportSideEffectError,
+    RequestNotSentError,
+    RequestSentError,
+    SpendReceipt,
     require_main_entrypoint,
 )
 
@@ -53,7 +57,7 @@ def test_import_has_no_side_effects(monkeypatch, capsys):
             (builtins, "open"), (io, "open"), (os, "open"),
             (os, "system"), (subprocess, "Popen"), (subprocess, "run"),
             (subprocess, "call"), (socket, "socket"),
-            (socket, "create_connection"), (builtins, "print"),
+            (socket, "create_connection"), (sqlite3, "connect"), (builtins, "print"),
         ):
             probe = Mock(side_effect=AssertionError(f"import attempted {attr}"))
             patch.setattr(owner, attr, probe)
@@ -208,18 +212,273 @@ def test_record_spend_summary_and_overrun_block_next_call():
     assert json.loads(json.dumps(summary, allow_nan=False)) == summary
 
 
-def test_callable_failure_propagates_without_inventing_spend():
-    guard = ExperimentBudgetGuard(max_usd=1.0)
-    failure = RuntimeError("local failure")
+def test_confirmed_not_sent_does_not_consume_budget_and_can_retry(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    guard = ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    failure = RequestNotSentError("invalid local input", evidence_ref="trace:client-validation")
     paid = Mock(side_effect=failure)
     extractor = Mock()
-    before = guard.snapshot()
-    with pytest.raises(RuntimeError) as raised:
+    with pytest.raises(RequestNotSentError) as raised:
         guard.run_guarded(paid, estimated_usd=0.5, extract_actual=extractor)
     assert raised.value is failure
-    assert paid.call_count == 1
-    assert extractor.call_count == 0
-    assert guard.snapshot() == before
+    extractor.assert_not_called()
+
+    restarted = ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    assert restarted.call_count == 0
+    assert restarted.spent_usd == 0.0
+    assert restarted.audit_log[-1]["event"] == "not_sent"
+    assert restarted.audit_log[-1]["evidence_ref"] == "trace:client-validation"
+    assert "pending_attempt" not in restarted.snapshot()
+    result = Mock(return_value={"actual_usd": 0.25})
+    assert restarted.run_guarded(result, estimated_usd=0.5, extract_actual=dict) == {
+        "actual_usd": 0.25,
+    }
+    reopened = ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    assert reopened.spent_usd == 0.25
+    assert reopened.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "failure,dispatch_state",
+    [
+        (RequestSentError("reply lost"), "sent"),
+        (TimeoutError("submission not confirmed"), "unknown"),
+        (RuntimeError("local failure with no transport evidence"), "unknown"),
+    ],
+)
+def test_callable_failure_holds_same_budget_and_preserves_original_error(
+    failure, dispatch_state, tmp_path,
+):
+    path = tmp_path / "budget.sqlite"
+    guard = ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    paid = Mock(side_effect=failure)
+    extractor = Mock()
+    with pytest.raises(type(failure)) as raised:
+        guard.run_guarded(paid, estimated_usd=0.5, extract_actual=extractor, label="candidate")
+    assert raised.value is failure
+    paid.assert_called_once()
+    extractor.assert_not_called()
+
+    restarted = ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    state = restarted.snapshot()
+    assert state["call_count"] == state["unknown_spend_calls"] == 1
+    assert state["spent_usd"] == 0
+    assert state["remaining_usd"] == 0
+    assert state["pending_attempt"]["dispatch_state"] == dispatch_state
+    event = restarted.audit_log[-1]
+    assert event["event"] == "unknown_spend" and event["label"] == "candidate"
+    assert event["attempt_id"] == state["pending_attempt"]["id"]
+
+    later = Mock()
+    with pytest.raises(BudgetExceededError):
+        restarted.run_guarded(later)
+    with pytest.raises(BudgetExceededError):
+        guard.run_guarded(later)
+    later.assert_not_called()
+    separate = ExperimentBudgetGuard(max_usd=1.0, state_path=tmp_path / "other.sqlite")
+    separate.run_guarded(later, estimated_usd=0.25)
+    later.assert_called_once()
+
+
+def test_reconciliation_requires_matching_attempt_and_complete_valid_evidence(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    guard = ExperimentBudgetGuard(max_usd=2.0, max_premium_requests=2.0, state_path=path)
+    guard.record_spend(actual_usd=0.5, actual_premium_requests=0.5)
+    with pytest.raises(TimeoutError):
+        guard.run_guarded(Mock(side_effect=TimeoutError()), label="unsettled")
+    current = ExperimentBudgetGuard(max_usd=2.0, max_premium_requests=2.0, state_path=path)
+    held = current.snapshot()
+    attempt_id = held["pending_attempt"]["id"]
+    for identifier, receipt, amounts in (
+        ("another-attempt", "receipt:1", {"actual_usd": 0.5, "actual_premium_requests": 0.25}),
+        (attempt_id, "   ", {"actual_usd": 0.5, "actual_premium_requests": 0.25}),
+        (attempt_id, "receipt:1", {"actual_usd": 0.5}),
+        (attempt_id, "receipt:1", {"actual_usd": -0.1, "actual_premium_requests": 0.25}),
+    ):
+        with pytest.raises(ValueError):
+            current.reconcile_spend(SpendReceipt(identifier, receipt, **amounts))
+        assert current.snapshot() == held
+
+    result = current.reconcile_spend(
+        SpendReceipt(attempt_id, "receipt:1", actual_usd=0.5, actual_premium_requests=0.25),
+    )
+    assert result["call_count"] == 2
+    assert result["unknown_spend_calls"] == 0
+    assert result["spent_usd"] == 1.0 and result["spent_premium_requests"] == 0.75
+    assert result["exhausted"] is False
+    event = current.audit_log[-1]
+    assert event["event"] == "reconciled"
+    assert event["attempt_id"] == attempt_id and event["evidence_ref"] == "receipt:1"
+    settled = current.snapshot()
+    with pytest.raises(ValueError, match="not pending"):
+        current.reconcile_spend(
+            SpendReceipt(attempt_id, "receipt:1", actual_usd=0.5, actual_premium_requests=0.25),
+        )
+    assert current.snapshot() == settled
+    guard.run_guarded(Mock(), estimated_usd=1.0, estimated_premium_requests=1.25)
+    assert current.snapshot()["exhausted"] is True
+
+
+def test_receipt_cannot_settle_a_second_attempt_after_reopen(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    guard = ExperimentBudgetGuard(max_usd=2, state_path=path)
+    with pytest.raises(TimeoutError):
+        guard.run_guarded(Mock(side_effect=TimeoutError()))
+    first = guard.snapshot()["pending_attempt"]["id"]
+    guard.reconcile_spend(SpendReceipt(first, "bill:123#line1", actual_usd=0.5))
+
+    with pytest.raises(TimeoutError):
+        guard.run_guarded(Mock(side_effect=TimeoutError()))
+    reopened = ExperimentBudgetGuard(max_usd=2, state_path=path)
+    held = reopened.snapshot()
+    second = held["pending_attempt"]["id"]
+    assert second != first
+    with pytest.raises(ValueError, match="already been used"):
+        reopened.reconcile_spend(SpendReceipt(second, " bill:123#line1 ", actual_usd=0.5))
+    assert reopened.snapshot() == held
+    reopened.reconcile_spend(SpendReceipt(second, "bill:123#line2", actual_usd=0.25))
+    assert reopened.spent_usd == 0.75
+
+
+def test_mutated_unsent_evidence_holds_attempt():
+    guard = ExperimentBudgetGuard(max_usd=1)
+    error = RequestNotSentError("invalid local input", evidence_ref="trace:validation")
+    error.evidence_ref = ""
+    with pytest.raises(RequestNotSentError) as raised:
+        guard.run_guarded(Mock(side_effect=error))
+    assert raised.value is error
+    assert guard.snapshot()["pending_attempt"]["dispatch_state"] == "unknown"
+    assert guard.audit_log[-1]["event"] == "unknown_spend"
+    with pytest.raises(BudgetExceededError):
+        guard.check_before_call()
+
+
+def test_reconciliation_records_known_overrun_and_retains_limit(tmp_path):
+    guard = ExperimentBudgetGuard(max_usd=1.0, state_path=tmp_path / "budget.sqlite")
+    with pytest.raises(RequestSentError):
+        guard.run_guarded(Mock(side_effect=RequestSentError("timeout after send")))
+    attempt = guard.snapshot()["pending_attempt"]["id"]
+    after = guard.reconcile_spend(SpendReceipt(attempt, "receipt:expensive", actual_usd=1.25))
+    assert after["spent_usd"] == 1.25
+    assert after["unknown_spend_calls"] == 0
+    assert after["exhausted"] is True
+    with pytest.raises(BudgetExceededError):
+        guard.check_before_call()
+
+
+def test_process_exit_during_callable_retains_in_flight_attempt(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    completed = subprocess.run(
+        [sys.executable, "-c", """
+import os, sys
+from governance_tools.experiment_budget_guard import ExperimentBudgetGuard
+guard = ExperimentBudgetGuard(max_usd=1.0, state_path=sys.argv[1])
+guard.run_guarded(lambda: os._exit(37), estimated_usd=0.75, label="interrupted")
+""", str(path)],
+        cwd=Path(__file__).resolve().parent.parent, capture_output=True, timeout=15,
+    )
+    assert completed.returncode == 37, completed.stderr
+    restarted = ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    held = restarted.snapshot()
+    assert held["pending_attempt"]["state"] == "in_flight"
+    assert held["call_count"] == 0 and held["exhausted"]
+    paid = Mock()
+    with pytest.raises(BudgetExceededError):
+        restarted.run_guarded(paid)
+    paid.assert_not_called()
+
+    result = restarted.reconcile_spend(
+        SpendReceipt(held["pending_attempt"]["id"], "receipt:confirmed-zero", actual_usd=0),
+    )
+    assert result["call_count"] == 1 and result["spent_usd"] == 0
+    assert ExperimentBudgetGuard(max_usd=1.0, state_path=path).snapshot()["exhausted"] is False
+
+
+def test_second_guard_cannot_dispatch_while_shared_scope_is_in_flight(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    first = ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    second = ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    second_call = Mock()
+
+    def first_call():
+        with pytest.raises(BudgetExceededError):
+            second.run_guarded(second_call, estimated_usd=0.25)
+        return {"actual_usd": 0.75}
+
+    first.run_guarded(first_call, estimated_usd=0.5, extract_actual=dict)
+    second_call.assert_not_called()
+    assert second.spent_usd == 0.75
+    second.run_guarded(second_call, estimated_usd=0.25)
+    assert first.spent_usd == 1.0
+    second_call.assert_called_once()
+
+
+def test_reopened_scope_rejects_a_different_cap(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    with pytest.raises(ValueError, match="cap does not match"):
+        ExperimentBudgetGuard(max_usd=2.0, state_path=path)
+
+
+def test_process_exit_before_first_publication_allows_initialization(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    completed = subprocess.run(
+        [sys.executable, "-c", """
+import os, sys
+from governance_tools.experiment_budget_guard import ExperimentBudgetGuard
+os.link = lambda *_args: os._exit(38)
+ExperimentBudgetGuard(max_usd=1.0, state_path=sys.argv[1])
+""", str(path)],
+        cwd=Path(__file__).resolve().parent.parent, capture_output=True, timeout=15,
+    )
+    assert completed.returncode == 38, completed.stderr
+    assert not path.exists()
+    restarted = ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    assert restarted.snapshot()["remaining_usd"] == 1.0
+
+
+def test_existing_empty_store_is_not_reinitialized(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    path.touch()
+    with pytest.raises(sqlite3.DatabaseError, match="no such table"):
+        ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    assert path.read_bytes() == b""
+
+
+def test_existing_store_with_missing_state_is_not_reset(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    guard = ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+    with pytest.raises(TimeoutError):
+        guard.run_guarded(Mock(side_effect=TimeoutError()))
+    db = sqlite3.connect(path)
+    try:
+        with db:
+            db.execute("DELETE FROM budget_state")
+    finally:
+        db.close()
+    with pytest.raises(ValueError, match="stored budget state is missing"):
+        ExperimentBudgetGuard(max_usd=1.0, state_path=path)
+
+
+def test_missing_configured_cost_is_held_after_completed_call():
+    guard = ExperimentBudgetGuard(max_usd=1.0)
+    with pytest.raises(ValueError, match="actual_usd is required"):
+        guard.run_guarded(Mock(), extract_actual=lambda _: {})
+    assert guard.snapshot()["pending_attempt"]["dispatch_state"] == "completed"
+    assert guard.unknown_spend_calls == 1
+
+
+def test_pre_send_exception_from_extractor_cannot_clear_dispatched_attempt():
+    guard = ExperimentBudgetGuard(max_usd=1.0)
+
+    def extractor(_result):
+        raise RequestNotSentError("unusable accounting", evidence_ref="irrelevant-local-trace")
+
+    with pytest.raises(RequestNotSentError):
+        guard.run_guarded(Mock(), extract_actual=extractor)
+    assert guard.snapshot()["pending_attempt"]["dispatch_state"] == "completed"
+    with pytest.raises(BudgetExceededError):
+        guard.check_before_call()
 
 
 def test_invalid_extracted_spend_fails_closed_after_payment():
