@@ -833,6 +833,57 @@ def live_codex(policy, sessions, stdout=None, **kwargs):
     return result
 
 
+@pytest.mark.parametrize(
+    ("efforts", "expected_status", "observed", "error"),
+    [
+        (["low"], "COMPLETED", ["low"], None),
+        (["max"], "HOLD", ["max"], "codex_effort_mismatch"),
+        (["low", "max"], "HOLD", ["low", "max"], "codex_effort_conflicting"),
+        ([], "COMPLETED", [], None),
+        ([False], "HOLD", None, "codex_effort_metadata_malformed"),
+    ],
+)
+def test_codex_checks_native_turn_effort(policy, tmp_path, efforts, expected_status, observed, error):
+    sessions = tmp_path / "sessions"
+    contexts = [{"model": "gpt-6-luna", "effort": effort} for effort in efforts]
+    if not contexts:
+        # Older rollouts can verify the model without reporting applied effort.
+        contexts = [{"model": "gpt-6-luna"}]
+    write_jsonl(sessions / "01/rollout-2026-thread-1.jsonl", [
+        {"type": "turn_context", "payload": ctx} for ctx in contexts
+    ])
+
+    audit = live_codex(policy, sessions)
+    assert audit["status"] == expected_status
+    assert audit["final_effort"] == "low"
+    attempt = audit["attempts"][0]
+    if observed is not None:
+        assert attempt["model_evidence"]["observed_efforts"] == observed
+    if error:
+        assert error in attempt["telemetry_error"]
+        assert not audit["model_verified"]
+    else:
+        assert audit["model_verified"]
+
+
+def test_known_codex_effort_mismatch_stops_transient_retry(policy, tmp_path):
+    sessions = tmp_path / "sessions"
+    write_jsonl(sessions / "rollout-2026-thread-1.jsonl", [
+        {"type": "turn_context", "payload": {"model": "gpt-6-luna", "effort": "max"}}
+    ])
+    native = subprocess.CompletedProcess([], 1, codex_stdout(), "HTTP 503")
+    with patch.object(dispatch, "_run_native_command", return_value=native) as run:
+        audit = dispatch.dispatch_task(
+            "summary", platform="codex", policy_path=policy, codex_sessions_root=sessions,
+            max_escalations=0,
+        )
+    assert run.call_count == 1
+    assert audit["status"] == "HOLD"
+    assert audit["hold_reason"] == "codex_effort_mismatch"
+    assert audit["same_tier_retry_count"] == 0
+    assert audit["attempts"][0]["usage"]["input_tokens"] == CODEX[-1]["usage"]["input_tokens"]
+
+
 def test_codex_subagent_activity_holds_because_its_usage_is_outside_the_audit(policy, tmp_path):
     # A dispatched Codex run that starts its own sub-agents spends tokens in other
     # threads; that usage never reaches this audit, so the run cannot be accepted.
