@@ -718,3 +718,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 453555e31337341b1de02b5371cfbb84de697cfe
 - Test evidence: artifacts/evidence/test-results/receipt-o300-g4-native-usage.json (67 passed, 1 external sample skipped); memory/evidence/o300-g4-native-usage/native-replay.json (44 provider responses, 250443 tokens recovered).
 - Daily record: memory/2026-12-12.md (memory_record, same fix commit).
+
+## CANDIDATE / UNREVIEWED: Codex subagents share the parent session ID (2026-12-12)
+- Root cause: requiring both thread_id and session_id to equal the child rollout ID rejected the child provider totals.
+- Fix: bind thread_token_usage to the rollout thread ID, keeping foreign and missing thread IDs ineligible.
+- Fix commit: ab54ca10bddc54f34eaaf2d6bc865091fcb15cbe
+- Test evidence: artifacts/evidence/test-results/receipt-o300-g4-subagent-usage.json (68 passed, 1 external sample skipped); memory/evidence/o300-g4-native-usage/subagent-replay.json (5 real review turns).
+- Daily record: memory/2026-12-12.md (memory_record, same fix commit).

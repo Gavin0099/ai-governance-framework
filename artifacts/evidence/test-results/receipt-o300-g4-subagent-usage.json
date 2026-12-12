@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -X utf8 -m pytest -q tests/test_g4_work_item_observer.py",
+  "exit_code": 0,
+  "started_at": "2026-12-12T03:17:02Z",
+  "finished_at": "2026-12-12T03:17:05Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "ab54ca10bddc54f34eaaf2d6bc865091fcb15cbe",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-o300-g4-subagent-usage.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 112,
+    "lines": 2,
+    "sha256": "22e29e75cc6a6dfb1a7f56bd2eb6391d8a7b455e8946170f83be7b3c55530026"
+  }
+}

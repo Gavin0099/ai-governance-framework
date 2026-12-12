@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- F15 G4 now counts compaction on native Codex rollouts. Replay recovered 250,443 tokens. Non-author rereview accepted 453555e3 after four findings; candidate awaits the shared Draft PR cost condition. <!-- memory_record_projection:active-task-summary:dbd934f78fb46484e8d60957973dcfab3b49fafe63b180beda6aa025966ae803 -->
+- O300 F15: ab54ca10 attributes reviewer usage by thread. Five genuine reviewer turns now reconcile, scoped suite 68 passed/1 skipped; non-author review accepted. <!-- memory_record_projection:active-task-summary:b542d67078083ab35d4d65d501dbc145613b6226acb2e1576e54ad3f7cbf2bb2 -->
