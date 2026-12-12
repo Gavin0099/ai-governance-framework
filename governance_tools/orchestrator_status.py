@@ -573,7 +573,7 @@ def _save_advance_state(path, source, section, state):
             temporary.unlink(missing_ok=True)
 
 
-def _route_status(key, depends_on, attempts, observed, route, packet):
+def _route_status(key, depends_on, attempts, observed, route, packet, selection):
     if "repair_for" in route:
         decision = attempts.get(_route_key(route["repair_for"]), {}).get("review_decision")
         if decision == "ACCEPT_FOR_COMMIT":
@@ -595,6 +595,8 @@ def _route_status(key, depends_on, attempts, observed, route, packet):
     pending = [parent for parent in depends_on if attempts.get(parent, {}).get("status") != "COMPLETED"]
     if pending:
         return "WAITING", "dependencies are not completed"
+    if selection["status"] != "SELECT":
+        return "HOLD", selection.get("reason", "retry requires explicit reconciliation")
     return "READY", ""
 
 
@@ -729,10 +731,8 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 reserved = sum(attempt["status"] == "RESERVED" for attempt in attempts.values())
                 for route, selected in zip(packet["routes"], evaluated["routes"], strict=True):
                     key = _route_key(route)
-                    status, reason = _route_status(key, dependencies[key], attempts, observed, route, packet)
+                    status, reason = _route_status(key, dependencies[key], attempts, observed, route, packet, selected)
                     profile = selected.get("profile")
-                    if status == "READY" and selected["status"] != "SELECT":
-                        status, reason = "HOLD", selected.get("reason", "retry requires explicit reconciliation")
                     if status == "READY":
                         status, reason = _authorization_status(authorize, task_id, route, profile)
                     if status == "READY" and reserved < ADVANCE_PARALLELISM:
@@ -778,6 +778,40 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 _save_advance_state(state_path, source, section, state)
 
 
+def _batch_progress(routing, state, evaluated):
+    routes = routing["routes"]
+    # Manual status packets may omit write_paths. Reading them grants no write authority.
+    dependencies = _dependencies([{"write_paths": [], **route} for route in routes])
+    validate_test_repair_sources(routes, dependencies)
+    attempts = state.get("advance", {}).get("attempts", [])
+    by_route = {_route_key(attempt): attempt for attempt in attempts}
+    if len(by_route) != len(attempts):
+        raise ValueError("Run State advance ledger has duplicate route attempts")
+    if any(key not in dependencies or attempt["status"] not in (ADVANCE_RESULTS | {"RESERVED"})
+           for key, attempt in by_route.items()):
+        raise ValueError("unrecognized Run State advance attempt")
+
+    observed = {_route_key(dispatch) for dispatch in evaluated["dispatches"]}
+    statuses = []
+    for route, selection in zip(routes, evaluated["routes"], strict=True):
+        key = _route_key(route)
+        status, _ = _route_status(key, dependencies[key], by_route, observed, route, routing, selection)
+        statuses.append(status)
+
+    reserved = sum(attempt["status"] == "RESERVED" for attempt in attempts)
+    if "READY" in statuses and reserved < ADVANCE_PARALLELISM:
+        return "READY", False
+    if "FAILED" in statuses:
+        return "FAILED", reserved == 0
+    if "HOLD" in statuses or "BLOCKED" in statuses:
+        return "HOLD", False
+    if reserved:
+        return "RUNNING", False
+    if all(status in {"COMPLETED", "SKIPPED"} for status in statuses):
+        return "COMPLETED", True
+    return "WAITING", False
+
+
 def evaluate_many(paths):
     """Evaluate packet statuses without changing their linked Run States."""
     packets = []
@@ -791,34 +825,13 @@ def evaluate_many(paths):
             run_state = packet_path.parent / routing["run_state"]
             state = _json_block(_section(run_state, "routing observations"))
             result = evaluate(task_id, routing, state)
-            routes = routing["routes"]
-            attempts = state.get("advance", {}).get("attempts", [])
-            by_route = {_route_key(attempt): attempt["status"] for attempt in attempts}
-            if len(by_route) != len(attempts):
-                # advance() never records two attempts for one route; a ledger
-                # that does cannot be summarized without hiding one of them.
-                raise ValueError("Run State advance ledger has duplicate route attempts")
-            statuses = {attempt["status"] for attempt in attempts}
-            if "FAILED" in statuses:
-                status = "FAILED"
-            elif "HOLD" in statuses:
-                status = "HOLD"
-            elif "RESERVED" in statuses:
-                status = "RUNNING"
-            elif any(_route_key(route) not in by_route and all(
-                    by_route.get(_route_key(dep)) == "COMPLETED"
-                    for dep in route.get("depends_on", [])) for route in routes):
-                status = "READY"
-            elif all(by_route.get(_route_key(route)) == "COMPLETED" for route in routes):
-                status = "COMPLETED"
-            else:
-                status = "WAITING"
+            status, terminal = _batch_progress(routing, state, result)
             packets.append({**result, "task_packet": path_text, "status": status})
             counts = summary["by_status"]
             counts[status] = counts.get(status, 0) + 1
             if status == "READY":
                 summary["next"].append(task_id)
-            if status in {"COMPLETED", "FAILED"}:
+            if terminal:
                 summary["terminal"].append(task_id)
         except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
             packets.append({"task_packet": path_text, "error": str(error)})
