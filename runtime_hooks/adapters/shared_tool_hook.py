@@ -1,11 +1,13 @@
 """Opt-in tool event adapter; no hook engine or platform wiring."""
 import argparse
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import time
 
@@ -339,6 +341,109 @@ def record(data, platform, name, started, event_type):
         pass
 
 
+def _packet_spawn_route(data, args, packet_name, approved_sha):
+    """Use only controller-supplied packet binding and a unique READY route."""
+    if not re.fullmatch(r"[a-f0-9]{64}", approved_sha or "") or not packet_name:
+        return None
+    from governance_tools.composed_hook import _git_environment
+    from governance_tools.orchestrator_status import (
+        _advance_state, _dependencies, _json_block_match, _packet, _relative_parts, _route_key,
+        _route_status, _section_match, validate_test_repair_sources,
+    )
+    from governance_tools.model_select_dispatch import classify_task_tier
+    from governance_tools.model_select_router import profile_records, select_route
+
+    root = Path.cwd().resolve(strict=True)
+    if data.get("cwd") is not None and Path(data["cwd"]).resolve(strict=True) != root:
+        return None
+    def git(*arguments):
+        return subprocess.run(["git", *arguments], cwd=root, env=_git_environment(),
+                              capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    if Path(git("rev-parse", "--show-toplevel")).resolve(strict=True) != root:
+        return None
+    packet_path = Path(packet_name)
+    if not packet_path.is_absolute():
+        return None
+    packet_path = packet_path.absolute()
+    if (packet_path.resolve(strict=True) != packet_path or not packet_path.is_relative_to(root / "memory")
+            or not packet_path.is_file() or packet_path.stat().st_nlink != 1):
+        return None
+    raw = packet_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != approved_sha:
+        return None
+    document = raw.decode("utf-8")
+    if any(len(re.findall(rf"^## {name}[ \t]*\r?$", document, re.MULTILINE)) != 1
+           for name in ("identity", "routing")):
+        return None
+    json.loads(_json_block_match(_section_match(document, "routing")[1])[1], object_pairs_hook=_unique_object)
+    task_id, packet = _packet(document)
+    if args.get("task_name") != task_id:
+        return None
+    identity = _section_match(document, "identity")[1]
+    worktrees = re.findall(r"^- worktree:[ \t]*(.*?)[ \t]*\r?$", identity, re.MULTILINE)
+    if len(worktrees) != 1:
+        return None
+    worktree = json.loads(worktrees[0])
+    if not isinstance(worktree, str) or Path(worktree).resolve(strict=True) != root:
+        return None
+    heads = re.findall(r"^- base_commit:[ \t]*([a-f0-9]{40}|[a-f0-9]{64})[ \t]*\r?$", identity, re.MULTILINE)
+    if heads != [git("rev-parse", "--verify", "HEAD^{commit}")]:
+        return None
+    state_path = packet_path.parent.joinpath(*_relative_parts(packet["run_state"]))
+    if (state_path == packet_path or state_path.resolve(strict=True) != state_path
+            or not state_path.is_file() or state_path.stat().st_nlink != 1):
+        return None
+    inspected_state = state_path.read_bytes()
+    state_document = inspected_state.decode("utf-8")
+    if len(re.findall(r"^## routing observations[ \t]*\r?$", state_document, re.MULTILINE)) != 1:
+        return None
+    observations = json.loads(_json_block_match(_section_match(state_document, "routing observations")[1])[1],
+                              object_pairs_hook=_unique_object)
+    ledger = observations.get("advance")
+    authority = ledger.get("authority") if isinstance(ledger, dict) else None
+    if authority is not None and not isinstance(authority, dict):
+        return None
+    dependencies = _dependencies(packet["routes"])
+    validate_test_repair_sources(packet["routes"], dependencies)
+    state_bytes, _, state, evaluated, attempts = _advance_state(
+        state_path, task_id, packet, approved_sha, dependencies, authority)
+    if state_bytes != inspected_state:
+        return None
+    observed = {_route_key(item) for item in evaluated["dispatches"]}
+    ready = []
+    for route, selected in zip(packet["routes"], evaluated["routes"], strict=True):
+        key = _route_key(route)
+        status, _ = _route_status(key, dependencies[key], attempts, observed, route, packet, selected)
+        if status == "READY":
+            ready.append((route, selected))
+    if len(ready) != 1:
+        return None
+    route, selected = ready[0]
+    tier = route.get("tier")
+    if (tier not in ("T1", "T2") or route.get("provider") != "openai"
+            or route.get("risk_level") not in ("L0", "L1")):
+        return None
+    route_tier, route_reason = classify_task_tier(route["task"])
+    if route_tier == "T3" and not route_reason.startswith("conservative fallback"):
+        return None
+    message_tier, reason = classify_task_tier(args["message"])
+    if not reason.startswith("conservative fallback") and message_tier != tier:
+        return None
+    candidate = selected["profile"]
+    chosen = select_route("codex", tier, requested_profile=candidate["model"], strict_profile=True)
+    if (chosen["decision"] != "SELECTED" or chosen["effective_profile"] != candidate["model"]
+            or chosen["effective_effort"] != candidate.get("effort")):
+        return None
+    model, effort = candidate["model"], candidate["effort"]
+    if not any((record["model_id"], record["tier"], record["effort"], record["status"])
+               == (model, tier, effort, "qualified") for record in profile_records("codex")):
+        return None
+    if (packet_path.read_bytes() != raw or state_path.read_bytes() != state_bytes
+            or git("rev-parse", "--verify", "HEAD^{commit}") != heads[0]):
+        return None
+    return {**args, "model": model, "reasoning_effort": effort}
+
+
 def codex_model_select_update(data):
     """Apply the qualified default to an isolated spawn without explicit overrides."""
     args = data.get("tool_input")
@@ -356,6 +461,11 @@ def codex_model_select_update(data):
     sys.path.insert(0, str(framework))
     from governance_tools.model_select_dispatch import classify_task_tier
     from governance_tools.model_select_router import profile_records, select_route
+
+    packet_name = os.environ.get("AI_GOVERNANCE_CODEX_TASK_PACKET")
+    packet_sha = os.environ.get("AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256")
+    if packet_name is not None or packet_sha is not None:
+        return _packet_spawn_route(data, args, packet_name, packet_sha)
 
     tier, reason = classify_task_tier(task)
     if tier == "T0" or reason.startswith("conservative fallback"):

@@ -53,7 +53,7 @@ def portable_framework_path(project_root: Path | None, framework_root: Path) -> 
         rel = Path(framework_root).resolve().relative_to(Path(project_root).resolve()).as_posix()
     except (ValueError, OSError):
         return None
-    if rel in ("", ".") or not _PORTABLE_REL.fullmatch(rel) or ".." in rel.split("/"):
+    if rel != "." and (not _PORTABLE_REL.fullmatch(rel) or ".." in rel.split("/")):
         return None
     return rel
 

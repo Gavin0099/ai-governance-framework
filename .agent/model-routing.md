@@ -154,6 +154,16 @@ existing tool hook to apply Model Select. Install with
 and use Codex's standard hook trust flow. Include any other managed options
 that the project already uses.
 
+A trusted launcher can give the hook an approved Task Packet by setting
+`AI_GOVERNANCE_CODEX_TASK_PACKET` to its absolute path and
+`AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256` to its exact digest in the Codex
+process environment. The launch must use the packet's worktree and HEAD.
+Set `spawn_agent.task_name` to the packet's task ID. When exactly one
+qualified route is READY, the bound route can supply the model and effort
+even for task text the classifier cannot read. Treat these environment values
+as controller inputs. A mismatched or ambiguous binding preserves the native
+arguments.
+
 A `spawn_agent` call with `fork_turns: "none"` and no model or effort
 override gets the Router's model and effort when the task is classified and
 that profile is qualified. Calls with a custom role, explicit overrides, or
