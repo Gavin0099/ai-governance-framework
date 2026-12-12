@@ -96,6 +96,43 @@ def _normalize_usage(raw: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def _codex_thread_usage(payload: dict[str, Any], session_id: str) -> dict[str, int] | None:
+    """Read a provider's cumulative snapshot only for the session owning the rollout."""
+    if payload.get("thread_id") != session_id or payload.get("session_id", session_id) != session_id:
+        return None
+    raw = payload.get("thread_token_usage")
+    fields = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens")
+    if not isinstance(raw, dict) or any(type(raw.get(key)) is not int or raw[key] < 0 for key in fields):
+        return None
+    if (
+        raw["input_tokens"] + raw["output_tokens"] != raw["total_tokens"]
+        or raw["cached_input_tokens"] > raw["input_tokens"]
+        or raw["reasoning_output_tokens"] > raw["output_tokens"]
+    ):
+        return None
+    return _normalize_usage(raw)
+
+
+def _consistent_native_prefix(
+    snapshots: dict[int, dict[str, int] | None],
+) -> tuple[dict[str, int] | None, bool]:
+    """Compare overlapping files by cumulative total, independent of their scan order."""
+    previous = None
+    for total in sorted(snapshots):
+        current = snapshots[total]
+        if current is None:
+            return previous, False
+        if previous is not None:
+            if any(current[k] < previous[k] for k in current):
+                return previous, False
+            if current["output_tokens"] - previous["output_tokens"] < (
+                current["reasoning_output_tokens"] - previous["reasoning_output_tokens"]
+            ):
+                return previous, False
+        previous = current
+    return previous, True
+
+
 def parse_codex_rollout_dirs(
     rollout_dirs: list[Path],
     *,
@@ -124,6 +161,8 @@ def parse_codex_rollout_dirs(
 
     # Group parsed file summaries by session_id so cross-file resumed sessions never double-count.
     sessions_by_id: dict[str, dict[str, Any]] = {}
+    native_by_session: dict[str, dict[int, dict[str, int] | None]] = {}
+    conflicting_roles: set[str] = set()
     seen_file_hashes: set[str] = set()
 
     for path in files:
@@ -136,10 +175,11 @@ def parse_codex_rollout_dirs(
         session_id: str | None = None
         role = "unknown"
         models: set[str] = set()
-        prev_total = -1
+        previous_totals: dict[str, int] = {}
         best_usage: dict[str, int] | None = None
         token_events = 0
         non_monotonic = False
+        invalid_native_usage = False
         corrupt_lines = 0
 
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -156,26 +196,44 @@ def parse_codex_rollout_dirs(
             kind = obj.get("type")
             payload = obj.get("payload")
             if not isinstance(payload, dict):
+                if kind == "token_usage_record":
+                    invalid_native_usage = True
                 continue
             if kind == "session_meta" and session_id is None:
                 raw_id = payload.get("id")
                 if isinstance(raw_id, str) and raw_id.strip():
                     session_id = raw_id.strip()
                 role = _classify_role(payload.get("source"))
+                continue
             elif kind == "turn_context":
                 model = payload.get("model")
                 if isinstance(model, str) and model.strip():
                     models.add(model.strip())
+                continue
+            elif kind == "token_usage_record":
+                if session_id is None or (usage := _codex_thread_usage(payload, session_id)) is None:
+                    invalid_native_usage = True
+                    continue
+                snapshots = native_by_session.setdefault(session_id, {})
+                total = usage["total_tokens"]
+                if snapshots.setdefault(total, usage) != usage:
+                    snapshots[total] = None
             elif kind == "event_msg" and payload.get("type") == "token_count":
                 info = payload.get("info")
-                if isinstance(info, dict) and isinstance(info.get("total_token_usage"), dict):
-                    usage = _normalize_usage(info["total_token_usage"])
-                    token_events += 1
-                    if usage["total_tokens"] < prev_total:
-                        non_monotonic = True
-                    prev_total = usage["total_tokens"]
-                    if best_usage is None or usage["total_tokens"] > best_usage["total_tokens"]:
-                        best_usage = usage
+                if not isinstance(info, dict) or not isinstance(info.get("total_token_usage"), dict):
+                    continue
+                usage = _normalize_usage(info["total_token_usage"])
+            else:
+                continue
+
+            # Legacy counters can lag native ones after compaction. Compare monotonicity within each stream.
+            token_events += 1
+            total = usage["total_tokens"]
+            if total < previous_totals.get(kind, 0):
+                non_monotonic = True
+            previous_totals[kind] = total
+            if kind == "event_msg" and (best_usage is None or total > best_usage["total_tokens"]):
+                best_usage = usage
 
         if session_id is None:
             if corrupt_lines:
@@ -190,7 +248,9 @@ def parse_codex_rollout_dirs(
             anomalies.append(f"corrupt_json_line:{ref}:count={corrupt_lines}")
         if non_monotonic:
             anomalies.append(f"non_monotonic_token_count:{session_id}:{ref}")
-        if best_usage is None:
+        if invalid_native_usage:
+            anomalies.append(f"invalid_native_thread_usage:{session_id}:{ref}")
+        if token_events == 0:
             anomalies.append(f"missing_token_count:{session_id}:{ref}")
         if not models:
             anomalies.append(f"missing_model:{session_id}:{ref}")
@@ -206,7 +266,7 @@ def parse_codex_rollout_dirs(
                 "source_refs": [ref],
                 "token_events": token_events,
                 "usage": best_usage or _empty_bucket(),
-                "has_token_usage": best_usage is not None,
+                "has_token_usage": token_events > 0,
                 "resumed_across_files": False,
             }
         else:
@@ -216,10 +276,12 @@ def parse_codex_rollout_dirs(
             entry["token_events"] += token_events
             if entry["role"] == "unknown" and role != "unknown":
                 entry["role"] = role
+            elif role != "unknown" and role != entry["role"]:
+                conflicting_roles.add(session_id)
+            entry["has_token_usage"] |= token_events > 0
             if best_usage is not None:
-                if not entry["has_token_usage"] or best_usage["total_tokens"] > entry["usage"]["total_tokens"]:
+                if best_usage["total_tokens"] > entry["usage"]["total_tokens"]:
                     entry["usage"] = best_usage
-                    entry["has_token_usage"] = True
 
     by_role: dict[str, dict[str, int]] = {
         "main": _empty_bucket(),
@@ -230,16 +292,32 @@ def parse_codex_rollout_dirs(
     known_totals = _empty_bucket()
     session_list = sorted(sessions_by_id.values(), key=lambda s: s["session_id"])
     for sess in session_list:
+        sid = sess["session_id"]
+        if sid in conflicting_roles:
+            sess["role"] = "unknown"
+            anomalies.append(f"conflicting_session_roles:{sid}")
+        native, consistent = _consistent_native_prefix(native_by_session.get(sid, {}))
+        if not consistent:
+            anomalies.append(f"inconsistent_native_thread_usage:{sid}")
+        if native is not None:
+            if native["total_tokens"] >= sess["usage"]["total_tokens"]:
+                sess["usage"] = native
+            else:
+                anomalies.append(f"legacy_usage_exceeds_native:{sess['session_id']}")
         _add_usage(by_role[sess["role"]], sess["usage"])
         _add_usage(known_totals, sess["usage"])
 
     parsed_files_valid = bool(session_list) and not anomalies
     missing_expected: list[str] = []
+    unexpected: list[str] = []
     if expected_session_ids is not None:
         observed_ids = {s["session_id"] for s in session_list}
         missing_expected = sorted(expected_session_ids - observed_ids)
+        unexpected = sorted(observed_ids - expected_session_ids)
         for sid in missing_expected:
             anomalies.append(f"missing_expected_session:{sid}")
+        for sid in unexpected:
+            anomalies.append(f"unexpected_session:{sid}")
 
     # Whole work-item cost is only "complete" when all parsed files are valid AND an explicit
     # expected session inventory was supplied and fully accounted for (preventing silent omission
@@ -249,6 +327,7 @@ def parse_codex_rollout_dirs(
         and expected_session_ids is not None
         and len(expected_session_ids) > 0
         and not missing_expected
+        and not unexpected
     )
     return {
         "parsed_files_valid": parsed_files_valid,

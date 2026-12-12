@@ -161,6 +161,137 @@ def test_cross_file_resumed_session_takes_highest_cumulative_without_double_coun
     assert result["sessions"][0]["resumed_across_files"] is True
 
 
+def _native_count(session_id: str, inp: int, cached: int, out: int) -> dict:
+    return {
+        "type": "token_usage_record",
+        "payload": {
+            "thread_id": session_id,
+            "session_id": session_id,
+            "thread_token_usage": _token_event(inp, cached, out)["payload"]["info"]["total_token_usage"],
+        },
+    }
+
+
+def test_native_thread_totals_include_compaction_across_resumed_files(tmp_path: Path):
+    header = [
+        {"type": "session_meta", "payload": {"id": "s1", "source": "exec"}},
+        {"type": "turn_context", "payload": {"model": "m1"}},
+    ]
+    compacted = _native_count("s1", 2400, 1200, 140)
+    _write_jsonl(tmp_path / "first.jsonl", [
+        *header, _token_event(1000, 500, 50), compacted, {"type": "compacted"},
+    ])
+    _write_jsonl(tmp_path / "resumed.jsonl", [
+        *header, compacted, _native_count("s1", 3000, 1500, 200), _token_event(1600, 800, 110),
+    ])
+
+    result = observer.parse_codex_rollout_dirs([tmp_path], expected_session_ids={"s1"})
+    assert result["anomalies"] == []
+    assert result["verified_complete_totals"]["total_tokens"] == 3200
+    assert result["by_role"]["main"]["cached_input_tokens"] == 1500
+    assert result["by_role"]["main"]["uncached_input_tokens"] == 1500
+    assert result["sessions"][0]["resumed_across_files"] is True
+
+
+@pytest.mark.parametrize("damage", ["foreign_thread", "negative", "missing", "reset"])
+def test_unusable_native_snapshot_never_certifies_cost(tmp_path: Path, damage: str):
+    broken = _native_count("s1", 1100, 400, 50)
+    if damage == "foreign_thread":
+        broken["payload"]["thread_id"] = "different"
+    elif damage == "negative":
+        broken["payload"]["thread_token_usage"]["cached_input_tokens"] = -1
+    elif damage == "missing":
+        del broken["payload"]["thread_token_usage"]
+    else:
+        broken = _native_count("s1", 500, 250, 20)
+    _write_jsonl(tmp_path / "native.jsonl", [
+        {"type": "session_meta", "payload": {"id": "s1", "source": "exec"}},
+        {"type": "turn_context", "payload": {"model": "m1"}},
+        _native_count("s1", 1000, 500, 50), broken,
+    ])
+    result = observer.parse_codex_rollout_dirs([tmp_path], expected_session_ids={"s1"})
+    assert result["known_totals"]["total_tokens"] == 1050
+    assert result["verified_complete_totals"] is None
+    assert result["comparability_token"] == 0
+
+
+def test_legacy_total_above_native_total_preserves_known_usage_only(tmp_path: Path):
+    header = [
+        {"type": "session_meta", "payload": {"id": "s1", "source": "exec"}},
+        {"type": "turn_context", "payload": {"model": "m1"}},
+    ]
+    _write_jsonl(tmp_path / "native.jsonl", [*header, _native_count("s1", 1000, 300, 50)])
+    _write_jsonl(tmp_path / "legacy.jsonl", [*header, _token_event(1200, 400, 60)])
+    result = observer.parse_codex_rollout_dirs([tmp_path], expected_session_ids={"s1"})
+    assert result["known_totals"]["total_tokens"] == 1260
+    assert result["verified_complete_totals"] is None
+
+
+@pytest.mark.parametrize("in_one_file", [True, False])
+@pytest.mark.parametrize("later_input", [100, 102])
+def test_incompatible_native_breakdowns_are_incomplete_in_either_file_order(
+    tmp_path: Path, in_one_file: bool, later_input: int,
+):
+    header = [
+        {"type": "session_meta", "payload": {"id": "s1", "source": "exec"}},
+        {"type": "turn_context", "payload": {"model": "m1"}},
+    ]
+    earlier = _native_count("s1", 100, 90, 10)
+    later = _native_count("s1", later_input, 10, 10)
+    if in_one_file:
+        paths = [_write_jsonl(tmp_path / "one.jsonl", [*header, earlier, later])]
+    else:
+        paths = [
+            _write_jsonl(tmp_path / "a.jsonl", [*header, earlier]),
+            _write_jsonl(tmp_path / "b.jsonl", [*header, later]),
+        ]
+    for order in (paths, list(reversed(paths))):
+        result = observer.parse_codex_rollout_dirs(order, expected_session_ids={"s1"})
+        assert result["known_totals"]["cached_input_tokens"] == (0 if later_input == 100 else 90)
+        assert result["verified_complete_totals"] is None
+        assert result["comparability_token"] == 0
+
+
+def test_non_object_native_record_preserves_only_known_legacy_usage(tmp_path: Path):
+    _write_jsonl(tmp_path / "broken.jsonl", [
+        {"type": "session_meta", "payload": {"id": "s1", "source": "exec"}},
+        {"type": "turn_context", "payload": {"model": "m1"}},
+        _token_event(30, 15, 2),
+        {"type": "token_usage_record", "payload": None},
+    ])
+    result = observer.parse_codex_rollout_dirs([tmp_path], expected_session_ids={"s1"})
+    assert result["known_totals"]["total_tokens"] == 32
+    assert result["verified_complete_totals"] is None
+    assert result["comparability_token"] == 0
+
+
+def test_native_session_outside_inventory_stays_in_known_cost_only(tmp_path: Path):
+    for name, source, cost in [("main", "exec", 100), ("other", {"subagent": {}}, 900)]:
+        _write_jsonl(tmp_path / f"{name}.jsonl", [
+            {"type": "session_meta", "payload": {"id": name, "source": source}},
+            {"type": "turn_context", "payload": {"model": "m1"}},
+            _native_count(name, cost, 0, cost // 10),
+        ])
+    result = observer.parse_codex_rollout_dirs([tmp_path], expected_session_ids={"main"})
+    assert result["known_totals"]["total_tokens"] == 1100
+    assert result["parsed_files_valid"] is True
+    assert result["verified_complete_totals"] is None
+
+
+def test_conflicting_session_roles_keep_cost_unattributed_in_either_order(tmp_path: Path):
+    paths = []
+    for name, source in [("main", "exec"), ("worker", {"subagent": {"thread_spawn": {}}})]:
+        paths.append(_write_jsonl(tmp_path / f"{name}.jsonl", [
+            {"type": "session_meta", "payload": {"id": "s1", "source": source}},
+            {"type": "turn_context", "payload": {"model": "m1"}},
+            _native_count("s1", 120, 30, 2),
+        ]))
+    for order in (paths, list(reversed(paths))):
+        result = observer.parse_codex_rollout_dirs(order, expected_session_ids={"s1"})
+        assert result["by_role"]["unknown"]["total_tokens"] == 122
+        assert result["verified_complete_totals"] is None
+
+
 def test_non_monotonic_reset_or_corrupt_jsonl_marks_cost_incomplete(tmp_path: Path):
     _write_jsonl(
         tmp_path / "rollout-broken.jsonl",
