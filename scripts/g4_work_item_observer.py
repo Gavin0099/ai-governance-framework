@@ -96,9 +96,9 @@ def _normalize_usage(raw: dict[str, Any]) -> dict[str, int]:
     }
 
 
-def _codex_thread_usage(payload: dict[str, Any], session_id: str) -> dict[str, int] | None:
-    """Read a provider's cumulative snapshot only for the session owning the rollout."""
-    if payload.get("thread_id") != session_id or payload.get("session_id", session_id) != session_id:
+def _codex_thread_usage(payload: dict[str, Any], rollout_id: str) -> dict[str, int] | None:
+    """Bind thread totals to the rollout ID. Subagents share their parent's session_id."""
+    if payload.get("thread_id") != rollout_id:
         return None
     raw = payload.get("thread_token_usage")
     fields = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens")

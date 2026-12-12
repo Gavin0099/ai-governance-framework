@@ -193,6 +193,28 @@ def test_native_thread_totals_include_compaction_across_resumed_files(tmp_path: 
     assert result["sessions"][0]["resumed_across_files"] is True
 
 
+def test_native_reviewer_shares_parent_session_but_owns_its_thread_counters(tmp_path: Path):
+    parent, reviewer = "s-main", "t-review"
+    _write_jsonl(tmp_path / "main.jsonl", [
+        {"type": "session_meta", "payload": {"id": parent, "source": "app_server"}},
+        {"type": "turn_context", "payload": {"model": "m1"}},
+        _native_count(parent, 1000, 400, 50),
+    ])
+    worker = _native_count(reviewer, 300, 100, 25)
+    worker["payload"]["session_id"] = parent
+    source = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}
+    _write_jsonl(tmp_path / "reviewer.jsonl", [
+        {"type": "session_meta", "payload": {"id": reviewer, "source": source}},
+        {"type": "turn_context", "payload": {"model": "m1"}},
+        _token_event(200, 75, 15), worker,
+    ])
+    result = observer.parse_codex_rollout_dirs([tmp_path], expected_session_ids={parent, reviewer})
+    assert result["anomalies"] == []
+    assert result["by_role"]["main"]["total_tokens"] == 1050
+    assert result["by_role"]["subagent"]["total_tokens"] == 325
+    assert result["verified_complete_totals"]["total_tokens"] == 1375
+
+
 @pytest.mark.parametrize("damage", ["foreign_thread", "negative", "missing", "reset"])
 def test_unusable_native_snapshot_never_certifies_cost(tmp_path: Path, damage: str):
     broken = _native_count("s1", 1100, 400, 50)
