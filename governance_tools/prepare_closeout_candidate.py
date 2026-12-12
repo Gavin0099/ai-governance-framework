@@ -1,4 +1,6 @@
-"""Explicit preparation for a pinned submodule consumer; never runs closeout.
+"""Explicit preparation for the framework itself or a pinned submodule consumer.
+
+This entry never runs closeout.
 
 R1 establishes consumer/session identity. R2 owns shared text and exclusion.
 Git identity is a correctness check, not protection against hostile local code
@@ -80,10 +82,13 @@ def validate_framework_binding(consumer_root: Path, framework_root: Path) -> tup
     overrides = inherited_git_overrides()
     _require(not overrides, "Git environment overrides unsupported: " + ", ".join(overrides))
     consumer, framework = _root(consumer_root), _root(framework_root)
+    _require(Path(__file__).resolve().parents[1] == framework,
+             "execute the entry from the selected framework checkout")
+    if framework == consumer:
+        # The self-assessment lock is a baseline, not a gitlink pin to HEAD.
+        return consumer, framework
     _require(framework != consumer and framework.is_relative_to(consumer),
              "framework must be a registered consumer submodule")
-    _require(Path(__file__).resolve().parents[1] == framework,
-             "execute the entry from the registered framework checkout")
     modules = _clean_control(consumer, ".gitmodules")
     _clean_control(consumer, "governance/framework.lock.json")
     registrations = _git(consumer, "config", "--null", "--file", str(modules), "--get-regexp",
