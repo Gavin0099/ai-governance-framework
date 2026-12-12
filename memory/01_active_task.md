@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- O300 budget recovery: 1fbad582 committed after non-author remediation and rereview. 89 focused tests; R10 provider cap still held. <!-- memory_record_projection:active-task-summary:9946d6253369a5af296ee98d836e42326db62f0febeadcacee134025bd9899cd -->
+- O300 F23/F24: 63b56c3b preserves per-route reservations and selects eligible siblings. Independent rereview accepted the corrected failure reporting. <!-- memory_record_projection:active-task-summary:cc8aa789e8748e8f742b9b2653ed166bfbd705f80e220db55a597c2b4fcbac78 -->

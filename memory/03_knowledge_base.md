@@ -719,3 +719,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 1fbad582e42fc244a03ea94339794aff7640a0f7
 - Test evidence: artifacts/evidence/test-results/receipt-o300-budget-recovery.json. Local stubs and process restart passed.
 - Daily record: memory/2026-12-12.md (memory_record, commit 1fbad582e42fc244a03ea94339794aff7640a0f7)
+
+## CANDIDATE / UNREVIEWED: Mixed Run State could hide an eligible route (2026-12-12)
+- Root cause: multi-packet status prioritized recorded attempts and only checked dependency completion for unattempted routes. Batch selection could hide an independent local route and suggest an ineligible model.
+- Fix: apply the dispatcher's route decision and worker capacity in the read-only batch view. When no work can start, retain visible failures and holds and keep outstanding reservations out of the terminal list.
+- Fix commit: 63b56c3b5200190305949500604e0dabba3d914f
+- Test evidence: artifacts/evidence/test-results/receipt-o300-fallback-progress.json (38 passed).
+- Daily record: memory/2026-12-12.md for the same commit.
