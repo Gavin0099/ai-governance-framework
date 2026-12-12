@@ -237,7 +237,8 @@ def _codex_model_evidence(stdout, sessions_root):
     paths.sort()
     if not paths:
         raise ValueError("codex_rollout_missing")
-    models = set()
+    models: set[str] = set()
+    efforts: set[str] = set()
     assistant_phases = None
     for path in paths:
         if not path.resolve().is_relative_to(root):
@@ -248,6 +249,12 @@ def _codex_model_evidence(stdout, sessions_root):
             for holder in (event, payload if isinstance(payload, dict) else {}):
                 if "model" in holder and (not isinstance(holder["model"], str) or not holder["model"].strip()):
                     raise ValueError("codex_model_metadata_malformed")
+            if event.get("type") == "turn_context" and isinstance(payload, dict):
+                effort = payload.get("effort")
+                if effort is not None:
+                    if not isinstance(effort, str) or not effort.strip():
+                        raise ValueError("codex_effort_metadata_malformed")
+                    efforts.add(effort.strip().casefold())
             if (event.get("type") == "session_meta" and isinstance(payload, dict)
                     and "id" in payload and payload["id"] != sid):
                 raise ValueError("codex_rollout_session_mismatch")
@@ -256,7 +263,8 @@ def _codex_model_evidence(stdout, sessions_root):
         if phases is not None:
             assistant_phases = phases if len(paths) == 1 else []
     evidence = {"provider": "codex", "session_id": sid, "paths": [str(path) for path in paths],
-                "observed_models": sorted(models), "stdout_models": sorted(_models(_json_events(stdout)))}
+                "observed_models": sorted(models), "stdout_models": sorted(_models(_json_events(stdout))),
+                "observed_efforts": sorted(efforts)}
     if assistant_phases is not None:
         evidence["assistant_phases"] = assistant_phases
     return evidence
@@ -1818,6 +1826,12 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
                 result.update(effective_model=model, model_evidence=evidence)
                 if not _model_matches("codex", profile, model):
                     raise ValueError("codex_profile_mismatch")
+                efforts = evidence["observed_efforts"]
+                if len(efforts) > 1:
+                    raise ValueError("codex_effort_conflicting")
+                # Legacy rollouts can attest the model without recording effort.
+                if efforts and effort and efforts[0] != effort.strip().casefold():
+                    raise ValueError("codex_effort_mismatch")
             else:
                 telemetry = _copilot_telemetry(cwd, sid, provider="github-copilot",
                                                expected_profile=profile, state_root=copilot_state_root)
@@ -2082,10 +2096,15 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         if scoped_read and not attempt["accepted"]:
             return audit("HOLD", tier, reason, route, attempts, escalations,
                          attempt.get("scoped_hold", "scoped_inference_unconfirmed"))
-        if str(attempt.get("telemetry_error", "")).endswith("copilot_model_unattributed"):
+        telemetry_error = str(attempt.get("telemetry_error", ""))
+        if telemetry_error.endswith("copilot_model_unattributed"):
             return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
-        if str(attempt.get("telemetry_error", "")).endswith("codex_subagent_usage_unattributed"):
+        if telemetry_error.endswith("codex_subagent_usage_unattributed"):
             return audit("HOLD", tier, reason, route, attempts, escalations, "codex_subagent_usage_unattributed")
+        if telemetry_error.startswith("ValueError: codex_effort_"):
+            # A transient process error does not make a known effort mismatch retryable.
+            return audit("HOLD", tier, reason, route, attempts, escalations,
+                         telemetry_error.removeprefix("ValueError: "))
         if attempt["accepted"]:
             return audit("COMPLETED", tier, reason, route, attempts, escalations)
         if attempt.get("dispatch_uncertain") is True:
