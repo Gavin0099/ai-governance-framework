@@ -31,7 +31,7 @@ CODEX_OBSERVER = 'runtime_hooks/adapters/codex/session_observations.py'
 SCRIPTS = (TOOL, LIFE, ERROR, *CORE.values(), CODEX_OBSERVER, CLAUDE_CLEANUP)
 CODEX_OBSERVATIONS = {'codex_post_model_request': 'PostModelRequest', 'codex_session_end': 'SessionEnd'}
 LOCATIONS = {'codex': '.codex/hooks.json', 'claude': '.claude/settings.json', 'copilot': '.github/hooks/ai-governance-hook-infra.json', 'vscode': '.github/hooks/ai-governance-vscode-infra.json', 'antigravity': '.agents/hooks.json'}
-CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 'pre_compact', 'memory_delivery', 'failure_hooks', 'permission_hooks', 'post_compact', 'extended_claude_events', *CODEX_OBSERVATIONS, 'claude_worktree_cleanup')
+CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 'pre_compact', 'memory_delivery', 'failure_hooks', 'permission_hooks', 'post_compact', 'extended_claude_events', *CODEX_OBSERVATIONS, 'claude_worktree_cleanup', 'codex_model_select')
 NOTE = 'Configuration only; live native execution is verified separately.'
 CODEX_TRUST_NOTE = 'Codex requires explicit /hooks trust approval before repository hooks execute.'
 ANTIGRAVITY_HOOK_NAME = 'ai-governance-hook-infra'
@@ -333,6 +333,8 @@ def _expected(repo, platform, framework, caps):
             args = ['--platform', platform, '--event', event]
             if event == 'pre_tool_use' and caps['destructive_guard']:
                 args.append('--enable-destructive-guard')
+            if event == 'pre_tool_use' and caps['codex_model_select']:
+                args.append('--enable-codex-model-select')
             events.append((name, TOOL, args))
     if caps['lifecycle_ext']:
         for name, event in [('SubagentStart', 'subagent_start'), ('SubagentStop', 'subagent_stop')]:
@@ -444,6 +446,8 @@ def _validate_caps(platform, caps):
         return 'antigravity core is only valid for antigravity'
     if caps['destructive_guard'] and not caps['tool_hooks']:
         return 'destructive guard requires tool hooks'
+    if caps['codex_model_select'] and (platform != 'codex' or not caps['tool_hooks']):
+        return 'Codex Model Select requires Codex tool hooks'
     if caps['lifecycle_ext'] and platform == 'antigravity':
         return 'lifecycle extension is unavailable for antigravity'
     if caps['pre_compact'] and (not caps['lifecycle_ext'] or platform not in ('claude', 'copilot', 'codex', 'vscode')):
@@ -575,6 +579,8 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
         names.add(event.lower())
         if '--enable-destructive-guard' in command:
             caps['destructive_guard'] = True
+        if '--enable-codex-model-select' in command and event.lower() == 'pretooluse':
+            caps['codex_model_select'] = True
         if '--enable-memory-delivery' in command and event.casefold() in {'precompact', 'postcompact'}:
             result['invalid_compact_memory_option'] = True
     caps['antigravity_core'] = bool(names & {'sessionstart', 'preinvocation', 'postinvocation', 'stop'})
@@ -630,9 +636,9 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     return result
 
 
-def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, enable_codex_post_model_request=False, enable_codex_session_end=False, enable_claude_worktree_cleanup=False, allow_missing_scripts=False):
+def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False, enable_antigravity_core=False, enable_tool_hooks=False, enable_destructive_guard=False, enable_lifecycle_ext=False, enable_pre_compact=False, enable_failure_hooks=False, enable_permission_hooks=False, enable_post_compact=False, enable_extended_claude_events=False, enable_codex_post_model_request=False, enable_codex_session_end=False, enable_claude_worktree_cleanup=False, enable_codex_model_select=False, allow_missing_scripts=False):
     path = _path(repo_root, platform)
-    caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, False, enable_failure_hooks, enable_permission_hooks, enable_post_compact, enable_extended_claude_events, enable_codex_post_model_request, enable_codex_session_end, enable_claude_worktree_cleanup)))
+    caps = dict(zip(CAPS, (enable_antigravity_core, enable_tool_hooks, enable_destructive_guard, enable_lifecycle_ext, enable_pre_compact, False, enable_failure_hooks, enable_permission_hooks, enable_post_compact, enable_extended_claude_events, enable_codex_post_model_request, enable_codex_session_end, enable_claude_worktree_cleanup, enable_codex_model_select)))
     def outcome(**values):
         values['detected_version'] = host.get('version')
         if caps['claude_worktree_cleanup']:

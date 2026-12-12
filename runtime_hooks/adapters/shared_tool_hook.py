@@ -339,12 +339,47 @@ def record(data, platform, name, started, event_type):
         pass
 
 
+def codex_model_select_update(data):
+    """Apply the qualified default to an isolated spawn without explicit overrides."""
+    args = data.get("tool_input")
+    if not isinstance(args, dict) or args.get("fork_turns") != "none":
+        return None
+    if args.get("fork_context") or args.get("agent_type") not in (None, "default"):
+        return None
+    if "model" in args or "reasoning_effort" in args:
+        return None
+    task = args.get("message")
+    if not isinstance(task, str) or not task.strip():
+        return None
+
+    framework = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(framework))
+    from governance_tools.model_select_dispatch import classify_task_tier
+    from governance_tools.model_select_router import profile_records, select_route
+
+    tier, reason = classify_task_tier(task)
+    if tier == "T0" or reason.startswith("conservative fallback"):
+        return None
+    route = select_route("codex", tier, strict_profile=True)
+    if route["decision"] != "SELECTED":
+        return None
+    model, effort = route["effective_profile"], route["effective_effort"]
+    if not any(
+        (record["model_id"], record["tier"], record["effort"], record["status"])
+        == (model, tier, effort, "qualified")
+        for record in profile_records("codex")
+    ):
+        return None
+    return {**args, "model": model, "reasoning_effort": effort}
+
+
 def main():
     started = time.monotonic()
     parser = argparse.ArgumentParser()
     parser.add_argument("--platform", required=True, choices=("claude", "copilot", "vscode", "antigravity", "codex"))
     parser.add_argument("--event", required=True, choices=("pre_tool_use", "post_tool_use", "post_tool_use_failure", "permission_request", "permission_denied"))
     parser.add_argument("--enable-destructive-guard", action="store_true")
+    parser.add_argument("--enable-codex-model-select", action="store_true")
     options = parser.parse_args()
     allow = {"decision": "allow"} if options.platform == "antigravity" else {}
     try:
@@ -368,6 +403,17 @@ def main():
             else:
                 emit({"permissionDecision": "deny", "permissionDecisionReason": reason})
             return
+        if (options.enable_codex_model_select and options.platform == "codex"
+                and name == "spawn_agent" and data.get("hook_event_name") == "PreToolUse"):
+            updated = codex_model_select_update(data)
+            if updated is not None:
+                # Codex requires allow for a rewrite. Its standard authorization still follows.
+                emit({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "updatedInput": updated,
+                }})
+                return
     except Exception:
         pass
     emit({} if options.event != "pre_tool_use" else allow)

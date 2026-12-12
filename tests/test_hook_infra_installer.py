@@ -343,6 +343,20 @@ def test_cmd_quote_embedded_double_quote():
     assert h._cmd_quote('path with "quote"') == r'"path with \"quote\""'
 
 
+def test_codex_model_select_reuses_the_opt_in_pre_tool_hook(roots):
+    repo, framework = roots
+    option = dict(enable_codex_model_select=True)
+
+    assert h.install(repo, "codex", framework, **option)["status"] == "blocked"
+    assert h.install(repo, "claude", framework, enable_tool_hooks=True, **option)["status"] == "blocked"
+    assert h.install(repo, "codex", framework, enable_tool_hooks=True, **option)["status"] == "installed"
+    config = json.loads((repo / h.LOCATIONS["codex"]).read_text(encoding="utf-8"))["hooks"]
+    assert len(config["PreToolUse"]) == 1
+    assert "--enable-codex-model-select" in config["PreToolUse"][0]["hooks"][0]["command"]
+    assert "--enable-codex-model-select" not in config["PostToolUse"][0]["hooks"][0]["command"]
+    assert h.verify(repo, "codex", framework)["capabilities"]["codex_model_select"] is True
+
+
 def test_codex_preserves_existing_hooks_and_commands(roots):
     repo, framework = roots
     path = repo / '.codex/hooks.json'
