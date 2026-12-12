@@ -144,6 +144,100 @@ def runtime_bytes(root):
             for p in (root / "artifacts").rglob("*") if p.is_file()}
 
 
+@pytest.fixture
+def self_hosted(tmp_path, framework_source):
+    root = (tmp_path / "self hosted framework").resolve()
+    subprocess.run(["git", "clone", "--quiet", str(framework_source), str(root)],
+                   check=True, capture_output=True, env=environment())
+    (root / "AGENTS.md").write_text("# fixture\n", encoding="utf-8")
+    (root / "governance").mkdir()
+    (root / "evidence.txt").write_text("fixture evidence", encoding="utf-8")
+    return root
+
+
+def invoke_self(root, sid="session-A", inputs=None):
+    return subprocess.run([sys.executable, "-B", "-S", str(root / ENTRY),
+                           "--consumer-root", str(root), "--framework-root", str(root),
+                           "--session-id", sid], input=json.dumps(INPUT if inputs is None else inputs), cwd=root,
+                          capture_output=True, text=True, encoding="utf-8", timeout=30,
+                          env=environment())
+
+
+def start_self(root, sid="session-A"):
+    from runtime_hooks.adapters.codex.session_start import run
+    run(dict(hook_event_name="SessionStart", source="startup", session_id=sid, cwd=str(root)), root)
+
+
+def test_self_hosted_preparation_uses_bound_session_and_existing_r2(self_hosted):
+    start_self(self_hosted)
+    result = invoke_self(self_hosted)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["state"] == owner(self_hosted)["state"] == "OWNED"
+    candidate = json.loads((self_hosted / report["candidate_identity"]["relative_path"]).read_bytes())
+    assert candidate["session_id"] == "session-A"
+    assert "framework_binding" not in candidate
+    assert candidate["gate_policy_binding"]["relative_path"] == "governance/gate_policy.yaml"
+    assert report["closeout_executed"] is False
+
+
+def test_self_hosted_preparation_to_native_stop_releases(self_hosted, monkeypatch, capsys):
+    from governance_tools import session_closeout_entry as entry
+    start_self(self_hosted)
+    result = invoke_self(self_hosted, inputs={**INPUT, "tools_used": []})
+    assert result.returncode == 0, result.stdout + result.stderr
+    monkeypatch.setattr(entry, "_FRAMEWORK_ROOT", self_hosted)
+    monkeypatch.setattr(sys, "argv", ["closeout", "--project-root", str(self_hosted),
+                                     "--agent-id", "codex", "--trigger-mode", "native_hook",
+                                     "--session-id", "session-A", "--format", "json", "--no-ledger-write"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert entry.main() == 0
+    assert capsys.readouterr().out == ""
+    assert owner(self_hosted)["state"] == "RELEASED"
+    assert (self_hosted / "artifacts/runtime/closeout-completions/session-A.json").is_file()
+    canonical = json.loads((self_hosted / "artifacts/runtime/closeouts/session-A.json").read_bytes())
+    assert canonical["closeout_status"] == "valid"
+    assert canonical["work_summary"] == INPUT["work_summary"]
+
+
+def test_self_hosted_missing_identity_does_not_prepare(self_hosted):
+    result = invoke_self(self_hosted)
+    assert result.returncode != 0
+    assert not (self_hosted / "artifacts").exists()
+
+
+@pytest.mark.parametrize("invalid", ["legacy", "wrong-root", "consumed"])
+def test_self_hosted_rejects_invalid_or_consumed_identity(self_hosted, tmp_path, invalid):
+    start_self(self_hosted)
+    envelope = self_hosted / "artifacts/runtime/sessions/session-A/session-envelope.json"
+    if invalid == "consumed":
+        completion = self_hosted / "artifacts/runtime/closeout-completions/session-A.json"
+        completion.parent.mkdir(parents=True)
+        completion.write_text(json.dumps({"session_id": "session-A", "required_artifacts": ["evidence.txt"]}))
+    else:
+        value = json.loads(envelope.read_bytes())
+        if invalid == "legacy":
+            value["schema_version"] = "1.0"
+            value.pop("repo_binding")
+        else:
+            value["repo_binding"]["consumer_root"] = str(tmp_path)
+        envelope.write_text(json.dumps(value), encoding="utf-8")
+    before = runtime_bytes(self_hosted)
+    assert invoke_self(self_hosted).returncode != 0
+    assert runtime_bytes(self_hosted) == before
+
+
+def test_self_hosted_legacy_shared_text_remains_untouched(self_hosted):
+    start_self(self_hosted)
+    text = self_hosted / "artifacts/session-closeout.txt"
+    text.write_text("legacy evidence", encoding="utf-8")
+    result = invoke_self(self_hosted)
+    assert result.returncode != 0
+    assert "AMBIGUOUS_LEGACY_STATE" in result.stdout
+    assert text.read_text(encoding="utf-8") == "legacy evidence"
+    assert not (self_hosted / "artifacts/runtime/shared-closeout/owner.json").exists()
+
+
 def test_external_cli_reports_unsupported_without_consumer_writes(tmp_path, framework_source):
     root = tmp_path / "external consumer"
     root.mkdir()

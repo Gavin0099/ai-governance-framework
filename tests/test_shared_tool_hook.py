@@ -88,7 +88,8 @@ def test_codex_packet_bound_opaque_spawn_uses_unique_ready_route(product):
                model_select=True, env_extra=env, cwd=root) == {}
 
 
-def test_codex_packet_bound_spawn_accepts_recorded_authority_after_t0(product):
+@pytest.mark.parametrize("tool_name", ["spawn_agent", "collaborationspawn_agent"])
+def test_codex_packet_bound_spawn_accepts_recorded_authority_after_t0(product, tool_name):
     root, other_worktree, head = product
     initial = {"stage": "preflight", "operation": "verify_git_head", "role": "tester",
                "tier": "T0", "task": "Verify git status", "risk_level": "L0", "provider": "openai",
@@ -110,10 +111,13 @@ def test_codex_packet_bound_spawn_accepts_recorded_authority_after_t0(product):
     env = {"AI_GOVERNANCE_CODEX_TASK_PACKET": packet["task_packet"],
            "AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256": packet["packet_sha256"]}
     args = {"task_name": "counter-improvement", "message": "Carry out the approved unit.", "fork_turns": "none"}
-    payload = {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent", "tool_input": args}
+    payload = {"hook_event_name": "PreToolUse", "tool_name": tool_name, "tool_input": args}
     updated = run("codex", "pre_tool_use", payload, model_select=True, env_extra=env, cwd=root)
     assert updated["hookSpecificOutput"]["updatedInput"] == {
         **args, "model": "gpt-6.1-terra", "reasoning_effort": "medium"}
+
+    unrelated_payload = {**payload, "tool_name": "otherspawn_agent"}
+    assert run("codex", "pre_tool_use", unrelated_payload, model_select=True, env_extra=env, cwd=root) == {}
 
     copy_dir = other_worktree / "memory" / "bound-route"
     copy_dir.mkdir(parents=True)

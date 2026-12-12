@@ -513,8 +513,10 @@ def main():
             else:
                 emit({"permissionDecision": "deny", "permissionDecisionReason": reason})
             return
+        # Codex flattens the collaboration namespace into the tool name.
         if (options.enable_codex_model_select and options.platform == "codex"
-                and name == "spawn_agent" and data.get("hook_event_name") == "PreToolUse"):
+                and data.get("hook_event_name") == "PreToolUse"
+                and name in ("spawn_agent", "collaborationspawn_agent")):
             updated = codex_model_select_update(data)
             if updated is not None:
                 # Codex requires allow for a rewrite. Its standard authorization still follows.
