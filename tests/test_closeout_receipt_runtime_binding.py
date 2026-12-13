@@ -133,7 +133,7 @@ class TestRuntimeBindingSchemaConformance:
             assert key in payload
         # Schema 1.4+ conditional: runtime_detection_status and sample_origin required.
         for clause in schema["allOf"]:
-            versions = clause["if"]["properties"].get("schema_version", {}).get("enum", [])
+            versions = clause["if"].get("properties", {}).get("schema_version", {}).get("enum", [])
             if "1.4" in versions:
                 for key in clause["then"]["required"]:
                     assert key in payload, f"runtime-bound receipt missing {key}"

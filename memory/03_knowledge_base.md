@@ -558,6 +558,13 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Test evidence: 5 new cases in `tests/test_copilot_lifecycle_bridge.py`, all failing against the base code; 8 related test files 275 passed before the extra refusal cases; a real Copilot CLI new -> resume -> resume run left the envelope bytes unchanged. Not claimed: two independent sessions handing off, and the second `sessionEnd` after a resume still re-running closeout and overwriting the earlier closeout artifact.
 - Daily record: memory/2026-11-05.md (memory_record, commit ace2002cee57e4da4176c1722704df6fed82dbe8)
 
+## CANDIDATE / UNREVIEWED: Native resume could carry stale state into a governance checkpoint (2026-11-30)
+- Root cause: The Claude entry file had no recovery pointer for native resume. The canonical recovery sequence omitted native resume and did not expressly require current-role state and actual memory pressure before the first full Governance Contract.
+- Fix: Link the Claude entry to the canonical recovery procedure. Extend canonical recovery and the AGENTS startup pointer to require the confirmed worktree, current role-specific state and PLAN, and measured memory pressure before a full contract or action.
+- Fix commit: acfdc888b8c66e822802bdc3bcd8814360a08dff
+- Test evidence: 146 focused startup and projection tests passed. Receipt: artifacts/evidence/test-results/receipt-c1-native-context-recovery-focused-20261130.json. The three-CLI loopback probe verified carrier transport. Actual model recovery and transcript isolation were outside its scope.
+- Daily record: memory/2026-11-30.md (memory_record, commit acfdc888b8c66e822802bdc3bcd8814360a08dff)
+
 ## CANDIDATE / UNREVIEWED: F-7 refreshed the framework SHA while leaving stale release metadata
 - Root cause: The submodule updater only compared and wrote adopted_commit, including when already at the target SHA.
 - Fix: Refresh adopted_release from the target checkout when its release metadata is readable. Preserve the prior release when metadata is unavailable.
@@ -578,6 +585,199 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: f70e41d76ccf11e4cdd8fa025362e6f7fe90417b
 - Test evidence: `artifacts/evidence/test-results/c1-r-closeout-20261119.json` records exit code 0 on the fix commit. The linked `artifacts/evidence/test-results/c1-r-closeout-20261119.txt` reports 159 passing tests. The execution-claims and frozen differential suite passed 591 tests on the reviewed implementation.
 - Daily record: memory/2026-11-19.md (memory_record, commit f70e41d76ccf11e4cdd8fa025362e6f7fe90417b)
+
+## CANDIDATE / UNREVIEWED: Consumer pre-commit advisory skipped when the selected Python lacked PyYAML
+- Status: Superseded by the per-advisory fix below after independent review found the shared precheck hid a runnable memory workflow.
+- Root cause: The hook resolved an executable without checking for `yaml`. The memory workflow suppressed stderr and the manual-update advisory emitted a traceback. Both failures were allowed by design.
+- Fix: Check the selected interpreter for `yaml` once. A failed import prints one line with `AI_GOVERNANCE_PYTHON` setup guidance and skips both advisories. PLAN freshness retains its separate execution path.
+- Fix commit: 87571f2b63a2284f80676c3e5da3f49db7dbbb5a
+- Test evidence: `artifacts/evidence/test-results/hook-python-advisory-20261123.json` records exit 0 with three regression cases. The installed-hook replay returned 0 with system Python and the venv for a fresh PLAN, and 1 with system Python for a critically stale PLAN.
+- Daily record: memory/2026-11-23.md (memory_record, commit 87571f2b63a2284f80676c3e5da3f49db7dbbb5a)
+
+## CANDIDATE / UNREVIEWED: Shared PyYAML precheck suppressed a runnable memory advisory
+- Root cause: One `yaml` import precheck controlled both advisory tools. The memory workflow does not require `yaml`, and the original fixture's artificial import hid the regression.
+- Fix: Run each advisory and report its own uncaught missing module. Memory still reports its guard result with system Python, and manual-update reports the missing `yaml` dependency in one line. A critical PLAN still exits 1.
+- Fix commit: 0dccebe3fcfd5810f9b8611e3a7715bbe8a7d71b
+- Test evidence: `artifacts/evidence/test-results/hook-python-advisory-round2-20261123.json` records exit 0. Its raw log records 79 passing tests across both hook test files. Draft #351 carries the installed-hook output for system Python, the venv, and a critical PLAN.
+- Daily record: memory/2026-11-23.md (memory_record, commit 0dccebe3fcfd5810f9b8611e3a7715bbe8a7d71b)
+
+## CANDIDATE / UNREVIEWED: A budget control that admits fail-closed can still account fail-open
+- Root cause: `ExperimentBudgetGuard.run_guarded` checked the estimate, called the paid callable, and only then computed and recorded the actual spend. Any failure after the call returned - an extractor raising on an unexpected provider payload, or returning a mapping `record_spend` rejects - propagated with nothing recorded: `spent_usd`, `call_count` and `audit_log` all unchanged. The guard returned to a clean state and admitted the next call. Reproduced at `4c07ffb3`: two real paid calls, 1.8 actual against a cap of 1.0, guard state `spent_usd=0.0`, `call_count=0`, zero audit events, `exhausted=False`. This is the same shape as the recorded "Hook Audit Correlation And Evidence Fail-Closed" entry in this file - admission fails closed while the evidence writer fails open - so the general lesson is that a control is only as strong as its weakest half, and the accounting half is the one that runs after the irreversible act.
+- Fix: once the paid callable has completed, any accounting failure goes through `_fail_closed_on_unknown_spend`. The original error still propagates unchanged, but the guard first increments `call_count`, increments a new `unknown_spend_calls` total, appends an `unknown_spend` audit event carrying the error type, and reports `exhausted`, so every later call is refused. An unknown amount cannot be shown to fit under a cap. `_extracted_actual` additionally rejects unexpected keys, so a stray `label` raises a clear `ValueError` instead of a post-payment `TypeError`. `record_spend` called directly keeps rejecting invalid input atomically; only the post-payment path fails closed.
+- Fix commit: 472e4c71f412f1e03bc76c33a7a406a233c89797
+- Test evidence: PASS: artifacts/evidence/test-results/d3-budget-guard-failclosed-20261129.json -> exit_code=0 (70 tests). The case that had asserted the defect as correct is inverted, and four cases cover the raising extractor, a colliding key, a non-mapping return and snapshot visibility. Four mutations of the new behaviour were each caught: removing the handler (5 failures), neutralising the exhaust flag (5), not counting the paid call (2), dropping the key check (1).
+- Daily record: memory/2026-11-29.md (memory_record, commit 472e4c71f412f1e03bc76c33a7a406a233c89797)
+
+## CANDIDATE / UNREVIEWED: Antigravity hook cwd did not identify every workspace
+- Root cause: An Antigravity CLI 1.5.20 multi-workspace event reported only the first Git worktree in `cwd`. The adapter validated that directory and supplied its verified memory data to a conversation spanning two worktrees.
+- Fix: Resolve every advertised `workspacePaths` entry to its Git worktree and require that all match the installed worktree before creating a session envelope or delivering memory. This protects new framework delivery at `SessionStart`. Existing conversation history can resume without that event.
+- Fix commit: fd441f3940e43be09481bbba820999dc491da607
+- Test evidence: 148 focused tests passed. The native loopback probe reproduced delivery before the fix and refusal after it. See `artifacts/evidence/test-results/antigravity-a3-workspace-guard-20261129.json` and `docs/status/antigravity-native-stop-and-recovery-2026-11-29.md`.
+- Daily record: memory/2026-11-29.md (memory_record, commit fd441f3940e43be09481bbba820999dc491da607)
+
+## CANDIDATE / UNREVIEWED: Tolerating an exception to fix a race narrows what a check can see (2026-11-30)
+- Root cause: `tests/test_install_hooks_shell.py::_snapshot` built its dict from `(root, *root.rglob("*"))` and called `path.stat()` on each result. Enumeration and `stat` are two separate moments, so an entry that disappears in between raises. `git commit` spawns a detached `git maintenance run --auto --quiet --detach`, which takes and releases `.git/objects/maintenance.lock` inside the `git init` fixture repository, so the test was racing git itself in a working tree it never writes to. Two tests snapshot the consumer immediately after committing, so two sites were exposed; one lost the race. On 2026-11-30 `Full Test Suite` failed on main at `d184afda` with `FileNotFoundError: .../consumer .../.git/objects/maintenance.lock` during `test_shell_refuses_unexpected_composition_before_any_write[True]`: 1 failed / 9674 passed. `tree(99aab507) == tree(d184afda) == 375c5b4e`, and that identical tree passed with 9675 passed on the pull request head minutes earlier, which is what proves the failure was never caused by content. Detection rule: a helper that enumerates a tree and then stats or reads each entry is a TOCTOU race wherever the tree is live, and inside a Git working tree it is live even when no test writes to it.
+- Fix: `_git_init` sets `maintenance.auto=false` and `gc.auto=0` on the throwaway fixture repositories, removing the cause; `maintenance.auto` is the load-bearing half, because git takes the lock before evaluating per-task auto conditions. `_snapshot` additionally tolerates an absent entry, scoped to one condition rather than to an exception class: only `FileNotFoundError` from `os.lstat` counts as absent, and every other failure from either call propagates. **The transferable gotcha is the two ways that scoping was got wrong, in opposite directions.** Catching only `FileNotFoundError` from `stat` dropped a dangling symlink, an entry that is present but unresolvable because `stat` follows the link. Adding an `os.lstat` re-check but catching `OSError` from it dropped an entry whose `lstat` fails for a reason other than absence — unreadable parent directory, path over the Windows length limit, file pending delete — which made that revision **worse than the code it replaced**, since both predecessors surfaced those. Both shapes hide an installer write identically: such a path is absent from the before-snapshot because it did not yet exist and absent from the after-snapshot because it was skipped. So the rule is that tolerance must be scoped to the exact condition that is transient, never to the exception class that happens to signal it — and a post-hoc re-check is itself a trade, because it cannot distinguish "present but unresolvable" from a transient that flaps back, so removing the cause has to stay the primary layer.
+- Fix commit: 07dd586d880f70636d8798d01c0a133f4c9fae39
+- Test evidence: `python -m pytest tests/test_install_hooks_shell.py -q`: `28 passed in 34.30s` at the fix commit, in `artifacts/evidence/test-results/receipt-flaky-install-hooks-snapshot-race-20261130.json` (`exit_code=0`, `linked_commit=07dd586d`). Five tests, each attributable to exactly one layer or revision by execution against that revision: `test_fixture_repository_disables_background_maintenance` fails when the `_git_init` layer is absent; `test_snapshot_skips_a_path_that_vanishes_before_stat` fails when `_snapshot` has no tolerance; `test_snapshot_surfaces_an_entry_that_exists_but_cannot_be_stated` fails when the tolerance is `FileNotFoundError`-only with no `lstat`; `test_snapshot_surfaces_an_entry_whose_lstat_also_fails` fails when the inner handler is `except OSError`; `test_snapshot_still_detects_a_removed_file` fails on no revision and guards the property the fix could weaken. No earlier revision passes all five. This is not a claim that no other correct implementation exists. `runs=15 failures=0` from the committed probe `artifacts/experiments/flaky-install-hooks-snapshot-race-20261130/repeat_probe.py` is recorded in `artifacts/evidence/test-results/receipt-flaky-install-hooks-repeat-probe-20261130.json`, and is weak evidence by construction: the original failed rarely, and the probe exercises the fixed code, so it is weaker still than 15 pre-fix runs would be. The deterministic reproductions carry the claim.
+- Daily record: memory/2026-11-30.md (memory_record, commit 07dd586d880f70636d8798d01c0a133f4c9fae39)
+
+## CANDIDATE / UNREVIEWED: Small future mtimes on freshly written memory files (2026-11-30)
+- Root cause: The previous guard treated every negative file age as a future timestamp. On Windows, a file written before the clock was sampled could have an mtime one microsecond ahead of that sample. Both normal and zero-day freshness checks could reject it. PLAN records 7/12 and 9/12 failing runs on two Windows hosts.
+- Fix: For required memory files, an mtime up to and including two seconds ahead is accepted and sets `clock_skew_tolerated`. A larger lead blocks with `future_mtime`. The comparison uses the unrounded age for the future-time boundary. The reported age and the existing positive-age expiration check retain their two-decimal-day precision.
+- Fix commit: 25c72636d56ef7eb6a04408b69bcff061b424022
+- Test evidence: `artifacts/evidence/test-results/receipt-memory-freshness-guard-clock-skew-20261130.json` binds the original fix to a Windows repeat run. Its transcript records 30 passes in 30 runs, with ten tests per run. The observed negative-age count varies between samples. Independent fixed-clock comparison against `c2bf2554` reproduced the prior rejection at +1 microsecond and showed acceptance at exactly +2 seconds on the fix. Both revisions block +2 seconds and 1 microsecond. That last case protects the upper bound.
+- Daily record: memory/2026-11-30.md (memory_record, commit 25c72636d56ef7eb6a04408b69bcff061b424022)
+
+## CANDIDATE / UNREVIEWED: Generated adapter directories in the CAP0 inventory (2026-11-30)
+- Root cause: Enumerating every child directory of `runtime_hooks/adapters` included Python's generated `__pycache__` after imports, changing the platform count.
+- Fix: Discover adapter directories from Python implementation modules and exclude cache entries. A fixture compares clean and warmed trees, then adds a real adapter.
+- Fix commit: 748f97a3b06ca266c5d28da05634882d30515fae
+- Test evidence: `artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.json`, `test_cache_and_empty_dirs_do_not_count_as_adapters`.
+- Daily record: memory/2026-11-30.md (memory_record, commit 748f97a3b06ca266c5d28da05634882d30515fae)
+
+## CANDIDATE / UNREVIEWED: Unrecognized memory-delivery calls looked like empty wiring in CAP0 (2026-11-30)
+- Root cause: An empty search for call sites produced a successful inventory with every adapter reported unwired.
+- Fix: Inspect direct calls in adapter source and stop with a diagnostic when none can be recognized. A fixture removes all such calls and checks the exit status and absence of a final matrix.
+- Fix commit: 748f97a3b06ca266c5d28da05634882d30515fae
+- Test evidence: `artifacts/evidence/test-results/receipt-cap0-inventory-regressions-20261130.json`, `test_missing_delivery_calls_fail_instead_of_reporting_empty_wiring`.
+- Daily record: memory/2026-11-30.md (memory_record, commit 748f97a3b06ca266c5d28da05634882d30515fae)
+
+## CANDIDATE / UNREVIEWED: Freshness at a file or session boundary (2026-11-30)
+- Root cause: Rounding age in days before testing a maximum changed the physical expiry boundary. Gemini could also select an exit that predated its matching start.
+- Fix: Share the physical mtime comparison between the guard and delivery. Compare unrounded timestamps, with a two-second future tolerance and a symmetric two-second window for the zero-day case. Validate semantic event times separately and require the exit to follow or equal the bound session start.
+- Fix commit: 96c4e23633cefeebaf3b7dc8f1a9d65939fbc00d
+- Test evidence: `artifacts/evidence/test-results/batch-a-hook-memory.json` (584 passed, including fixed-clock boundaries and Gemini session recovery).
+- Daily record: memory/2026-11-30.md (memory_record, commit 96c4e23633cefeebaf3b7dc8f1a9d65939fbc00d)
+
+## CANDIDATE / UNREVIEWED: Tool callbacks can resemble an Antigravity workspace startup (2026-11-30)
+- Root cause: An Antigravity payload can carry a session and workspace but omit the event label. Tool callbacks can share those fields with SessionStart.
+- Fix: Reject tool-specific markers and stop-shaped payloads before binding the startup envelope. Accept the documented workspace-only startup shape.
+- Fix commit: 250093a99e4932ef3fd78516535a0f526fee838d
+- Test evidence: `artifacts/evidence/test-results/batch-a-antigravity-handoff.json` (173 passed). Rejected events create no startup binding.
+- Daily record: memory/2026-11-30.md (memory_record, commit 250093a99e4932ef3fd78516535a0f526fee838d)
+
+## CANDIDATE / UNREVIEWED: Moving PLAN line anchors invalidates existing evidence (2026-11-30)
+- Root cause: Adding a table row above the sprint inventory moved every downstream line reference. The real-PLAN fidelity tests compared literal evidence ranges and detected the shift.
+- Fix: Put the Batch A authorization in the existing Authority row. The previous authority text, new scope and existing downstream source ranges are preserved.
+- Fix commit: 265f5872b614c64fd7e50279aedb1069005da225
+- Test evidence: `artifacts/evidence/test-results/batch-a-hook-plan-fidelity.json` (93 passed). Five of these tests previously failed with a one-line offset.
+- Daily record: memory/2026-11-30.md (memory_record, commit 265f5872b614c64fd7e50279aedb1069005da225)
+- Additional binding from PR #409 (the same root cause and PLAN correction):
+  - Fix commit: 5101fb8d5fbb1b199a5bd5422746f02a878ac9e3
+  - Test evidence: `artifacts/evidence/test-results/batch-a-agent-plan-fidelity.json` (93 passed). Five of these tests previously failed with a one-line offset.
+  - Daily record: memory/2026-11-30.md (memory_record, commit 5101fb8d5fbb1b199a5bd5422746f02a878ac9e3)
+
+## CANDIDATE / UNREVIEWED: Packet order can revive an obsolete reviewer approval (2026-11-30)
+- Root cause: Review dispatches can be serialized in any order. Reading the last array element allowed an old approval to mask a newer change request.
+- Fix: Resolve scoped reviews by event chronology. An unreturned or ambiguous latest review leaves the candidate unapproved. Repeated-failure escalation also requires distinct evidence, and model placeholders leave identity unknown.
+- Fix commit: f1c53483ce168f36ff2155e8ede3ccd74b9a9bbb
+- Test evidence: `artifacts/evidence/test-results/batch-a-agent-review-fixes.json` (76 passed at the fix commit).
+- Daily record: memory/2026-11-30.md (memory_record, commit f1c53483ce168f36ff2155e8ede3ccd74b9a9bbb)
+
+## CANDIDATE / UNREVIEWED: Reviewer report vocabulary rejected by Orchestrator (2026-11-30)
+- Root cause: The required Reviewer Report uses `pass`, `changes requested` and `blocked`. The status reader only recognized the internal Review Packet spellings, so even a bound and independently inspected verdict could become unverified.
+- Fix: Map both documented vocabularies after checking input type. Preserve the exact target and inspected-evidence checks. A blocked result carries the transcribed reason when available.
+- Fix commit: 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5
+- Test evidence: `artifacts/evidence/test-results/batch-a-review-template.json` (87 focused tests). The public CLI tests exercise both forms, malformed values and a mismatch between the reviewer target and the packet.
+- Daily record: memory/2026-11-30.md (memory_record, commit 1fc14c4e3d3d55d1a5c9c054633169e2f015f0c5)
+
+
+## CANDIDATE / UNREVIEWED: Codex uninstall left groups emptied by its own hook removal (2026-12-01)
+- Root cause: Removing only the owned hook span left its empty group/event behind, so repeated install/uninstall accumulated empty SessionStart groups.
+- Fix: Remove a group/event only when this uninstall empties it, using descending spans without reserializing surviving values. Keep preexisting empty groups and user hooks. Index-based hook trust is separate: moving a surviving hook requires a new owner trust decision; never migrate user trust config to conceal that change.
+- Fix commit: c792b84fa4b5253c33002b1e2f09e8715759f59f
+- Test evidence: artifacts/evidence/test-results/cap5-empty-groups-red.json (3 failures before the fix); artifacts/evidence/test-results/cap5-affected-adapters-green.json (352 passed); three disposable S6 cycles retain exactly two preexisting empty groups without accumulation. Live trusted consumer bytes and user config remained unchanged.
+- Daily record: memory/2026-12-01.md (memory_record, commit c792b84fa4b5253c33002b1e2f09e8715759f59f)
+
+
+## CANDIDATE / UNREVIEWED: Copilot legacy hook used unsupported PowerShell 5.1 syntax (2026-12-01)
+- Root cause: The generated powershell branch used || true, which PowerShell 5.1 rejects before invoking the Python entrypoint.
+- Fix: Use ; exit 0 after the entrypoint command, preserving the existing legacy fail-open behavior. This repairs command syntax only and does not install a modern lifecycle bridge or prove native closeout success.
+- Fix commit: c792b84fa4b5253c33002b1e2f09e8715759f59f
+- Test evidence: artifacts/evidence/test-results/cap5-copilot-powershell-red.json (2 ParserError failures); artifacts/evidence/test-results/cap5-affected-adapters-green.json (352 passed), including actual PowerShell entry markers for entry exit 0 and 7. The post-repair native Copilot recheck still lacked the framework canonical chain.
+- Daily record: memory/2026-12-01.md (memory_record, commit c792b84fa4b5253c33002b1e2f09e8715759f59f)
+
+## CANDIDATE / UNREVIEWED: VS Code sessionEnd tests assumed an implicit legacy closeout (2026-12-02)
+- Root cause: Six regressions treated an unprepared VS Code lifecycle event as the explicit closeout that validated memory input and accepted record integrity.
+- Fix: Assert that the lifecycle event leaves artifacts and memory untouched. Exercise the same validation and replay guards through the explicit closeout entry and keep the standalone CLI lifecycle assertions.
+- Fix commit: ba74f7d188486a86f07c21af27d25e94c3cd50b3
+- Test evidence: artifacts/evidence/test-results/pr415-vscode-session-end-regressions.json (6 passed).
+- Daily record: memory/2026-12-02.md (memory_record, commit ba74f7d188486a86f07c21af27d25e94c3cd50b3)
+
+## CANDIDATE / UNREVIEWED: Shared Copilot sessionEnd can arrive before a usable VS Code envelope (2026-12-02)
+- Root cause: The shared camelCase payload was classified as CLI when the framework SessionStart envelope was missing or invalid, even though the runtime record identified VS Code. This let legacy closeout write orphan evidence and block the next R2 preparation.
+- Fix: For an unprepared shared event without a recognized framework provider, read the Copilot runtime client and skip legacy writes when it identifies VS Code. The existing prepared checks still authorize any protected closeout.
+- Fix commit: b1ac2b7b9660106080965b81ae107c646f2211fb
+- Test evidence: artifacts/evidence/test-results/pr415-shared-session-end-runtime-identity.json (4 passed, including the two cases that failed before the fix).
+- Daily record: memory/2026-12-02.md (memory_record, commit b1ac2b7b9660106080965b81ae107c646f2211fb)
+
+## CANDIDATE / UNREVIEWED: Budget retry after an unsettled request (2026-12-12)
+
+- Root cause: callable failures skipped settlement, so a timeout could leave an estimated budget available for another request.
+- Fix: persist the pending attempt before dispatch, hold ambiguous outcomes, and resume only after attempt-bound billing reconciliation or evidenced pre-send failure.
+- Fix commit: 1fbad582e42fc244a03ea94339794aff7640a0f7
+- Test evidence: artifacts/evidence/test-results/receipt-o300-budget-recovery.json. Local stubs and process restart passed.
+- Daily record: memory/2026-12-12.md (memory_record, commit 1fbad582e42fc244a03ea94339794aff7640a0f7)
+
+## CANDIDATE / UNREVIEWED: Mixed Run State could hide an eligible route (2026-12-12)
+- Root cause: multi-packet status prioritized recorded attempts and only checked dependency completion for unattempted routes. Batch selection could hide an independent local route and suggest an ineligible model.
+- Fix: apply the dispatcher's route decision and worker capacity in the read-only batch view. When no work can start, retain visible failures and holds and keep outstanding reservations out of the terminal list.
+- Fix commit: 63b56c3b5200190305949500604e0dabba3d914f
+- Test evidence: artifacts/evidence/test-results/receipt-o300-fallback-progress.json (38 passed).
+- Daily record: memory/2026-12-12.md for the same commit.
+
+## CANDIDATE / UNREVIEWED: Codex compaction can bypass the legacy token counter (2026-12-12)
+- Root cause: a native compaction usage record advanced the provider thread total without a matching legacy token_count increment. G4 still certified the lower number.
+- Fix: bind native cumulative snapshots to their session, reconcile overlapping files, and withhold complete totals when counters, roles, or the expected inventory conflict.
+- Fix commit: 453555e31337341b1de02b5371cfbb84de697cfe
+- Test evidence: artifacts/evidence/test-results/receipt-o300-g4-native-usage.json (67 passed, 1 external sample skipped); memory/evidence/o300-g4-native-usage/native-replay.json (44 provider responses, 250443 tokens recovered).
+- Daily record: memory/2026-12-12.md (memory_record, same fix commit).
+
+## CANDIDATE / UNREVIEWED: Codex subagents share the parent session ID (2026-12-12)
+- Root cause: requiring both thread_id and session_id to equal the child rollout ID rejected the child provider totals.
+- Fix: bind thread_token_usage to the rollout thread ID, keeping foreign and missing thread IDs ineligible.
+- Fix commit: ab54ca10bddc54f34eaaf2d6bc865091fcb15cbe
+- Test evidence: artifacts/evidence/test-results/receipt-o300-g4-subagent-usage.json (68 passed, 1 external sample skipped); memory/evidence/o300-g4-native-usage/subagent-replay.json (5 real review turns).
+- Daily record: memory/2026-12-12.md (memory_record, same fix commit).
+
+## CANDIDATE / UNREVIEWED: Codex effort mismatch can be accepted
+
+- Root cause: The CLI verified the native model name while reporting requested effort as the route setting. A known effort mismatch followed by a transient process exit could be retried.
+- Fix: Read effort from the bound native turn context, retain its evidence, and hold on incompatible or malformed effort before retry. Legacy rollouts without effort still verify model identity only.
+- Fix commit: `5dd691ae771e0b16fb301ec4f9899547265fa8f6`
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-f16-native-effort.json artifacts/evidence/test-results/receipt-o300-f16-native-effort.txt.gz -> exit_code=0
+- Daily record: `memory/2026-12-12.md` (memory_record, commit `5dd691ae771e0b16fb301ec4f9899547265fa8f6`).
+
+## CANDIDATE / UNREVIEWED: Copilot Fusion lost its tier in fixed-model dispatch
+
+- Root cause: The CLI adapter treated the bare Fusion mode as a concrete model. The command omitted the tier and the verifier expected the mode name as the response model.
+- Fix: Require the requested Fusion tier in the eligible inventory. Bind it to native session metadata, concrete responses and usage. Hold on missing evidence without another attempt.
+- Fix commit: `bd14a90caa687be7c67ce096a1daddf545d84716`
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-f16-routing-binding.json artifacts/evidence/test-results/receipt-o300-f16-routing-binding.txt -> exit_code=0
+- Daily record: `memory/2026-12-13.md` (memory_record, commit `bd14a90caa687be7c67ce096a1daddf545d84716`).
+
+## CANDIDATE / UNREVIEWED: Shared route hints recommended unavailable or duplicate delegation
+
+- Root cause: The Claude delegation instruction reached agy 1.5.10 subagents without command execution and Copilot sessions with an existing assignment.
+- Fix: Keep agy test execution on the authorized main session or T0. Suppress Copilot model recommendations for routed children and explicit assignments. Preserve qualified cross-provider choices.
+- Fix commit: `bd14a90caa687be7c67ce096a1daddf545d84716`
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-f16-routing-binding.json artifacts/evidence/test-results/receipt-o300-f16-routing-binding.txt -> exit_code=0
+- Daily record: `memory/2026-12-13.md` (memory_record, commit `bd14a90caa687be7c67ce096a1daddf545d84716`).
+
+## CANDIDATE / UNREVIEWED: Self-hosted checkout and shared Git hook can resolve to different revisions
+- Root cause: Doctor looked inside .git/hooks even for linked checkouts. Validator replaced the requested comparison source with the installed dependency path.
+- Fix: Use Git's shared directory, recognize the source checkout, keep named consumer pins distinct and compare instructions against the intended source while checking actual configured dependencies.
+- Fix commit: `e082e4ace25a4a15ee3e4de4a5459c045872c71a`
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-adoption-binding.json artifacts/evidence/test-results/receipt-o300-adoption-binding.txt -> exit_code=0
+- Daily record: `memory/2026-12-13.md` (memory_record, commit `e082e4ace25a4a15ee3e4de4a5459c045872c71a`).
+
+## CANDIDATE / UNREVIEWED: Operator preview accepted an empty T0 command
+- Root cause: The CLI preview selected a route separately, bypassing the dispatcher's command argument validation.
+- Fix: Use dispatch_task with dry_run enabled so preview and execution validate the same inputs before any attempt.
+- Fix commit: 183d363152ef2bdb80a987261623a531e7e5f6e7
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-unit-dispatch.json artifacts/evidence/test-results/receipt-o300-unit-dispatch.txt -> exit_code=0
+- Daily record: memory/2026-12-13.md (memory_record, commit 183d363152ef2bdb80a987261623a531e7e5f6e7)
 
 ## CANDIDATE / UNREVIEWED: A negated closeout clause hid execution after a dash
 - Root cause: The `CHECKS_RUN` clause splitter left dash-separated clauses together. `_without_negated_execution` discarded the text after the negated predicate, including an affirmative pytest claim with missing local evidence.

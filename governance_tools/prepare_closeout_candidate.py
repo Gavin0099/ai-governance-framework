@@ -1,4 +1,6 @@
-"""Explicit preparation for a pinned submodule consumer; never runs closeout.
+"""Explicit preparation for the framework itself or a pinned submodule consumer.
+
+This entry never runs closeout.
 
 R1 establishes consumer/session identity. R2 owns shared text and exclusion.
 Git identity is a correctness check, not protection against hostile local code
@@ -25,10 +27,14 @@ from governance_tools.framework_versioning import load_framework_lock
 from runtime_hooks.core._canonical_closeout import (
     assess_session_closeout_binding, build_candidate_artifact,
 )
+from runtime_hooks.core._git_environment import (
+    TOLERATED_GIT_ENV, isolated_git_environment, unsupported_git_overrides,
+)
 
 _FIELDS = {"task_intent", "work_summary", "tools_used", "artifacts_referenced", "open_risks"}
 _LEGACY = {"checks_run": "CHECKS_RUN", "not_done": "NOT_DONE",
            "recommended_memory_update": "RECOMMENDED_MEMORY_UPDATE"}
+GATE_POLICY_RELPATH = "governance/gate_policy.yaml"
 
 
 class PreparationError(ValueError):
@@ -40,28 +46,14 @@ def _require(condition: bool, message: str) -> None:
         raise PreparationError(message)
 
 
-# Interactive helper selectors. Each names a program Git may launch — an editor,
-# the rebase sequence editor, a pager — and none of them can redirect which
-# repository, index, object or config Git reads. Agent harnesses set GIT_EDITOR
-# unconditionally, so rejecting it meant the save-progress command this
-# framework advertises into Claude's own context could never run (#257). Every
-# other GIT_* name stays rejected, and these are dropped from every child
-# environment below, so tolerating them in the parent cannot change what a
-# child Git call does.
-TOLERATED_GIT_ENV = frozenset({"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER"})
-
-
 def inherited_git_overrides() -> list[str]:
-    """Inherited Git overrides that could select a different repository or index."""
-    return sorted(key for key in os.environ
-                  if key.upper().startswith("GIT_") and key.upper() not in TOLERATED_GIT_ENV)
+    """Inherited Git overrides outside the exact host-only hardening allowlist."""
+    return unsupported_git_overrides(os.environ)
 
 
 def _git(root: Path, *args: str) -> str:
-    child_env = {key: value for key, value in os.environ.items()
-                 if key.upper() not in TOLERATED_GIT_ENV}
-    child_env["GIT_OPTIONAL_LOCKS"] = "0"
-    result = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", *args], check=True,
+    child_env = isolated_git_environment()
+    result = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root), "-c", "core.quotepath=false", *args], check=True,
                             capture_output=True, encoding="utf-8", timeout=15, env=child_env)
     return result.stdout.strip()
 
@@ -90,10 +82,13 @@ def validate_framework_binding(consumer_root: Path, framework_root: Path) -> tup
     overrides = inherited_git_overrides()
     _require(not overrides, "Git environment overrides unsupported: " + ", ".join(overrides))
     consumer, framework = _root(consumer_root), _root(framework_root)
+    _require(Path(__file__).resolve().parents[1] == framework,
+             "execute the entry from the selected framework checkout")
+    if framework == consumer:
+        # The self-assessment lock is a baseline, not a gitlink pin to HEAD.
+        return consumer, framework
     _require(framework != consumer and framework.is_relative_to(consumer),
              "framework must be a registered consumer submodule")
-    _require(Path(__file__).resolve().parents[1] == framework,
-             "execute the entry from the registered framework checkout")
     modules = _clean_control(consumer, ".gitmodules")
     _clean_control(consumer, "governance/framework.lock.json")
     registrations = _git(consumer, "config", "--null", "--file", str(modules), "--get-regexp",
@@ -122,6 +117,70 @@ def validate_framework_binding(consumer_root: Path, framework_root: Path) -> tup
     _require(isinstance(lock, dict) and lock.get("adopted_commit") == oid,
              "framework lock adopted_commit differs from index gitlink")
     return consumer, framework
+
+
+def preflight_r2_consumer_capability(consumer_root: Path, framework_root: Path) -> dict[str, str]:
+    """Read-only classification; uncertainty never grants or denies a binding."""
+    try:
+        overrides = inherited_git_overrides()
+        _require(not overrides, "Git environment overrides unsupported: " + ", ".join(overrides))
+        consumer, framework = _root(consumer_root), _root(framework_root)
+        _require(Path(__file__).resolve().parents[1] == framework,
+                 "execute the entry from the selected framework checkout")
+        if consumer == framework:
+            return {"status": "R2_SUPPORTED", "reason": "framework self"}
+        if not framework.is_relative_to(consumer):
+            return {"status": "R2_UNSUPPORTED_EXTERNAL_FRAMEWORK",
+                    "reason": "external framework binding not admitted: framework is outside consumer root"}
+        validate_framework_binding(consumer, framework)
+        return {"status": "R2_SUPPORTED", "reason": "qualified pinned submodule"}
+    except Exception as exc:
+        return {"status": "R2_PREFLIGHT_ERROR", "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def _validated_binding_fields(consumer: Path, framework: Path) -> dict[str, str]:
+    relative = framework.relative_to(consumer).as_posix()
+    return {
+        "relative_path": relative,
+        "gitlink_oid": _git(consumer, "rev-parse", ":" + relative),
+        "checkout_head": _git(framework, "rev-parse", "HEAD"),
+        "adopted_commit": json.loads((consumer / "governance/framework.lock.json").read_bytes())["adopted_commit"],
+        "registration_blob": _git(consumer, "rev-parse", ":.gitmodules"),
+        "lock_blob": _git(consumer, "rev-parse", ":governance/framework.lock.json"),
+    }
+
+
+def framework_binding_identity(consumer_root: Path, framework_root: Path) -> dict[str, str]:
+    """Return the canonical three-way framework binding identity for a submodule consumer.
+
+    Cooperative correctness boundary (not tamper protection against hostile local writers).
+    """
+    consumer, framework = validate_framework_binding(consumer_root, framework_root)
+    return _validated_binding_fields(consumer, framework)
+
+
+def gate_policy_binding_identity(consumer_root: Path) -> dict[str, Any]:
+    """Return the canonical Prepare-to-Stop binding for consumer governance/gate_policy.yaml.
+
+    Captures presence and exact SHA-256 digest (None when absent) without requiring
+    a repo-local policy file to exist. Rejects symlinks and path escapes fail-closed.
+    """
+    _require(consumer_root.is_absolute(), "absolute consumer root required")
+    root = consumer_root.resolve(strict=True)
+    _require(root.is_dir(), "consumer root must be an existing directory")
+    path = ownership._path(root, GATE_POLICY_RELPATH)
+    if not path.exists() and not path.is_symlink():
+        return {
+            "relative_path": GATE_POLICY_RELPATH,
+            "present": False,
+            "sha256": None,
+        }
+    _require(path.is_file() and not path.is_symlink(), "gate_policy.yaml must be a regular file")
+    return {
+        "relative_path": GATE_POLICY_RELPATH,
+        "present": True,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
 
 
 def _single_line(value: Any, name: str) -> str:
@@ -173,13 +232,27 @@ def _write_payload(path: Path, data: bytes, *, exclusive: bool) -> None:
 def prepare(consumer_root: Path, framework_root: Path, session_id: str,
             inputs: dict[str, Any]) -> dict[str, Any]:
     root, framework = validate_framework_binding(consumer_root, framework_root)
+    binding = (
+        _validated_binding_fields(root, framework)
+        if framework != root and framework.is_relative_to(root)
+        else None
+    )
+    policy_binding = gate_policy_binding_identity(root)
     _preflight_session(root, session_id)
     candidate, text = render_inputs(inputs)
     for relative in candidate["artifacts_referenced"]:
         ownership._path(root, relative)
     now = datetime.now(timezone.utc)
+    candidate_with_binding: dict[str, Any] = {
+        **candidate,
+        "gate_policy_binding": policy_binding,
+    }
+    if binding is not None:
+        candidate_with_binding["framework_binding"] = binding
     relative, payload, data = build_candidate_artifact(
-        session_id, candidate, timestamp=now.strftime("%Y%m%dT%H%M%S%fZ"),
+        session_id,
+        candidate_with_binding,
+        timestamp=now.strftime("%Y%m%dT%H%M%S%fZ"),
         generated_at=now.isoformat(),
     )
     _require(assess_session_closeout_binding(session_id, root, payload)["status"] == "valid",
@@ -191,7 +264,18 @@ def prepare(consumer_root: Path, framework_root: Path, session_id: str,
     with ownership.execution_exclusion(root) as lease:
         # Recheck after exclusion; no caller can supply a second root assertion
         # as a substitute for the existing envelope or registered Git identity.
-        validate_framework_binding(root, framework)
+        locked_root, locked_framework = validate_framework_binding(root, framework)
+        if binding is not None:
+            _require(
+                locked_framework != locked_root
+                and locked_framework.is_relative_to(locked_root)
+                and _validated_binding_fields(locked_root, locked_framework) == binding,
+                "framework binding drifted before candidate reservation",
+            )
+        _require(
+            gate_policy_binding_identity(locked_root) == policy_binding,
+            "gate policy binding drifted before candidate reservation",
+        )
         _preflight_session(root, session_id)
         prior = ownership._owner(lease)
         _require(prior is None or prior["state"] != "HOLD"
@@ -207,10 +291,21 @@ def prepare(consumer_root: Path, framework_root: Path, session_id: str,
         _require(candidate_path.read_bytes() == data and text_path.read_bytes() == text,
                  "reserved payload changed before confirmation")
         owner = ownership.confirm_prepared(lease, session_id, reserved["generation"])
+    omitted = [key for key in _LEGACY if key not in inputs]
+    advisories = []
+    if inputs.get("checks_run", "NOT PROVIDED").strip().upper() == "NOT PROVIDED":
+        advisories.append(
+            "CHECKS_RUN: NOT PROVIDED fails legacy content sufficiency "
+            "(no_observable_anchor) and blocks memory promotion. Explicitly provide "
+            "NONE only if no checks genuinely ran, or record actual check commands "
+            "and results, including failures. This advisory does not determine "
+            "canonical closeout_status."
+        )
     return {"status": "PREPARED", "state": owner["state"], "session_id": session_id,
             "consumer_root": str(root), "generation": owner["generation"],
             "candidate_identity": identity, "text_digest": text_digest,
-            "closeout_executed": False}
+            "closeout_executed": False, "omitted_legacy_fields": omitted,
+            "advisories": advisories}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -221,6 +316,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, help="JSON input file; omit to read stdin")
     args = parser.parse_args(argv)
     try:
+        capability = preflight_r2_consumer_capability(args.consumer_root, args.framework_root)
+        if capability["status"] == "R2_UNSUPPORTED_EXTERNAL_FRAMEWORK":
+            print(json.dumps({"status": "UNSUPPORTED", "capability": capability["status"],
+                              "reason": capability["reason"],
+                              "writes_attempted_by_this_invocation": False,
+                              "prior_state_not_inspected": True,
+                              "retry": "do_not_retry_same_layout"}, ensure_ascii=True))
+            return 1
         raw = args.input.read_text(encoding="utf-8-sig") if args.input else sys.stdin.read()
         result = prepare(args.consumer_root, args.framework_root, args.session_id, json.loads(raw))
         print(json.dumps(result, ensure_ascii=True))

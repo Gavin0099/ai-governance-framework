@@ -39,6 +39,30 @@ def test_governance_workflow_keeps_memory_push_filter_and_runs_for_all_main_prs(
     assert "paths:" not in pull_request_section
 
 
+def test_governance_workflow_push_paths_cover_managed_governance_surfaces() -> None:
+    workflow = yaml.safe_load(_workflow_text())
+    on_block = workflow.get("on") if "on" in workflow else workflow.get(True)
+    push_paths = set(on_block["push"]["paths"])
+    required_managed_paths = {
+        ".agent/**",
+        ".agents/**",
+        ".claude/**",
+        ".github/agents/**",
+        ".github/copilot-instructions.md",
+        ".github/skills/**",
+        "AGENTS.md",
+        "AGENTS.base.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        "schemas/**",
+        "validators/**",
+    }
+    assert required_managed_paths <= push_paths
+    # Do not blindly widen push triggers to general documentation or scratch areas.
+    assert "docs/**" not in push_paths
+    assert "archive/**" not in push_paths
+
+
 def test_full_test_suite_is_an_independent_job_with_report_only_census() -> None:
     text = _workflow_text()
     job_section = _section(text, "  full-test-suite:", "  memory-workflow-selective:")

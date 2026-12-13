@@ -1,0 +1,3 @@
+scope-cleanenv rc 0 fd862a458a48dc71d1bc99a5112049ae9c806db885cecaf7b965f9369a2e05a1
+precommit exit 0 bbfd203b842a5da4003441b63a799b7a086e197b667e5ba24a536f183d35512b
+Scope: local source identity, receipt integrity, 6 corrected outcomes and unchanged hook mutation guard. Native adoption unverified.

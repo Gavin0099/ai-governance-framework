@@ -504,7 +504,7 @@ def test_n16_claude_request_cannot_bind_another_providers_envelope(codex_ready):
 
 
 # --------------------------------------------------------------------------
-# cwd — Claude's worktree-root contract at all three places; Codex unchanged
+# cwd — Claude's worktree-root contract at all three places; Codex aligned
 # --------------------------------------------------------------------------
 
 def test_same_worktree_root_is_the_session_start_rule(tmp_path, monkeypatch):
@@ -602,13 +602,10 @@ def test_manifest_readback_applies_the_worktree_root_rule(ready, tmp_path, name,
         assert error(excinfo) == "INVALID_NATIVE_PAYLOAD"
 
 
-def test_codex_payload_cwd_rule_stays_exact(ready, tmp_path):
-    """The cwd change is Claude-only: Codex still requires the root itself."""
+def test_codex_payload_cwd_rule_matches_claude(ready, tmp_path):
     root, _, payload = ready
     moved = {**payload, "cwd": str(place(root, tmp_path, "subdirectory"))}
-    with pytest.raises(h.HandoffError) as excinfo:
-        n._payload(moved, root)
-    assert error(excinfo) == "CONSUMER_ROOT_MISMATCH"
+    n._payload(moved, root)
     n._payload(moved, root, c.CLAUDE)
     n._payload(payload, root)
 

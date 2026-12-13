@@ -1,0 +1,156 @@
+[
+  {
+    "platform": "claude",
+    "argv": [
+      "git",
+      "clone",
+      "--no-hardlinks",
+      "--no-checkout",
+      "D:/cap5-consumer-20261201",
+      "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "Cloning into 'D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude'...\ndone.\n"
+  },
+  {
+    "platform": "claude",
+    "argv": [
+      "git",
+      "-C",
+      "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude",
+      "checkout",
+      "-b",
+      "cap5-native-fixture",
+      "10c8b12781c0a86ba238d513cdbf60cd5e4cb24c"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "Switched to a new branch 'cap5-native-fixture'\n"
+  },
+  {
+    "platform": "claude",
+    "argv": [
+      "git",
+      "-C",
+      "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude",
+      "config",
+      "maintenance.auto",
+      "false"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "platform": "claude",
+    "argv": [
+      "git",
+      "-C",
+      "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude",
+      "config",
+      "gc.auto",
+      "0"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "platform": "claude",
+    "argv": [
+      "C:/Users/daish/AppData/Local/Programs/Python/Python312/python.exe",
+      "-X",
+      "utf8",
+      "-m",
+      "governance_tools.manage_agent_closeout",
+      "--project-root",
+      "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude",
+      "--format",
+      "json",
+      "install",
+      "--agent",
+      "claude"
+    ],
+    "exit_code": 0,
+    "stdout": "{\n  \"agent\": \"claude\",\n  \"status\": \"installed\",\n  \"previous_binding_state\": \"NOT_INSTALLED\",\n  \"location\": \"D:\\\\fw-cap5-baseline\\\\.cap5-dispatch\\\\consumers\\\\claude\\\\.claude\\\\settings.json\",\n  \"closeout_readiness\": {\n    \"ready\": false,\n    \"unmet\": [\n      \"ROOT_BINDING_WOULD_FAIL: project root is missing governance markers or marker types are invalid ['governance']: D:\\\\fw-cap5-baseline\\\\.cap5-dispatch\\\\consumers\\\\claude\",\n      \"FRAMEWORK_NOT_INSIDE_PROJECT: the declared command requires the framework to be a registered submodule of the project root\"\n    ],\n    \"undetermined\": [],\n    \"declared_entry\": \"governance_tools/prepare_closeout_candidate.py\"\n  },\n  \"message\": \"Governance SessionStart/SessionEnd hooks installed. Formal closeout guidance is in CLAUDE.md and AGENTS.md. The declared save-progress command cannot be shown to run in this layout: ROOT_BINDING_WOULD_FAIL: project root is missing governance markers or marker types are invalid ['governance']: D:\\\\fw-cap5-baseline\\\\.cap5-dispatch\\\\consumers\\\\claude; FRAMEWORK_NOT_INSIDE_PROJECT: the declared command requires the framework to be a registered submodule of the project root.\"\n}\n",
+    "stderr": ""
+  },
+  {
+    "platform": "copilot",
+    "argv": [
+      "git",
+      "clone",
+      "--no-hardlinks",
+      "--no-checkout",
+      "D:/cap5-consumer-20261201",
+      "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "Cloning into 'D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot'...\ndone.\n"
+  },
+  {
+    "platform": "copilot",
+    "argv": [
+      "git",
+      "-C",
+      "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot",
+      "checkout",
+      "-b",
+      "cap5-native-fixture",
+      "10c8b12781c0a86ba238d513cdbf60cd5e4cb24c"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "Switched to a new branch 'cap5-native-fixture'\n"
+  },
+  {
+    "platform": "copilot",
+    "argv": [
+      "git",
+      "-C",
+      "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot",
+      "config",
+      "maintenance.auto",
+      "false"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "platform": "copilot",
+    "argv": [
+      "git",
+      "-C",
+      "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot",
+      "config",
+      "gc.auto",
+      "0"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "platform": "copilot",
+    "argv": [
+      "C:/Users/daish/AppData/Local/Programs/Python/Python312/python.exe",
+      "-X",
+      "utf8",
+      "-m",
+      "governance_tools.manage_agent_closeout",
+      "--project-root",
+      "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot",
+      "--format",
+      "json",
+      "install",
+      "--agent",
+      "copilot-cli"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr": "usage: manage_agent_closeout.py install [-h] --agent\n                                        {claude,copilot,gemini,chatgpt-web,codex,all}\nmanage_agent_closeout.py install: error: argument --agent: invalid choice: 'copilot-cli' (choose from claude, copilot, gemini, chatgpt-web, codex, all)\n"
+  }
+]

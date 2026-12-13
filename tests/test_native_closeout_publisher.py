@@ -426,3 +426,100 @@ def test_final_git_drift_cannot_publish_request(ready, monkeypatch, change):
         publish(ready)
     assert not r2._closeout_request_slot(ready[0], 'session-A').exists()
     assert not h._QUALIFIED
+
+
+@pytest.fixture
+def cwd_cases(ready, tmp_path):
+    """Real Git roots distinguish worktrees, nested repositories and submodules."""
+    root = ready[0]
+    sub = root / 'src' / 'deep'
+    sub.mkdir(parents=True)
+    other = tmp_path / 'other-worktree'
+    subprocess.run(['git', '-C', str(root), 'worktree', 'add', '--quiet', '--detach', str(other)],
+                   check=True, capture_output=True)
+    nested = root / 'nested'
+    subprocess.run(['git', 'init', '--quiet', str(nested)], check=True, capture_output=True)
+    library = tmp_path / 'library'
+    subprocess.run(['git', 'init', '--quiet', str(library)], check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(library), '-c', 'user.name=Fixture', '-c',
+                    'user.email=fixture@example.invalid', 'commit', '--quiet', '--allow-empty',
+                    '-m', 'fixture'], check=True, capture_output=True)
+    # ready has a synthetic .gitmodules; use a separate source and register a real submodule.
+    (root / '.gitmodules').unlink()
+    subprocess.run(['git', '-C', str(root), '-c', 'protocol.file.allow=always', 'submodule',
+                    'add', '--quiet', library.as_posix(), 'vendor/library'],
+                   check=True, capture_output=True)
+    return [
+        ('root', str(root), True), ('subdirectory', str(sub), True),
+        ('normalized', str(sub / '..' / 'deep'), True),
+        ('other worktree', str(other), False), ('nested repository', str(nested), False),
+        ('submodule', str(root / 'vendor' / 'library'), False),
+        ('nonexistent', str(root / 'missing'), False), ('relative', 'src/deep', False),
+    ]
+
+
+def test_codex_publisher_cwd_worktree_matrix(ready, cwd_cases):
+    root, _, payload = ready
+    for name, cwd, allowed in cwd_cases:
+        candidate = {**payload, 'cwd': cwd}
+        if allowed:
+            p._payload(candidate, root)
+            assert candidate['cwd'] == cwd, name
+        else:
+            with pytest.raises(h.HandoffError, match='CONSUMER_ROOT_MISMATCH'):
+                p._payload(candidate, root)
+
+
+def test_codex_snapshot_cwd_worktree_matrix(ready, cwd_cases, tmp_path):
+    root = ready[0]
+    source = tmp_path / 'matrix.jsonl'
+    for name, cwd, allowed in cwd_cases:
+        source.write_text(json.dumps({'type': 'session_meta', 'payload':
+                                     {'id': 'session-A', 'cwd': cwd}}) + '\n', encoding='utf-8')
+        if allowed:
+            h._validate_native_snapshot(source, 'session-A', root, lambda: None)
+            assert json.loads(source.read_text(encoding='utf-8'))['payload']['cwd'] == cwd, name
+        else:
+            with pytest.raises(h.HandoffError, match='TRANSCRIPT_SESSION_MISMATCH'):
+                h._validate_native_snapshot(source, 'session-A', root, lambda: None)
+
+
+def test_codex_manifest_cwd_worktree_matrix(ready, cwd_cases):
+    root = ready[0]
+    publish(ready)
+    original = request(root)['binding']['transcript']
+    original_manifest = json.loads((root / original['manifest_locator']).read_bytes())
+    for name, cwd, allowed in cwd_cases:
+        manifest = {**original_manifest, 'native_payload': {**original_manifest['native_payload'], 'cwd': cwd}}
+        data = h.canonical_bytes(manifest)
+        digest = h._sha(data)
+        base = f"{h.NATIVE_AREA}/session-A"
+        ref = {**original, 'manifest_sha256': digest,
+               'manifest_locator': f'{base}/manifests/{digest}.json',
+               'ref_locator': f'{base}/refs/{digest}.json'}
+        (root / ref['manifest_locator']).write_bytes(data)
+        (root / ref['ref_locator']).write_bytes(h.canonical_bytes(ref))
+        provider = h.NativeTranscriptProvider(root)
+        if allowed:
+            provider.validate(root, ref)
+            assert provider.manifest['native_payload']['cwd'] == cwd, name
+        else:
+            with pytest.raises(h.HandoffError, match='INVALID_NATIVE_PAYLOAD'):
+                provider.validate(root, ref)
+
+
+def test_codex_subdirectory_publish_and_readback_preserve_raw_cwd(ready):
+    root, source, payload = ready
+    sub = root / 'src'
+    sub.mkdir()
+    raw = str(sub / '..' / 'src')
+    rows = [json.loads(line) for line in source.read_text(encoding='utf-8').splitlines()]
+    rows[0]['payload']['cwd'] = raw
+    source.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+    payload['cwd'] = raw
+    assert publish(ready)['status'] == 'REQUESTED'
+    ref = request(root)['binding']['transcript']
+    provider = h.NativeTranscriptProvider(root)
+    snapshot = provider.validate(root, ref)
+    assert provider.manifest['native_payload']['cwd'] == raw
+    assert json.loads(snapshot.read_text(encoding='utf-8').splitlines()[0])['payload']['cwd'] == raw

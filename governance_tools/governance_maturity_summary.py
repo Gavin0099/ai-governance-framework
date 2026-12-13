@@ -141,7 +141,7 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
         )
 
     try:
-        contract = load_domain_contract(contract_path, skip_document_content=True)
+        contract = load_domain_contract(contract_path, skip_document_content=True) or {}
     except (OSError, ValueError) as exc:
         return (
             _summary_value(True, "domain_contract_loader.resolve_domain_contract", [str(contract_path)]),
@@ -152,17 +152,28 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             ),
         )
 
-    validators = (contract or {}).get("validators") or []
-    validator_exists = any(bool(item.get("exists")) for item in validators if isinstance(item, dict))
+    validators = contract.get("validators", [])
     if validators:
-        reason = "at least one validator file exists" if validator_exists else "validators declared but no validator file exists"
-        value: object = bool(validator_exists)
+        missing_paths = [
+            item["path"] for item in validators if not item["exists"] or not Path(item["path"]).is_file()
+        ]
+        value: bool | str = not missing_paths
+        reasons = (
+            [f"declared validator path is not a file: {path}" for path in missing_paths]
+            if missing_paths else ["all declared validator files are present"]
+        )
     else:
-        reason = "no validators declared"
-        value = False
+        # The legal contract permits an empty declaration. Neither an empty
+        # list nor an omitted declaration establishes domain applicability.
+        declaration = (
+            "contract declares an empty validator list"
+            if "validators" in contract.get("raw", {}) else "contract omits the validators declaration"
+        )
+        value = "unknown"
+        reasons = [declaration, "domain validator applicability is unconfirmed"]
     return (
         _summary_value(True, "domain_contract_loader.resolve_domain_contract", [str(contract_path)]),
-        _summary_value(value, "domain_contract_loader.load_domain_contract.validators", [reason]),
+        _summary_value(value, "domain_contract_loader.load_domain_contract.validators", reasons),
     )
 
 
@@ -354,6 +365,8 @@ def _derive_missing_surfaces(
         missing.append("domain_contract")
     if validator_surface_present.value is False:
         missing.append("validator_surface")
+    elif validator_surface_present.value == "unknown":
+        missing.append("validator_applicability_unconfirmed")
     if adoption_report.hook_config_framework_root.value == "external" and adoption_report.adoption_class.value in {
         "repo_owned_framework_path",
         "submodule_consumer",
@@ -436,7 +449,7 @@ def _derive_user_facing_status(
         reasons.append("Some governance signals conflict and require manual review.")
 
     if missing_surfaces:
-        reasons.append("Missing surfaces: " + ", ".join(missing_surfaces))
+        reasons.append("Missing or unverified surfaces: " + ", ".join(missing_surfaces))
 
     pin_state = adoption_report.submodule_pin.value
     static_complete = adoption_report.self_contained.value == "yes"
@@ -506,7 +519,7 @@ def _plain_status_meaning(status: object) -> str:
     meanings = {
         "not_governed": "沒有偵測到 repo 專屬的 AI Governance 導入表面",
         "minimal": "已有基本治理指引，但還不是完整 framework 導入",
-        "partial": "已有部分 AI Governance 功能，但仍缺少至少一個必要表面",
+        "partial": "已有部分 AI Governance 功能，仍有導入缺口或待確認的表面",
         "full_candidate": "可見的靜態表面已齊備，但 runtime enforcement 仍未被證明",
         "unknown": "訊號不完整或彼此不明確，需要人工判讀",
     }
@@ -564,7 +577,8 @@ def _plain_missing_surfaces(missing_surfaces: list[str], *, lock_commit_pending:
         ),
         "repo_specific_agents_rules": "缺少本 repo 的操作規則",
         "domain_contract": "缺少領域合約",
-        "validator_surface": "尚未宣告 repo 專屬自動檢查",
+        "validator_surface": "合約宣告的 repo 專屬自動檢查檔案缺漏",
+        "validator_applicability_unconfirmed": "repo 專屬自動檢查的適用性待確認",
         "repo_owned_hook_execution": "本機 hooks 沒有使用 repo 內的 framework",
     }
     if not missing_surfaces:
@@ -596,6 +610,10 @@ def _derive_human_readable_adoption_summary(
         and lock_consistency.source == "governance_maturity_summary.lock_consistency"
         and "lock_file_dirty=true" in lock_consistency.reasons
         and "working-tree lock matches checkout HEAD but is not committed" in lock_consistency.reasons
+    )
+    validator_status = (
+        "缺漏" if validator_surface_present.value is False
+        else _capability_status(validator_surface_present.value)
     )
     lines = [
         "[human_readable_adoption_summary]",
@@ -685,8 +703,8 @@ def _derive_human_readable_adoption_summary(
             ),
             _capability_row(
                 "自動驗證層（Validator surface）",
-                _capability_status(validator_surface_present.value),
-                "列出 repo 專屬 validator，讓更新後能知道是否接上自動檢查。",
+                validator_status,
+                "檢查合約宣告的 validator 檔案。適用性未知時先確認需求。檔案存在後仍需驗證執行效果。",
             ),
             _capability_row(
                 "記憶工作流（Memory workflow）",
@@ -766,7 +784,7 @@ def _derive_human_readable_adoption_summary(
     lines.append(
         _surface_line(
             "Validator surface",
-            _present_absent(validator_surface_present.value),
+            validator_status,
             "validator 是 contract 宣告的 repo 專屬自動檢查",
         )
     )

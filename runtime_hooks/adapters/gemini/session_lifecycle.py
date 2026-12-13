@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shlex
 import stat
 import subprocess
@@ -31,7 +32,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from runtime_hooks.core._bound_session_start import establish_bound_session, git_toplevel
-from runtime_hooks.core._canonical_closeout import is_valid_session_id, read_session_envelope
+from runtime_hooks.core._canonical_closeout import _parse_aware_utc, is_valid_session_id, read_session_envelope
 
 PROVIDER = "gemini"
 LOCK_NAME = ".gemini-start.lock"
@@ -252,7 +253,9 @@ def _previous_session(root: Path, current: str) -> str | None:
     return best[1] if best else None
 
 
-def build_readback(root: Path, sid: str, source: str) -> dict[str, Any]:
+def build_readback(
+    root: Path, sid: str, source: str, *, now: datetime | None = None,
+) -> dict[str, Any]:
     """Bounded, hash-verified read-back; ambiguous states never claim success."""
     target = sid if source in CONTINUING_SOURCES else _previous_session(root, sid)
     if target is None:
@@ -281,6 +284,32 @@ def build_readback(root: Path, sid: str, source: str) -> dict[str, Any]:
         verified = None
     if verified is None:
         return {"state": "checkpoint_mismatch", "session_id": target, "summary": None, "source": relative}
+    if now is not None:
+        # SessionStart applies the same freshness checks to the existing readback.
+        # The shared delivery reader validates freshness before exposing its own projection.
+        from governance_tools.memory_freshness_guard import file_age_rejection
+
+        try:
+            timestamp = checkpoint.get("exited_at")
+            exited_at = _parse_aware_utc(timestamp) if isinstance(timestamp, str) else None
+            envelope = _bound_gemini_envelope(root, target)
+            if envelope is None:
+                reason = "unverified_session_binding"
+            elif exited_at is None:
+                reason = "invalid_timestamp"
+            elif exited_at > now:
+                reason = "future_timestamp"
+            elif (now - exited_at).total_seconds() > 30 * 86400:
+                reason = "stale_source"
+            elif exited_at < _parse_aware_utc(envelope["started_at"]):
+                reason = "session_mismatch"
+            else:
+                reason = (file_age_rejection(root / CHECKPOINTS_DIR / f"{target}.json", now, 30)
+                          or file_age_rejection(root / identity["relative_path"], now, 30))
+        except (OSError, OverflowError, ValueError):
+            reason = "verification_failed"
+        if reason is not None:
+            return {"state": reason, "session_id": target, "summary": None, "source": relative}
     newer = latest is not None and latest.relative_to(root).as_posix() != identity["relative_path"]
     return {"state": "newer_summary_after_checkpoint" if newer else "checkpointed",
             "session_id": target, "summary": _summary_text(candidate) if isinstance(candidate, dict) else None,
@@ -330,7 +359,7 @@ def _context(root: Path, sid: str, source: str, binding: str, readback: dict[str
     return "\n".join(lines)
 
 
-def session_start(payload: dict, project_root: Path) -> dict[str, Any]:
+def session_start(payload: dict, project_root: Path, *, enable_memory_delivery: bool = False) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "SessionStart":
         raise ValueError("Expected a SessionStart payload")
     source = payload.get("source")
@@ -352,9 +381,34 @@ def session_start(payload: dict, project_root: Path) -> dict[str, Any]:
         binding = "root_bound" if _bound_gemini_envelope(root, sid) is not None else "legacy"
         if binding == "root_bound" and isinstance(payload.get("cwd"), str):
             _record_session_origin_cwd(root, sid, payload["cwd"])
-    readback = build_readback(root, sid, source)
+    if enable_memory_delivery:
+        readback = {"state": "unverified_session_binding", "session_id": None,
+                    "summary": None, "source": None}
+        working_state = ""
+        if binding == "root_bound":
+            try:
+                # The shared reader reuses this adapter's R2 verification.
+                from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope
+
+                delivery = build_memory_delivery(
+                    root, session_id=sid if source in CONTINUING_SOURCES else None,
+                )
+                readback["state"] = delivery["reason"]
+                envelope = format_platform_envelope(delivery, "gemini")
+                working_state = envelope.get("hookSpecificOutput", {}).get("additionalContext", "")
+            except Exception as exc:
+                readback["state"] = f"unexpected_error:{type(exc).__name__}"
+        context = _context(root, sid, source, binding, readback)
+        if working_state:
+            context = f"{context}\n\n{working_state}"
+    else:
+        readback = (build_readback(root, sid, source, now=datetime.now(timezone.utc))
+                    if binding == "root_bound" else
+                    {"state": "unverified_session_binding", "session_id": None,
+                     "summary": None, "source": None})
+        context = _context(root, sid, source, binding, readback)
     return {"session_id": sid, "source": source, "binding": binding, "identity_status": identity_status,
-            "readback": readback, "additional_context": _context(root, sid, source, binding, readback)}
+            "readback": readback, "additional_context": context}
 
 
 def session_end(payload: dict, project_root: Path) -> dict[str, Any]:
@@ -399,13 +453,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", required=True, choices=("session_start", "session_end"))
     parser.add_argument("--project-root", type=Path, required=True)
+    parser.add_argument("--enable-memory-delivery", action="store_true",
+                        help="Deliver verified working state (also enabled by AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY=1)")
     args = parser.parse_args(argv)
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
         if args.event == "session_start":
-            result = session_start(payload, args.project_root)
+            result = session_start(
+                payload, args.project_root,
+                enable_memory_delivery=args.enable_memory_delivery
+                or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1",
+            )
             # ASCII-only JSON: valid whatever the console code page (e.g. cp950).
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                                      "additionalContext": result["additional_context"]}},

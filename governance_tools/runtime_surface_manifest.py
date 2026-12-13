@@ -83,6 +83,19 @@ KNOWN_ADAPTERS: dict[str, dict[str, Any]] = {
             "session identity before delegating to canonical session boundaries."
         ),
     },
+    "antigravity": {
+        "supported_events": ["session_start"],
+        "normalizer_path": "runtime_hooks/adapters/antigravity/session_start.py",
+        "runner_path": "runtime_hooks/adapters/antigravity/session_start.py",
+        "contract_dependency": [
+            "runtime_hooks/ADAPTER_CONTRACT.md",
+            "runtime_hooks/core/memory_delivery.py",
+        ],
+        "notes": (
+            "Minimal Antigravity SessionStart identity adapter with default-off "
+            "opt-in memory delivery; does not claim verified native runtime integration."
+        ),
+    },
 }
 
 KNOWN_RUNTIME_ENTRYPOINTS: dict[str, dict[str, Any]] = {
@@ -121,6 +134,13 @@ KNOWN_RUNTIME_ENTRYPOINTS: dict[str, dict[str, Any]] = {
         "primary_output": "canonical closeout artifact",
         "artifact_effect": "writes artifacts/runtime/closeouts/{session_id}.json and appends session-index.ndjson",
     },
+    "memory_delivery": {
+        "path": "runtime_hooks/core/memory_delivery.py",
+        "category": "runtime-init",
+        "input_mode": "internal-library",
+        "primary_output": "verified working-state payload or original-read fallback",
+        "artifact_effect": "reads bound evidence on request without writing artifacts",
+    },
     "_canonical_closeout_context": {
         "path": "runtime_hooks/core/_canonical_closeout_context.py",
         "category": "runtime-init",
@@ -134,6 +154,13 @@ KNOWN_RUNTIME_ENTRYPOINTS: dict[str, dict[str, Any]] = {
         "input_mode": "internal-library",
         "primary_output": "worktree-bound session identity result",
         "artifact_effect": "writes artifacts/runtime/sessions/{session_id}/session-envelope.json and .current-session-id",
+    },
+    "_git_environment": {
+        "path": "runtime_hooks/core/_git_environment.py",
+        "category": "runtime-init",
+        "input_mode": "internal-library",
+        "primary_output": "validated and isolated child Git environment",
+        "artifact_effect": "none (fail-closed environment validation helper)",
     },
     "dispatcher": {
         "path": "runtime_hooks/dispatcher.py",

@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B -X utf8 -m pytest -q --tb=short --disable-warnings tests/test_model_select_copilot_hook.py tests/test_model_select_dispatch.py tests/test_model_select_hooks.py tests/test_model_select_registry_consistency.py tests/test_model_select_router.py tests/test_model_select_same_tier_reask.py tests/test_model_select_task_corpus.py tests/test_model_select_verify_claude_tool_results.py tests/test_model_select_verify_claude.py tests/test_model_select_verify_vscode.py tests/test_model_select_vscode_accounting.py tests/test_model_select_vscode_subagent_identity.py tests/test_model_select_vscode_subagents.py tests/test_antigravity_hooks.py tests/test_orchestrator_status.py tests/test_orchestrator_batch_status.py",
+  "exit_code": 0,
+  "started_at": "2026-12-13T03:48:10Z",
+  "finished_at": "2026-12-13T03:49:11Z",
+  "runner": "pytest",
+  "linked_commit": "75cd79baf676f93ca8999fbf1cf4d0018160f8e2",
+  "output_artifacts": [
+    "memory/evidence/o300-b2-mission-20261212/f16-native-routing-regression.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

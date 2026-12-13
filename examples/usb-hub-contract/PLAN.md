@@ -1,4 +1,4 @@
-> **最後更新**: 2026-06-01
+> **最後更新**: 2026-11-29
 > **Owner**: framework-example
 > **Freshness**: Stable (90d)
 

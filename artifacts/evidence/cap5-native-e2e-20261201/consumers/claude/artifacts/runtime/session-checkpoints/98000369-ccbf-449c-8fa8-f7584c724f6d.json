@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "session_id": "98000369-ccbf-449c-8fa8-f7584c724f6d",
+  "provider": "claude",
+  "agent_id": "claude",
+  "trigger_mode": "native_hook",
+  "hook_event_name": "SessionEnd",
+  "reason": "other",
+  "exited_at": "2026-12-01T08:05:57.695752+00:00",
+  "consumer_root": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude",
+  "candidate": {
+    "relative_path": "artifacts/runtime/closeout_candidates/98000369-ccbf-449c-8fa8-f7584c724f6d/20261201T080524Z.json",
+    "sha256": "1032e032bb8c1d9da6c734ef12fa5c0a2754e48eda681e9d61ef66078441f5ad"
+  },
+  "candidate_rejected": null
+}

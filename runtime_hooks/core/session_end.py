@@ -33,6 +33,7 @@ from governance_tools.memory_record import (
     MemoryWriteOutcome,
     append_session_derived_entry_with_outcome,
     build_session_derived_record,
+    _ensure_memory_write_path,
 )
 from governance_tools.memory_provenance import resolve_memory_binding
 from governance_tools.runtime_phase_policy import aggregate_phase_classifications, build_phase_classification
@@ -52,6 +53,7 @@ from runtime_hooks.core._canonical_closeout import (
     write_canonical_closeout,
     write_closeout_completion_marker,
 )
+from runtime_hooks.core._git_environment import isolated_git_environment
 
 
 def _ensure_runtime_artifact_dirs(project_root: Path) -> tuple[Path, Path, Path, Path, Path]:
@@ -220,10 +222,12 @@ def _build_session_end_phase_classification(
 
 
 def _resolve_head_commit(project_root: Path) -> str:
+    environment = isolated_git_environment()
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "--short", "HEAD"],
             cwd=project_root,
+            env=environment,
             capture_output=True,
             text=True,
             check=True,
@@ -1107,8 +1111,10 @@ def run_session_end(
 
     memory_root = project_root / "memory"
     if binding_valid and contract["memory_mode"] != "stateless" and response_text:
+        _ensure_memory_write_path(project_root, memory_root / "candidates")
         snapshot_result = create_session_snapshot(
             memory_root=memory_root,
+            project_root=project_root,
             task=contract["task"],
             summary=summary or "Session-end candidate memory snapshot",
             source_text=response_text,
@@ -1127,8 +1133,12 @@ def run_session_end(
     )
 
     if binding_valid and decision == "AUTO_PROMOTE" and snapshot_result is not None:
+        for name in ("01_active_task.md", "03_knowledge_base.md", "03_decisions.md",
+                     "04_review_log.md", "04_validation_log.md", "archive/promotion_manifest.json"):
+            _ensure_memory_write_path(project_root, memory_root / name)
         promotion_result = promote_candidate(
             memory_root=memory_root,
+            project_root=project_root,
             candidate_file=Path(snapshot_result["snapshot_path"]),
             approved_by=approved_by_auto,
             title=contract["task"],
@@ -1151,7 +1161,11 @@ def run_session_end(
     # ── Canonical closeout — orchestration layer input collection ─────────────
     # build_canonical_closeout() is a pure function; all IO is collected here
     # by the caller so the function itself remains deterministic and replayable.
-    if enforce_session_binding and not binding_valid:
+    if enforce_session_binding and (
+        not binding_valid or checks.get("closeout_pre_binding_status", "eligible") != "eligible"
+    ):
+        # A runtime candidate can match even when the hook rejected the shared
+        # text. Keep it out of canonical qualification and completion marking.
         _closeout_candidate = None
     _artifacts_referenced = (_closeout_candidate or {}).get("artifacts_referenced") or []
     # WEAK SIGNAL: existence check only. Proves the path exists on disk; does

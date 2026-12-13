@@ -1,0 +1,25 @@
+{
+  "started_utc": "2026-12-01T08:09:02Z",
+  "cwd": "D:/fw-cap5-baseline/.cap5-dispatch/consumers/copilot",
+  "argv": [
+    "C:/Program Files/nodejs/node.exe",
+    "C:/Users/daish/AppData/Roaming/npm/node_modules/@github/copilot/npm-loader.js",
+    "--no-auto-update",
+    "--trust-folder",
+    "--assisted-approval",
+    "--no-ask-user",
+    "--output-format",
+    "json",
+    "--add-dir",
+    "D:/fw-cap5-baseline",
+    "--usage-output-file",
+    "D:/fw-cap5-baseline/.cap5-dispatch/s2-copilot-b.usage.json",
+    "-p",
+    "You are fresh native Session B for the owner-authorized CAP5 Copilot CLI A-to-B acceptance, not VS Code. Work only in the separate consumer D:/fw-cap5-baseline/.cap5-dispatch/consumers/copilot. Framework source D:/fw-cap5-baseline is read-only. Do not spawn agents, change hooks/settings, use private memory, delete evidence, or create lifecycle artifacts manually.\n\nIndependently discover the previous native Session A task and persisted outcome from this consumer's actual artifacts and canonical memory. No previous session ID or result is supplied here. Locate native marker/envelope identity, previous candidate and ownership/preparation, native formal receipt, completion, R2 release, and memory/YYYY-MM-DD.md with writer/record_identity if present. Read the exact persisted work summary and name the source, distinguishing unprepared input from canonical memory. Compare it to slugify source and saved test evidence; reuse valid evidence without rerunning tests. Report recovered task/result/remaining work and what cannot be verified.\n\nIf any full-chain requirement is absent, report it; do not synthesize identity, take ownership or claim closed-loop PASS. The owner authorizes ending this readback session after inspection so the genuine sessionEnd hook can run. Never call a lifecycle or closeout entry manually. Do not edit files; the CLI transcript is the readback evidence. Keep the final answer concise with paths and actual observed identities.\n"
+  ],
+  "config_sha256_before": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc",
+  "pid": 37992,
+  "exit_code": 0,
+  "elapsed_seconds": 78.094,
+  "config_sha256_after": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc"
+}

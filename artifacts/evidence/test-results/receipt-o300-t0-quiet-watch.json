@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B -X utf8 -m pytest -q --disable-warnings --tb=short tests/test_agent_run_and_quiet_watch.py tests/test_t0_delivery_status.py tests/test_t0_merge_check.py",
+  "exit_code": 0,
+  "started_at": "2026-12-13T10:12:47Z",
+  "finished_at": "2026-12-13T10:12:48Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "c8547388bd95617da051949b22d253f2dac118a0",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-o300-t0-quiet-watch.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

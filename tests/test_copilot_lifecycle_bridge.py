@@ -283,7 +283,6 @@ def test_copilot_cli_resume_never_invents_a_start_time(
 @pytest.mark.parametrize(
     ("surface", "event_key", "session_key"),
     [
-        ("vscode", "hook_event_name", "session_id"),
         ("copilot", "hookEventName", "sessionId"),
     ],
 )
@@ -339,6 +338,25 @@ def test_session_end_invokes_canonical_hook_with_same_identity(
         "session_id": "vscode-session-3",
         "transcript_path": transcript.resolve(),
     }
+
+
+@pytest.mark.parametrize("identity", ["absent", "legacy"])
+@pytest.mark.parametrize("surface", ["vscode", "auto"])
+def test_unprepared_vscode_session_end_never_uses_legacy_closeout(tmp_path, monkeypatch, identity, surface):
+    from runtime_hooks.core import _canonical_closeout as core
+
+    sid = "unprepared-vscode-end"
+    if identity == "legacy":
+        core.write_session_envelope(sid, tmp_path, provider="github-copilot-vscode")
+    before = _lifecycle_state(tmp_path)
+    monkeypatch.setattr(lifecycle, "_run_session_end",
+                        lambda *_a, **_kw: pytest.fail("VS Code session end must not write legacy evidence"))
+    result = lifecycle.run_lifecycle_event(
+        {"session_id": sid, "cwd": str(tmp_path), "hook_event_name": "SessionEnd"},
+        event_type="session_end", surface=surface,
+    )
+    assert result["ok"] and result["status"] == "no_prepared_candidate", result
+    assert _lifecycle_state(tmp_path) == before
 
 
 def _lifecycle_state(root: Path) -> dict[str, bytes | None]:

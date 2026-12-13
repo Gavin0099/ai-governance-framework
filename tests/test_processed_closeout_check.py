@@ -187,6 +187,84 @@ def test_receipt_older_than_closeout_is_incomplete_even_when_checksum_matches(
     assert report["reason_code"] == "closeout_newer_than_receipt"
 
 
+def test_touching_receipt_cannot_cover_identical_closeout_rewrite(tmp_path: Path) -> None:
+    closeout = _create_closeout(tmp_path)
+    receipt = _write_receipt(tmp_path, closeout=closeout)
+    assert checker.build_processed_closeout_report(tmp_path)["closeout_handoff_complete"] is True
+
+    closeout.write_bytes(closeout.read_bytes())
+    rewritten_at = (BASE_TIME + timedelta(seconds=11)).timestamp()
+    os.utime(closeout, (rewritten_at, rewritten_at))
+    touched_at = (BASE_TIME + timedelta(seconds=12)).timestamp()
+    os.utime(receipt, (touched_at, touched_at))
+
+    report = checker.build_processed_closeout_report(tmp_path)
+    assert report["checksum_matches"] is True
+    assert report["closeout_handoff_complete"] is False
+    assert report["reason_code"] == "closeout_newer_than_receipt"
+
+
+def test_coarse_closeout_tick_before_receipt_generation_is_complete(tmp_path: Path) -> None:
+    tick = BASE_TIME + timedelta(seconds=10)
+    closeout = _create_closeout(tmp_path, mtime=tick)
+    _write_receipt(
+        tmp_path, closeout=closeout,
+        timestamp=tick + timedelta(microseconds=1),
+        receipt_mtime=tick,
+    )
+    report = checker.build_processed_closeout_report(tmp_path)
+    assert report["checksum_matches"] is True
+    assert report["closeout_handoff_complete"] is True
+
+
+def test_closeout_just_after_receipt_generation_does_not_round_down(tmp_path: Path) -> None:
+    closeout = _create_closeout(tmp_path)
+    _write_receipt(tmp_path, closeout=closeout, timestamp=BASE_TIME)
+    later = closeout.stat().st_mtime_ns + 100
+    os.utime(closeout, ns=(later, later))
+    if closeout.stat().st_mtime_ns != later:
+        pytest.skip("filesystem cannot represent a 100 ns timestamp increment")
+
+    report = checker.build_processed_closeout_report(tmp_path)
+    assert report["checksum_matches"] is True
+    assert report["closeout_handoff_complete"] is False
+    assert report["reason_code"] == "closeout_newer_than_receipt"
+
+
+def test_tampered_closeout_fails_even_when_timestamp_order_is_valid(tmp_path: Path) -> None:
+    closeout = _create_closeout(tmp_path)
+    _write_receipt(tmp_path, closeout=closeout)
+    closeout.write_text("tampered\n", encoding="utf-8")
+    os.utime(closeout, (BASE_TIME.timestamp(), BASE_TIME.timestamp()))
+    report = checker.build_processed_closeout_report(tmp_path)
+    assert report["closeout_handoff_complete"] is False
+    assert report["reason_code"] == "closeout_checksum_mismatch"
+
+
+@pytest.mark.parametrize("schema_version", ["1.3", "1.5"])
+def test_latest_gate_blocked_receipt_cannot_complete_handoff(
+    tmp_path: Path, schema_version: str,
+) -> None:
+    closeout = _create_closeout(tmp_path)
+    _write_receipt(tmp_path, closeout=closeout, filename="closeout_receipt_older.json")
+    blocked = _write_receipt(
+        tmp_path, closeout=closeout, schema_version=schema_version,
+        timestamp=BASE_TIME + timedelta(seconds=20),
+    )
+    payload = json.loads(blocked.read_text(encoding="utf-8"))
+    if schema_version == "1.5":
+        payload["hook_outcome"] = {"ok": False, "gate_blocked": True, "errors": []}
+    else:
+        payload["gate_blocked"] = True
+    blocked.write_text(json.dumps(payload), encoding="utf-8")
+
+    report = checker.build_processed_closeout_report(tmp_path)
+    assert report["matching_receipt_path"] == str(blocked.resolve())
+    assert report["receipt_exit_code"] == 0
+    assert report["closeout_handoff_complete"] is False
+    assert report["reason_code"] == "matching_receipt_gate_blocked"
+
+
 def test_newer_receipt_with_changed_content_reports_checksum_mismatch(tmp_path: Path) -> None:
     closeout = _create_closeout(tmp_path)
     _write_receipt(

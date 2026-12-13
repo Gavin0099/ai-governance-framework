@@ -1,0 +1,15 @@
+{
+  "candidate_identity": {
+    "relative_path": "artifacts/runtime/closeout_candidates/01a2309b-0910-7a40-ab9f-c52ee84b6323/20261201T080340347029Z.json",
+    "sha256": "d06ec7286abd45a4bac42cdf45b57f73b5996ed457cc5ee106afeff200566304"
+  },
+  "consumer_root": "D:\\cap5-consumer-20261201",
+  "generation": 1,
+  "hold_reason": null,
+  "receipt_identity": null,
+  "receipt_sha256": null,
+  "schema_version": "1.0",
+  "session_id": "01a2309b-0910-7a40-ab9f-c52ee84b6323",
+  "state": "OWNED",
+  "text_digest": "a5812a4abe3e43612dafc6366c3223ae6318e943af11fcc46c1eb4e912327034"
+}

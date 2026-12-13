@@ -24,7 +24,8 @@ import subprocess
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence, TextIO
+from tempfile import TemporaryFile
+from typing import Any, BinaryIO, Iterable, Iterator, Sequence, TextIO
 from urllib.parse import urlparse
 
 
@@ -592,9 +593,9 @@ def load_historical_json_debt(
 
 
 _MIN_REV_LIST_Z = (2, 50)
-# Compat enumeration cost is O(new commits x tree size); above this, refuse
-# rather than scan partially (docs/proposals/2026-10-improvement-plans.md).
-_COMPAT_MAX_COMMITS = 5000
+# Bound actual traversal work rather than the number of commits referring to it.
+_COMPAT_MAX_TREE_PATHS = 500_000
+_COMPAT_MAX_TREE_BYTES = 256 * 1024 * 1024
 
 
 def _git_version() -> tuple[int, int, int]:
@@ -691,66 +692,135 @@ def _object_types(repository_root: Path, oids: Sequence[str]) -> dict[str, str]:
     return types
 
 
+def _read_compat_tree(
+    stdin: BinaryIO, stdout: BinaryIO, oid: str, bytes_left: int, remote_ref: str,
+) -> bytes:
+    requested = oid.encode("ascii")
+    stdin.write(requested + b"\n")
+    stdin.flush()
+    header = stdout.readline(128)
+    fields = header.split()
+    if (not header.endswith(b"\n") or len(fields) != 3 or fields[:2] != [requested, b"tree"]
+            or not fields[2].isdigit()):
+        raise PrePushScanError(f"git cat-file --batch could not verify tree {oid} for {remote_ref}")
+    size = int(fields[2])
+    if size > bytes_left:
+        raise PrePushScanError(f"compat scan tree-data budget exceeded for {remote_ref}; refusing a partial scan")
+    data = stdout.read(size)
+    if len(data) != size or stdout.read(1) != b"\n":
+        raise PrePushScanError(f"git cat-file --batch returned a truncated tree {oid} for {remote_ref}")
+    return data
+
+
+def _compat_tree_entries(data: bytes, oid_width: int) -> Iterator[tuple[bytes, bytes, str]]:
+    cursor = 0
+    # Each binary entry is mode + space + name + NUL + a fixed-width object ID.
+    while cursor < len(data):
+        separator = data.find(b" ", cursor)
+        if separator < 0:
+            raise PrePushScanError("git cat-file --batch returned an invalid binary tree entry")
+        name_end = data.find(b"\0", separator + 1)
+        entry_end = name_end + 1 + oid_width
+        mode = data[cursor:separator]
+        name = data[separator + 1:name_end]
+        if (name_end <= separator + 1 or entry_end > len(data) or b"/" in name
+                or name in (b".", b"..") or not re.fullmatch(rb"[0-7]{5,6}", mode)):
+            raise PrePushScanError("git cat-file --batch returned an invalid binary tree entry")
+        object_type = int(mode, 8) & 0o170000
+        if object_type == 0o040000:
+            kind = b"tree"
+        elif object_type in (0o100000, 0o120000):
+            kind = b"blob"
+        elif object_type == 0o160000:
+            kind = b"gitlink"
+        else:
+            raise PrePushScanError("git cat-file --batch returned an invalid binary tree entry mode")
+        yield kind, name, data[name_end + 1:entry_end].hex()
+        cursor = entry_end
+
+
 def _compat_json_blob_candidates(
     repository_root: Path, revisions: Sequence[str], update: PrePushUpdate,
 ) -> dict[str, set[str]]:
-    """Git < 2.50: lossless enumeration without ``rev-list -z``.
+    """Git < 2.50: attribute revision objects to their lossless tree paths.
 
-    Newline-delimited ``rev-list --objects`` output is not used for names:
-    Git cuts an object name at its first newline, so ``prefix\\nleak.json``
-    would be reported as ``prefix`` and silently drop out of the JSON scan.
-    Instead: (a) the new object IDs (no names), (b) their types, (c) every
-    (blob or tree, path) pair from ``ls-tree -r -t -z`` of each new commit's
-    tree, and (d) fail closed if any new blob cannot be attributed to a path.
-    Every new blob is in some new commit's tree, so the path set is a superset
-    of the one name ``rev-list -z`` would give.  New trees are named too, so a
-    directory named ``*.json`` becomes a candidate and fails closed as an
-    unsupported object type, exactly as on the ``-z`` path.
+    The previous recursive ls-tree visited every commit's entire tree. Each
+    (tree object, path prefix) produces the exact same entries at the exact
+    same paths, so visiting that pair once preserves the same associations.
+    A reused tree at a different prefix still has to be walked there. Tree
+    entries keep the full path bytes, including newlines, and allow JSON-named
+    trees to be rejected by the same object-type check as on the -z path.
     """
 
     git = ["git", "--no-replace-objects", "-C", str(repository_root)]
+    remote_ref = update.remote_ref
     new_objects = _oid_lines(_run_rev_list(
-        [*git, "rev-list", "--objects", "--no-object-names", *revisions], update.remote_ref))
+        [*git, "rev-list", "--objects", "--no-object-names", *revisions], remote_ref))
     types = _object_types(repository_root, new_objects)
     new_blobs = {oid for oid, kind in types.items() if kind == "blob"}
     new_named = {oid for oid, kind in types.items() if kind in ("blob", "tree")}
     if not new_named:
         return {}
-    # One root tree per new commit, in one call (no commit list on the command line).
-    commit_trees = _oid_lines(_run_rev_list(
-        [*git, "rev-list", "--format=%T", "--no-commit-header", *revisions], update.remote_ref))
-    if len(commit_trees) > _COMPAT_MAX_COMMITS:
-        raise PrePushScanError(
-            f"{len(commit_trees)} new commits exceed the compat scan limit of {_COMPAT_MAX_COMMITS} "
-            f"for {update.remote_ref}; refusing a partial scan (git >= 2.50 recommended)"
-        )
-    trees = sorted(set(commit_trees))
-    paths: dict[str, set[str]] = {}
-    for tree in trees:
-        listing = _run_rev_list([*git, "ls-tree", "-r", "-t", "-z", "--full-tree", tree], update.remote_ref)
-        for record in listing.split(b"\0"):
-            if not record:
-                continue
-            meta, separator, raw_path = record.partition(b"\t")
-            fields = meta.split()
-            if not separator or len(fields) != 3:
-                raise PrePushScanError("git ls-tree emitted an invalid record")
-            if fields[1] not in (b"blob", b"tree"):
-                continue
-            oid = fields[2].decode("ascii", errors="replace").lower()
-            if oid in new_named:
-                paths.setdefault(oid, set()).add(raw_path.decode("utf-8", errors="surrogateescape"))
-    orphans = new_blobs - paths.keys()
+
+    roots = _oid_lines(_run_rev_list(
+        [*git, "rev-list", "--format=%T", "--no-commit-header", *revisions], remote_ref))
+    seen = {(oid, b"") for oid in roots}
+    tree_limit_error = f"compat scan tree-path budget exceeded for {remote_ref}; refusing a partial scan"
+    if len(seen) > _COMPAT_MAX_TREE_PATHS:
+        raise PrePushScanError(tree_limit_error)
+    stack = sorted(seen)
+    bytes_left = _COMPAT_MAX_TREE_BYTES
+    data_limit_error = f"compat scan tree-data budget exceeded for {remote_ref}; refusing a partial scan"
+    attributed_blobs: set[str] = set()
+    candidates: dict[str, set[str]] = {}
+    try:
+        with TemporaryFile() as errors, subprocess.Popen(
+            [*git, "cat-file", "--batch=%(objectname) %(objecttype) %(objectsize)"], env=_git_environment(),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+        ) as batch:
+            assert batch.stdin is not None and batch.stdout is not None
+            with batch.stdin as stdin, batch.stdout as stdout:
+                while stack:
+                    tree, prefix = stack.pop()
+                    data = _read_compat_tree(stdin, stdout, tree, bytes_left, remote_ref)
+                    bytes_left -= len(data)
+                    for kind, name, oid in _compat_tree_entries(data, len(tree) // 2):
+                        if kind == b"gitlink":
+                            continue
+                        if oid in new_blobs:
+                            attributed_blobs.add(oid)
+                        if oid in new_named and name.decode("utf-8", errors="surrogateescape").casefold().endswith(".json"):
+                            path = (prefix + name).decode("utf-8", errors="surrogateescape")
+                            names = candidates.setdefault(oid, set())
+                            if path not in names:
+                                bytes_left -= len(prefix) + len(name)
+                                if bytes_left < 0:
+                                    raise PrePushScanError(data_limit_error)
+                                names.add(path)
+                        if kind == b"tree":
+                            child = oid, prefix + name + b"/"
+                            if child not in seen:
+                                if len(seen) >= _COMPAT_MAX_TREE_PATHS:
+                                    raise PrePushScanError(tree_limit_error)
+                                # Count queued path bytes too, including aliases of the same object.
+                                bytes_left -= len(child[1])
+                                if bytes_left < 0:
+                                    raise PrePushScanError(data_limit_error)
+                                seen.add(child)
+                                stack.append(child)
+            if batch.wait() != 0:
+                errors.seek(0)
+                detail = errors.read(4096).decode("utf-8", errors="replace").strip()
+                raise PrePushScanError(f"git cat-file --batch failed for {remote_ref}: {detail or 'no diagnostic'}")
+    except OSError as exc:
+        raise PrePushScanError(f"git cat-file --batch failed for {remote_ref}: {exc}") from exc
+    orphans = new_blobs - attributed_blobs
     if orphans:
         raise PrePushScanError(
             f"compat scan could not attribute {len(orphans)} new blob(s) to a path "
-            f"for {update.remote_ref}; refusing to pass"
+            f"for {remote_ref}; refusing to pass"
         )
-    return {
-        oid: {path for path in names if path.casefold().endswith(".json")}
-        for oid, names in paths.items()
-        if any(path.casefold().endswith(".json") for path in names)
-    }
+    return candidates
 
 
 def _enumerate_json_blob_candidates(

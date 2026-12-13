@@ -15,6 +15,7 @@ def test_runtime_surface_manifest_has_expected_first_slice_entries():
     manifest = build_runtime_surface_manifest(Path(".").resolve())
 
     assert {entry["adapter_family"] for entry in manifest["adapters"]} == {
+        "antigravity",
         "claude_code",
         "codex",
         "copilot",

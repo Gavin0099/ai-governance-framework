@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from governance_tools import hook_installer
 from governance_tools.copilot_instructions_projection import extract_projection_region
 from governance_tools.external_tree_inventory_guard import (
     IDENTITY_CONFIG_REL,
@@ -164,6 +165,59 @@ def test_install_governance_hooks_is_idempotent(tmp_path: Path) -> None:
     assert second.changed_files == []
 
 
+def test_common_installer_installs_only_opted_in_codex_lifecycle(tmp_path: Path) -> None:
+    repo = tmp_path / "consumer with space"
+    repo.mkdir()
+    _run(["git", "init"], repo)
+    config = repo / ".codex" / "hooks.json"
+    options = {"include_copilot": False}
+
+    baseline = install_governance_hooks(repo, REPO_ROOT, **options)
+    assert not baseline.errors
+    assert not config.exists()
+
+    preview = install_governance_hooks(
+        repo, REPO_ROOT, **options, codex_lifecycle=True, dry_run=True,
+    )
+    assert not preview.errors
+    assert not config.exists()
+
+    applied = install_governance_hooks(repo, REPO_ROOT, **options, codex_lifecycle=True)
+    assert not applied.errors, applied.errors
+    data = config.read_bytes()
+    hooks = json.loads(data)["hooks"]
+    assert len(hooks["SessionStart"]) == len(hooks["Stop"]) == 1
+
+    repeated = install_governance_hooks(repo, REPO_ROOT, **options, codex_lifecycle=True)
+    assert not repeated.errors, repeated.errors
+    assert str(config) not in repeated.changed_files
+    assert config.read_bytes() == data
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_common_installer_refuses_conflicting_codex_config_before_shared_writes(
+    tmp_path: Path, dry_run: bool,
+) -> None:
+    repo = tmp_path / "consumer"
+    repo.mkdir()
+    _run(["git", "init"], repo)
+    config = repo / ".codex" / "hooks.json"
+    _write(config, "{invalid configuration")
+    before = config.read_bytes()
+    hooks_before = {path.name: path.read_bytes() for path in (repo / ".git" / "hooks").iterdir()}
+
+    result = install_governance_hooks(
+        repo, REPO_ROOT, include_copilot=False, codex_lifecycle=True, dry_run=dry_run,
+    )
+
+    assert not result.ok
+    assert any("Codex lifecycle" in error and "malformed" in error for error in result.errors)
+    assert result.changed_files == []
+    assert config.read_bytes() == before
+    assert {path.name: path.read_bytes() for path in (repo / ".git" / "hooks").iterdir()} == hooks_before
+    assert not (repo / IDENTITY_CONFIG_REL).exists()
+
+
 def test_install_governance_hooks_normalizes_shell_hooks_to_lf(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"
@@ -192,6 +246,140 @@ def test_install_governance_hooks_backs_up_unmanaged_hook(tmp_path: Path) -> Non
 
     assert result.ok is True
     assert any(Path(item).name.startswith("pre-push.bak.") for item in result.backups)
+
+
+def _preflight_layout(tmp_path: Path, identity_present: bool) -> tuple[Path, Path]:
+    repo = tmp_path / "repo"
+    framework = tmp_path / "framework"
+    _make_framework(framework)
+    for name in ("pre-commit", "pre-push"):
+        _write(repo / ".git/hooks" / name, f"# custom {name}\n")
+    if identity_present:
+        _write(repo / IDENTITY_CONFIG_REL, json.dumps({
+            "schema": IDENTITY_CONFIG_SCHEMA,
+            "repository_identities": ["example/existing"],
+        }))
+        _write(repo / ".git/hooks/ai-governance-framework-root", "/existing/framework\n")
+    return repo, framework
+
+
+def _install_tree_snapshot(root: Path) -> dict:
+    """Include link entries and write times so a refused install cannot hide writes."""
+    return {
+        path.relative_to(root).as_posix(): (
+            path.lstat().st_mode, path.lstat().st_mtime_ns,
+            os.readlink(path) if path.is_symlink() else path.read_bytes() if path.is_file() else None,
+        )
+        for path in (root, *root.rglob("*"))
+    }
+
+
+@pytest.mark.parametrize("hook_name", ["pre-commit", "pre-push"])
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("identity_present", [False, True])
+@pytest.mark.parametrize("read_error", [PermissionError, OSError])
+def test_install_refuses_unreadable_hook_before_any_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hook_name: str,
+    dry_run: bool, identity_present: bool, read_error: type[OSError],
+) -> None:
+    repo, framework = _preflight_layout(tmp_path, identity_present)
+    target = repo / ".git/hooks" / hook_name
+    before = _install_tree_snapshot(repo)
+    original_open = Path.open
+
+    def unreadable_hook(path: Path, *args, **kwargs):
+        if path == target:
+            raise read_error(f"unreadable existing hook: {path}")
+        return original_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        # Both text and byte reads fail, including the old marker helper's read.
+        patch.setattr(Path, "open", unreadable_hook)
+        result = install_governance_hooks(repo, framework, dry_run=dry_run)
+
+    assert result.ok is False
+    assert any("unreadable existing hook" in error for error in result.errors)
+    assert result.installed_files == result.changed_files == result.backups == []
+    assert _install_tree_snapshot(repo) == before
+
+
+@pytest.mark.parametrize("hook_name", ["pre-commit", "pre-push"])
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("identity_present", [False, True])
+@pytest.mark.parametrize("dangling", [False, True])
+def test_install_refuses_symlink_hook_before_any_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hook_name: str,
+    dry_run: bool, identity_present: bool, dangling: bool,
+) -> None:
+    repo, framework = _preflight_layout(tmp_path, identity_present)
+    target = repo / ".git/hooks" / hook_name
+    destination = tmp_path / "hook-destination"
+    payload = b"# consumer hook destination\n"
+    if not dangling:
+        destination.write_bytes(payload)
+    target.unlink()
+    try:
+        target.symlink_to(destination)
+    except OSError:
+        # Windows may forbid symlink creation. Model the link metadata while
+        # retaining the same exists()/is_file() behavior as a dangling entry.
+        if not dangling:
+            target.write_bytes(payload)
+        original_is_symlink = Path.is_symlink
+        monkeypatch.setattr(Path, "is_symlink", lambda path: path == target or original_is_symlink(path))
+        monkeypatch.setattr(os, "readlink", lambda path: str(destination))
+    link_before = os.readlink(target)
+    before = _install_tree_snapshot(repo)
+
+    result = install_governance_hooks(repo, framework, dry_run=dry_run)
+
+    assert result.ok is False
+    assert any("symlink" in error and "refusing overwrite" in error for error in result.errors)
+    assert result.installed_files == result.changed_files == result.backups == []
+    assert target.is_symlink()
+    assert os.readlink(target) == link_before
+    assert _install_tree_snapshot(repo) == before
+    if dangling:
+        assert not destination.exists()
+    else:
+        assert destination.read_bytes() == payload
+
+
+@pytest.mark.parametrize("hook_name", ["pre-commit", "pre-push"])
+def test_historical_standard_hook_git_trust_is_scoped_and_environment_sanitized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hook_name: str,
+) -> None:
+    framework = tmp_path / "framework"
+    _make_framework(framework)
+    historical = b"#!/bin/sh\n# AI Governance Framework\n# historical version\n"
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other.git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "other"))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.directory")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "*")
+    monkeypatch.setenv("GIT_GRAFT_FILE", str(tmp_path / "grafts"))
+    monkeypatch.setenv("HOOK_INSTALL_TEST_ENV", "preserved")
+    prefix = ["git", "--no-replace-objects", "-c",
+              f"safe.directory={framework.resolve().as_posix()}", "-C", str(framework.resolve())]
+    outputs = iter([
+        f"{framework.resolve()}\n".encode(), b"a" * 40 + b"\n",
+        f"100644 blob {'b' * 40}\tscripts/hooks/{hook_name}\0".encode(), historical,
+    ])
+    calls = []
+
+    def git_run(args, **kwargs):
+        calls.append(args)
+        assert args[:len(prefix)] == prefix
+        env = kwargs["env"]
+        assert {key for key in env if key.upper().startswith("GIT_")} == {"GIT_GRAFT_FILE"}
+        assert env["GIT_GRAFT_FILE"] == os.devnull
+        assert env["HOOK_INSTALL_TEST_ENV"] == "preserved"
+        return subprocess.CompletedProcess(args, 0, next(outputs), b"")
+
+    monkeypatch.setattr(hook_installer.subprocess, "run", git_run)
+
+    assert hook_installer._matches_standard_hook(framework / ".." / framework.name, hook_name, historical)
+    assert len(calls) == 4
 
 
 def test_install_governance_hooks_hooks_only_does_not_touch_copilot(tmp_path: Path) -> None:
@@ -1103,6 +1291,91 @@ class TestAgentContractSurfaces:
             digests.add(header["sha256"])
 
         assert len(digests) == 1
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_copilot_noninvasive_preserves_agent_documents(tmp_path, existing):
+    repo = tmp_path / "consumer"
+    repo.mkdir()
+    _run(["git", "init"], cwd=repo)
+    names = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
+    originals = {name: b"\xef\xbb\xbfcustom rules\r\n" + name.encode() + b"\r\n" for name in names}
+    if existing:
+        for name, payload in originals.items():
+            (repo / name).write_bytes(payload)
+        _run(["git", "add", *names], cwd=repo)
+
+    result = hook_installer.install_copilot_surface(repo, REPO_ROOT, preserve_agent_docs=True)
+
+    assert result.ok, result.errors
+    assert result.codex_project_doc_budget is None
+    assert not result.warnings and not result.backups
+    for name in names:
+        if existing:
+            assert (repo / name).read_bytes() == originals[name]
+        else:
+            assert not (repo / name).exists()
+        assert not list(repo.glob(name + ".bak.*"))
+    assert all(Path(item).relative_to(repo).parts[0] == ".github" for item in result.changed_files)
+    assert _instructions(repo).is_file()
+    assert (repo / ".github/hooks/ai-governance-copilot.json").is_file()
+
+
+def test_copilot_noninvasive_cli_conflicts_and_backups(tmp_path, capsys):
+    repo = tmp_path / "consumer"
+    (repo / ".git").mkdir(parents=True)
+    agent = repo / "AGENTS.md"
+    agent.write_bytes(b"x" * 40000)
+    original = b"# local instructions\r\n"
+    _instructions(repo).parent.mkdir(parents=True)
+    _instructions(repo).write_bytes(original)
+    bridge = _lifecycle(repo)
+    bridge.parent.mkdir(parents=True)
+    bridge.write_bytes(b"# custom lifecycle\n")
+    args = ["--repo", str(repo), "--framework-root", str(REPO_ROOT), "--copilot-only", "--preserve-agent-docs", "--format", "json"]
+
+    assert hook_installer.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    backups = [Path(path) for path in result["backups"]]
+    assert any(path.name.startswith("copilot-instructions.md.bak.") and path.read_bytes() == original for path in backups)
+    assert any(path.name.startswith("ai-governance-lifecycle.py.bak.") and path.read_bytes() == b"# custom lifecycle\n" for path in backups)
+    assert result["codex_project_doc_budget"] is None and not result["warnings"]
+    assert agent.read_bytes() == b"x" * 40000
+
+    damaged = (COPILOT_BLOCK_BEGIN + "\n" + COPILOT_BLOCK_END + "\n") * 2
+    _instructions(repo).write_text(damaged, encoding="utf-8")
+    assert hook_installer.main(args) == 1
+    assert _instructions(repo).read_text(encoding="utf-8") == damaged
+    assert agent.read_bytes() == b"x" * 40000
+
+
+def test_default_copilot_only_still_installs_agent_documents(tmp_path):
+    (tmp_path / ".git").mkdir()
+    assert hook_installer.main(["--repo", str(tmp_path), "--framework-root", str(REPO_ROOT), "--copilot-only"]) == 0
+    for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+        assert "checkpoint-projection BEGIN" in (tmp_path / name).read_text(encoding="utf-8")
+
+
+def test_shell_preserve_agent_docs_option():
+    repo = _shell_fixture_repo("preserve_agent_docs")
+    try:
+        _run(["git", "init"], cwd=repo)
+        original = b"# upstream\r\n"
+        for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+            (repo / name).write_bytes(original)
+        completed = subprocess.run(
+            [BASH_COMMAND, "scripts/install-hooks.sh", "--target", repo.relative_to(REPO_ROOT).as_posix(),
+             "--repository-id", TEST_REPOSITORY_ID, "--no-verify", "--preserve-agent-docs"],
+            cwd=REPO_ROOT, text=True, encoding="utf-8", errors="replace",
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
+        )
+        assert completed.returncode == 0, completed.stdout
+        for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+            assert (repo / name).read_bytes() == original
+            assert not list(repo.glob(name + ".bak.*"))
+        assert _instructions(repo).is_file() and _lifecycle(repo).is_file()
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
 
 
 @pytest.mark.parametrize("has_managed_block", [False, True], ids=["append", "replace"])

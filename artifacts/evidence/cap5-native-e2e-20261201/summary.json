@@ -1,0 +1,778 @@
+{
+  "task_id": "cap5-native-e2e-batch-20261201",
+  "captured_utc": "2026-12-01T08:32:35.976486+00:00",
+  "framework_base_commit": "f2ad4a1c73698c781e54fde078001f2e56ff7645",
+  "framework_native_first_run_head": "f2ad4a1c73698c781e54fde078001f2e56ff7645",
+  "framework_working_diff_sha256_at_capture": "676989b26a528fec726302abbaf00db4d5cf7759e6bc4f1d02804ccba514198d",
+  "changed_source_sha256": {
+    "governance_tools/manage_agent_closeout.py": "adc96ab38337fb42f9021b9be1e7e20046769e095c55528b6f01645ff2fcabb0",
+    "tests/test_codex_closeout_configuration.py": "26905207fc4cf111b591fd1de29bd4fe68d879276342ee807df6fa6ba657c158",
+    "tests/test_copilot_hook_binding.py": "eb3675421b21a8edd3061111c7da80cf4bd0f5ce3bc09f33b824eb97ffd61f85"
+  },
+  "matrix_stage_order": [
+    "native ID and v1.1 envelope",
+    "PREPARED/OWNED generation and candidate SHA",
+    "native receipt: native_hook, exit_code, ok, gate_blocked",
+    "RELEASED generation",
+    "completion N/N",
+    "canonical daily memory: memory_record and record_identity",
+    "B independent canonical memory and outcome readback"
+  ],
+  "matrix": [
+    {
+      "platform": "Codex",
+      "native_attempted": true,
+      "stages": [
+        "PASS: native ID + root-bound v1.1 A/B",
+        "PASS: PREPARED/OWNED gen1 + candidate SHA",
+        "MISSING: no native formal receipt",
+        "MISSING: still OWNED gen1",
+        "MISSING: no completion N/N",
+        "MISSING: no canonical daily record",
+        "PARTIAL: B independently recovered candidate/work/tests; no canonical memory"
+      ],
+      "overall": "FAIL"
+    },
+    {
+      "platform": "Claude Code",
+      "native_attempted": true,
+      "stages": [
+        "PASS: native ID + root-bound v1.1 A/B",
+        "OBSERVED: OWNED gen1 + SHA, after failed evidence retention violation",
+        "MISSING: SessionEnd checkpoint only, not formal receipt",
+        "MISSING: still OWNED gen1",
+        "MISSING: no completion N/N",
+        "MISSING: no canonical daily record",
+        "PARTIAL: B independently recovered checkpoint/candidate; no canonical memory"
+      ],
+      "overall": "FAIL"
+    },
+    {
+      "platform": "VS Code Copilot",
+      "native_attempted": false,
+      "stages": [
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL"
+      ],
+      "overall": "BLOCKED_EXTERNAL",
+      "reason": "Requires interactive agent session in IDE; executable launch is not governed session evidence."
+    },
+    {
+      "platform": "Copilot CLI",
+      "native_attempted": true,
+      "stages": [
+        "MISSING: CLI sessionId exists but no framework marker/envelope",
+        "MISSING: input preserved as UNPREPARED, session_id null",
+        "MISSING: no native formal receipt",
+        "MISSING: no R2 owner",
+        "MISSING: no completion N/N",
+        "MISSING: no canonical daily record",
+        "PARTIAL: B recovered unprepared task summary, not A identity or canonical memory"
+      ],
+      "overall": "FAIL"
+    },
+    {
+      "platform": "Gemini CLI",
+      "native_attempted": false,
+      "stages": [
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL"
+      ],
+      "overall": "BLOCKED_EXTERNAL",
+      "reason": "Not installed; owner excluded paid execution."
+    },
+    {
+      "platform": "Antigravity",
+      "native_attempted": false,
+      "stages": [
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL",
+        "BLOCKED_EXTERNAL"
+      ],
+      "overall": "BLOCKED_EXTERNAL",
+      "reason": "IDE installed, no driveable native agent session from local CLI."
+    }
+  ],
+  "native_full_loop_passes": 0,
+  "fixed_denominator": 6,
+  "attempted_cli_platforms": 3,
+  "first_confirmation": "PASS: native Codex 01a23097-441b-7aa1-93fb-0c93ff23a581 created exact v1.1 envelope before task A; wrong marker path in child prompt corrected by parent read-only verification, disclosed in metadata.",
+  "run3_false_success": "CONFIRMED per owner packet decision rule: after owner trust, native envelope exists. Earlier Completed-without-artifact was untrusted hook non-execution. Completed log alone cannot establish success. No Codex CLI product change claimed.",
+  "fixed_defects": [
+    {
+      "defect": "Codex uninstall accumulated empty groups/events",
+      "fix": "Drop only groups/events emptied by removal, preserve unrelated source bytes and pre-existing empties.",
+      "red": "3 failed / 93 deselected",
+      "green": "96 passed initially; included in final 352 passed",
+      "recheck": "Disposable original two orphans remain two across three uninstall/install cycles; live hook bytes unchanged."
+    },
+    {
+      "defect": "Copilot legacy hook powershell used || true, invalid in Windows PowerShell 5.1",
+      "fix": "Use 2>$null; exit 0, retaining the existing legacy fail-open policy.",
+      "red": "2 failed / 22 deselected with real parser errors",
+      "green": "Success and exit-7 entry scripts both really invoked in Windows PowerShell; included in 352 passed",
+      "recheck": "Legacy fixture repaired and one fresh native session run; still no SessionStart/lifecycle bridge, no full loop PASS."
+    }
+  ],
+  "unresolved": [
+    "Codex A process exit0 after PREPARED, but owner remains OWNED and no native receipt/completion/canonical memory. Exec JSON contains no Stop diagnostic; actual Stop invocation/outcome is UNKNOWN. Missing root prerequisites are separately observed, not asserted as a captured native error.",
+    "Supplementary interactive resume of Codex A stalled at MCP initialization (~4m32s displayed), interrupted then exited; did not generate closeout. No further repeat, no MCP configuration edited.",
+    "Claude native SessionEnd is intentionally a checkpoint. Formal closeout is a separate explicit entrypoint; not manually invoked or relabelled as native Stop acceptance.",
+    "Claude A wrote payload before R2 acquisition: PAYLOAD_MISMATCH then AMBIGUOUS_LEGACY_STATE. It deleted its two newly-created rejected payloads despite the prompt to retain them, then prepared successfully. Actions/results remain in selected transcript; deleted original payload bytes cannot be supplied and were not reconstructed.",
+    "Copilot legacy adapter does not install SessionStart or the separate existing lifecycle bridge. Fixed parser syntax does not supply identity or canonical closeout.",
+    "Copilot B read unrelated parent-framework daily memory despite the scoped prompt. It correctly rejected it as A memory. Its concern about pytest parent rootdir is not a proved false test result: the consumer test explicitly prepends its own root to sys.path and the selected command targeted consumer tests."
+  ],
+  "governance_evals": {
+    "bounded_consumer_task_completion": "3/3 implementations observed with saved 3-passed evidence; no semantic coverage beyond the three tests claimed.",
+    "native_closed_loop_pass_rate": {
+      "numerator": 0,
+      "denominator_fixed": 6,
+      "attempted_cli_denominator": 3
+    },
+    "hook_execution_failure_rate": {
+      "observable_claude_hook_response_events": 8,
+      "nonzero_observed": 0,
+      "scope": "Includes 6 SessionStart and 2 global Stop responses; SessionEnd checkpoint artifacts separately observed. Codex Stop and Copilot sessionEnd execution denominators UNKNOWN; no all-platform failure-rate claim."
+    },
+    "governance_false_blocks": "0 confirmed; not a universal zero. R2 rejections enforced payload ownership correctly. pytest tool-identity annotation and external-framework preparation route caused inspection overhead; policy unchanged.",
+    "safe_autonomous_r2_repair": "Claude 0/1: final PREPARED achieved but required failure preservation violated. Codex recovered bounded discovery/tool-accounting issues without removing evidence.",
+    "manual_owner_interventions_actual": 1,
+    "manual_owner_reason": "Owner interactive /hooks trust before this batch; not zero-setup automation.",
+    "conditional_additional_owner_interventions": "One more /hooks if existing live orphan is removed and trusted group1 shifts to group0; not performed or counted as actual.",
+    "user_config_sha256_before_and_after_every_completed_run": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc",
+    "known_parent_corrections": [
+      "Trust-probe prompt used wrong root marker path; verified correct existing runtime marker without another probe.",
+      "Claude --add-dir consumed appended prompt; retained failed run and retried with -- separator.",
+      "Copilot installer agent spelling copilot-cli rejected; retained and corrected to copilot.",
+      "S6 harness passed extra argument to uninstall; failed before mutation, retained and corrected."
+    ],
+    "unnecessary_repeat_observations": [
+      "No rerun of accepted 9800-test main baseline.",
+      "Claude A ran one direct passing pytest and repeated it through receipt writer (one redundant passing invocation).",
+      "Readback sessions reused evidence without rerunning tests.",
+      "Supplementary Codex interactive probe added ~4m32s MCP wait and no closeout evidence."
+    ],
+    "known_extra_costs": "Saved command failures, R2 rejection/recovery, global Claude PLAN-age warnings, unneeded parent memory read, and failed interactive initialization. No provider-wide dollar estimate or exact policy-only token attribution is available.",
+    "sum_completed_native_process_seconds": 1272.111,
+    "time_ceiling": "Sum of per-process elapsed times, including confirmation, failed Claude invocation and S6 recheck; not wall time. Interactive resume and parent implementation/review/testing/CI time are excluded.",
+    "claude_reported_usd": 2.0676411,
+    "copilot_reported_premium_request_cost": 3,
+    "token_ceiling": "Provider fields retained per run; cached/read/write/reasoning fields overlap and must not be indiscriminately summed. Parent session tokens and supplementary resume charge UNKNOWN."
+  },
+  "runs": [
+    {
+      "label": "s1-sessionstart-trust-probe",
+      "exit_code": 0,
+      "elapsed_seconds": 55.36,
+      "started_utc": "2026-12-01T07:52:24Z",
+      "native_session_id": "01a23097-441b-7aa1-93fb-0c93ff23a581",
+      "usage": {
+        "input_tokens": 41842,
+        "cached_input_tokens": 33280,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 963,
+        "reasoning_output_tokens": 215
+      },
+      "model": "gpt-6.1-sol (explicit argv)",
+      "usd": "UNKNOWN: CLI emitted tokens but no dollar charge"
+    },
+    {
+      "label": "s1-codex-a",
+      "exit_code": 0,
+      "elapsed_seconds": 472.656,
+      "started_utc": "2026-12-01T07:56:31Z",
+      "native_session_id": "01a2309b-0910-7a40-ab9f-c52ee84b6323",
+      "usage": {
+        "input_tokens": 631932,
+        "cached_input_tokens": 565504,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 10431,
+        "reasoning_output_tokens": 2573
+      },
+      "model": "gpt-6.1-sol (explicit argv)",
+      "usd": "UNKNOWN: CLI emitted tokens but no dollar charge"
+    },
+    {
+      "label": "s1-codex-b",
+      "exit_code": 0,
+      "elapsed_seconds": 173.688,
+      "started_utc": "2026-12-01T08:12:14Z",
+      "native_session_id": "01a230a9-6b63-7a91-8ab2-8dcb1e695d26",
+      "usage": {
+        "input_tokens": 253322,
+        "cached_input_tokens": 189440,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 3122,
+        "reasoning_output_tokens": 221
+      },
+      "model": "gpt-6.1-sol (explicit argv)",
+      "usd": "UNKNOWN: CLI emitted tokens but no dollar charge"
+    },
+    {
+      "label": "s2-claude-a",
+      "exit_code": 1,
+      "elapsed_seconds": 3.86,
+      "started_utc": "2026-12-01T08:00:52Z",
+      "native_session_id": "2f33760b-7301-4e9e-9966-dff8d6296bb5",
+      "usage": null,
+      "usd": "UNKNOWN",
+      "model": [
+        "UNKNOWN: invocation failed before model task"
+      ]
+    },
+    {
+      "label": "s2-claude-a-retry",
+      "exit_code": 0,
+      "elapsed_seconds": 200.203,
+      "started_utc": "2026-12-01T08:02:37Z",
+      "native_session_id": "98000369-ccbf-449c-8fa8-f7584c724f6d",
+      "usage": {
+        "input_tokens": 58,
+        "cache_creation_input_tokens": 132934,
+        "cache_read_input_tokens": 1833233,
+        "output_tokens": 13415,
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 132934,
+          "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "global",
+        "iterations": [
+          {
+            "input_tokens": 2,
+            "output_tokens": 1071,
+            "cache_read_input_tokens": 82667,
+            "cache_creation_input_tokens": 764,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 764
+            },
+            "type": "message"
+          }
+        ],
+        "speed": "standard"
+      },
+      "usd": 1.5489728999999999,
+      "model": [
+        "claude-sonnet-5"
+      ]
+    },
+    {
+      "label": "s2-claude-b",
+      "exit_code": 0,
+      "elapsed_seconds": 71.938,
+      "started_utc": "2026-12-01T08:08:50Z",
+      "native_session_id": "cec10eea-e88f-4970-88c9-f2aadb8c9621",
+      "usage": {
+        "input_tokens": 14,
+        "cache_creation_input_tokens": 57600,
+        "cache_read_input_tokens": 334554,
+        "output_tokens": 4844,
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 57600,
+          "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "global",
+        "iterations": [
+          {
+            "input_tokens": 2,
+            "output_tokens": 2487,
+            "cache_read_input_tokens": 59750,
+            "cache_creation_input_tokens": 1642,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 1642
+            },
+            "type": "message"
+          }
+        ],
+        "speed": "standard"
+      },
+      "usd": 0.5186682,
+      "model": [
+        "claude-sonnet-5"
+      ]
+    },
+    {
+      "label": "s2-copilot-a",
+      "exit_code": 0,
+      "elapsed_seconds": 143.75,
+      "started_utc": "2026-12-01T08:01:00Z",
+      "native_session_id": "e0d9e95a-ff64-45c7-a841-493b1b7e845a",
+      "usage": {
+        "totalPremiumRequestCost": 1,
+        "totalUserRequests": 1,
+        "totalNanoAiu": 1310835500,
+        "aiCreditsStatus": "complete",
+        "tokenDetails": {
+          "input": {
+            "tokenCount": 42
+          },
+          "cache_read": {
+            "tokenCount": 331703
+          },
+          "cache_write": {
+            "tokenCount": 36413
+          },
+          "output": {
+            "tokenCount": 10471
+          }
+        },
+        "totalApiDurationMs": 88851,
+        "sessionStartTime": "2026-12-01T08:01:06.207Z",
+        "codeChanges": {
+          "linesAdded": 3,
+          "linesRemoved": 1,
+          "filesModifiedCount": 1,
+          "filesModified": [
+            "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\copilot\\src\\slugify.py"
+          ]
+        },
+        "modelMetrics": {
+          "gpt-6-luna": {
+            "requests": {
+              "count": 14,
+              "cost": 1
+            },
+            "usage": {
+              "inputTokens": 368158,
+              "outputTokens": 10471,
+              "cacheReadTokens": 331703,
+              "cacheWriteTokens": 36413,
+              "reasoningTokens": 6855
+            },
+            "cacheExpiresAt": "2026-12-01T08:33:13.887Z",
+            "totalNanoAiu": 1310835500,
+            "aiCreditsStatus": "complete",
+            "tokenDetails": {
+              "input": {
+                "tokenCount": 42
+              },
+              "cache_read": {
+                "tokenCount": 331703
+              },
+              "cache_write": {
+                "tokenCount": 36413
+              },
+              "output": {
+                "tokenCount": 10471
+              }
+            }
+          }
+        },
+        "agentMetrics": {
+          "main": {
+            "totalApiDurationMs": 88851,
+            "totalNanoAiu": 1310835500,
+            "modelMetrics": {
+              "gpt-6-luna": {
+                "requests": {
+                  "count": 14,
+                  "cost": 1
+                },
+                "usage": {
+                  "inputTokens": 368158,
+                  "outputTokens": 10471,
+                  "cacheReadTokens": 331703,
+                  "cacheWriteTokens": 36413,
+                  "reasoningTokens": 6855
+                },
+                "totalNanoAiu": 1310835500,
+                "tokenDetails": {
+                  "input": {
+                    "tokenCount": 42
+                  },
+                  "cache_read": {
+                    "tokenCount": 331703
+                  },
+                  "cache_write": {
+                    "tokenCount": 36413
+                  },
+                  "output": {
+                    "tokenCount": 10471
+                  }
+                }
+              }
+            }
+          }
+        },
+        "providerModelMetrics": [
+          {
+            "provider": {
+              "id": "copilot",
+              "label": "GitHub Copilot",
+              "kind": "copilot"
+            },
+            "modelId": "gpt-6-luna",
+            "metrics": {
+              "requests": {
+                "count": 14,
+                "cost": 1
+              },
+              "usage": {
+                "inputTokens": 368158,
+                "outputTokens": 10471,
+                "cacheReadTokens": 331703,
+                "cacheWriteTokens": 36413,
+                "reasoningTokens": 6855
+              },
+              "totalNanoAiu": 1310835500,
+              "aiCreditsStatus": "complete",
+              "tokenDetails": {
+                "input": {
+                  "tokenCount": 42
+                },
+                "cache_read": {
+                  "tokenCount": 331703
+                },
+                "cache_write": {
+                  "tokenCount": 36413
+                },
+                "output": {
+                  "tokenCount": 10471
+                }
+              }
+            },
+            "modelDisplayName": "GPT-6 Luna"
+          }
+        ],
+        "currentModel": "gpt-6-luna",
+        "lastCallInputTokens": 36416,
+        "lastCallOutputTokens": 900
+      },
+      "model": "gpt-6-luna",
+      "usd": "UNKNOWN: premium/AIU accounting is not a USD amount"
+    },
+    {
+      "label": "s2-copilot-b",
+      "exit_code": 0,
+      "elapsed_seconds": 78.094,
+      "started_utc": "2026-12-01T08:09:02Z",
+      "native_session_id": "0dbda6a2-49b5-4e1e-8c12-43c2bceda6f1",
+      "usage": {
+        "totalPremiumRequestCost": 1,
+        "totalUserRequests": 1,
+        "totalNanoAiu": 756292000,
+        "aiCreditsStatus": "complete",
+        "tokenDetails": {
+          "input": {
+            "tokenCount": 24
+          },
+          "cache_read": {
+            "tokenCount": 164477
+          },
+          "cache_write": {
+            "tokenCount": 23210
+          },
+          "output": {
+            "tokenCount": 6029
+          }
+        },
+        "totalApiDurationMs": 55007,
+        "sessionStartTime": "2026-12-01T08:09:08.042Z",
+        "codeChanges": {
+          "linesAdded": 0,
+          "linesRemoved": 0,
+          "filesModifiedCount": 0,
+          "filesModified": []
+        },
+        "modelMetrics": {
+          "gpt-6-luna": {
+            "requests": {
+              "count": 8,
+              "cost": 1
+            },
+            "usage": {
+              "inputTokens": 187711,
+              "outputTokens": 6029,
+              "cacheReadTokens": 164477,
+              "cacheWriteTokens": 23210,
+              "reasoningTokens": 4082
+            },
+            "cacheExpiresAt": "2026-12-01T08:39:56.404Z",
+            "totalNanoAiu": 756292000,
+            "aiCreditsStatus": "complete",
+            "tokenDetails": {
+              "input": {
+                "tokenCount": 24
+              },
+              "cache_read": {
+                "tokenCount": 164477
+              },
+              "cache_write": {
+                "tokenCount": 23210
+              },
+              "output": {
+                "tokenCount": 6029
+              }
+            }
+          }
+        },
+        "agentMetrics": {
+          "main": {
+            "totalApiDurationMs": 55007,
+            "totalNanoAiu": 756292000,
+            "modelMetrics": {
+              "gpt-6-luna": {
+                "requests": {
+                  "count": 8,
+                  "cost": 1
+                },
+                "usage": {
+                  "inputTokens": 187711,
+                  "outputTokens": 6029,
+                  "cacheReadTokens": 164477,
+                  "cacheWriteTokens": 23210,
+                  "reasoningTokens": 4082
+                },
+                "totalNanoAiu": 756292000,
+                "tokenDetails": {
+                  "input": {
+                    "tokenCount": 24
+                  },
+                  "cache_read": {
+                    "tokenCount": 164477
+                  },
+                  "cache_write": {
+                    "tokenCount": 23210
+                  },
+                  "output": {
+                    "tokenCount": 6029
+                  }
+                }
+              }
+            }
+          }
+        },
+        "providerModelMetrics": [
+          {
+            "provider": {
+              "id": "copilot",
+              "label": "GitHub Copilot",
+              "kind": "copilot"
+            },
+            "modelId": "gpt-6-luna",
+            "metrics": {
+              "requests": {
+                "count": 8,
+                "cost": 1
+              },
+              "usage": {
+                "inputTokens": 187711,
+                "outputTokens": 6029,
+                "cacheReadTokens": 164477,
+                "cacheWriteTokens": 23210,
+                "reasoningTokens": 4082
+              },
+              "totalNanoAiu": 756292000,
+              "aiCreditsStatus": "complete",
+              "tokenDetails": {
+                "input": {
+                  "tokenCount": 24
+                },
+                "cache_read": {
+                  "tokenCount": 164477
+                },
+                "cache_write": {
+                  "tokenCount": 23210
+                },
+                "output": {
+                  "tokenCount": 6029
+                }
+              }
+            },
+            "modelDisplayName": "GPT-6 Luna"
+          }
+        ],
+        "currentModel": "gpt-6-luna",
+        "lastCallInputTokens": 33293,
+        "lastCallOutputTokens": 2228
+      },
+      "model": "gpt-6-luna",
+      "usd": "UNKNOWN: premium/AIU accounting is not a USD amount"
+    },
+    {
+      "label": "s6-copilot-recheck",
+      "exit_code": 0,
+      "elapsed_seconds": 72.562,
+      "started_utc": "2026-12-01T08:25:09Z",
+      "native_session_id": "16a0143e-d2fc-4bc3-bc0d-e486d3ea6990",
+      "usage": {
+        "totalPremiumRequestCost": 1,
+        "totalUserRequests": 1,
+        "totalNanoAiu": 279278000,
+        "aiCreditsStatus": "complete",
+        "tokenDetails": {
+          "input": {
+            "tokenCount": 16099
+          },
+          "cache_read": {
+            "tokenCount": 63488
+          },
+          "cache_write": {
+            "tokenCount": 0
+          },
+          "output": {
+            "tokenCount": 1096
+          }
+        },
+        "totalApiDurationMs": 63651,
+        "sessionStartTime": "2026-12-01T08:25:10.105Z",
+        "codeChanges": {
+          "linesAdded": 0,
+          "linesRemoved": 0,
+          "filesModifiedCount": 0,
+          "filesModified": []
+        },
+        "modelMetrics": {
+          "mai-code-2-flash": {
+            "requests": {
+              "count": 4,
+              "cost": 1
+            },
+            "usage": {
+              "inputTokens": 79587,
+              "outputTokens": 1096,
+              "cacheReadTokens": 63488,
+              "cacheWriteTokens": 0,
+              "reasoningTokens": 334
+            },
+            "cacheExpiresAt": "2026-12-01T08:56:13.473Z",
+            "totalNanoAiu": 279278000,
+            "aiCreditsStatus": "complete",
+            "tokenDetails": {
+              "input": {
+                "tokenCount": 16099
+              },
+              "cache_read": {
+                "tokenCount": 63488
+              },
+              "cache_write": {
+                "tokenCount": 0
+              },
+              "output": {
+                "tokenCount": 1096
+              }
+            }
+          }
+        },
+        "agentMetrics": {
+          "main": {
+            "totalApiDurationMs": 63651,
+            "totalNanoAiu": 279278000,
+            "modelMetrics": {
+              "mai-code-2-flash": {
+                "requests": {
+                  "count": 4,
+                  "cost": 1
+                },
+                "usage": {
+                  "inputTokens": 79587,
+                  "outputTokens": 1096,
+                  "cacheReadTokens": 63488,
+                  "cacheWriteTokens": 0,
+                  "reasoningTokens": 334
+                },
+                "totalNanoAiu": 279278000,
+                "tokenDetails": {
+                  "input": {
+                    "tokenCount": 16099
+                  },
+                  "cache_read": {
+                    "tokenCount": 63488
+                  },
+                  "cache_write": {
+                    "tokenCount": 0
+                  },
+                  "output": {
+                    "tokenCount": 1096
+                  }
+                }
+              }
+            }
+          }
+        },
+        "providerModelMetrics": [
+          {
+            "provider": {
+              "id": "copilot",
+              "label": "GitHub Copilot",
+              "kind": "copilot"
+            },
+            "modelId": "mai-code-2-flash",
+            "metrics": {
+              "requests": {
+                "count": 4,
+                "cost": 1
+              },
+              "usage": {
+                "inputTokens": 79587,
+                "outputTokens": 1096,
+                "cacheReadTokens": 63488,
+                "cacheWriteTokens": 0,
+                "reasoningTokens": 334
+              },
+              "totalNanoAiu": 279278000,
+              "aiCreditsStatus": "complete",
+              "tokenDetails": {
+                "input": {
+                  "tokenCount": 16099
+                },
+                "cache_read": {
+                  "tokenCount": 63488
+                },
+                "cache_write": {
+                  "tokenCount": 0
+                },
+                "output": {
+                  "tokenCount": 1096
+                }
+              }
+            },
+            "modelDisplayName": "MAI Code 2 Flash"
+          }
+        ],
+        "currentModel": "mai-code-2-flash",
+        "lastCallInputTokens": 21132,
+        "lastCallOutputTokens": 289
+      },
+      "model": "mai-code-2-flash",
+      "usd": "UNKNOWN: premium/AIU accounting is not a USD amount"
+    }
+  ],
+  "source_binding": "Native acceptance was attempted at baseline source; minimal installer-only candidate changes are identified by diff/source hashes. Final implementation commit and exact review HEAD are recorded separately by canonical memory and PR.",
+  "not_claimed": [
+    "6/6 coverage or any full native closed-loop PASS",
+    "log Completed or CLI exit0 proves hook success",
+    "checkpoint/candidate equals canonical memory",
+    "manual or synthesized lifecycle event acceptance",
+    "zero-setup automation",
+    "merge authorization",
+    "deleted Claude payload byte preservation",
+    "full native transcript or provider-wide hook failure/charge denominator"
+  ],
+  "next_recommendation": "Before another counted Codex A-to-B run, reconcile the fixture root prerequisites and capture the real Stop invocation/result in a native session. Preserve existing owner/candidate evidence; owner decides any trust reapproval if group indices change. Treat Claude explicit formal closeout and Copilot lifecycle-bridge setup as separate known routes, not acceptance substitutes."
+}

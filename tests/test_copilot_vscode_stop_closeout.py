@@ -9,6 +9,7 @@ of this session in this consumer. Anything else refuses with no state change.
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,10 @@ from governance_tools import copilot_session_state as state
 from governance_tools import shared_closeout_ownership as own
 from runtime_hooks.adapters.copilot.lifecycle import run_lifecycle_event
 from tests.test_shared_closeout_ownership import owner, prepare, repo  # noqa: F401 - fixture
+from tests.test_prepare_closeout_candidate import COPILOT_GIT_ENV, INPUT
+from tests.test_prepare_stop_framework_binding import (  # noqa: F401 - fixtures
+    SUBMODULE, _env, consumer_repo, framework_versions,
+)
 
 SID = "vscode-stop-a"
 
@@ -69,6 +74,26 @@ def stop(root, sid=SID, transcript_path=None):
     return run_lifecycle_event(payload, event_type="agent_stop", surface="vscode")
 
 
+def vscode_end(root, sid=SID, *, surface="auto", camel_case=False, transcript_path=None):
+    payload = ({"sessionId": sid, "hookEventName": "sessionEnd"} if camel_case else
+               {"session_id": sid, "hook_event_name": "SessionEnd"})
+    payload["cwd"] = str(root)
+    if transcript_path is not None:
+        payload["transcript_path"] = str(transcript_path)
+    return run_lifecycle_event(payload, event_type="session_end", surface=surface)
+
+
+def formal_prepare(root, sid):
+    """Execute prepare() from the consumer's registered, clean framework checkout."""
+    framework = root / SUBMODULE
+    return subprocess.run(
+        [sys.executable, "-B", str(framework / "governance_tools/prepare_closeout_candidate.py"),
+         "--consumer-root", str(root), "--framework-root", str(framework), "--session-id", sid],
+        input=json.dumps(INPUT), cwd=root, env=_env(),
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+
+
 def runtime_bytes(root):
     base = root / "artifacts"
     return {p.relative_to(root).as_posix(): p.read_bytes()
@@ -89,6 +114,119 @@ def test_ordinary_stop_without_a_prepared_candidate_does_nothing(repo):
     for _ in range(3):  # every turn ends with Stop
         result = stop(repo, transcript_path=transcript(repo))
         assert result["ok"] and result["status"] == "no_prepared_candidate"
+    assert runtime_bytes(repo) == before
+
+
+@pytest.mark.parametrize(
+    "surface,camel_case,envelope",
+    [
+        ("vscode", False, "valid"),
+        ("auto", False, "valid"),
+        ("auto", True, "valid"),
+        ("auto", True, "missing"),
+        ("auto", True, "invalid"),
+    ],
+)
+def test_unprepared_vscode_end_leaves_no_orphans_and_next_session_prepares_and_releases(
+    consumer_repo, monkeypatch, surface, camel_case, envelope,
+):
+    from runtime_hooks.adapters.copilot import lifecycle
+
+    root = consumer_repo
+    monkeypatch.setattr(lifecycle, "resolve_framework_root", lambda _root: root / SUBMODULE)
+    register("unprepared-vscode")
+    if envelope != "missing":
+        payload = ({"sessionId": "unprepared-vscode", "hookEventName": "sessionStart"} if camel_case else
+                   {"session_id": "unprepared-vscode", "hook_event_name": "SessionStart"})
+        started = run_lifecycle_event({**payload, "cwd": str(root)},
+                                      event_type="session_start", surface=surface)
+        assert started["ok"] and started["provider"] == "github-copilot-vscode", started
+        if envelope == "invalid":
+            Path(started["session_envelope_path"]).write_text("{", encoding="utf-8")
+    before = runtime_bytes(root)
+    ended = vscode_end(root, "unprepared-vscode", surface=surface, camel_case=camel_case)
+    assert ended["ok"] and ended["status"] == "no_prepared_candidate", ended
+    assert ended["provider"] == "github-copilot-vscode", ended
+    assert runtime_bytes(root) == before
+    assert not (root / own.AREA / "owner.json").exists()
+    for directory in ("candidates", "closeout_candidates", "closeouts"):
+        assert not (root / "artifacts/runtime" / directory).exists()
+
+    start_vscode(root, "next-vscode")
+    prepared = formal_prepare(root, "next-vscode")
+    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
+    assert json.loads(prepared.stdout)["status"] == "PREPARED"
+    closed = stop(root, "next-vscode", transcript_path=transcript(root, "next-vscode"))
+    assert closed["ok"] and closed["closeout_status"] == "valid", closed
+    assert owner(root)["state"] == "RELEASED" and owner(root)["session_id"] == "next-vscode"
+
+
+@pytest.mark.parametrize("name", ["GIT_DIR", "GIT_CONFIG_GLOBAL"])
+def test_unprepared_vscode_session_end_rejects_unsafe_git_environment(repo, monkeypatch, name):
+    start_vscode(repo)
+    before = runtime_bytes(repo)
+    monkeypatch.setenv(name, "elsewhere")
+    with pytest.raises(ValueError, match="Git environment overrides unsupported"):
+        vscode_end(repo)
+    assert runtime_bytes(repo) == before
+
+
+@pytest.mark.parametrize("directory", ["candidates", "closeouts"])
+def test_genuine_orphan_legacy_evidence_still_blocks_vscode_preparation(consumer_repo, directory):
+    root = consumer_repo
+    orphan = root / "artifacts/runtime" / directory / "orphan.json"
+    orphan.parent.mkdir(parents=True)
+    orphan.write_text(json.dumps({"session_id": "orphan", "closeout_status": "valid"}), encoding="utf-8")
+    original = orphan.read_bytes()
+    start_vscode(root, "unprepared-vscode")
+    before = runtime_bytes(root)
+    assert vscode_end(root, "unprepared-vscode")["status"] == "no_prepared_candidate"
+    assert runtime_bytes(root) == before
+
+    start_vscode(root, "next-vscode")
+    prepared = formal_prepare(root, "next-vscode")
+    assert prepared.returncode == 1, prepared.stdout + prepared.stderr
+    rejected = json.loads(prepared.stdout)
+    assert rejected["status"] == "REJECTED"
+    assert "AMBIGUOUS_LEGACY_STATE: active or orphan lifecycle evidence" in rejected["error"]
+    assert orphan.read_bytes() == original
+    assert not (root / own.AREA / "owner.json").exists()
+    assert not (root / "artifacts/runtime/closeout_candidates").exists()
+
+
+@pytest.mark.parametrize("owner_state", ["other_session", "HOLD", "busy"])
+def test_vscode_session_end_preserves_unavailable_or_unprepared_ownership(repo, owner_state):
+    prepare(repo, SID, session_start=start_vscode)
+    sid = SID
+    if owner_state == "other_session":
+        sid = "another-vscode"
+        start_vscode(repo, sid)
+    elif owner_state == "HOLD":
+        with own.execution_exclusion(repo) as lease:
+            own.begin_closeout(lease, SID)
+    before = runtime_bytes(repo)
+    if owner_state == "busy":
+        with own.execution_exclusion(repo):
+            result = vscode_end(repo, sid)
+        assert result["ok"] is False and result["status"] == "ownership_unavailable", result
+    else:
+        result = vscode_end(repo, sid)
+        assert result["ok"] and result["status"] == "no_prepared_candidate", result
+    assert runtime_bytes(repo) == before
+    assert owner(repo)["state"] == ("HOLD" if owner_state == "HOLD" else "OWNED")
+
+
+@pytest.mark.parametrize("surface,camel_case", [("vscode", False), ("auto", False), ("auto", True)])
+def test_prepared_vscode_session_end_uses_protected_closeout(repo, surface, camel_case):
+    prepare(repo, SID, session_start=start_vscode)
+    result = vscode_end(repo, surface=surface, camel_case=camel_case, transcript_path=transcript(repo))
+    assert result["ok"] and result["status"] == "closeout_invoked", result
+    assert result["provider"] == "github-copilot-vscode", result
+    assert result["closeout_status"] == "valid" and owner(repo)["state"] == "RELEASED"
+    before = runtime_bytes(repo)
+    again = vscode_end(repo, surface=surface, camel_case=camel_case)
+    assert again["ok"] and again["status"] == "no_prepared_candidate", again
+    assert again["provider"] == "github-copilot-vscode", again
     assert runtime_bytes(repo) == before
 
 
@@ -301,6 +439,173 @@ def test_cli_a_prepares_ends_and_releases_then_cli_b_takes_over(repo):
     assert owner(repo)["state"] == "RELEASED" and owner(repo)["session_id"] == "cli-b"
 
 
+@pytest.mark.parametrize("entry_mode", ["bridge", "entry"])
+def test_copilot_hardening_environment_prepares_and_closes_out_bound_submodule(consumer_repo, entry_mode):
+    """Real Git + prepared binding + native entry, including the copied bridge bootstrap."""
+    root = consumer_repo
+    framework = root / SUBMODULE
+    register("cli-env", "github/cli")
+    transcript(root, "cli-env")
+    # Run the adapter as an installed standalone file, without the framework on
+    # sys.path. Discovery must isolate Git even before the shared helper imports.
+    bridge = root / ".github/hooks/ai-governance-lifecycle.py"
+    bridge.parent.mkdir(parents=True)
+    bridge.write_bytes((framework / "runtime_hooks/adapters/copilot/lifecycle.py").read_bytes())
+    hook_path = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--git-path", "hooks/ai-governance-framework-root"],
+        capture_output=True, text=True, check=True, env=_env(),
+    ).stdout.strip()
+    config = Path(hook_path)
+    if not config.is_absolute():
+        config = root / config
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(str(framework), encoding="utf-8")
+    injected = {**_env(), **COPILOT_GIT_ENV, "GIT_ASKPASS": "/vscode/git/askpass.sh"}
+    payload = {"sessionId": "cli-env", "cwd": str(root), "hookEventName": "sessionStart"}
+    started = subprocess.run(
+        [sys.executable, "-B", str(bridge), "--event-type", "session_start", "--surface", "copilot"],
+        input=json.dumps(payload), cwd=root, env=injected,
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert started.returncode == 0, started.stdout + started.stderr
+    assert json.loads(started.stdout)["session_envelope_binding"] == "root_bound"
+    # Observe effective environments in descendant interpreters too, including
+    # Git readers that rely on process inheritance rather than an explicit env.
+    audit_dir = root / "git-environment-audit"
+    audit_dir.mkdir()
+    audit_log = audit_dir / "children.jsonl"
+    (audit_dir / "sitecustomize.py").write_text(r'''
+import json, os, subprocess, sys
+from pathlib import Path
+_run = subprocess.run
+def observed_run(command, **kwargs):
+    if isinstance(command, (list, tuple)) and str(command[0]).lower() == 'git':
+        exposed = sorted(k for k in kwargs.get('env', os.environ) if k.upper().startswith('GIT_'))
+        frame = sys._getframe(1)
+        while frame and frame.f_code.co_filename == '<string>':
+            frame = frame.f_back
+        caller = Path(frame.f_code.co_filename).name if frame else ''
+        with Path(os.environ['F4_GIT_ENV_AUDIT']).open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(dict(command=command, exposed=exposed, caller=caller)) + '\n')
+    return _run(command, **kwargs)
+subprocess.run = observed_run
+''', encoding="utf-8")
+    injected.update(PYTHONPATH=str(audit_dir), F4_GIT_ENV_AUDIT=str(audit_log))
+    code = r'''
+import json, os, subprocess, sys
+from pathlib import Path
+root, framework = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(framework))
+from governance_tools import prepare_closeout_candidate as preparation
+from runtime_hooks.adapters.copilot import lifecycle
+real_run = subprocess.run
+children = []
+def isolated_run(command, **kwargs):
+    assert not any(k.upper().startswith('GIT_') for k in kwargs['env']), command
+    children.append(command)
+    return real_run(command, **kwargs)
+subprocess.run = isolated_run
+parent = dict(os.environ)
+prepared = preparation.prepare(root, framework, 'cli-env', json.loads(sys.argv[3]))
+assert prepared['status'] == 'PREPARED'
+if sys.argv[4] == 'bridge':
+    result = lifecycle.run_lifecycle_event(
+        dict(sessionId='cli-env', cwd=str(root), hookEventName='sessionEnd'),
+        event_type='session_end', surface='copilot')
+    assert result['closeout_exit_code'] == 0, result
+else:
+    events = Path(os.environ['COPILOT_HOME']) / 'session-state/cli-env/events.jsonl'
+    # Also exercise the direct executable hook target, with the original
+    # injected environment. It must validate and isolate before invoking helpers.
+    completed = real_run(
+        [sys.executable, '-B', str(framework / 'governance_tools/session_closeout_entry.py'),
+         '--project-root', str(root), '--session-id', 'cli-env', '--agent-id', 'copilot',
+         '--trigger-mode', 'native_hook', '--format', 'json'],
+        input=json.dumps(dict(session_id='cli-env', transcript_path=str(events))),
+        env=parent, capture_output=True, text=True, encoding='utf-8', timeout=120)
+    result = json.loads(completed.stdout)
+    assert completed.returncode == 0, result
+assert result['closeout_status'] == 'valid', result
+# The fixture has no ingested test-result artifact: the unchanged strict gate
+# may report ok=False even though the executable ran and released R2 correctly.
+if sys.argv[4] == 'bridge':
+    assert result['ok'], result
+assert children and dict(os.environ) == parent
+print(json.dumps(result))
+'''
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", code, str(root), str(framework), json.dumps(INPUT), entry_mode],
+        cwd=root, env=injected, capture_output=True, text=True, encoding="utf-8", timeout=120,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    observations = [json.loads(row) for row in audit_log.read_text(encoding="utf-8").splitlines()]
+    assert observations and all(row["exposed"] == [] for row in observations), observations
+    # The command-line hardening in this slice covers these entry helpers;
+    # downstream closeout and memory readers are still covered by the env check.
+    hardened_callers = {"prepare_closeout_candidate.py", "quick_closeout.py", "session_closeout_entry.py",
+                        "lifecycle.py", "_bound_session_start.py", "_canonical_closeout.py", "session_end.py"}
+    hardened = [row for row in observations if row["caller"] in hardened_callers]
+    assert any(row["caller"] == "prepare_closeout_candidate.py" for row in hardened), observations
+    assert all("--no-optional-locks" in row["command"] and "core.fsmonitor=false" in row["command"]
+               for row in hardened), hardened
+    result = json.loads(completed.stdout)
+    assert owner(root)["state"] == "RELEASED"
+    receipt = json.loads(Path(result["closeout_receipt_artifact"]).read_text(encoding="utf-8"))
+    assert receipt["agent_id"] == "copilot" and receipt["trigger_mode"] == "native_hook"
+    assert receipt["linked_head_commit"] == subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+        check=True, env=_env(),
+    ).stdout.strip()
+
+
+def test_vscode_askpass_environment_runs_r1_prepare_and_r2(consumer_repo, monkeypatch):
+    root = consumer_repo
+    monkeypatch.setenv("AI_GOVERNANCE_FRAMEWORK_ROOT", str(root / SUBMODULE))
+    register(SID)
+    transcript(root)
+    for key, value in {**COPILOT_GIT_ENV, "GIT_ASKPASS": "C:/VS Code/git/askpass.sh"}.items():
+        monkeypatch.setenv(key, value)
+    start_vscode(root)
+    framework = root / SUBMODULE
+    prepared = subprocess.run(
+        [sys.executable, "-B", str(framework / "governance_tools/prepare_closeout_candidate.py"),
+         "--consumer-root", str(root), "--framework-root", str(framework), "--session-id", SID],
+        input=json.dumps(INPUT), cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
+    result = vscode_end(root, SID, surface="vscode")
+    if result["closeout_status"] != "valid":
+        pytest.fail(json.dumps(result, ensure_ascii=False))
+    assert owner(root)["state"] == "RELEASED"
+
+
+@pytest.mark.parametrize("overrides", [
+    {"GIT_DIR": "elsewhere"}, {"GIT_WORK_TREE": "elsewhere"}, {"GIT_INDEX_FILE": "elsewhere"},
+    {"GIT_CONFIG_GLOBAL": "elsewhere"}, {"GIT_COMMON_DIR": "elsewhere"},
+    {"GIT_CONFIG_COUNT": "-1"}, {**COPILOT_GIT_ENV, "GIT_CONFIG_KEY_3": "safe.directory"},
+    *({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": value}
+      for key, value in (("core.worktree", "elsewhere"), ("core.hooksPath", "elsewhere"),
+                         ("core.fsmonitor", "true"), ("core.fsmonitor", "/bin/sh"))),
+])
+def test_copilot_session_end_rejects_unsafe_git_environment_without_side_effects(repo, monkeypatch, overrides):
+    prepare(repo, "cli-env", session_start=start_cli)
+    transcript(repo, "cli-env")
+    before = runtime_bytes(repo)
+    for key, value in overrides.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError, match="Git environment overrides unsupported"):
+        cli_end(repo, "cli-env")
+    completed = subprocess.run(
+        [sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "governance_tools/session_closeout_entry.py"),
+         "--project-root", str(repo), "--session-id", "cli-env", "--agent-id", "copilot",
+         "--trigger-mode", "native_hook", "--format", "json"],
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert "Git environment overrides unsupported" in json.loads(completed.stdout)["error"]
+    assert runtime_bytes(repo) == before and owner(repo)["state"] == "OWNED"
+
+
 def test_cli_end_with_a_bad_record_never_reports_valid_while_owned(repo, tmp_path):
     prepare(repo, "cli-a", session_start=start_cli)
     other = tmp_path / "other repo"
@@ -329,6 +634,19 @@ def test_cli_end_without_a_prepared_candidate_keeps_the_existing_path(repo):
     start_cli(repo, "cli-a")
     ended = cli_end(repo, "cli-a")
     assert ended["status"] == "session_end_invoked", ended
+    assert not (repo / own.AREA / "owner.json").exists()
+
+
+@pytest.mark.parametrize("client", ["github/cli", "unknown-client", None])
+def test_shared_cli_session_end_without_a_framework_envelope_keeps_legacy_path(repo, client):
+    if client is not None:
+        register("cli-a", client)
+    ended = run_lifecycle_event(
+        {"sessionId": "cli-a", "hookEventName": "sessionEnd", "cwd": str(repo)},
+        event_type="session_end", surface="auto",
+    )
+    assert ended["status"] == "session_end_invoked", ended
+    assert ended["provider"] == "github-copilot", ended
     assert not (repo / own.AREA / "owner.json").exists()
 
 

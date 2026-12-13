@@ -1,0 +1,10 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.0.3, pluggy-1.6.0
+rootdir: D:\fw-cap5-baseline
+configfile: pytest.ini
+plugins: anyio-4.13.0, cov-7.1.0
+collected 3 items
+
+tests\test_slugify.py ...                                                [100%]
+
+============================== 3 passed in 0.08s ==============================

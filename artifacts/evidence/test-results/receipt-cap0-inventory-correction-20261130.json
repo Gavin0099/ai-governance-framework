@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -I artifacts/experiments/cap0-platform-identity-inventory-20261130/inventory.py",
+  "exit_code": 0,
+  "started_at": "2026-11-30T09:29:45Z",
+  "finished_at": "2026-11-30T09:29:45Z",
+  "runner": "Codex local Windows Python 3.12",
+  "linked_commit": "748f97a3b06ca266c5d28da05634882d30515fae",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-cap0-inventory-correction-20261130.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 2712,
+    "lines": 45,
+    "sha256": "2ef6a1b977f3b2b2a9b952493befc08973fa0620f8d22f179bafafac4c4af0ad"
+  }
+}

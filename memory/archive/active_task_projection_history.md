@@ -39,6 +39,82 @@ projection superseded them. History only; not current state.
 
 - Issue #295 shared reporting guidance passed scoped checks. Natural reports pending. <!-- memory_record_projection:active-task-summary:12c7f08f62b205213da8428c9fd7d259885443c6f35322c817d94f3effe6b13b -->
 
+- Adoption Closure B: pre-commit PyYAML diagnostic validated at 87571f2b. Draft review pending. <!-- memory_record_projection:active-task-summary:359afaef4534262cbf5922e88a4ca1e090d757d6d19f85466a7dcb344fa293ee -->
+
+- PR #387 merged at b74a3f70 (five-predicate contract, post-merge CI run 46246902678 success); opt-in memory-delivery code wiring merged for five platform identities, default-off, Gemini surface unwired; S0 closeout records the review log, PLAN realignment to main@b74a3f70 with the G4-S1/G4-S2 conditions carried into Limits, and remote-CI receipts; no native acceptance run is evidenced in repo for any identity. <!-- memory_record_projection:active-task-summary:f3a6c7aa7622358438d42866a05b11dbfe86b67d86a5bea617c078c6b98b6e36 -->
+
+- S0 closeout PR #391 passed a four-pass independent review chain (two CHANGES_REQUESTED on uncited acceptance count and dropped G4 conditions, then APPROVED_WITH_WARNINGS and APPROVED); G4 sequencing provenance and its owner-held rule are now in PLAN; awaiting required checks green and owner merge decision. <!-- memory_record_projection:active-task-summary:fd17ef379c7fdf20f49778d34359778c5ca92b48dc38a9e67e478205b3c96cb4 -->
+
+- S0 closed: PR #391 merged at f067a5ed with post-merge CI run 46258828946 success; the five-pass review chain is now fully recorded including pass 5 APPROVED at 7842bf47 and the R1 correction; next P0 work is B5 and D3. <!-- memory_record_projection:active-task-summary:fac356c196fd53592fa6628674747d502567be95f956a80f4fb34e5c84bda896 -->
+
+- D3 taken over after the originating agent hit a quota limit: independent review returned CHANGES_REQUESTED on 4c07ffb3 for a fail-open ledger that lost paid calls, reproduced and fixed at 472e4c71 with 70 tests and four killed mutations; the guard still has zero call sites, so the budget-control gap is not closed and D3 must not be recorded as done. <!-- memory_record_projection:active-task-summary:eb67680ed722f9859027659ed863307e4a73cbf842fa363b0970c8b4d2d0b29e -->
+
+- D3 tranche 1 merged at fbb95590 with post-merge CI run 46270244988 success; the three-pass review chain is now fully recorded and F1, F2 and F4 are closed; the guard still has no call sites and the charged-then-failed hole must be resolved before any wiring slice. <!-- memory_record_projection:active-task-summary:2bf69183df8a7bc70a49b0d4f8059c36d758777e478202e7bf0ba540ad805ee8 -->
+
+- PR #395 review (0be27203): CHANGES_REQUESTED; clarify the sequential-only cap bound and distinguish simulated overlap/possible timeout charges from provider billing. D3 is open and the pre-wiring gate still applies. <!-- memory_record_projection:active-task-summary:6ea92ecbd7f0926f5226e3e02a11e4a9338f6a8080a5f0007a61a4962e2816b8 -->
+
+- D3 #395 documentation corrections passed independent review at 5df6b35e. The budget guard remains open and unwired. <!-- memory_record_projection:active-task-summary:2e63417ac633dc2f579266d922d5ff3e2c81e2eed5e42357a6be51629abd7d11 -->
+
+- S1 independent review passed at c41fcd0f for native Orchestrator routing instructions and task packet. <!-- memory_record_projection:active-task-summary:50e9996e42ec30c1e82b0079eab4ceaf5b46881ebe437f985c684981477ea360 -->
+
+- Functional convergence ordering approved in independent review at 4afaaad1. Native and Consumer qualification remain separate gates. <!-- memory_record_projection:active-task-summary:66c6b0fcaee675c71cd45bc4e9807b95d71d776adec50676073b9233aec9bba7 -->
+
+- Antigravity fresh-start workspace guard approved at fd441f39. Native resume can retain stale or different-root state; recover scope using current-root PLAN and active state. <!-- memory_record_projection:active-task-summary:41c6f397b914418b2ad2ebf45185a571a42c614f49a55fabbbd1c5d72268de50 -->
+
+- B5 passed on Windows VS Code 1.148.0 with a controlled canonical source and two native controls (PR #398). <!-- memory_record_projection:active-task-summary:7e2eb6f723a59bab122752eecdbb50f8fd331181339acb7e7244d6eb13d2be9d -->
+
+- Final routing registry reviewed at 0ed80342 (Codex, Claude and native Copilot), and B5 source evidence qualified on the PLAN front page. <!-- memory_record_projection:active-task-summary:22c2e2c5f0232c76ae595c27173f8f9bdc148a9c5aa4aa9f1815491356e34c27 -->
+
+- C1 recovery-order fix and three CLI carrier observations independently reviewed at acfdc888. Full five-platform recovery remains open. <!-- memory_record_projection:active-task-summary:efb3bb68a60be230e28d90a6d4c377b6d49e51d0fe443a60cf74633692aa8732 -->
+
+- Functional candidate fd192c2e passed 628 checks. B5 native delivery passed; Antigravity resume and strict VS Code first emission keep full S5 and Consumer G4 open. <!-- memory_record_projection:active-task-summary:82e979967aa12af964723413768977396fc107dde434b4945b1c65ed9ff2c056 -->
+
+- #403 merged at 654f3167: the s51-plan-corrections receipt is re-anchored to 78a8fd93, the commit whose tree the recorded command ran against; post-merge CI on 654f3167 green. <!-- memory_record_projection:active-task-summary:3a620805d14bbd586441b28c7d5c24c2f338b4a4f754bb9f0376c0841d15d9c8 -->
+
+- Fixed the maintenance-lock TOCTOU race in tests/test_install_hooks_shell.py::_snapshot that failed Full Test Suite on main at d184afda; the identical tree had passed on the PR head. <!-- memory_record_projection:active-task-summary:44280c785edb9e833327ee76b703d9694aa268c8d017d430c9e44a24ab16d7a8 -->
+
+- Windows freshness guard fixed at 25c72636. Independent review requested deterministic boundary tests and removal of timing-count claims. CAP2 acceptance remains separate. <!-- memory_record_projection:active-task-summary:6f5224af940868988756dfcc1cc5cb2ef8e5571d1fea554fe64791255d0b4b07 -->
+
+- Independent re-review approved the guard and deterministic tests at 29fd4e99. Windows repeat passed 30/30; exact +2 seconds allowed and +2 seconds plus 1 microsecond blocked. CAP2 remains separate. <!-- memory_record_projection:active-task-summary:f09a2f0a6c13036d3b861067dd9508dca61d55e4248faeea6e187ab46b817cbe -->
+
+- CAP0 inventory: eleven platform identifiers across five governance surfaces, only codex on all five, so "every supported agent" has no single referent yet; PLAN front door realigned to c2bf2554. <!-- memory_record_projection:active-task-summary:3596163e0fbf2e8eb3c78a4ffa66bad08f17a401728ae3a06b726f0b01eb6b9d -->
+
+- CAP0 correction at 748f97a3 independently reviewed locally: source-backed inventory, corrected evidence and four claude_code surfaces. Hermes/Web CAP5 inclusion is still an owner decision. <!-- memory_record_projection:active-task-summary:0c8d00561a7667ecf31e0bd125c0fa4100992189b73dffb261ca0a7554b913d2 -->
+
+- PR #408 merged at b196c8c0; main CI and post-merge drift audit passed. CAP0 reconciled both histories and fixed the six-surface CAP5 plan and CAP4 R0c scope at 051d8096. CAP2 delivery skew reproduced; #407 awaits separate merge authorization. <!-- memory_record_projection:active-task-summary:a685582b2449db25020e57f7e999ff64c9498e3f0e0fabc80257198284c4035f -->
+
+- Batch A Hook and Memory candidate passed independent review at 250093a9. Gemini opt-in delivery and Antigravity manual handoff are ready for PR review. Native CAP5 acceptance is pending. <!-- memory_record_projection:active-task-summary:6871ee6abb18b16ac8cd1ef9015ea5863b1637e8291b900e876838065a0c3c15 -->
+
+- Batch A Hook/Memory PR #410 retains its reviewed candidate functionality. Reviewer approved the identical PLAN correction at 265f5872 with 93 tests passing. The PR requires its own Owner merge decision. <!-- memory_record_projection:active-task-summary:5747401e85b1de376649150634093574aeffcbc5f516a3acc8b556174f88e2d7 -->
+
+- Batch A Agent and Model candidate passed product review at f1c53483 and native harness review at 540711d1. The recorded main/sub dispatch and return replay at 2b5f918b; actual models remained UNKNOWN. <!-- memory_record_projection:active-task-summary:90ab1aa18876f4fdaf14bbad4a3dab1992f0882473cb576fb3c88ae2b5bfbedf -->
+
+- Batch A Agent/Model PR #409 addresses the reviewer vocabulary finding. Independent reviewer approved 1fc14c4e and 87 focused tests passed. Final PR checks and a separate Owner merge decision remain. <!-- memory_record_projection:active-task-summary:51c5707cadf48dd8f0aed09d6bffbbe3cd43c8158b4e86b94388d3f991c2ab9d -->
+
+- Batch A Agent/Model PR #409 retains its reviewed candidate functionality. Reviewer approved the identical PLAN correction at 5101fb8d with 93 tests passing. The PR requires its own Owner merge decision. <!-- memory_record_projection:active-task-summary:2c5cdf8b4dd7ef5dce407c54a990e8a163fdbd2d359e14f7d6e6a992c5135a34 -->
+
+- Batch A #410 merged at e26ef94a; main CI and post-merge drift audit passed. #409 integrated main at 04551526, preserved both histories and passed 394 tests and independent engineering review. #409 awaits its own Owner merge decision. Batch B follows both merges. <!-- memory_record_projection:active-task-summary:4295bf8beb8beeaaeee11c1acbf2bb61c4e3efb9c27c5bd0d84393a8b692053e -->
+
+- CAP5 c792b84f: two adapter fixes, 352 affected + 97 PLAN tests passed. Complete native loops 0/6 (three evidenced CLI failures, three external blocks). Trust artifact verified; owner /hooks actual 1, conditional index migration needs +1. W1/W2 carried. Exact-HEAD review, one PR and CI pending; no merge. Evidence: artifacts/evidence/cap5-native-e2e-20261201/summary.json. <!-- memory_record_projection:active-task-summary:8a497f40c514717e44b744afe01dc50f77f9005c13e1e1a9ffb236ea2714a6b4 -->
+
+- O300 budget recovery: 1fbad582 committed after non-author remediation and rereview. 89 focused tests; R10 provider cap still held. <!-- memory_record_projection:active-task-summary:9946d6253369a5af296ee98d836e42326db62f0febeadcacee134025bd9899cd -->
+
+- O300 F23/F24: 63b56c3b preserves per-route reservations and selects eligible siblings. Independent rereview accepted the corrected failure reporting. <!-- memory_record_projection:active-task-summary:cc8aa789e8748e8f742b9b2653ed166bfbd705f80e220db55a597c2b4fcbac78 -->
+
+- F15 G4 now counts compaction on native Codex rollouts. Replay recovered 250,443 tokens. Non-author rereview accepted 453555e3 after four findings; candidate awaits the shared Draft PR cost condition. <!-- memory_record_projection:active-task-summary:dbd934f78fb46484e8d60957973dcfab3b49fafe63b180beda6aa025966ae803 -->
+
+- O300 F15: ab54ca10 attributes reviewer usage by thread. Five genuine reviewer turns now reconcile, scoped suite 68 passed/1 skipped; non-author review accepted. <!-- memory_record_projection:active-task-summary:b542d67078083ab35d4d65d501dbc145613b6226acb2e1576e54ad3f7cbf2bb2 -->
+
+- O300 F16: Codex native effort verification fixed and independently reviewed. The mismatch and retry cases fail closed; 1,033 focused integration cases passed. Desktop automatic binding remains a separate scope. <!-- memory_record_projection:active-task-summary:1957abbccad86fc07089b0758751d184c0f2de11ed3c6ed552c547ffab222683 -->
+
+- O300 F16 / #401: explicit Fusion tiers and agy test ownership reviewed at bd14a90c. Routing checks passed offline. Native Fusion and cross-platform R2 remain open. <!-- memory_record_projection:active-task-summary:84dfc95071b26890070f55886d8e8dbfab4745da378e9c981f37db037bbf1cb7 -->
+
+- O300 F11/F24: checkout vs Git hook root review accepted at e082e4ac. Six real inputs agree with corrected controls. Native adoption and cost savings remain open. <!-- memory_record_projection:active-task-summary:d00de241ea8b9994f8dd9d85f083e83ec362ca93202ef9d291ff724ff490e1d8 -->
+
+- O300 F11/F12/F18 T0 Quiet Watch at c8547388. Static review accepted. Run 49084890460 matched 7 successful and 5 skipped jobs. Cost effect unknown. <!-- memory_record_projection:active-task-summary:934a7d73d52ce1ba1c99b5b5ba521b23c00956334a068bfe3f8bdaa23ff3a50e -->
+
 - Closeout negation regression fixed and locally validated at 7a7e6fb4. Draft PR delivery pending. <!-- memory_record_projection:active-task-summary:4ea9039e582649e2cd29f3d642436c629d5c98e682417ba73d44f623f819d447 -->
 
 - Draft PR #350 round 2 fix 84bc108c passed 30 focused cases and 787 closeout tests (1 skipped). Independent re-review pending. <!-- memory_record_projection:active-task-summary:ee1c7c0fe1b2e1c0f60bc81365d3f918203e5bf4e0ff1bab16ca16cd250a0056 -->
+
+- Draft PR #350 round 3 fix eefb17f1 passed 46 focused cases and 812 closeout tests (1 skipped). Independent review of the updated Draft is pending. <!-- memory_record_projection:active-task-summary:63f1ca4e3291d13532305b2d2447840ca1ee757149328610dd8e65ca9da5f28b -->

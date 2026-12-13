@@ -20,13 +20,15 @@ CANONICAL_ENTRYPOINT = "governance_tools.session_closeout_entry"
 SUPPORTED_RECEIPT_SCHEMAS = frozenset({"1.1", "1.2", "1.3", "1.4", "1.5"})
 DEFAULT_CLOSEOUT_PATH = Path("artifacts/session-closeout.txt")
 DEFAULT_RECEIPT_DIR = Path("artifacts/runtime/closeout-receipts")
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 _PLAIN_REASONS = {
     "closeout_artifact_not_present": "the closeout artifact is not present.",
     "closeout_artifact_not_regular_file": "the closeout artifact is not a regular file.",
     "matching_receipt_not_present": "no valid matching canonical receipt was found.",
     "matching_receipt_failed": "the latest matching receipt reports failure.",
-    "closeout_newer_than_receipt": "the closeout file is newer than the latest matching receipt.",
+    "matching_receipt_gate_blocked": "the latest matching receipt reports a blocked gate.",
+    "closeout_newer_than_receipt": "the closeout file is newer than the timestamp recorded in the receipt.",
     "closeout_checksum_mismatch": "the current closeout checksum does not match the receipt.",
     "memory_eligibility_not_evaluated": "memory eligibility was not evaluated.",
     "required_memory_write_not_performed": "the required memory write was not performed.",
@@ -58,6 +60,11 @@ def _parse_aware_timestamp(value: Any) -> datetime | None:
 
 def _iso_utc(value: datetime | None) -> str:
     return value.astimezone(timezone.utc).isoformat() if value is not None else ""
+
+
+def _timestamp_ns(timestamp: datetime) -> int:
+    elapsed = timestamp - _UNIX_EPOCH
+    return (elapsed.days * 86_400 + elapsed.seconds) * 1_000_000_000 + elapsed.microseconds * 1_000
 
 
 def _resolved_path(raw_path: str | Path, project_root: Path) -> Path:
@@ -289,7 +296,14 @@ def build_processed_closeout_report(
 
     if exit_code != 0:
         reason_code = "matching_receipt_failed"
-    elif receipt_timestamp < closeout_mtime:
+    elif receipt.get("gate_blocked") is True or (
+        isinstance(hook_outcome := receipt.get("hook_outcome"), dict)
+        and hook_outcome.get("gate_blocked") is True
+    ):
+        reason_code = "matching_receipt_gate_blocked"
+    # A coarse file timestamp can precede generation within the same tick.
+    # Use the recorded cutoff at full precision, independent of publication time.
+    elif closeout_stat.st_mtime_ns > _timestamp_ns(receipt_timestamp):
         reason_code = "closeout_newer_than_receipt"
     elif not checksum_matches:
         reason_code = "closeout_checksum_mismatch"

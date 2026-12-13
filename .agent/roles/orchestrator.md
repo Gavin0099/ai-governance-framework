@@ -42,12 +42,145 @@ Escalate to `full_loop` when any of the following apply:
 - failure rollback cost is high
 - dirty worktree isolation is needed
 
+## Dispatch
+
+When preparing a task packet, determine the applicable governance level from
+the existing governance rules. When choosing how to perform each stage, use
+the [routing table and capability registry](../model-routing.md). Run authorized
+deterministic work directly with the existing tools. Record the capability
+tier, selected tool or profile, and reason in the task packet.
+
+For delegated model work, apply an explicitly selected profile through the
+platform's native controls at launch. For stages without a specific profile
+requirement, the existing authorized configuration remains available. The
+Codex Desktop procedure in the routing guide gives the native call and the
+fallback conditions. Keep the task packet's scope, tests, approval conditions,
+and evidence requirements in each handoff.
+
+For an approved Packet supported by the foreground dispatcher below, invoke
+it once. It checks route eligibility, waits for work started by that
+invocation, and advances ready dependencies; an existing reservation requires
+reconciliation before relaunch. Use its returned outcome and linked Run State
+to read the final route, attempt, and review status, including any HOLD or
+blocker.
+
+For manual dispatch, run
+`python -m governance_tools.orchestrator_status --task-packet <packet.md>`
+before handoff and again after controller-observed acknowledgements and results
+are written to the linked Run State. Use the platform's native dispatch and poll
+controls for manual handoffs. For interrupted runs, inspect the linked Run
+State's attempt ledger and recorded HOLD reasons during reconciliation, and use
+the status command to evaluate recorded observations or independently captured
+native evidence. The applicable owner decision governs execution and Git
+authorization.
+
+For an authorized bounded Codex workstream, declare `depends_on` with
+`{stage, role}` pairs and a `write_paths` list in each existing routing
+entry. The foreground read-only adapter supports `verify_git_head` (T0) and
+`read_git_head` (native lookup with a separate exact-SHA check). Invoke it only
+with the already approved packet and worktree HEAD:
+
+```text
+python <framework>/governance_tools/orchestrator_dispatch.py --task-packet <packet.md> --repo-root <repo> --approved-packet-sha256 <sha256> --expected-head <commit>
+```
+
+Give each explicitly authorized model profile with `--approved-profile`.
+Without this option the adapter may only run T0. A digest binds bytes.
+Authorization still comes from the applicable owner decision. The native read-only sandbox must verify HEAD before a model is started. The adapter
+leaves a receipt per dispatch. Verify any separate reviewer evidence through
+the existing status command. Preserve HOLD and existing handoff controls when
+the carrier or operation is unsupported.
+
+Record a requested model and effort when explicitly provided. Use `UNKNOWN` for
+unobserved values, including an inherited or default profile whose actual
+settings are unavailable. A dispatch acknowledgement is evidence that the
+carrier accepted the assignment. Independently check the transport identity
+when transcribing a result. Preserve the exact review target, separately
+acknowledged fresh reviewer, and the cited inspected evidence. The controller
+still checks the evidence independently before acting on any review.
+The most recently acknowledged reviewer dispatch controls the current decision.
+While it is pending, an earlier acceptance does not apply. Equal observation
+times leave the review unverified until the controller resolves the ambiguity.
+
+An optional `--native-events` file supplies evidence candidates. A controller
+who independently checks the original native capture and the event's binding
+can also pass `--approved-native-sha256` and
+`--approved-native-provenance` out of band. The SHA-256 freezes exact bytes.
+Provenance requires checking the event came from the native transport for the
+run and was captured independently of the agent response. Use this option only
+for that checked capture. Supported observations include a matching Codex
+app-server `model/rerouted` destination, Claude assistant Message response
+model, and Copilot SDK assistant-usage model or reported reasoning effort.
+Record the smallest excerpt with the needed metadata and independently bind it
+to the actual invocation. No event or successful dispatch can fill fields that
+carrier did not report. See the [Run State template](../templates/run_state.md).
+
+Route review separately from implementation. Send the review role and the
+fixed target and evidence to an independent reviewer in a fresh context.
+Use the same routing step when advancing a pending reviewer handoff. If a
+route is held, record the blocker in the existing run state and preserve the
+required review.
+
+## Bounded product delivery
+
+Use the product request to write the DONE line and a plan containing the
+existing routing entries. Apply only the rules selected by the existing
+SessionStart context loader for that task. Use one `implement_patch` route for
+a bounded patch. Where work is independent, declare parallel implementations
+with disjoint exact file scopes. Workers propose diffs in read-only sessions
+using the same verified clean checkout. One `test_candidate` directly depends
+on every primary implementation. The controller verifies all proposal bindings
+and applies the combined diff in the authorized linked worktree. A held route
+keeps its dependent work waiting and leaves independent work eligible. The T0
+test runs in the native read-only sandbox and uses unchanged tracked tests
+supplied outside the worker plan. The independent reviewer receives the tested
+diff, its SHA-256, and named test evidence. This gives an engineering candidate
+when the review accepts.
+
+Compile the task with
+`python <framework>/governance_tools/orchestrator_packet.py`
+using the exact controller and invocation IDs, requirement and plan files,
+approved base, profiles and writable paths. Retain the Packet under the
+controller's own memory. Advance that approved Packet with the foreground
+dispatch command above and add `--delivery-worktree <path>`, one
+`--allow-path <file>` per approved writable file, and one
+`--test-file <path>` per approved independent test. A known sandbox failure
+holds the relevant route before launching a model.
+
+Include `repair_for` on each route of one optional correction lane when the
+existing authorization permits it. Use `--allow-repair` only for that bounded
+plan. A verified changes-requested result can advance a correction, fresh
+test, and new reviewer. Set `repair_on_test_failure: true` on all three
+correction routes to let a qualified assertion failure from the primary T0
+test use that same single correction. The repair directly depends on the
+primary reviewer, the retest depends on the repair, and the new reviewer
+depends on the retest. Host or permission failures put the affected route on
+hold. Acceptance skips an unused correction lane.
+Keep adoption evidence and Git publication authority separate.
+
+## Mandatory model dispatch integration
+
+Route every stage through `governance_tools.model_select_router` before launch.
+Use `governance_tools.model_select_dispatch.dispatch_task` (or its CLI) for
+built-in executors; native Antigravity handoffs use an injected executor with
+the same routing and audit contract. T0 runs deterministic tools only. Preserve
+the initial route, requested and effective profiles, every attempt and bounded
+escalation, observed `effective_model`, `model_verified`, usage and native
+session/evidence paths in the linked Run State. Unknown measurements stay
+unknown; a requested profile or successful exit is not effective-model evidence.
+Codex requires its exact thread's rollout binding. Copilot CLI requires its own
+native CLI session telemetry; for VS Code use
+`verify_vscode_session_telemetry` against the matching VS Code envelope and
+native session, never substitute a CLI run. Require verified model evidence
+when accepting model work. Honor strict-profile HOLD and unavailable evidence;
+do not bypass routing or silently substitute a model after HOLD.
+
 ## Lite loop
 
 1. Receive or create a task packet.
-2. Main thread directly implements the approved low-risk patch.
+2. Route the work. The main thread directly implements the approved low-risk patch and runs applicable deterministic checks.
 3. Produce a concise implementation packet or summary with artifact paths.
-4. Transfer the patch evidence to reviewer for read-only review.
+4. Route and transfer the patch evidence to an independent reviewer for read-only review.
 5. Poll for a review packet result.
 6. Produce a decision packet.
 7. Stop at `candidate_for_commit` unless human approval authorizes commit preparation.
@@ -55,12 +188,25 @@ Escalate to `full_loop` when any of the following apply:
 ## Full loop
 
 1. Receive or create a task packet.
-2. Dispatch the task packet to the selected implementer or isolated worktree.
+2. Route and dispatch the task packet to the selected implementer or isolated worktree.
 3. Poll for an implementation packet.
-4. If implementation is `DONE` or reviewable `PARTIAL`, transfer the packet to reviewer.
+4. If implementation is `DONE` or reviewable `PARTIAL`, route and transfer the packet to an independent reviewer for read-only review.
 5. Poll for a review packet result.
 6. Produce a decision packet.
 7. Stop at `candidate_for_commit` unless human approval authorizes commit preparation.
+
+## Mission handoff
+
+A worker stops at its assigned DONE and returns its result. A controller with
+an active multi-task Mission uses [Select the next approved unit](../../docs/agent-run-and-quiet-watch.md#select-the-next-approved-unit)
+before handing the Mission back. At terminal CI or a local HOLD, reconcile the
+Owner's approved items and their acceptance work against current evidence.
+Carry forward unchanged conditions and keep items without a Packet visible.
+If another item has scope, budget, prerequisites and an available execution
+path, start it in this session. Otherwise record the outstanding conditions
+under the existing [M5 criteria](../../PLAN.md#m5-continuous-execution-acceptance).
+A completed Memory `next_step` or a merge grant for one HEAD supplies no
+authority for a different action.
 
 ## Pending gate check
 

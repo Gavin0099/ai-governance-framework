@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B -X utf8 -c \"import hashlib,subprocess,json,pathlib\nfrom governance_tools.model_select_dispatch import dispatch_task\nfrom runtime_hooks.adapters.claude_code.model_route_hint import route_hint\nfrom runtime_hooks.adapters.copilot.model_route_hint import transform\ndef git(*args): return subprocess.check_output(['git',*args])\nassert git('rev-parse','HEAD').decode().strip()=='bd14a90caa687be7c67ce096a1daddf545d84716'\ndiff=git('diff','--binary','--full-index','HEAD^','HEAD')\nassert hashlib.sha256(diff).hexdigest()=='f17d1c834c86f9bb6c7640ae90d05aa4ba42eee4ba1049c27de90842f9b3894a'\nreceipt=json.loads(pathlib.Path('memory/evidence/o300-b2-mission-20261212/f16-native-routing-regression.json').read_text())\nassert receipt['linked_commit']==git('rev-parse','HEAD^').decode().strip() and receipt['exit_code']==0\nassert '1411 passed' in pathlib.Path(receipt['output_artifacts'][0]).read_text()\ntask='Fix a bug in the Python function and add a unit test'\nfor name,mode in [('fusion:high','full'),('auto:intelligence','auto_only'),('gemini-4-hydrogen','full')]:\n d=dispatch_task(task,platform='copilot',strict_profile=True,requested_profile=name,available_profiles=[name],account_mode=mode,dry_run=True)\n assert d['status']=='DRY_RUN' and d['final_profile']==name and not d['executed']\n assert not transform(dict(prompt=task,transformedPrompt=task,selectedModel=name))\n print(name, d['status'])\nassert 'main session' in route_hint(task,platform='antigravity')\nassert 'sonnet' in route_hint(task,platform='claude')\nprint('Reviewed diff',hashlib.sha256(diff).hexdigest(),'matches. Regression receipt predates commit. No live dispatch.')\"",
+  "exit_code": 0,
+  "started_at": "2026-12-13T03:57:19Z",
+  "finished_at": "2026-12-13T03:57:19Z",
+  "runner": "python",
+  "linked_commit": "bd14a90caa687be7c67ce096a1daddf545d84716",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-o300-f16-routing-binding.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

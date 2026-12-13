@@ -22,11 +22,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import stat
 import subprocess
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from runtime_hooks.core._git_environment import isolated_git_environment
 
 # Controlled vocabulary for closeout_status
 _VALID_STATUSES = frozenset({
@@ -66,6 +69,7 @@ _ROOT_BOUND_ENVELOPE_SCHEMA_VERSION = "1.1"
 # github-copilot and github-copilot-vscode from the client the runtime itself recorded for
 # the session (governance_tools/copilot_session_state.py), never from which hook ran first.
 _ROOT_BOUND_SOURCE_BY_PROVIDER = {
+    "antigravity": "antigravity_session_start",
     "codex": "codex_session_start",
     "github-copilot-vscode": "vscode_session_start",
     "claude": "claude_session_start",
@@ -80,8 +84,9 @@ def _consumer_worktree_root(path: Path) -> Path:
         raise ValueError("Consumer root must be absolute")
     resolved = path.resolve(strict=True)
     result = subprocess.run(
-        ["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(resolved), "rev-parse", "--show-toplevel"],
         capture_output=True, text=True, encoding="utf-8", check=True, timeout=5,
+        env=isolated_git_environment(),
     )
     if Path(result.stdout.strip()).resolve(strict=True) != resolved:
         raise ValueError("Consumer root must be the Git worktree root")
@@ -101,11 +106,12 @@ def _parse_aware_utc(value: str) -> datetime | None:
 def _resolve_head_commit(project_root: Path) -> str:
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "HEAD"],
             cwd=str(project_root),
             capture_output=True,
             text=True,
             timeout=5,
+            env=isolated_git_environment(),
         )
         if result.returncode == 0:
             return result.stdout.strip()
@@ -189,6 +195,22 @@ def write_session_envelope(
     }
     if binding is not None:
         payload["repo_binding"] = binding
+        if provider == "github-copilot-vscode":
+            try:
+                from governance_tools.copilot_session_state import (
+                    provider_for_session, session_state_dir,
+                )
+
+                if provider_for_session(normalized_session_id) == provider:
+                    session_dir = session_state_dir(normalized_session_id).resolve()
+                    payload["transcript_path"] = str(session_dir / "events.jsonl")
+            except ModuleNotFoundError as exc:
+                # Minimal framework bundles can still establish a session identity.
+                if exc.name != "governance_tools.copilot_session_state":
+                    raise
+            except (ValueError, OSError, RuntimeError):
+                # Identity can still start. Recovery requires this optional binding.
+                pass
         temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         try:
             with temporary.open("x", encoding="utf-8") as stream:
@@ -197,6 +219,24 @@ def write_session_envelope(
         finally:
             temporary.unlink(missing_ok=True)
     else:
+        # Manual writers use plain text. Observe what is already present at
+        # startup so a matching candidate cannot make unchanged text fresh.
+        closeout_path = project_root / payload["closeout_path"]
+        try:
+            if closeout_path.resolve() == project_root.resolve() / payload["closeout_path"]:
+                try:
+                    closeout_mode = closeout_path.stat().st_mode
+                except FileNotFoundError:
+                    payload["legacy_closeout_at_start_sha256"] = None
+                else:
+                    if stat.S_ISREG(closeout_mode):
+                        text = closeout_path.read_text(encoding="utf-8").strip()
+                        payload["legacy_closeout_at_start_sha256"] = hashlib.sha256(
+                            text.encode("utf-8")
+                        ).hexdigest()
+        except (OSError, ValueError, RuntimeError):
+            # No observation is different from observing an absent closeout.
+            pass
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _write_current_session_id_payload(
         normalized_session_id,
@@ -786,6 +826,20 @@ def _validate_candidate_schema(candidate: dict[str, Any]) -> tuple[bool, str]:
 # Internal: semantic validation
 # ---------------------------------------------------------------------------
 
+def missing_verifiable_tool_evidence(
+    tools_used: list[str], runtime_signals: dict[str, Any],
+) -> set[str]:
+    """Return canonical tool claims that lack a matching runtime signal."""
+    claimed = {tool.lower() for tool in tools_used if isinstance(tool, str)} & _VERIFIABLE_TOOLS
+    if not claimed:
+        return set()
+    observed = {
+        tool.lower() for tool in (runtime_signals.get("tools_executed") or [])
+        if isinstance(tool, str)
+    }
+    return claimed - observed
+
+
 def _run_semantic_validation(
     *,
     candidate: dict[str, Any],
@@ -820,14 +874,8 @@ def _run_semantic_validation(
 
     # Every verifiable claim needs a matching runtime name (case-insensitive).
     # Command parsing and alias normalization remain the caller's responsibility.
-    claimed_verifiable = {t.lower() for t in tools_used} & _VERIFIABLE_TOOLS
-    if claimed_verifiable:
-        tool_signals = {
-            tool.lower() for tool in (runtime_signals.get("tools_executed") or [])
-            if isinstance(tool, str)
-        }
-        if not claimed_verifiable.issubset(tool_signals):
-            return "inconsistent"
+    if missing_verifiable_tool_evidence(tools_used, runtime_signals):
+        return "inconsistent"
 
     return "valid"
 

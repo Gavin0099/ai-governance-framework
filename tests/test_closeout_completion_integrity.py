@@ -57,6 +57,13 @@ def candidate(**overrides):
     }
 
 
+def _envelope_binding(envelope):
+    # Replay requires an accepted first closeout, even when the filesystem
+    # timestamps the envelope and closeout in the same tick.
+    digest = hashlib.sha256(Path(envelope["artifact_path"]).read_bytes()).hexdigest()
+    return f"SESSION_ENVELOPE_SHA256: {digest}\n".encode("ascii")
+
+
 def closeout(root, *, with_memory=False):
     return core.run_session_end(
         project_root=root,
@@ -179,11 +186,11 @@ def test_missing_accepted_artifacts_replay(synthetic_repo, monkeypatch, entry, m
         f"> **Last Updated**: {date.today().isoformat()}\n"
         "> **Owner**: Fixture\n> **Freshness**: Sprint (7d)\n", encoding="utf-8",
     )
-    write_session_envelope(SESSION, repo, provider="codex", bound_consumer_root=repo)
+    envelope = write_session_envelope(SESSION, repo, provider="codex", bound_consumer_root=repo)
     inputs = candidate()
     write_candidate(SESSION, repo, inputs)
     _, text = render_inputs({**inputs, "checks_run": "NONE"})
-    (repo / "artifacts/session-closeout.txt").write_bytes(text)
+    (repo / "artifacts/session-closeout.txt").write_bytes(text + _envelope_binding(envelope))
 
     def run():
         if entry == "core":
@@ -315,11 +322,11 @@ def test_real_entry_refuses_changed_accepted_closeout(
         f"> **Last Updated**: {date.today().isoformat()}\n"
         "> **Owner**: Fixture\n> **Freshness**: Sprint (7d)\n", encoding="utf-8",
     )
-    write_session_envelope(SESSION, root, provider=provider, bound_consumer_root=root)
+    envelope = write_session_envelope(SESSION, root, provider=provider, bound_consumer_root=root)
     inputs = candidate()
     write_candidate(SESSION, root, inputs)
     _, text = render_inputs({**inputs, "checks_run": "NONE"})
-    (root / "artifacts/session-closeout.txt").write_bytes(text)
+    (root / "artifacts/session-closeout.txt").write_bytes(text + _envelope_binding(envelope))
     accepted = session_end_hook.run_session_end_hook(root, hook_session_id=SESSION)
     assert accepted["ok"] is True and accepted["closeout_status"] == "valid", accepted
     assert not list((root / "artifacts").glob("codeburn*.db"))
@@ -339,18 +346,23 @@ def test_real_entry_refuses_changed_accepted_closeout(
     capsys.readouterr()
     exit_code = None
     if entry.startswith("copilot-"):
-        identity = (
-            {"sessionId": SESSION, "hookEventName": "sessionEnd"}
-            if entry == "copilot-cli"
-            else {"session_id": SESSION, "hook_event_name": "SessionEnd"}
-        )
-        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**identity, "cwd": str(root)})))
+        payload = {"sessionId": SESSION, "hookEventName": "sessionEnd", "cwd": str(root)}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
         exit_code = lifecycle.main(["--event-type", "session_end", "--surface", "auto"])
         report = json.loads(capsys.readouterr().out)
-        assert report["status"] == "session_end_invoked", report
-        assert report["session_binding_status"] == "already_consumed"
-        assert report["surface"] == ("copilot" if entry == "copilot-cli" else "vscode")
-        assert report["provider"] == provider
+        assert report["surface"] == "copilot"
+        if entry == "copilot-shared-vscode":
+            # The shared hook identifies VS Code from its stored session envelope.
+            assert exit_code == 0
+            assert report["ok"] and report["status"] == "no_prepared_candidate", report
+            assert tree() == before
+            report = session_end_hook.run_session_end_hook(root, hook_session_id=SESSION)
+            assert report["session_binding"]["status"] == "already_consumed", report
+            exit_code = None
+        else:
+            assert report["status"] == "session_end_invoked", report
+            assert report["session_binding_status"] == "already_consumed"
+            assert report["provider"] == provider
     elif entry == "entry-run":
         report = session_closeout_entry.run(root, hook_session_id=SESSION)
     elif entry == "hook-cli":

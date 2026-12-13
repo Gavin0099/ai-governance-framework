@@ -702,6 +702,15 @@ def test_double_dash_tool_apposition_continues_negated_claim(tmp_path):
 
 
 @pytest.mark.parametrize("checks", [
+    pytest.param("I did not run build v1.2 — 2 minutes later I ran pytest", id="version-then-time"),
+    pytest.param("I did not run build 1 — 2 minutes later I ran pytest", id="count-then-time"),
+    pytest.param("I did not run build v1.2 — 2 minutes later pytest passed", id="elapsed-time"),
+    pytest.param('CI returned "not run" — I ran pytest locally', id="ci-then-local"),
+    pytest.param("CI returned 'not run' — we ran pytest locally", id="ci-single-then-local"),
+    pytest.param('CI returned "not run" — later I ran pytest locally', id="ci-later-local"),
+    pytest.param('CI returned "not run" — 2 minutes later I ran pytest locally', id="ci-time-local"),
+    pytest.param("CI returned 「not run」——我有執行 pytest", id="ci-chinese-then-local"),
+    pytest.param('CI returned `pytest: "not run"` — I ran pytest locally', id="nested-ci-then-local"),
     pytest.param("I did not run the build — I ran pytest", id="em-dash"),
     pytest.param("I did not run the build – I ran pytest", id="en-dash"),
     pytest.param("I did not run the build - I ran pytest", id="spaced-hyphen"),
@@ -739,6 +748,8 @@ def test_negated_execution_without_affirmative_claim_requires_no_artifact(tmp_pa
 
 
 @pytest.mark.parametrize("checks", [
+    pytest.param("I did not run the v1.2–v1.3 pytest cases", id="version-range"),
+    pytest.param("I did not run the v1.2 – v1.3 pytest cases", id="spaced-version-range"),
     pytest.param("I did not run the 1–3 pytest cases", id="en-dash"),
     pytest.param("I did not run the 1 - 3 pytest cases", id="spaced-hyphen"),
     pytest.param("I did not run the 1—3 pytest cases", id="em-dash"),
@@ -747,6 +758,21 @@ def test_numeric_range_in_negated_execution_requires_no_artifact(tmp_path, check
     status, problems, refs = evidence(tmp_path, checks)
     assert status == EVIDENCE_CONSISTENT and not problems
     assert not any("tool" in ref for ref in refs)
+
+
+@pytest.mark.parametrize("separator", [" — ", ", "])
+def test_external_result_stays_separate_from_later_local_tool(tmp_path, separator):
+    checks = 'CI returned "not run" — pytest was skipped' + separator + 'I ran session_end_hook'
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_INCONSISTENT and problems
+    assert [ref["tool"] for ref in refs if "tool" in ref] == ["session_end_hook"]
+
+
+def test_numeric_range_does_not_consume_later_tool_claim(tmp_path):
+    checks = "I did not run the 1–3 pytest cases — I ran session_end_hook"
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_INCONSISTENT and problems
+    assert [ref["tool"] for ref in refs if "tool" in ref] == ["session_end_hook"]
 
 
 def test_code_span_negated_tool_does_not_hide_affirmative_execution(tmp_path):
@@ -762,7 +788,14 @@ def test_code_span_negated_tool_does_not_hide_affirmative_execution(tmp_path):
     assert [(ref["tool"], ref["artifact_found"]) for ref in refs if "tool" in ref] == [("pytest", True)]
 
 
-def test_quoted_negation_preserves_external_ci_attribution(tmp_path):
-    status, problems, refs = evidence(tmp_path, 'CI returned "not run" — pytest was skipped')
+@pytest.mark.parametrize("checks", [
+    'CI returned "not run" — pytest was skipped',
+    'CI returned `pytest: "not run"` — pytest was skipped',
+    "CI returned `pytest: 'not run'` — pytest was skipped",
+    "CI returned `pytest: 「not run」` — pytest was skipped",
+    'CI returned "not run" — the log said "I ran pytest"',
+])
+def test_quoted_negation_preserves_external_ci_attribution(tmp_path, checks):
+    status, problems, refs = evidence(tmp_path, checks)
     assert status == EVIDENCE_CONSISTENT and not problems
     assert not any("tool" in ref for ref in refs)

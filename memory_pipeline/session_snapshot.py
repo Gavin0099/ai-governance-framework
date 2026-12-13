@@ -7,8 +7,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 def _ensure_candidate_dir(memory_root: Path) -> Path:
@@ -24,9 +28,16 @@ def create_session_snapshot(
     source_text: str,
     risk: str,
     oversight: str,
+    project_root: Path | None = None,
 ) -> dict:
-    candidate_dir = _ensure_candidate_dir(memory_root)
+    from governance_tools.memory_record import _ensure_memory_write_path
+
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    boundary = project_root if project_root is not None else Path.cwd()
+    if not memory_root.resolve().is_relative_to(boundary.resolve()):
+        raise ValueError(f"CROSS_WORKTREE_MEMORY_WRITE_BLOCKED: memory root is outside the project root: {memory_root}")
+    _ensure_memory_write_path(boundary.absolute(), (memory_root / "candidates" / f"session_{timestamp}.json").absolute())
+    candidate_dir = _ensure_candidate_dir(memory_root)
     snapshot_path = candidate_dir / f"session_{timestamp}.json"
 
     payload = {
@@ -50,6 +61,7 @@ def create_session_snapshot(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Capture a session snapshot into candidate memory.")
     parser.add_argument("--memory-root", default="memory")
+    parser.add_argument("--project-root", type=Path, default=Path.cwd())
     parser.add_argument("--task", required=True)
     parser.add_argument("--summary", required=True)
     parser.add_argument("--source-file")
@@ -60,6 +72,7 @@ def main() -> None:
     source_text = Path(args.source_file).read_text(encoding="utf-8") if args.source_file else ""
     result = create_session_snapshot(
         memory_root=Path(args.memory_root),
+        project_root=args.project_root,
         task=args.task,
         summary=args.summary,
         source_text=source_text,

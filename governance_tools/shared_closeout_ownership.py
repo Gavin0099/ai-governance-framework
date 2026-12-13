@@ -26,6 +26,7 @@ from runtime_hooks.core._canonical_closeout import (
 
 AREA = "artifacts/runtime/shared-closeout"
 TEXT = "artifacts/session-closeout.txt"
+VSCODE_RECOVERY_MODE = "protected_recovery_after_session_end_timeout"
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _RECEIPT_ID = re.compile(r"[0-9]{8}T[0-9]{12}Z_r2_[0-9a-f]{32}\Z")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
@@ -553,7 +554,15 @@ def publish_receipt(lease: Lease, receipt: dict) -> Path:
     _require(o["state"] == "HOLD" and o["hold_reason"] in {"closeout_pending", _CANONICAL_CLOSEOUT_MISMATCH},
              "RELEASE_PROOF_INVALID")
     _payloads(lease, o)
-    _require(receipt.get("schema_version") == "1.5" and receipt.get("exit_code") == 0
+    blocked_recovery = (
+        receipt.get("closeout_mode") == VSCODE_RECOVERY_MODE
+        and receipt["hook_outcome"]["gate_blocked"] is True
+        and receipt["exit_code"] > 0
+    )
+    # A blocked recovery can persist its outcome, but _receipt_proof still
+    # requires exit 0 for both release and reconciliation.
+    _require(receipt.get("schema_version") == "1.5"
+             and (receipt.get("exit_code") == 0 or blocked_recovery)
              and receipt.get("r2_binding") == receipt_binding(o)
              and receipt.get("checksum_of_cleaned_path") == o["text_digest"]
              and receipt.get("closeout_artifact_path") == str(_path(lease.root, TEXT)), "RELEASE_PROOF_INVALID")

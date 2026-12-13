@@ -33,22 +33,26 @@ level of a repo's E8b trend.
 
 ---
 
-## Per-agent classification
+## Lifecycle entry points
 
-| Agent | Tier | Trigger surface | Notes |
-|-------|------|-----------------|-------|
-| Claude Code | **A** | `.claude/settings.json` Stop hook | Runs automatically at session end; no operator action required after setup |
-| Codex (OpenAI) | **A (unverified)** | `.codex/hooks.json` Stop hook | Mechanism configured (machine-local, gitignored); coverage unverified — pending first real session confirmation |
-| GitHub Copilot | **B** | VS Code task (`.vscode/tasks.json`) | Must be run manually by the operator; no native session-end event |
-| Gemini CLI | **B** | CLI wrapper or manual command | No native hook surface; requires wrapper integration |
-| ChatGPT | **C** | Manual only | No local hook surface available |
+From the framework checkout, inspect the consumer configuration with
+`python -m governance_tools.manage_agent_closeout --project-root "<repo>" --format json verify --agent <id>`.
+Configuration describes which callback could run. A session-specific artifact
+is needed to confirm what actually ran.
 
-Source: `governance_tools/manage_agent_closeout.py` AGENT_MANIFEST.
+| Execution surface | Startup and check | End or explicit alternative |
+|---|---|---|
+| Codex | Verify `codex`, including SessionStart identity and Stop wiring. | A prepared, bound Stop can finish closeout. An ordinary turn ending alone supplies no closeout obligation. |
+| Claude Code | Verify `claude` for SessionStart and SessionEnd. | SessionEnd checkpoints the session. Use `print-manual --agent claude` for explicit formal closeout with owner attestation. |
+| Copilot CLI | Verify `copilot` and inspect the CLI-specific `cli_session_end` binding. The lifecycle bridge handles startup. | The CLI sessionEnd callback can close a prepared, bound session. |
+| VS Code Copilot | Verify `copilot` and inspect `vscode_stop` independently. The native session-start path carries verified memory when enabled. | Only a prepared, bound Stop can release the closeout. |
+| Gemini CLI | Verify `gemini` and use its trusted SessionStart binding. See [opt-in working state and resume checks](status/batch-a-gemini-memory-delivery.md). | SessionEnd writes a checkpoint. `print-manual --agent gemini` shows the explicit formal closeout path. |
+| Antigravity CLI | A fresh SessionStart binds the conversation to one Git worktree. Check its envelope using the exact conversation ID. | `print-manual --agent antigravity` gives the read-only handoff command. The successor opens a fresh session, reads the named project state and confirms its authority. Formal persistence remains unavailable. [Setup and handoff](status/antigravity-native-stop-and-recovery-2026-11-29.md#manual-continuation-in-the-same-worktree) |
 
-> **Codex note**: Tier A classification is based on the existence of a `.codex/hooks.json` Stop hook
-> mechanism (configured 2026-06-06, machine-local, not committed to repo).  Coverage is not yet
-> confirmed.  Once a real Codex session fires the hook successfully, this entry should be updated to
-> `A (verified)` and the verification date recorded.
+ChatGPT Web retains its separate manual integration. The historical tier
+classification describes expected coverage. For measured coverage use the
+specific client version and the original session evidence, such as the
+[Codex A-to-B lifecycle record](status/codex-native-ab-lifecycle-verification-english-vocab-trainer-2026-11-23.md).
 
 ---
 
@@ -72,21 +76,24 @@ Do not interpret every `installed=false` as permission to add a direct entry.
 | `standard_stale` | Exactly one framework-owned entry with an obsolete command or wrong root | false | Replace that owned entry, without increasing the entry count |
 | `standard_duplicate` | Multiple entries, all framework-owned, with no project adapter declaration | false | Consolidate to one entry bound to the requested framework root |
 | `project_adapter_unverified` | Possible project closeout entry, or an invalid / mismatched declaration | false | Preserve configuration; return `blocked` |
-| `project_adapter_verified` | Exactly one adapter matches the explicit declaration and framework target | true, configuration only | Successful no-op: install returns `already_configured`, repair returns `no_repair_needed`; CLI exit 0 |
+| `project_adapter_verified` | Exactly one adapter matches the explicit declaration and framework target | true only with correct SessionStart wiring; configuration only | Add missing SessionStart wiring; with correct wiring, install returns `already_configured`, repair returns `no_repair_needed`; CLI exit 0 |
 | `conflict` | Multiple possible formal entries with a project / unknown entry or adapter declaration participating | false | Preserve configuration; return `blocked` |
 | `invalid` | Unreadable / malformed hooks JSON, duplicate keys, or malformed Stop containers | false | Preserve configuration; return `blocked` |
 
 `blocked` is a non-success result (CLI exit 1). A human decides which entry to
 retain, corrects or declares the project adapter, or removes a conflict. Neither
 install nor repair makes that choice. Repeated calls do not accumulate entries.
-They leave SessionStart and unrelated Stop handlers byte-identical, including
-their JSON spelling and whitespace. A single stale framework entry can still be
+They install and verify SessionStart while preserving existing SessionStart and
+unrelated Stop handlers byte-identically, including their JSON spelling and
+whitespace. A single stale framework entry can still be
 rebound. Pure framework duplicates are consolidated without bypassing any project
 entry. If a project adapter, declared adapter or unknown formal candidate
 participates, the configuration remains a conflict and is preserved. A verified
-project adapter is already configured: both operations succeed without changing
-any bytes. That success verifies only a configuration match, not execution,
-hook trust or formal closeout.
+project adapter also needs correct SessionStart wiring for `verify` to report
+installed. Install and repair add missing SessionStart wiring while preserving
+the adapter; with correct wiring, both succeed without changing any bytes.
+Differing SessionStart bindings block both operations. That success verifies
+only a configuration match, not execution, hook trust or formal closeout.
 
 ### What counts as a possible formal entry
 

@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -m governance_tools.orchestrator_status --task-packet artifacts/experiments/batch-a-native-observability/combined-task.md",
+  "exit_code": 0,
+  "started_at": "2026-11-30T11:28:54Z",
+  "finished_at": "2026-11-30T11:28:54Z",
+  "runner": "codex",
+  "linked_commit": "2b5f918b20aceff74d565dc7a5b5b156fd086a6f",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/batch-a-combined-dispatch.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

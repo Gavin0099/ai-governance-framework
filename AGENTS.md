@@ -9,11 +9,19 @@ This folder is home. Treat it that way.
 
 ## Every Session
 
-Before doing anything else:
-1. Read `memory/YYYY-MM-DD.md` (today + yesterday) for recent context
-2. **If in MAIN SESSION** (direct chat with your human): Also read `memory/00_long_term.md`
+Use `governance/SYSTEM_PROMPT.md` §2.2, §3.3–3.4:
 
-Don't ask permission. Just do it.
+- Main Session: read `SYSTEM_PROMPT.md`, `PLAN.md` (when present), and
+  `memory/01_active_task.md` or verified session-start state.
+- Read `memory/00_long_term.md` and recent daily logs only when needed for continuity.
+- L0: no preload of workflow/knowledge memory or Tier-1 docs; load only for
+  task scope or escalation. L1/L2 use §3.3 triggers.
+- Subagents use the parent's explicit brief. MUST NOT re-read long-term/daily
+  memory or unrelated governance docs unless explicitly scoped into the task.
+- Context reset/compaction or native resume (§2.2.1): verify the current Git
+  worktree, reload `governance/SYSTEM_PROMPT.md`, re-anchor active task/checkpoint,
+  verify current `PLAN.md` scope, and measure pressure before a full
+  `[Governance Contract]` or action.
 
 ## Governance Contract Output (MANDATORY)
 
@@ -173,191 +181,6 @@ Before acting, load the detailed protocol only when its trigger applies:
 These routers are trigger rules. The detailed files are the authority for the
 corresponding protocol.
 
-## Delivery Recovery Constraints
-
-These apply to framework and consumer implementation sessions; governance must
-not displace product delivery.
-
-### 1. Vertical Slice First
-
-Complete one usable end-to-end product slice before expanding governance
-(e.g. `scan -> select -> execute -> result`), unless an observed failure requires it.
-
-### 2. Failure-Driven Governance Only
-
-New governance requires observed unsafe behavior, irreversible failure, a false
-positive/negative, authority escalation, replay inconsistency or production
-ambiguity. Future extensibility, theoretical completeness, semantic elegance
-and "might be useful later" are not triggers.
-
-### 3. Session Done Definition Required
-
-Before edits, use the user's DONE or propose one measurable product outcome and
-wait for confirmation: `DONE = <one measurable product outcome>`.
-Keep it narrow and testable; broad project direction is not DONE.
-An explicit bounded directive ("proceed", "continue", "only converge") authorizes
-execution inside its stated boundary without redundant confirmation. Ask again
-only for scope expansion, enforcement or schema/runtime behavior changes, or
-new irreversible/destructive risk.
-
-#### Ambiguous Continuation Is Audit-First
-
-"Continue", "proceed", "keep going", "繼續", "往下做" or "再做下一步" alone
-does not establish a boundary. Without an approved next slice, inspect current
-state and the last committed/validated scope; propose a narrow slice with scope,
-allowed files, non-goals, validation, commit/push intent and non-claims. Wait for
-confirmation before edits. Execute an already approved slice without re-proposing it.
-
-### 4. Hard Stop After Done
-
-At DONE, stop; report additional work as next options only. Add no telemetry,
-readiness, qualification, hooks, artifacts or governance without an observed
-failure. Do not automatically run full regression, broad smoke, closeout,
-status/rollups, unrelated cleanup, commit, push or inspect unrelated dirty files.
-
-### Session-End Closeout (MANDATORY)
-
-The block below is a verbatim copy of the canonical block in `AGENTS.base.md`
-(Session Closeout Obligation). Do not edit it here; edit the canonical block and
-copy it to every entry file. No generator or drift check covers this block yet.
-
-<!-- ai-governance:session-end-closeout BEGIN version=1 canonical=AGENTS.base.md -->
-### Session-End Closeout Responsibility
-
-These rules apply to every agent platform (Codex, Claude, Copilot and others).
-They define when closeout is required, who is responsible, and what may be
-claimed. They do not define which lifecycle event a platform uses; that is
-platform-specific and must be qualified separately for each platform.
-
-1. **Task DONE is not session end.** Finishing a task, a review, or a milestone
-   ends that task only. Report DONE, do not expand the work, and leave the
-   session open for the next request.
-2. **Closeout at a defined session end is a duty, not new work.** A mandatory
-   closeout at session end is not scope expansion. Hard Stop After DONE forbids
-   closeout after task DONE; it does not forbid closeout at session end.
-3. **Session end must come from a defined, observable source.** Only two sources
-   count: a platform lifecycle event whose session-end meaning has been
-   confirmed for that platform, or the user explicitly asking to end the session
-   or to close out. The user may give that request in advance: an owner
-   authorization that names a concrete closeout or handover condition counts
-   once the agent has met that condition, provided it traces to a verifiable
-   original owner source and was recorded before the session started. A plan
-   item, a memory `next_step`, or an authorization the agent wrote for itself
-   does not count. The agent must not infer that the conversation is over. A
-   final answer, a DONE report, or a per-turn `Stop` event is not session end
-   unless that meaning has been confirmed.
-4. **Governed lifecycle hook present:** the harness is responsible for
-   triggering canonical closeout. A governed hook is one wired to the governance
-   closeout entry and confirmed to run for this platform.
-5. **No usable governed hook:** only when session end is established under
-   rule 3, the top-level agent must attempt the existing manual closeout
-   (`python -m governance_tools.manage_agent_closeout print-manual --agent <agent>`
-   prints the command). If it cannot run or its result cannot be verified,
-   report closeout as `NOT PERSISTED` or `UNKNOWN`; never claim it was persisted.
-6. **Subagent completion is not project-level session end.** A subagent
-   returning to its parent must not run project-level closeout unless it has its
-   own governed session identity and was explicitly given closeout
-   responsibility.
-
-A closeout, including the manual fallback, does not authorize commit, push,
-pull request, or a new task; each still needs its own explicit authorization.
-
-Closeout candidate, canonical record, and memory are verified separately. A
-successful closeout on one platform is not evidence for any other platform.
-<!-- ai-governance:session-end-closeout END -->
-
-### 5. Scope-Matched Validation
-
-Run targeted checks for the changed scope first. Full regression, broad smoke
-or closeout only if the DONE definition explicitly requires it or the user
-explicitly requests it. Markdown-only work
-needs no runtime tests; a helper change runs its related test file; full
-regression is a release gate. This and Hard Stop apply to task DONE; closeout
-at an established session end follows the mandatory block above.
-
-### 6. Dirty Tree Allowlist
-
-Run `git status --short` and give a concise summary; classify paths as in scope,
-unrelated or unknown. Inspect, explain, summarize and validate only the claimed
-scope or an approved allowlist. Never read, stage or modify unrelated dirty or
-untracked files without explicit approval. Stage only user-listed or DONE files;
-provide commit-preflight review only when commit is requested.
-
-#### Dirty Work Must Not Be Reported as Overall DONE
-
-Only committed, validated scope may be DONE. Any remaining unstaged, staged but
-uncommitted, untracked, generated or uncommitted auto-review work, or failed/
-unavailable commit/push tooling, prevents overall DONE. Use this wording:
-
-```text
-Committed scope: DONE
-Workspace state: NOT CLEAN
-Overall task: NOT DONE until dirty work is audited or explicitly excluded
-```
-
-### 7. Result-First Final Report (reporting convention, not a gate)
-
-Before a final report or closeout, read `governance/RESPONSE_ENVELOPE_CONTRACT.md`
-for rendering, triggers, the F-7 exception, language/glossing and report paths.
-Even if unavailable: lead with the result; derive `mode` from the event; preserve
-`mode_source`, `task_authority`, `scope`, `done`, `claim_ceiling`, `not_claimed`,
-`evidence_refs`, `risk` and `next_action` separately in the complete machine record.
-Compact text must preserve decision-relevant non-claims, blockers and owner
-decisions; expand if needed. Use one `注意：` line for dirty state, material
-limitations or high-risk authority surfaces, or report failed/partial. `PASS`
-must name a command, artifact or source.
-
-#### Progress Updates
-
-Keep updates concise, in the session language and on demand. Each must add a
-discovery, root-cause convergence or plan change; omit routine command/search/
-retest narration. No hard maximum applies. Final reports state results rather
-than replay progress.
-
-### 8. Commit Checkpoint (reporting convention, not a gate)
-
-After each implementation commit, report the following before continuing.
-This is an automatic checkpoint — not a mandatory pause.
-
-```
-Commit: <hash + one-line summary>
-Tests: <pass / fail count, or "not run">
-Previously passing signal regression: <none | list what regressed>
-Dirty state: <clean | explained — list unrelated dirty files if any>
-Claim ceiling: <what was claimed; confirm it stays within DONE scope>
-Next recommended step: <one concrete action>
-```
-
-If all signals are clear, continue without waiting.
-If any signal is unclear or regressed, surface it before proceeding.
-
-## Repo-Specific Risk Levels
-<!-- governance:key=risk_levels -->
-
-- HIGH: any change to `governance_tools/session_end_hook.py` — defines REQUIRED_FIELDS, schema validation, evidence admissibility, and gate_blocked detection; wrong logic silently accepts invalid closeouts
-- HIGH: any change to `governance_tools/gate_policy.py` — controls fail_mode, block conditions, and artifact_state transitions; weakening gate logic undermines the entire enforcement model
-- HIGH: any change to verified / admissible evidence criteria in matrix logic — changing what counts as evidence directly inflates verified ratio without real governance gain
-- MEDIUM: any change to `governance_tools/session_closeout_entry.py` — orchestrates the closeout pipeline; regression here can break evidence chain for all consuming repos
-- MEDIUM: any change to evidence_tier or scope tier definitions (`governance/fleet/governance_scope.yaml`, `governance/runtime/`) — scope changes affect which repos are required vs recommended
-- LOW: documentation, test fixture updates, memory/session artifacts with no governance_tools changes
-
-## Must-Test Paths
-<!-- governance:key=must_test_paths -->
-
-- `governance_tools/session_end_hook.py` — any change to REQUIRED_FIELDS, _parse_fields, _check_schema, or _check_content requires tests covering valid/invalid/missing-field cases
-- `governance_tools/gate_policy.py` — any change to block/pass conditions requires tests verifying fail-open and fail-closed paths
-- `governance_tools/session_closeout_entry.py` — changes require smoke test confirming receipt generation with correct linked_head_commit
-- `governance_tools/framework_versioning.py` — load_framework_lock and assess_framework_version_status changes require tests for lock-missing, version-mismatch, and canonical-source cases
-- `tests/test_agent_closeout_receipt.py` — must remain green before any merge touching session_end_hook or session_closeout_entry
-
-## L1 → L2 Escalation Triggers
-<!-- governance:key=escalation_triggers -->
-
-- Any change to what constitutes admissible evidence (gate_blocked logic, receipt schema, cross-reference rules) — requires explicit evidence that no currently-verified repo would be retroactively de-verified
-- Any change to the `repo_native_verified` classification criteria in the matrix — requires full fleet re-run and comparison against prior snapshot
-- Any change to scope tier definitions (required / recommended / exempt) — requires human approval; scope changes can shift the verified ratio denominator without repo changes
-- Any change simultaneously touching session_end_hook.py, gate_policy.py, and matrix logic — three-path cross-cut needs explicit sign-off that verified count is not being artificially inflated
-
 ## Repo-Specific Forbidden Behaviors
 <!-- governance:key=forbidden_behaviors -->
 
@@ -456,6 +279,198 @@ or milestone transitions according to `governance/MEMORY_PROTOCOL.md`.
 - Sending emails, tweets, public posts
 - Anything that leaves the machine
 - Anything you're uncertain about
+
+## Delivery Recovery Constraints
+
+These apply to framework and consumer implementation sessions; governance must
+not displace product delivery.
+
+### 1. Vertical Slice First
+
+Complete one usable end-to-end product slice before expanding governance
+(e.g. `scan -> select -> execute -> result`), unless an observed failure requires it.
+
+### 2. Failure-Driven Governance Only
+
+New governance requires observed unsafe behavior, irreversible failure, a false
+positive/negative, authority escalation, replay inconsistency or production
+ambiguity. Future extensibility, theoretical completeness, semantic elegance
+and "might be useful later" are not triggers.
+
+### 3. Session Done Definition Required
+
+Before edits, use the user's DONE or propose one measurable product outcome and
+wait for confirmation: `DONE = <one measurable product outcome>`.
+Keep it narrow and testable; broad project direction is not DONE.
+An explicit bounded directive ("proceed", "continue", "only converge") authorizes
+execution inside its stated boundary without redundant confirmation. Ask again
+only for scope expansion, enforcement or schema/runtime behavior changes, or
+new irreversible/destructive risk.
+
+#### Ambiguous Continuation Is Audit-First
+
+"Continue", "proceed", "keep going", "繼續", "往下做" or "再做下一步" alone
+does not establish a boundary. Without an approved next slice, inspect current
+state and the last committed/validated scope; propose a narrow slice with scope,
+allowed files, non-goals, validation, commit/push intent and non-claims. Wait for
+confirmation before edits. Execute an already approved slice without re-proposing it.
+
+### 4. Hard Stop After Done
+
+At DONE, stop; report additional work as next options only. Add no telemetry,
+readiness, qualification, hooks, artifacts or governance without an observed
+failure. Do not automatically run full regression, broad smoke, closeout,
+status/rollups, unrelated cleanup, commit, push or inspect unrelated dirty files.
+
+### Session-End Closeout (MANDATORY)
+
+The block below is a verbatim copy of the canonical block in `AGENTS.base.md`
+(Session Closeout Obligation). Do not edit it here; edit the canonical block and
+copy it to every entry file. No generator or drift check covers this block yet.
+
+<!-- ai-governance:session-end-closeout BEGIN version=1 canonical=AGENTS.base.md -->
+### Session-End Closeout Responsibility
+
+These rules apply to every agent platform (Codex, Claude, Copilot and others).
+They define when closeout is required, who is responsible, and what may be
+claimed. They do not define which lifecycle event a platform uses; that is
+platform-specific and must be qualified separately for each platform.
+
+1. **Task DONE is not session end.** Finishing a task, a review, or a milestone
+   ends that task only. Report DONE, do not expand the work, and leave the
+   session open for the next request.
+2. **Closeout at a defined session end is a duty, not new work.** A mandatory
+   closeout at session end is not scope expansion. Hard Stop After DONE forbids
+   closeout after task DONE; it does not forbid closeout at session end.
+3. **Session end must come from a defined, observable source.** Only two sources
+   count: a platform lifecycle event whose session-end meaning has been
+   confirmed for that platform, or the user explicitly asking to end the session
+   or to close out. The user may give that request in advance: an owner
+   authorization that names a concrete closeout or handover condition counts
+   once the agent has met that condition, provided it traces to a verifiable
+   original owner source and was recorded before the session started. A plan
+   item, a memory `next_step`, or an authorization the agent wrote for itself
+   does not count. The agent must not infer that the conversation is over. A
+   final answer, a DONE report, or a per-turn `Stop` event is not session end
+   unless that meaning has been confirmed.
+4. **Governed lifecycle hook present:** the harness is responsible for
+   triggering canonical closeout. A governed hook is one wired to the governance
+   closeout entry and confirmed to run for this platform.
+5. **No usable governed hook:** only when session end is established under
+   rule 3, the top-level agent must attempt the existing manual closeout
+   (`python -m governance_tools.manage_agent_closeout print-manual --agent <agent>`
+   prints the command). If it cannot run or its result cannot be verified,
+   report closeout as `NOT PERSISTED` or `UNKNOWN`; never claim it was persisted.
+6. **Subagent completion is not project-level session end.** A subagent
+   returning to its parent must not run project-level closeout unless it has its
+   own governed session identity and was explicitly given closeout
+   responsibility.
+
+A closeout, including the manual fallback, does not authorize commit, push,
+pull request, or a new task; each still needs its own explicit authorization.
+
+Closeout candidate, canonical record, and memory are verified separately. A
+successful closeout on one platform is not evidence for any other platform.
+<!-- ai-governance:session-end-closeout END -->
+
+### Active Mission controller handoff
+
+At a task handoff, terminal CI, or local HOLD, an active multi-task Mission
+controller applies [Select the next approved unit](docs/agent-run-and-quiet-watch.md#select-the-next-approved-unit).
+Include approved items without Packets. Start the next eligible action, or
+record its blockers under the [controller handoff](.agent/roles/orchestrator.md#mission-handoff).
+
+### 5. Scope-Matched Validation
+
+Run targeted checks for the changed scope first. Full regression, broad smoke
+or closeout only if the DONE definition explicitly requires it or the user
+explicitly requests it. Markdown-only work
+needs no runtime tests; a helper change runs its related test file; full
+regression is a release gate. This and Hard Stop apply to task DONE; closeout
+at an established session end follows the mandatory block above.
+
+### 6. Dirty Tree Allowlist
+
+Run `git status --short` and give a concise summary; classify paths as in scope,
+unrelated or unknown. Inspect, explain, summarize and validate only the claimed
+scope or an approved allowlist. Never read, stage or modify unrelated dirty or
+untracked files without explicit approval. Stage only user-listed or DONE files;
+provide commit-preflight review only when commit is requested.
+
+#### Dirty Work Must Not Be Reported as Overall DONE
+
+Only committed, validated scope may be DONE. Any remaining unstaged, staged but
+uncommitted, untracked, generated or uncommitted auto-review work, or failed/
+unavailable commit/push tooling, prevents overall DONE. Use this wording:
+
+```text
+Committed scope: DONE
+Workspace state: NOT CLEAN
+Overall task: NOT DONE until dirty work is audited or explicitly excluded
+```
+
+### 7. Result-First Final Report (reporting convention, not a gate)
+
+Before a final report or closeout, read `governance/RESPONSE_ENVELOPE_CONTRACT.md`
+for rendering, triggers, the F-7 exception, language/glossing and report paths.
+Even if unavailable: lead with the result; derive `mode` from the event; preserve
+`mode_source`, `task_authority`, `scope`, `done`, `claim_ceiling`, `not_claimed`,
+`evidence_refs`, `risk` and `next_action` separately in the complete machine record.
+Compact text must preserve decision-relevant non-claims, blockers and owner
+decisions; expand if needed. Use one `注意：` line for dirty state, material
+limitations or high-risk authority surfaces, or report failed/partial. `PASS`
+must name a command, artifact or source.
+
+#### Progress Updates
+
+Keep updates concise, in the session language and on demand. Each must add a
+discovery, root-cause convergence or plan change; omit routine command/search/
+retest narration. No hard maximum applies. Final reports state results rather
+than replay progress.
+
+### 8. Commit Checkpoint (reporting convention, not a gate)
+
+After each implementation commit, report the following before continuing.
+This is an automatic checkpoint — not a mandatory pause.
+
+```
+Commit: <hash + one-line summary>
+Tests: <pass / fail count, or "not run">
+Previously passing signal regression: <none | list what regressed>
+Dirty state: <clean | explained — list unrelated dirty files if any>
+Claim ceiling: <what was claimed; confirm it stays within DONE scope>
+Next recommended step: <one concrete action>
+```
+
+If all signals are clear, continue without waiting.
+If any signal is unclear or regressed, surface it before proceeding.
+
+## Repo-Specific Risk Levels
+<!-- governance:key=risk_levels -->
+
+- HIGH: any change to `governance_tools/session_end_hook.py` — defines REQUIRED_FIELDS, schema validation, evidence admissibility, and gate_blocked detection; wrong logic silently accepts invalid closeouts
+- HIGH: any change to `governance_tools/gate_policy.py` — controls fail_mode, block conditions, and artifact_state transitions; weakening gate logic undermines the entire enforcement model
+- HIGH: any change to verified / admissible evidence criteria in matrix logic — changing what counts as evidence directly inflates verified ratio without real governance gain
+- MEDIUM: any change to `governance_tools/session_closeout_entry.py` — orchestrates the closeout pipeline; regression here can break evidence chain for all consuming repos
+- MEDIUM: any change to evidence_tier or scope tier definitions (`governance/fleet/governance_scope.yaml`, `governance/runtime/`) — scope changes affect which repos are required vs recommended
+- LOW: documentation, test fixture updates, memory/session artifacts with no governance_tools changes
+
+## Must-Test Paths
+<!-- governance:key=must_test_paths -->
+
+- `governance_tools/session_end_hook.py` — any change to REQUIRED_FIELDS, _parse_fields, _check_schema, or _check_content requires tests covering valid/invalid/missing-field cases
+- `governance_tools/gate_policy.py` — any change to block/pass conditions requires tests verifying fail-open and fail-closed paths
+- `governance_tools/session_closeout_entry.py` — changes require smoke test confirming receipt generation with correct linked_head_commit
+- `governance_tools/framework_versioning.py` — load_framework_lock and assess_framework_version_status changes require tests for lock-missing, version-mismatch, and canonical-source cases
+- `tests/test_agent_closeout_receipt.py` — must remain green before any merge touching session_end_hook or session_closeout_entry
+
+## L1 → L2 Escalation Triggers
+<!-- governance:key=escalation_triggers -->
+
+- Any change to what constitutes admissible evidence (gate_blocked logic, receipt schema, cross-reference rules) — requires explicit evidence that no currently-verified repo would be retroactively de-verified
+- Any change to the `repo_native_verified` classification criteria in the matrix — requires full fleet re-run and comparison against prior snapshot
+- Any change to scope tier definitions (required / recommended / exempt) — requires human approval; scope changes can shift the verified ratio denominator without repo changes
+- Any change simultaneously touching session_end_hook.py, gate_policy.py, and matrix logic — three-path cross-cut needs explicit sign-off that verified count is not being artificially inflated
 
 ## Companion / Chat Operations
 

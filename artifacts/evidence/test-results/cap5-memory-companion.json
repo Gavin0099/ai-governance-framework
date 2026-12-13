@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "C:/Users/daish/AppData/Local/Programs/Python/Python312/python.exe -m governance_tools.memory_workflow --check --repo . --run-guard --fail-on-blocker --format json",
+  "exit_code": 0,
+  "started_at": "2026-12-01T08:52:40Z",
+  "finished_at": "2026-12-01T08:52:53Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "c792b84fa4b5253c33002b1e2f09e8715759f59f",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/cap5-memory-companion.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 5284,
+    "lines": 125,
+    "sha256": "fd180a09679abcb45bce87213af701f00fb349cad6b7612f1d7530db03e946a0"
+  }
+}

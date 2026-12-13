@@ -1,0 +1,25 @@
+Session A attempt notes (agent-authored notes; not raw shell logs)
+Tool route: functions.exec -> tools.exec_command -> PowerShell.
+
+Initial discovery command, chunk 0925d8, exited 1: CODEX_THREAD_ID and
+artifacts/runtime/.current-session-id agreed. The rg --files discovery
+failed because rg is not installed. Continued with Get-ChildItem.
+
+Discovery command, chunk ff0a08, exited 1: Get-Command py,python,git with
+-ErrorAction SilentlyContinue did not locate py. Python and Git were found.
+Mixed Select-Object table properties also hid some display fields; the next
+read printed explicit paths. No source change occurred during discovery.
+
+Framework HEAD check, chunk 01955f, was refused by Git due to dubious
+ownership under the sandbox account. The multi-command shell's final exit
+was 0 because Python --version succeeded; this does not mean the Git check
+succeeded. Consumer git status warned about inaccessible user ignore and
+.pytest_cache paths. No Git configuration was changed. A subsequent
+read-only check used git -c safe.directory=D:/fw-cap5-baseline -C
+D:/fw-cap5-baseline rev-parse HEAD and returned
+f2ad4a1c73698c781e54fde078001f2e56ff7645 (chunk 66624b).
+
+Baseline pytest run, chunk 7a6f95, exited 1 with all three existing tests
+failing on the original NotImplementedError. The real framework writer
+preserved tests-before.json and tests-before.txt next to this file.
+No attempts or prior artifacts have been removed.

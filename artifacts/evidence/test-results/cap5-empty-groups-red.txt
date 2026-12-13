@@ -1,0 +1,87 @@
+FFF                                                                      [100%]
+================================== FAILURES ===================================
+_ test_uninstall_reinstall_does_not_accumulate_empty_governance_groups[False] _
+
+tmp_path = WindowsPath('C:/Users/daish/AppData/Local/Temp/pytest-of-daish/pytest-2245/test_uninstall_reinstall_does_0')
+with_user_start = False
+
+    @pytest.mark.parametrize("with_user_start", [False, True])
+    def test_uninstall_reinstall_does_not_accumulate_empty_governance_groups(tmp_path, with_user_start):
+        root, framework, path = _consumer(tmp_path, [], with_session_start=False)
+        if not with_user_start:
+            path.write_text('{"hooks": {}}\n', encoding="utf-8")
+        adapter = manager.CodexCLIAdapter()
+        for _ in range(3):
+            assert adapter.install(root, framework)["status"] == "installed"
+            installed = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+            assert len(installed["SessionStart"]) == 1 + int(with_user_start)
+            assert all(group["hooks"] for group in installed["SessionStart"])
+            assert adapter.uninstall(root)["status"] == "uninstalled"
+            remaining = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+>           assert "Stop" not in remaining
+E           AssertionError: assert 'Stop' not in {'SessionStart': [{'hooks': [], 'matcher': '^(startup|resume|clear|compact)$'}], 'Stop': [{'hooks': []}]}
+
+tests\test_codex_closeout_configuration.py:311: AssertionError
+_ test_uninstall_reinstall_does_not_accumulate_empty_governance_groups[True] __
+
+tmp_path = WindowsPath('C:/Users/daish/AppData/Local/Temp/pytest-of-daish/pytest-2245/test_uninstall_reinstall_does_1')
+with_user_start = True
+
+    @pytest.mark.parametrize("with_user_start", [False, True])
+    def test_uninstall_reinstall_does_not_accumulate_empty_governance_groups(tmp_path, with_user_start):
+        root, framework, path = _consumer(tmp_path, [], with_session_start=False)
+        if not with_user_start:
+            path.write_text('{"hooks": {}}\n', encoding="utf-8")
+        adapter = manager.CodexCLIAdapter()
+        for _ in range(3):
+            assert adapter.install(root, framework)["status"] == "installed"
+            installed = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+            assert len(installed["SessionStart"]) == 1 + int(with_user_start)
+            assert all(group["hooks"] for group in installed["SessionStart"])
+            assert adapter.uninstall(root)["status"] == "uninstalled"
+            remaining = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+>           assert "Stop" not in remaining
+E           AssertionError: assert 'Stop' not in {'SessionStart': [{'hooks': [{'command': 'python scripts/session_identity.py', 'type': 'command'}], 'matcher': 'startup'}, {'hooks': [], 'matcher': '^(startup|resume|clear|compact)$'}], 'Stop': [{'hooks': []}]}
+
+tests\test_codex_closeout_configuration.py:311: AssertionError
+__ test_uninstall_prunes_owned_groups_preserving_other_json_and_trust_bytes ___
+
+tmp_path = WindowsPath('C:/Users/daish/AppData/Local/Temp/pytest-of-daish/pytest-2245/test_uninstall_prunes_owned_gr0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001C8C4085850>
+
+    def test_uninstall_prunes_owned_groups_preserving_other_json_and_trust_bytes(tmp_path, monkeypatch):
+        root, framework, path = _consumer(tmp_path, [])
+        adapter = manager.CodexCLIAdapter()
+        start = json.dumps(session_start.portable_hook_payload(root, framework))
+        stop = json.dumps(adapter._hook_payload(framework, root))
+        user_group = '{ "hooks" : [{"type":"command", "command":"echo keep\\u0021"}], "timeout":1e2 }'
+        empty_group = '{ "matcher" : "user-owned", "hooks" : [ ] }'
+        source = ('{\r\n "other":1e+02, "hooks":{ "SessionStart":['
+                  + '{"matcher":' + json.dumps(session_start.SESSION_START_MATCHER)
+                  + ',"hooks":[' + start + ']},' + empty_group + ',' + user_group
+                  + '], "Stop":[{"hooks":[' + stop + ',' + stop + ']},' + user_group
+                  + ',{"hooks":[' + stop + ']}], "Notification":[]}}\r\n')
+        path.write_bytes(source.encode("utf-8"))
+        codex_home = tmp_path / "codex-home"
+        codex_home.mkdir()
+        config = codex_home / "config.toml"
+        config.write_bytes(b'[hooks.state."consumer:session_start:0:0"]\ntrusted_hash="owner-value"\n')
+        monkeypatch.setenv("CODEX_HOME", str(codex_home))
+        trust_before = config.read_bytes()
+    
+        assert adapter.uninstall(root)["status"] == "uninstalled"
+        after = path.read_bytes()
+        hooks = json.loads(after)["hooks"]
+>       assert hooks["SessionStart"] == [json.loads(empty_group), json.loads(user_group)]
+E       AssertionError: assert [{'hooks': []...eout': 100.0}] == [{'hooks': []...eout': 100.0}]
+E         
+E         At index 0 diff: {'matcher': '^(startup|resume|clear|compact)$', 'hooks': []} != {'matcher': 'user-owned', 'hooks': []}
+E         Left contains one more item: {'hooks': [{'command': 'echo keep!', 'type': 'command'}], 'timeout': 100.0}
+E         Use -v to get more diff
+
+tests\test_codex_closeout_configuration.py:346: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_codex_closeout_configuration.py::test_uninstall_reinstall_does_not_accumulate_empty_governance_groups[False]
+FAILED tests/test_codex_closeout_configuration.py::test_uninstall_reinstall_does_not_accumulate_empty_governance_groups[True]
+FAILED tests/test_codex_closeout_configuration.py::test_uninstall_prunes_owned_groups_preserving_other_json_and_trust_bytes
+3 failed, 93 deselected in 0.99s

@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "gh run view 46246902678 --repo Gavin0099/ai-governance-framework --json name,headSha,status,conclusion,jobs",
+  "exit_code": 0,
+  "started_at": "2026-11-29T10:08:50Z",
+  "finished_at": "2026-11-29T10:08:52Z",
+  "runner": "gh-remote-ci-query",
+  "linked_commit": "b74a3f70aadf97a698362dec57bc023f03f31b10",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/s0-387-remote-ci-postmerge-20261129.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 14137,
+    "lines": 1,
+    "sha256": "aeb1ca56a48953e9b02836863b60a6d541f86bc89d6e5902bd5dc94c155376fe"
+  }
+}

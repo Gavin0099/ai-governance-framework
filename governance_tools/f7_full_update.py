@@ -774,7 +774,14 @@ def _status_from_external_readiness(readiness: Any, repo_root: Path, framework_r
     return COMPLETED if _external_f7_completed(readiness, repo_root, framework_root) else PARTIALLY_UPDATED
 
 
-def _run_external_contract_backend(repo_root: Path, framework_root: Path, apply: bool) -> F7Result:
+def _install_f7_hooks(repo_root: Path, framework_root: Path, codex_lifecycle: bool):
+    options = {"codex_lifecycle": True} if codex_lifecycle else {}
+    return install_governance_hooks(repo_root, framework_root, **options)
+
+
+def _run_external_contract_backend(
+    repo_root: Path, framework_root: Path, apply: bool, *, codex_lifecycle: bool = False,
+) -> F7Result:
     before = assess_external_repo(repo_root, framework_root=framework_root)
     changed: list[str] = []
     errors: list[str] = []
@@ -800,7 +807,7 @@ def _run_external_contract_backend(repo_root: Path, framework_root: Path, apply:
         changed.extend(lock_changed)
         errors.extend(lock_errors)
 
-        hook_result = install_governance_hooks(repo_root, framework_root)
+        hook_result = _install_f7_hooks(repo_root, framework_root, codex_lifecycle)
         # Failure is decided before progress: a partial install writes some hooks
         # and still fails, and reporting that as `updated` next to an overall
         # `blocked` status would be contradictory evidence.
@@ -930,6 +937,7 @@ def _run_f7_full_update(
     target_ref: str | None = None,
     fetch_remote: str = "origin",
     fetch_ref: str = "main",
+    codex_lifecycle: bool = False,
 ) -> F7Result:
     # First statement, deliberately. Once the updater fast-forwards, the tool's
     # own checkout may no longer be the one whose code is running.
@@ -1029,7 +1037,7 @@ def _run_f7_full_update(
             # reports `blocked` after having already changed files on disk.
             stages["hook_validator_enforcement"] = BLOCKED
         elif apply:
-            hook_result = install_governance_hooks(repo_root, repo_root / submodule_path)
+            hook_result = _install_f7_hooks(repo_root, repo_root / submodule_path, codex_lifecycle)
             # Install success is not hook safety: the installer that ran may be
             # older than the target, so the target's validator has the last word.
             post_install_errors = (
@@ -1130,7 +1138,8 @@ def _run_f7_full_update(
             update_receipt=update_receipt,
         )
     if role == "external_contract_repo":
-        result = _run_external_contract_backend(repo_root, framework_root, apply=apply)
+        options = {"codex_lifecycle": True} if codex_lifecycle else {}
+        result = _run_external_contract_backend(repo_root, framework_root, apply=apply, **options)
         result.warnings.extend(apply_warnings)
         return result
     return F7Result(
@@ -1159,6 +1168,7 @@ def run_f7_full_update(
     fetch_ref: str = "main",
     precheck_observer: Callable[[dict[str, Any]], None] | None = None,
     precheck_scratch_dir: Path | None = None,
+    codex_lifecycle: bool = False,
 ) -> F7Result:
     """Report instruction compatibility before either backend can mutate the repo."""
     _tool_provenance()
@@ -1214,7 +1224,7 @@ def run_f7_full_update(
     result = _run_f7_full_update(
         repo_root=repo_root, framework_root=framework_root, apply=apply,
         submodule_path=submodule_path, target_ref=target_ref,
-        fetch_remote=fetch_remote, fetch_ref=fetch_ref,
+        fetch_remote=fetch_remote, fetch_ref=fetch_ref, codex_lifecycle=codex_lifecycle,
     )
     backend = result.details.get("submodule_backend", {})
     actual_target = backend.get("target_head") if isinstance(backend, dict) else None
@@ -1345,6 +1355,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Explicit target commit or ref; overrides --fetch-remote/--fetch-ref resolution.",
     )
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--codex-lifecycle", action="store_true",
+                        help="Install the existing Codex lifecycle hooks when applying F-7.")
     parser.add_argument("--format", choices=("human", "json"), default="human")
     args = parser.parse_args(argv)
 
@@ -1356,6 +1368,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         target_ref=args.target_ref,
         fetch_remote=args.fetch_remote,
         fetch_ref=args.fetch_ref,
+        codex_lifecycle=args.codex_lifecycle,
         precheck_observer=lambda report: print(
             "\n".join(format_prediction(report)),
             file=sys.stderr, flush=True,

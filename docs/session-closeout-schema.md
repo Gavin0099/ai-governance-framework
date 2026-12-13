@@ -46,8 +46,16 @@ runtime 不得在 session end 才替該文字補上新的 identity 或 timestamp
 
 ## 設計原則
 
-每個欄位都應具備可解析、可缺省、可降級的特性。  
-若某欄位不存在，應明確寫成 `NONE` 或 `NO_UPDATE`，而不是留給 parser 猜測。
+準備 JSON 需要五個核心欄位：`task_intent`、`work_summary`、`tools_used`、
+`artifacts_referenced`、`open_risks`。另外三個 legacy 欄位 `checks_run`、
+`not_done`、`recommended_memory_update` 可省略；準備程序會在共用文字中將
+省略的欄位寫成 `NOT PROVIDED`，不推測為 `NONE` 或 `NO_UPDATE`。
+
+`CHECKS_RUN: NOT PROVIDED` 會因 `no_observable_anchor` 未通過 legacy 內容
+充分性檢查，並阻擋 memory promotion。只有確實沒有執行任何檢查時才明確
+提供 `checks_run: "NONE"`；有執行時須如實記錄指令及結果，包括失敗。
+`NO_UPDATE` 只用於實際不建議更新 memory 的情況。準備階段的提示不決定
+canonical `closeout_status`，該狀態由 runtime 另外評估。
 
 ## 最小欄位（runtime required）
 

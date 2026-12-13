@@ -20,6 +20,7 @@ import uuid
 
 from governance_tools import shared_closeout_ownership as r2
 from governance_tools.prepare_closeout_candidate import (
+    framework_binding_identity, gate_policy_binding_identity,
     inherited_git_overrides, validate_framework_binding, _git,
 )
 from runtime_hooks.core._bound_session_start import git_toplevel
@@ -289,7 +290,7 @@ def _validate_native_snapshot(path, sid, root, check):
                 _require(type(record) is dict and type(record.get("payload")) is dict
                          and record.get("type") == "session_meta"
                          and record.get("payload", {}).get("id") == sid
-                         and record.get("payload", {}).get("cwd") == str(root), "TRANSCRIPT_SESSION_MISMATCH")
+                         and _same_worktree_root(record.get("payload", {}).get("cwd"), root), "TRANSCRIPT_SESSION_MISMATCH")
                 first = False
         _require(not first, "EMPTY_TRANSCRIPT")
 
@@ -334,7 +335,7 @@ class NativeTranscriptProvider:
         _require(type(payload) is dict and payload.get("hook_event_name") == "SessionEnd"
                  and payload.get("session_id") == ref["session_id"]
                  and payload.get("reason") == m["binding"]["native_event"]["reason"]
-                 and str(Path(payload.get("cwd", "")).resolve()) == str(root)
+                 and _same_worktree_root(payload.get("cwd"), root)
                  and payload.get("transcript_path") == m["source"]["path"],
                  "INVALID_NATIVE_PAYLOAD")
         _require(datetime.fromisoformat(m["captured_at"]).tzinfo is not None, "INVALID_TIMESTAMP")
@@ -356,9 +357,9 @@ class NativeTranscriptProvider:
 
 
 def _same_worktree_root(cwd, root):
-    """Claude may run from a subdirectory: its cwd's Git worktree root must be root.
+    """A cwd may be a subdirectory of the expected Git worktree root.
 
-    The rule Claude's SessionStart binding applies (git_toplevel), so start and
+    The rule SessionStart binding applies (git_toplevel), so start and
     closeout cannot disagree. A nested repository or submodule has its own
     worktree root and does not match, unlike a lexical "path under root" test.
     A cwd that no longer exists fails closed. Callers keep the raw cwd as
@@ -457,7 +458,7 @@ class ClaudeTranscriptProvider:
 
     Only the transcript's record shape, the platform key and the cwd rule
     differ: Claude's cwd may be any directory of the consumer's own worktree
-    (_same_worktree_root), Codex's must be the root itself. Session, candidate,
+    (_same_worktree_root), as may Codex's. Session, candidate,
     envelope, manifest and byte binding are validated by the same rules, so
     this path is never admitted on weaker evidence.
     """
@@ -754,14 +755,7 @@ class GeminiTranscriptProvider:
 
 
 def _framework_identity(root):
-    consumer, framework = validate_framework_binding(root, FRAMEWORK)
-    relative = framework.relative_to(consumer).as_posix()
-    return {"relative_path": relative,
-            "gitlink_oid": _git(root, "rev-parse", ":" + relative),
-            "checkout_head": _git(framework, "rev-parse", "HEAD"),
-            "adopted_commit": json.loads((root / "governance/framework.lock.json").read_bytes())["adopted_commit"],
-            "registration_blob": _git(root, "rev-parse", ":.gitmodules"),
-            "lock_blob": _git(root, "rev-parse", ":governance/framework.lock.json")}
+    return framework_binding_identity(root, FRAMEWORK)
 
 
 def _framework_preflight(root):
@@ -930,6 +924,16 @@ def _live(lease, request, provider, *, qualified_context=None):
     owner = r2._matching(lease, b["session_id"], b["generation"])
     _check_owner(owner, b)
     r2._payloads(lease, owner)
+    cand = r2._json(r2._path(root, owner["candidate_identity"]["relative_path"]))
+    if "framework_binding" in cand:
+        _require(cand["framework_binding"] == b["framework"], "FRAMEWORK_DRIFT")
+    elif FRAMEWORK != root and FRAMEWORK.is_relative_to(root) and owner["state"] == "OWNED":
+        _require(False, "FRAMEWORK_BINDING_MISSING")
+    if "gate_policy_binding" in cand:
+        _require(isinstance(cand["gate_policy_binding"], dict), "GATE_POLICY_BINDING_INVALID")
+        _require(cand["gate_policy_binding"] == gate_policy_binding_identity(root), "GATE_POLICY_DRIFT")
+    elif FRAMEWORK != root and FRAMEWORK.is_relative_to(root) and owner["state"] == "OWNED":
+        _require(False, "GATE_POLICY_BINDING_MISSING")
     return owner, transcript
 
 

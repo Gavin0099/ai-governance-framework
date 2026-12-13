@@ -148,16 +148,129 @@ def ingest_pytest_text(text: str, require_rollback: bool = False) -> dict:
     return _finalize_result(result, require_rollback=require_rollback)
 
 
+_PYTEST_SHORT_SUMMARY = re.compile(r"=+ short test summary info =+")
+_PYTEST_TEST_SELECTOR = re.compile(r"\w+(?:::\w+)*(?:\[.*\])?")
+_PYTEST_ASSERTION_REASON = re.compile(r"assert .+|AssertionError(?:: .*)?")
+_PYTEST_SUMMARY_SEPARATOR = re.compile(r" - ")
+_PYTEST_EVIDENCE_LIMIT = 2000
+_PYTEST_FAILURE_TOTAL = re.compile(
+    r"(?:=+ )?([1-9]\d{0,3}) failed(?:, \d+ (?:passed|skipped|deselected|xfailed|warnings?))*"
+    r" in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?(?: =+)?"
+)
+_PYTEST_INFRASTRUCTURE = re.compile(
+    r"(?:=+ )?ERRORS\b|ERROR(?: |:|$)|INTERNALERROR\b|(?:[-=]+ )?Interrupted\b|"
+    r"(?:E\s+)?OSError:|PytestCacheWarning\b",
+    re.IGNORECASE,
+)
+_PYTEST_ENVIRONMENT_DIAGNOSTIC = re.compile(
+    r"\[(?:Errno (?:1|13|28|30|110)|WinError (?:5|121|1314|1460))\]|"
+    r"\b(?:permission denied|access (?:is )?denied|operation not permitted|"
+    r"read-only file system|no space left on device|required privilege is not held|"
+    r"operation timed out|timed out (?:while )?waiting for (?:the )?(?:dependency|runner|subprocess)|"
+    r"(?:test runner|subprocess|sandbox) timed out|"
+    r"(?:test runner|test sandbox|app runtime provisioning service) (?:is )?unavailable|"
+    r"(?:test runner|test sandbox) (?:could not|cannot|failed to) (?:start|launch|initialize)|"
+    r"(?:PermissionError|TimeoutError|ModuleNotFoundError|ImportError):)",
+    re.IGNORECASE,
+)
+
+
+def _pytest_failure_row(line: str, approved: set[str]) -> tuple[str, str] | None:
+    if not line.startswith("FAILED ") or any(ord(char) < 32 for char in line):
+        return None
+    # A parametrized node or assertion message may itself contain " - ".
+    # Require exactly one separator after a complete approved test node.
+    pair = None
+    detail = line.removeprefix("FAILED ")
+    for separator in _PYTEST_SUMMARY_SEPARATOR.finditer(detail, 0, _PYTEST_EVIDENCE_LIMIT + len(" - ")):
+        node = detail[:separator.start()]
+        path, _, case = node.partition("::")
+        if path.replace("\\", "/") in approved and _PYTEST_TEST_SELECTOR.fullmatch(case):
+            if pair is not None:
+                return None
+            pair = (node, detail[separator.end():])
+    return pair
+
+
+def classify_product_test_failure(audit: dict, test_files: list[str]) -> dict | None:
+    """Qualify a deterministic pytest failure against previously bound test files."""
+    if (audit.get("status") != "FAILED" or audit.get("executed") is not True
+            or audit.get("initial_tier") != "T0" or audit.get("final_tier") != "T0"
+            or audit.get("final_profile") != "deterministic"):
+        return None
+    attempts = audit.get("attempts")
+    if not isinstance(attempts, list) or len(attempts) != 1 or not isinstance(attempts[0], dict):
+        return None
+    attempt = attempts[0]
+    stdout = attempt.get("stdout")
+    if (type(attempt.get("rc")) is not int or attempt["rc"] != 1 or attempt.get("accepted") is not False
+            or attempt.get("dispatch_uncertain") is True or attempt.get("stderr") != ""
+            or not isinstance(stdout, str) or len(stdout) > 1_000_000):
+        return None
+
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    headings = [i for i, line in enumerate(lines) if _PYTEST_SHORT_SUMMARY.fullmatch(line)]
+    total = _PYTEST_FAILURE_TOTAL.fullmatch(lines[-1]) if lines and len(lines[-1]) <= 200 else None
+    if len(headings) != 1 or not total:
+        return None
+    heading = headings[0]
+    diagnostics = lines[heading + 1:-1]
+    if (len(diagnostics) != int(total[1]) or not 1 <= len(diagnostics) <= 32
+            or any(_PYTEST_INFRASTRUCTURE.match(line) or _PYTEST_ENVIRONMENT_DIAGNOSTIC.match(line)
+                   or (line.startswith("E ") and _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(line))
+                   for line in lines[:heading])):
+        return None
+
+    approved = {path.replace("\\", "/") for path in test_files}
+    failed = []
+    for line in diagnostics:
+        row = _pytest_failure_row(line, approved)
+        if row is None:
+            return None
+        node, reason = row
+        if not _PYTEST_ASSERTION_REASON.fullmatch(reason) or _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(reason):
+            return None
+        failed.append(node)
+    if len(set(failed)) != len(failed) or sum(map(len, failed)) > _PYTEST_EVIDENCE_LIMIT:
+        return None
+    max_diagnostic = _PYTEST_EVIDENCE_LIMIT // len(diagnostics)
+    return {"summary": lines[-1], "failed_tests": failed,
+            "diagnostics": [line[:max_diagnostic] for line in diagnostics]}
+
+
+def _junit_testcase_label(testcase: ET.Element) -> str:
+    name = testcase.attrib.get("name", "unnamed-test")
+    classname = testcase.attrib.get("classname", "").strip()
+    return f"{classname}::{name}" if classname else name
+
+
+def _collect_junit_testcase_errors(testcase: ET.Element, label: str, errors: list[str]) -> bool:
+    failure_nodes = list(testcase.findall("failure")) + list(testcase.findall("error"))
+    for node in failure_nodes:
+        message = (node.attrib.get("message") or node.text or "").strip()
+        errors.append(f"{label} - {message}" if message else label)
+    return bool(failure_nodes)
+
+
 def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
     root = ET.fromstring(text)
+    if root.tag not in ("testsuite", "testsuites"):
+        result = _base_result("junit-xml", passed=0, failed=0, skipped=0)
+        result["errors"] = [f"Unsupported JUnit XML root element: <{root.tag}>"]
+        return _finalize_result(result, require_rollback=require_rollback)
+
     suites = [root] if root.tag == "testsuite" else list(root.findall(".//testsuite"))
-    if not suites and root.tag == "testsuites":
-        suites = list(root)
+    direct_testcases = (
+        [child for child in root if child.tag == "testcase"]
+        if root.tag == "testsuites"
+        else []
+    )
 
     passed = 0
     failed = 0
     skipped = 0
-    errors = []
+    errors: list[str] = []
+    test_names: list[str] = []
 
     for suite in suites:
         tests = int(suite.attrib.get("tests", "0") or 0)
@@ -171,22 +284,29 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
         skipped += suite_skipped
 
         for testcase in suite.findall(".//testcase"):
-            name = testcase.attrib.get("name", "unnamed-test")
-            classname = testcase.attrib.get("classname", "").strip()
-            label = f"{classname}::{name}" if classname else name
-            for node in list(testcase.findall("failure")) + list(testcase.findall("error")):
-                message = (node.attrib.get("message") or node.text or "").strip()
-                errors.append(f"{label} - {message}" if message else label)
+            label = _junit_testcase_label(testcase)
+            _collect_junit_testcase_errors(testcase, label, errors)
+            if label not in test_names:
+                test_names.append(label)
+
+    for testcase in direct_testcases:
+        label = _junit_testcase_label(testcase)
+        if _collect_junit_testcase_errors(testcase, label, errors):
+            failed += 1
+        elif testcase.find("skipped") is not None:
+            skipped += 1
+        else:
+            passed += 1
+        if label not in test_names:
+            test_names.append(label)
+
+    if not suites and not direct_testcases:
+        errors.append("JUnit XML contains no test suites or test cases")
+    elif passed + failed + skipped == 0 and not test_names:
+        errors.append("JUnit XML contains no recorded test results")
 
     result = _base_result("junit-xml", passed=passed, failed=failed, skipped=skipped)
-    # test names are collected from every testcase label for downstream failure-path validation
-    for suite in suites:
-        for testcase in suite.findall(".//testcase"):
-            name = testcase.attrib.get("name", "unnamed-test")
-            classname = testcase.attrib.get("classname", "").strip()
-            label = f"{classname}::{name}" if classname else name
-            if label not in result["test_names"]:
-                result["test_names"].append(label)
+    result["test_names"] = test_names
     result["errors"] = errors
     return _finalize_result(result, require_rollback=require_rollback)
 

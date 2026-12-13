@@ -54,6 +54,17 @@ def governance_hooks(data, event):
     return found
 
 
+@pytest.mark.parametrize("payload", [b'{"value":' + b'[' * 128 + b'0' + b']' * 128 + b'}', b'{invalid'])
+def test_uninstall_unsafe_settings_blocks_without_writes(adapter, tmp_path, payload):
+    path = tmp_path / ".gemini/settings.json"
+    path.parent.mkdir()
+    path.write_bytes(payload)
+    result = adapter.uninstall(tmp_path)
+    assert result["status"] == "blocked"
+    assert result["location"] == str(path)
+    assert path.read_bytes() == payload
+
+
 @pytest.mark.parametrize("hooks_already_installed", [False, True])
 def test_gemini_only_install_projects_formal_closeout_guidance(
     adapter, tmp_path, monkeypatch, capsys, hooks_already_installed
@@ -379,6 +390,32 @@ def test_commented_jsonc_and_malformed_user_settings_block_install(adapter, tmp_
     blocked_malformed = adapter.install(repo, tmp_path / "fw")
     assert blocked_malformed["status"] == "blocked"
     assert "user Gemini settings" in blocked_malformed["message"]
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("payload", [b'{ malformed json', b'{"value":' + b'[' * 128 + b'0' + b']' * 128 + b'}'])
+def test_invalid_settings_verify_contract_and_install_leave_files_untouched(adapter, tmp_path, monkeypatch, scope, payload):
+    monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    path = (repo if scope == "project" else Path.home()) / ".gemini/settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(payload)
+
+    result = adapter.verify(repo, tmp_path / "fw")
+    assert result["installed"] is False
+    assert result["manual_only"] is False
+    assert result["status"] == "blocked"
+    assert result["binding_state"] == "STALE_OR_WRONG_BINDING"
+    assert result["location"] == str(path)
+    assert result["closeout_readiness"] == manage_agent_closeout.closeout_execution_readiness(repo, tmp_path / "fw")
+    assert "Unable to safely read Gemini settings" in result["note"]
+
+    blocked = adapter.install(repo, tmp_path / "fw")
+    assert blocked["status"] == "blocked"
+    assert blocked["location"] == str(path)
+    assert path.read_bytes() == payload
+    assert sorted(p for p in tmp_path.rglob("*") if p.is_file()) == [path]
 
 
 def test_print_manual_quotes_framework_path_with_spaces_and_single_quotes(adapter, tmp_path):

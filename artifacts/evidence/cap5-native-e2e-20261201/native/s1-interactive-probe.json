@@ -1,0 +1,27 @@
+{
+  "kind": "supplementary_native_TUI_probe_partial_observation_not_closeout",
+  "session_id": "01a2309b-0910-7a40-ab9f-c52ee84b6323",
+  "argv": [
+    "codex",
+    "--no-daemon",
+    "--no-alt-screen",
+    "--approve-for-me",
+    "-m",
+    "gpt-6.1-sol",
+    "-c",
+    "model_reasoning_effort=high",
+    "-C",
+    "D:/cap5-consumer-20261201",
+    "resume",
+    "01a2309b-0910-7a40-ab9f-c52ee84b6323"
+  ],
+  "outcome": "MCP initialization remained pending at about 4m32s displayed (canva, notion, upwork); interrupted via Escape then /exit and Ctrl-C, eventual native process exit0. No hook/config changes; no closeout artifacts.",
+  "screen_chunks_retained_in_parent_session": 5,
+  "screen_chars_retained": 262854,
+  "selected_screen_text": [
+    "Starting MCP servers (4/7): canva, notion, upwork(4m 32s • esc to interrupt)•6upwork (4m 32s• esc to interrupt)Working (4m 32s • esc to interrupt)◦3•4◦•5◦•6◦7•◦8•◦9•40◦•1◦",
+    "Conversation interrupted - use /feedback if something went wrong",
+    "codex resume 01a2309b-0910-7a40-ab9f-c52ee84b6323"
+  ],
+  "measurement_ceiling": "Partial retained terminal output only; full elapsed time, new token/cost delta and native Stop invocation/result UNKNOWN. No canonical receipt, completion, memory or release appeared."
+}

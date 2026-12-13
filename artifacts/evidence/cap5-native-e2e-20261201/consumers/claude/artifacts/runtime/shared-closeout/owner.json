@@ -1,0 +1,15 @@
+{
+  "candidate_identity": {
+    "relative_path": "artifacts/runtime/closeout_candidates/98000369-ccbf-449c-8fa8-f7584c724f6d/20261201T080524Z.json",
+    "sha256": "1032e032bb8c1d9da6c734ef12fa5c0a2754e48eda681e9d61ef66078441f5ad"
+  },
+  "consumer_root": "D:\\fw-cap5-baseline\\.cap5-dispatch\\consumers\\claude",
+  "generation": 1,
+  "hold_reason": null,
+  "receipt_identity": null,
+  "receipt_sha256": null,
+  "schema_version": "1.0",
+  "session_id": "98000369-ccbf-449c-8fa8-f7584c724f6d",
+  "state": "OWNED",
+  "text_digest": "753740a6ad40f3074fba70bd091c1b26e0c0bc4ec8883651b21e84502b4956f3"
+}

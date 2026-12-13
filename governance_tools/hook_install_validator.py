@@ -31,6 +31,7 @@ from governance_tools.external_tree_inventory_guard import (
     IdentityConfigError,
     load_repository_identity_values,
 )
+from governance_tools.framework_versioning import load_framework_lock
 from governance_tools.self_smoke_capability_reader import read_self_smoke_capability
 
 
@@ -89,6 +90,8 @@ class HookInstallResult:
     checks: dict[str, bool] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # framework_root remains the installation target checked for hook dependencies.
+    comparison_framework_root: str | None = None
 
 
 def _contains_marker(path: Path, marker: str) -> bool:
@@ -343,6 +346,19 @@ def copilot_closeout_wiring(repo_root: Path, *, framework_root: Path | None = No
     }
 
 
+def is_self_hosted_framework(repo_root: Path) -> bool:
+    """Identify the source checkout, not a consumer with a copied lock or hooks."""
+    if not all((repo_root / "governance_tools" / name).is_file()
+               for name in ("adoption_doctor.py", "hook_install_validator.py")):
+        return False
+    try:
+        lock = load_framework_lock(repo_root)
+    except (OSError, ValueError, TypeError):
+        return False
+    note = (lock or {}).get("_self_reference_note")
+    return isinstance(note, str) and bool(note.strip())
+
+
 def _normalize_framework_root(raw_value: str) -> Path:
     """Accept Windows-native paths and Git Bash/MSYS paths like /e/work/repo."""
     candidate = raw_value.strip().lstrip("\ufeff")
@@ -517,6 +533,9 @@ def _check_copilot_instructions_projection(
 def validate_hook_install(repo_root: Path, framework_root: Path | None = None) -> HookInstallResult:
     repo_root = repo_root.resolve()
     hook_dir = _resolve_hook_dir(repo_root)
+    comparison_root = framework_root.resolve() if framework_root is not None else None
+    if comparison_root is None and is_self_hosted_framework(repo_root):
+        comparison_root = repo_root
     checks: dict[str, bool] = {}
     errors: list[str] = []
     warnings: list[str] = []
@@ -527,6 +546,7 @@ def validate_hook_install(repo_root: Path, framework_root: Path | None = None) -
             repo_root=str(repo_root),
             hook_dir=str(hook_dir),
             framework_root=None,
+            comparison_framework_root=str(comparison_root) if comparison_root else None,
             checks={"git_hooks_dir_present": False},
             errors=[f"missing git hooks directory: {hook_dir}"],
         )
@@ -625,10 +645,12 @@ def validate_hook_install(repo_root: Path, framework_root: Path | None = None) -
         )
 
     resolved_framework_root = framework_root.resolve() if framework_root is not None else None
+    configured_root = None
     if config_file.is_file():
-        raw_value = config_file.read_text(encoding="utf-8").strip()
+        raw_value = config_file.read_text(encoding="utf-8-sig").strip()
         if raw_value:
-            resolved_framework_root = _normalize_framework_root(raw_value)
+            configured_root = _normalize_framework_root(raw_value).resolve()
+            resolved_framework_root = configured_root
         else:
             errors.append(f"framework root config is empty: {config_file}")
     elif resolved_framework_root is not None:
@@ -660,15 +682,28 @@ def validate_hook_install(repo_root: Path, framework_root: Path | None = None) -
         checks.update(dependency_checks)
         errors.extend(dependency_errors)
 
+    # A linked worktree can legitimately use a shared, differently pinned hook.
+    # Compare the document against the requested source without hiding that split.
+    comparison_root = comparison_root or resolved_framework_root
+    if configured_root is not None and comparison_root is not None:
+        matches = configured_root == comparison_root
+        checks["hook_root_matches_comparison"] = matches
+        if not matches:
+            warnings.append(
+                f"Git hook config points to {configured_root}; "
+                f"comparing instructions against {comparison_root}. "
+                "Configuration alone does not prove which version ran."
+            )
     _check_copilot_instructions_projection(
         copilot_instructions,
-        resolved_framework_root if checks.get("framework_root_exists") else None,
+        comparison_root,
         checks,
         warnings,
     )
 
     return HookInstallResult(
         valid=len(errors) == 0,
+        comparison_framework_root=str(comparison_root) if comparison_root else None,
         repo_root=str(repo_root),
         hook_dir=str(hook_dir),
         framework_root=(
@@ -690,6 +725,7 @@ def format_human(result: HookInstallResult) -> str:
         f"repo_root          = {result.repo_root}",
         f"hook_dir           = {result.hook_dir}",
         f"framework_root     = {result.framework_root or '<missing>'}",
+        f"comparison_root    = {result.comparison_framework_root or '<missing>'}",
         "",
         "[Copilot configuration format / Copilot 配置格式]",
     ]
@@ -745,6 +781,7 @@ def format_json(result: HookInstallResult) -> str:
             "repo_root": result.repo_root,
             "hook_dir": result.hook_dir,
             "framework_root": result.framework_root,
+            "comparison_framework_root": result.comparison_framework_root,
             "checks": result.checks,
             "errors": result.errors,
             "warnings": result.warnings,
@@ -765,7 +802,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--framework-root",
-        help="Optional explicit framework root to validate against when hooks are not installed yet.",
+        help="Compare instructions against this source. Installed hook dependencies use their configured root.",
     )
     parser.add_argument(
         "--format",

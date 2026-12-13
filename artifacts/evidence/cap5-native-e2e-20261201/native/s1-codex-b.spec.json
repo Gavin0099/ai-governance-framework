@@ -1,0 +1,11 @@
+{
+  "label": "s1-codex-b",
+  "cwd": "D:/cap5-consumer-20261201",
+  "prompt_path": "D:/fw-cap5-baseline/.cap5-dispatch/s1-codex-b.prompt.txt",
+  "argv": [
+    "C:/Program Files/nodejs/node.exe",
+    "C:/Users/daish/AppData/Roaming/npm/node_modules/@openai/codex/bin/codex.js",
+    "exec", "--json", "--color", "never", "--approve-for-me", "-c", "model_reasoning_effort=high",
+    "-m", "gpt-6.1-sol", "-C", "D:/cap5-consumer-20261201"
+  ]
+}

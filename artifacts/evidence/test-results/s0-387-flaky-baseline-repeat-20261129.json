@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python artifacts/experiments/s0-387-flaky-baseline-20261129/repeat_probe.py 12",
+  "exit_code": 1,
+  "started_at": "2026-11-29T10:07:26Z",
+  "finished_at": "2026-11-29T10:07:37Z",
+  "runner": "pytest-repeat12-pristine-b74a3f70",
+  "linked_commit": "b74a3f70aadf97a698362dec57bc023f03f31b10",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/s0-387-flaky-baseline-repeat-20261129.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

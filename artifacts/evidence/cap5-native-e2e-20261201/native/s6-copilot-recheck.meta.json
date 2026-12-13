@@ -1,0 +1,25 @@
+{
+  "started_utc": "2026-12-01T08:25:09Z",
+  "cwd": "D:/fw-cap5-baseline/.cap5-dispatch/consumers/copilot",
+  "argv": [
+    "C:/Program Files/nodejs/node.exe",
+    "C:/Users/daish/AppData/Roaming/npm/node_modules/@github/copilot/npm-loader.js",
+    "--no-auto-update",
+    "--trust-folder",
+    "--assisted-approval",
+    "--no-ask-user",
+    "--output-format",
+    "json",
+    "--add-dir",
+    "D:/fw-cap5-baseline",
+    "--usage-output-file",
+    "D:/fw-cap5-baseline/.cap5-dispatch/s6-copilot-recheck.usage.json",
+    "-p",
+    "This is the owner-authorized CAP5 S6 read-only native recheck after the existing Copilot sessionEnd PowerShell syntax was repaired by the parent. Work only in D:/fw-cap5-baseline/.cap5-dispatch/consumers/copilot. Do not edit anything, change configuration/trust, rerun tests, or invoke lifecycle/closeout code manually. Do not spawn agents or read parent framework memory.\n\nInspect the installed .github/hooks/session-end.json and the consumer's artifacts/runtime and memory directories, if present. State the exact installed PowerShell command, whether a framework SessionStart identity/envelope exists, and whether the existing A task has a native formal receipt, RELEASED owner, completion N/N and canonical daily memory. Do not treat the preserved UNPREPARED candidate input or a zero CLI exit as PASS. End this native session normally so only installed native events can run. Keep the report concise.\n"
+  ],
+  "config_sha256_before": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc",
+  "pid": 43100,
+  "exit_code": 0,
+  "elapsed_seconds": 72.562,
+  "config_sha256_after": "5259603e8cae9f496d65efd78ea891cd77ce58c986e15063d573b1583fb650cc"
+}

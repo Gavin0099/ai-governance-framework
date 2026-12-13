@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -X utf8 -m pytest -q tests/test_instruction_context_budget.py::test_framework_root_agents_fits_on_disk_and_with_crlf tests/test_instruction_context_budget.py::test_framework_critical_sections_end_before_23000_bytes tests/test_instruction_context_budget.py::test_framework_canonical_projections_end_before_23000_bytes tests/test_minimum_startup_read_set.py::test_startup_and_safety_projections_survive_the_frontloaded_byte_budget",
+  "exit_code": 0,
+  "started_at": "2026-12-11T10:19:17Z",
+  "finished_at": "2026-12-11T10:19:18Z",
+  "runner": "codex-windows",
+  "linked_commit": "72ac0377bf33bb54eebdc44d26feacb1b9786c42",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-o300-f14-precommit.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

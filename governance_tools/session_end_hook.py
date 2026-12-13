@@ -29,6 +29,7 @@ This prevents governance over-strictness from starving memory.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -69,6 +70,7 @@ from governance_tools.memory_authority_baseline import (
     compare as _baseline_compare,
 )
 from governance_tools.memory_workflow import assess_memory_workflow
+from governance_tools import shared_closeout_ownership as ownership
 
 
 CLOSEOUT_FILE = "artifacts/session-closeout.txt"
@@ -293,6 +295,13 @@ _CHECK_CLAUSE_DASH = re.compile(r"[—–]+|(?<=\s)-(?=\s)")
 _CHECK_CLAUSE_AFTER_NEGATION = re.compile(
     r":(?=\s|$)|：|(?<=\s)\(|（|(?<=\s)then(?=\s)", re.IGNORECASE,
 )
+_CHECK_RANGE_LEFT = re.compile(r"\b[vV]?\d+(?:\.\d+)*$")
+_CHECK_RANGE_RIGHT = re.compile(r"[vV]?\d+(?:\.\d+)*\b")
+_CHECK_NEW_ACTION = re.compile(
+    r"(?:(?:seconds?|minutes?|hours?|days?)\s+)?later\b|(?:秒|分鐘|分钟|小時|小时|天)後",
+    re.IGNORECASE,
+)
+_CHECK_LOCAL_SUBJECT = re.compile(r"\b(?:I|we)\b|我", re.IGNORECASE)
 _GENERIC_CHECK_TOOL = re.compile(r"\b(?:test runner|test(?:ing)? tool)$|測試工具$|测试工具$", re.IGNORECASE)
 _CHECK_APPOSITION_INTRO = re.compile(r"(?:namely\s+|也就是\s*)", re.IGNORECASE)
 _CHECK_APPOSITION_LOCATION = re.compile(r"(?:on|in|at)\s+|(?:here|locally)\b", re.IGNORECASE)
@@ -366,18 +375,34 @@ def _split_check_clauses(text: str, *, commas: bool = False) -> list[str]:
                 if boundary:
                     prefix = text[start:index].rstrip()
                     suffix = text[boundary.end():]
-                    if dash and prefix[-1:].isdigit() and suffix.lstrip()[:1].isdigit():
-                        # Numeric ranges belong to the current clause.
-                        index = dash.end()
-                        continue
-                    normalized_prefix = _normalize_check_quotes(prefix)
-                    negation = _NEGATED_EXECUTION.search(normalized_prefix)
-                    if negation:
-                        if dash and _is_dash_tool_apposition(prefix, suffix):
-                            index = dash.end()
-                            continue
-                        # Keep the object of a bare denial such as "NOT RUN: pytest".
-                        if dash or normalized_prefix[negation.end():].strip():
+                    # Keep quoted CI output (including nested quotes) attributed
+                    # to CI. A new first-person clause has its own attribution.
+                    if _EXTERNAL_CHECK.match(prefix):
+                        # A time phrase may precede the subject. Don't borrow a
+                        # subject from a quote or a subsequent, separate clause.
+                        unquoted = _QUOTED_CHECK_TEXT.sub(" ", suffix)
+                        following = _CHECK_CLAUSE_DASH.split(unquoted, 1)[0]
+                        if _CHECK_LOCAL_SUBJECT.search(re.split("[,，]", following, maxsplit=1)[0]):
+                            delimiter = boundary
+                    else:
+                        normalized_prefix = _normalize_check_quotes(prefix)
+                        negation = _NEGATED_EXECUTION.search(normalized_prefix)
+                        if negation and dash:
+                            # A second number can start a new claim ("2 minutes
+                            # later I ran ..."), not just a numeric/version range.
+                            right = _CHECK_RANGE_RIGHT.match(suffix.lstrip())
+                            after_number = suffix.lstrip()[right.end():].lstrip() if right else ""
+                            is_range = (
+                                right and _CHECK_RANGE_LEFT.search(prefix)
+                                and not _CHECK_NEW_ACTION.match(after_number)
+                                and not _CHECK_LOCAL_SUBJECT.match(after_number)
+                            )
+                            if is_range or _is_dash_tool_apposition(prefix, suffix):
+                                index = dash.end()
+                                continue
+                            delimiter = dash
+                        elif negation and normalized_prefix[negation.end():].strip():
+                            # Keep the object of a bare denial such as "NOT RUN: pytest".
                             delimiter = boundary
             end = delimiter.end() if delimiter else index + 1 if commas and char in ",，" else None
             if end is not None:
@@ -2109,15 +2134,120 @@ def _render_bound_candidate_for_memory(candidate: dict[str, Any]) -> str:
     )
 
 
+def _has_same_tick_closeout_binding(
+    project_root: Path, envelope: dict[str, Any], closeout_text: str,
+    candidate: dict[str, Any] | None,
+) -> bool:
+    # The legacy text can identify the exact envelope that was available at
+    # authoring time. A later candidate matching the text alone proves no order.
+    claimed_digests = []
+    for line in closeout_text.splitlines():
+        key, _, value = line.partition(":")
+        if key.strip().upper() == "SESSION_ENVELOPE_SHA256":
+            claimed_digests.append(value.strip())
+    try:
+        if claimed_digests:
+            return claimed_digests == [ownership._digest(Path(envelope["artifact_path"]))]
+        if candidate is None:
+            return False
+        if envelope["schema_version"] == "1.0":
+            initial_digest = envelope.get("legacy_closeout_at_start_sha256", "")
+            closeout_path = project_root / CLOSEOUT_FILE
+            if closeout_path.resolve() != project_root.resolve() / CLOSEOUT_FILE:
+                return False
+            # Candidate identity, generation time and content were checked by
+            # the caller. The startup observation supplies the missing order.
+            return initial_digest is None or (
+                isinstance(initial_digest, str)
+                and re.fullmatch(r"[0-9a-f]{64}", initial_digest) is not None
+                and hashlib.sha256(closeout_text.encode("utf-8")).hexdigest() != initial_digest
+            )
+        if envelope["schema_version"] != "1.1":
+            return False
+
+        # Protected preparation already records both payload digests in R2.
+        # Read its evidence here without treating it as authority to execute R2.
+        root = project_root.resolve()
+        owner_path = ownership._path(root, f"{ownership.AREA}/owner.json")
+        owner = ownership._json(owner_path)
+        session_id = envelope["session_id"]
+        if not (
+            owner.get("schema_version") == "1.0" and owner.get("session_id") == session_id
+            and owner.get("consumer_root") == str(root)
+            and type(owner.get("generation")) is int and owner["generation"] > 0
+            and (owner.get("state"), owner.get("hold_reason"))
+            in (("OWNED", None), ("HOLD", "closeout_pending"))
+        ):
+            return False
+        identity = owner.get("candidate_identity")
+        ownership._candidate(root, session_id, identity)
+        candidate_path = ownership._path(root, identity["relative_path"])
+        latest = max(candidate_path.parent.glob("*.json"), default=None)
+        if candidate_path != latest:
+            return False
+        candidate_bytes = candidate_path.read_bytes()
+        text_bytes = ownership._path(root, ownership.TEXT).read_bytes()
+        return (
+            hashlib.sha256(candidate_bytes).hexdigest() == identity["sha256"]
+            and json.loads(candidate_bytes.decode("utf-8")) == candidate
+            and hashlib.sha256(text_bytes).hexdigest() == owner.get("text_digest")
+            and text_bytes.decode("utf-8").strip().splitlines() == closeout_text.splitlines()
+            and ownership._json(owner_path) == owner
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _require_vscode_recovery_transcript_absent(project_root: Path, session_id: str) -> None:
+    envelope = read_session_envelope(session_id, project_root) or {}
+    ownership._require(
+        envelope.get("schema_version") == "1.1" and envelope.get("provider") == "github-copilot-vscode",
+        "VSCODE_IDENTITY_NOT_ROOT_BOUND",
+    )
+    bound_path = envelope.get("transcript_path")
+    ownership._require(isinstance(bound_path, str) and bool(bound_path), "RECOVERY_TRANSCRIPT_UNBOUND")
+    path = Path(bound_path)
+    ownership._require(
+        path.is_absolute() and path.name == "events.jsonl" and path.parent.name == session_id
+        and path.parent.parent.name == "session-state" and path.parent.resolve() == path.parent,
+        "RECOVERY_TRANSCRIPT_UNBOUND", "invalid session transcript path",
+    )
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    raise ownership.OwnershipError("RECOVERY_TRANSCRIPT_PRESENT", "use the native closeout path")
+
+
 def run_session_end_hook(
     project_root: Path,
     *,
     transcript_path: Path | None = None,
     hook_session_id: str | None = None,
     ledger_write_allowed: bool | None = None,
+    closeout_mode: str | None = None,
+    r2_lease: ownership.Lease | None = None,
+    r2_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     closeout_path = project_root / CLOSEOUT_FILE
-    closeout_trigger_mode = "manual"
+    closeout_trigger_mode = closeout_mode or "manual"
+    if closeout_mode is not None:
+        ownership._require(
+            closeout_mode == ownership.VSCODE_RECOVERY_MODE and bool(hook_session_id)
+            and transcript_path is None and r2_lease is not None and isinstance(r2_binding, dict)
+            and type(r2_binding.get("generation")) is int,
+            "RELEASE_PROOF_INVALID", "protected recovery requires a reserved R2 binding",
+        )
+        ownership._require(ownership._lease(r2_lease) == project_root.resolve(),
+                           "RELEASE_PROOF_INVALID", "recovery lease belongs to another worktree")
+        reserved = ownership._matching(r2_lease, hook_session_id, r2_binding["generation"])
+        ownership._require(
+            reserved["state"] == "HOLD" and reserved["hold_reason"] == "closeout_pending"
+            and reserved["receipt_identity"] is not None and r2_binding == ownership.receipt_binding(reserved),
+            "RELEASE_PROOF_INVALID", "protected recovery requires the active R2 reservation",
+        )
+        ownership._payloads(r2_lease, reserved)
+        _require_vscode_recovery_transcript_absent(project_root, hook_session_id)
     current_session_id = read_current_session_id(project_root)
     # A repository-wide pointer is not evidence of which concurrent Codex
     # session requested closeout. Never consume its candidate via fallback.
@@ -2140,7 +2270,9 @@ def run_session_end_hook(
     # unsafe hook payload id is an explicit identity claim and is rejected.
     validate_session_id(session_id)
     session_id_source = (
-        "hook_payload"
+        "explicit_recovery"
+        if closeout_mode
+        else "hook_payload"
         if hook_session_id
         else "current_session_file"
         if current_session_id
@@ -2154,28 +2286,31 @@ def run_session_end_hook(
 
     clf = classify_closeout(closeout_path, project_root)
     session_envelope = read_session_envelope(session_id, project_root)
-    canonical_closeout_path = (
-        project_root / "artifacts" / "runtime" / "closeouts" / f"{session_id}.json"
-    )
     pre_binding_status = "eligible"
     pre_binding_detail: dict[str, Any] = {}
-    if closeout_path.is_file() and not canonical_closeout_path.is_file():
+    same_tick = False
+    if closeout_path.is_file():
         if session_envelope is None:
             pre_binding_status = "session_envelope_missing"
         else:
             try:
-                started_at = datetime.fromisoformat(
-                    str(session_envelope["started_at"]).replace("Z", "+00:00")
-                ).astimezone(timezone.utc)
-                closeout_mtime = datetime.fromtimestamp(
-                    closeout_path.stat().st_mtime,
-                    timezone.utc,
-                )
-                if closeout_mtime < started_at:
+                envelope_stat = Path(session_envelope["artifact_path"]).stat()
+                closeout_stat = closeout_path.stat()
+                same_device = envelope_stat.st_dev == closeout_stat.st_dev
+                same_tick = same_device and closeout_stat.st_mtime_ns == envelope_stat.st_mtime_ns
+                # Compare filesystem timestamps only within the same filesystem;
+                # wall-clock started_at can lead the kernel's coarse timestamp.
+                # An earlier attempt can leave a canonical file without ever
+                # completing. Replay is decided by the runtime's marker guard.
+                if not same_device:
+                    pre_binding_status = "session_envelope_invalid"
+                elif closeout_stat.st_mtime_ns < envelope_stat.st_mtime_ns:
                     pre_binding_status = "closeout_before_session_start"
                     pre_binding_detail = {
-                        "session_started_at": started_at.isoformat(),
-                        "closeout_mtime": closeout_mtime.isoformat(),
+                        "session_started_at": session_envelope["started_at"],
+                        "closeout_mtime": datetime.fromtimestamp(
+                            closeout_stat.st_mtime, timezone.utc,
+                        ).isoformat(),
                     }
             except (OSError, TypeError, ValueError):
                 pre_binding_status = "session_envelope_invalid"
@@ -2207,6 +2342,13 @@ def run_session_end_hook(
                 pre_binding_detail = {
                     "mismatched_fields": content_binding["mismatched_fields"],
                 }
+    if (
+        same_tick and session_envelope is not None and pre_binding_status == "eligible"
+        and not _has_same_tick_closeout_binding(
+            project_root, session_envelope, clf["response_text"], session_candidate,
+        )
+    ):
+        pre_binding_status = "closeout_same_tick_unbound"
     if pre_binding_status != "eligible":
         clf = _fail_closed_session_binding_classification(
             status=pre_binding_status,
@@ -2244,6 +2386,8 @@ def run_session_end_hook(
         "repo_activation_recency": readiness.get("activation_recency"),
         "repo_activation_gap": readiness.get("activation_gap"),
     }
+    if closeout_mode:
+        checks["closeout_mode"] = closeout_mode
 
     # Pass response_text only for working_state and verified promotion tiers.
     # MEMORY_TIER_NONE still records a fail-closed daily outcome without making
@@ -2446,9 +2590,9 @@ def run_session_end_hook(
     # Pre-closeout transcript ingest bridge (Gap 1 + Gap 2 + auto-detection).
     # Must run before compute_codeburn_token_summary so the query resolves
     # preferred_session_id → scope=current_session.
-    # Bridge is now always called; it handles None/missing transcript_path by
-    # attempting auto-detection from ~/.claude/projects/.
-    if not replay_guarded:
+    # Recovery has no native transcript. Do not attribute an auto-detected
+    # transcript from another provider or session to the recovered identity.
+    if not replay_guarded and not closeout_mode:
         _ingest_transcript_for_closeout(project_root, session_id, transcript_path)
 
     # Memory authority observation surface — Phase 1 (non-blocking, repo-scoped).

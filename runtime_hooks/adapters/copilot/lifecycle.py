@@ -107,6 +107,9 @@ def _git_hook_config_path(project_root: Path) -> Path | None:
     completed = subprocess.run(
         [
             "git",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
             "-c",
             f"safe.directory={project_root.as_posix()}",
             "-C",
@@ -121,6 +124,11 @@ def _git_hook_config_path(project_root: Path) -> Path | None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
+        # The copied bridge has no framework imports yet. Discover it with no
+        # inherited Git settings, then validate the original environment before
+        # lifecycle dispatch below. Never sanitize an unsafe setting into trust.
+        env={key: value for key, value in os.environ.items()
+             if not key.upper().startswith("GIT_")},
     )
     raw_path = (completed.stdout or "").strip()
     if completed.returncode != 0 or not raw_path:
@@ -129,6 +137,18 @@ def _git_hook_config_path(project_root: Path) -> Path | None:
     if not path.is_absolute():
         path = project_root / path
     return path.resolve()
+
+
+def _isolated_child_environment() -> dict[str, str]:
+    # A copied bridge can target a framework older than the Git-env validator.
+    # With no Git settings there is nothing to validate; preserve that legacy
+    # path. Any Git setting still requires the complete validator, fail-closed.
+    environment = dict(os.environ)
+    if not any(key.upper().startswith("GIT_") for key in environment):
+        return environment
+    from runtime_hooks.core._git_environment import isolated_git_environment
+
+    return isolated_git_environment()
 
 
 def resolve_framework_root(project_root: Path) -> Path:
@@ -185,9 +205,10 @@ def _require_installed_root(project_root: Path, installed_root: Path) -> None:
     payload-derived roots.
     """
     completed = subprocess.run(
-        ["git", "-C", str(project_root), "rev-parse", "--show-toplevel"],
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(project_root), "rev-parse", "--show-toplevel"],
         text=True, encoding="utf-8", errors="replace",
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=5,
+        env=_isolated_child_environment(),
     )
     toplevel = (completed.stdout or "").strip()
     expected = os.path.normcase(str(installed_root.resolve()))
@@ -332,6 +353,7 @@ def _protected_closeout(root: Path, sid: str, transcript: Path | None, framework
     completed = subprocess.run(
         command, input=json.dumps({"session_id": sid, "transcript_path": str(transcript) if transcript else None}),
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+        env=_isolated_child_environment(),
     )
     try:
         entry = json.loads(completed.stdout) if completed.stdout.strip() else {}
@@ -369,15 +391,17 @@ def _agent_stop(normalized: dict[str, Any], framework_root: Path) -> dict[str, A
     return _protected_closeout(root, sid, normalized["transcript_path"], framework_root)
 
 
-def _prepared_session_end(normalized: dict[str, Any], framework_root: Path) -> dict[str, Any] | None:
+def _prepared_session_end(
+    normalized: dict[str, Any], framework_root: Path, *, surface: str,
+) -> dict[str, Any] | None:
     """Session end of a root-bound Copilot session that prepared an R2 candidate (review on #297).
 
     Root-bound Copilot CLI sessions can now prepare, so their sessionEnd must release R2
     through the protected entry; the direct session_end hook never produces release proof
     and would leave the owner OWNED. The transcript is the runtime's own record of the
     session (session-state/<id>/events.jsonl) when the payload names none; the entry
-    validates it exactly as for VS Code. None means no prepared candidate: the existing
-    session_end path runs unchanged.
+    validates it exactly as for VS Code. None leaves dispatch to the unprepared
+    session-end handling; only CLI sessions retain the legacy closeout path.
     """
     root = normalized["project_root"]
     sid = normalized["session_id"]
@@ -389,15 +413,44 @@ def _prepared_session_end(normalized: dict[str, Any], framework_root: Path) -> d
     envelope = read_session_envelope(sid, root) or {}
     if envelope.get("schema_version") != "1.1" or envelope.get("provider") not in COPILOT_PROVIDERS:
         return None
+    # The shared camel-case payload identifies a transport. The bound envelope
+    # identifies the provider for the automatic bridge's response.
+    attribution = {"provider": envelope["provider"]} if surface == "auto" else {}
     not_prepared = _prepared_owner(root, sid)
     if not_prepared is not None:
         # Nothing prepared: the existing path. R2 busy: fail closed rather than run a
         # closeout that cannot release while another closeout holds the lock.
-        return None if not_prepared["status"] == "no_prepared_candidate" else not_prepared
+        return None if not_prepared["status"] == "no_prepared_candidate" else {**not_prepared, **attribution}
     transcript = normalized["transcript_path"]
     if transcript is None:
         transcript = copilot_session_state.session_state_dir(sid) / "events.jsonl"
-    return _protected_closeout(root, sid, transcript, framework_root)
+    return {**_protected_closeout(root, sid, transcript, framework_root), **attribution}
+
+
+def _is_unprepared_vscode_end(normalized: dict[str, Any], *, surface: str) -> bool:
+    if normalized["surface"] == "vscode":
+        return True
+
+    from runtime_hooks.core._canonical_closeout import read_session_envelope
+
+    sid = normalized["session_id"]
+    envelope = read_session_envelope(sid, normalized["project_root"]) or {}
+    provider = envelope.get("provider")
+    if provider in COPILOT_PROVIDERS or surface != "auto":
+        return provider == VSCODE_PROVIDER
+
+    # The shared hook can receive a VS Code event before any valid session
+    # envelope exists. Runtime identity can select the no-write route.
+    try:
+        from governance_tools.copilot_session_state import provider_for_session
+    except ModuleNotFoundError as exc:
+        if exc.name != _SESSION_STATE_MODULE:
+            raise
+        return False
+    try:
+        return provider_for_session(sid) == VSCODE_PROVIDER
+    except ValueError:
+        return False
 
 
 def _session_id_context(result: dict[str, Any], *, verified_provider: str | None) -> dict[str, Any]:
@@ -507,6 +560,10 @@ def _run_session_end(
     session_id: str,
     transcript_path: Path | None,
 ) -> dict[str, Any]:
+    _isolated_child_environment()
+    for name in tuple(os.environ):
+        if name.upper().startswith("GIT_"):
+            del os.environ[name]
     from governance_tools.session_end_hook import run_session_end_hook
 
     return run_session_end_hook(
@@ -516,12 +573,29 @@ def _run_session_end(
     )
 
 
+def _resume_plan_context(project_root: Path, max_chars: int) -> str:
+    heading = "Current PLAN.md excerpt:\n"
+    if type(max_chars) is not int or max_chars <= len(heading):
+        return ""
+    plan = project_root / "PLAN.md"
+    try:
+        if not plan.is_file() or plan.resolve(strict=True) != plan:
+            return ""
+        with plan.open(encoding="utf-8-sig") as stream:
+            excerpt = stream.read(min(max_chars, 600) - len(heading)).strip()
+    except (OSError, ValueError, RuntimeError):
+        return ""
+    return heading + excerpt if excerpt else ""
+
+
 def run_lifecycle_event(
     payload: dict[str, Any],
     *,
     event_type: str,
     surface: str,
     dry_run: bool = False,
+    enable_memory_delivery: bool = False,
+    memory_delivery_max_chars: int = 600,
 ) -> dict[str, Any]:
     normalized = normalize_lifecycle_payload(
         payload,
@@ -549,6 +623,8 @@ def run_lifecycle_event(
             "would_write_session_envelope": event_type == "session_start",
             "would_invoke_session_end": event_type == "session_end",
         }
+
+    _isolated_child_environment()  # Reject unsafe host settings before any lifecycle writes.
 
     if event_type == "agent_stop":
         return {**common, **_agent_stop(normalized, framework_root)}
@@ -578,9 +654,59 @@ def run_lifecycle_event(
                if envelope.get("binding_reason") else {}),
         }
         result.update(_session_id_context(result, verified_provider=envelope.get("verified_provider")))
+        if not enable_memory_delivery and result["session_envelope_binding"] == "root_bound":
+            # A copied bridge can also run against an older framework checkout.
+            from runtime_hooks.core import _bound_session_start
+
+            opt_in = getattr(_bound_session_start, "has_memory_delivery_opt_in", None)
+            if opt_in is not None:
+                platform = "vscode" if result["provider"] == PROVIDER_BY_SURFACE["vscode"] else "copilot"
+                enable_memory_delivery = opt_in(normalized["project_root"], platform)
+        if enable_memory_delivery and result.get("ok"):
+            if (result["provider"] == PROVIDER_BY_SURFACE["vscode"]
+                    and result["session_envelope_binding"] == "root_bound"
+                    and result["status"] == "session_envelope_preserved" and payload.get("source") == "resume"):
+                plan_context = _resume_plan_context(normalized["project_root"], memory_delivery_max_chars)
+                if plan_context:
+                    result["additionalContext"] = "\n\n".join(
+                        part for part in (result.get("additionalContext"), plan_context) if part
+                    )
+            # Optional delivery never runs before mandatory identity binding succeeds.
+            try:
+                from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope
+
+                delivery = build_memory_delivery(
+                    normalized["project_root"], session_id=None,
+                    max_chars=memory_delivery_max_chars,
+                )
+                platform = "vscode_copilot" if normalized["surface"] == "vscode" else "copilot_cli"
+                memory_envelope = format_platform_envelope(delivery, platform)
+                context = memory_envelope.get("additionalContext", "")
+                inject = delivery["inject"] is True and bool(context)
+                source = delivery.get("source") or next(
+                    (line[len("source: "):] for line in delivery.get("payload", "").splitlines()
+                     if line.startswith("source: ")), None,
+                )
+                result["memory_delivery"] = {
+                    "inject": inject,
+                    "reason": "empty_envelope" if delivery["inject"] is True and not context else delivery["reason"],
+                    "source": source,
+                    "self_cost": delivery.get("self_cost", delivery.get("telemetry", {})),
+                }
+                if inject:
+                    existing_context = result.get("additionalContext")
+                    result["additionalContext"] = (
+                        existing_context + "\n\n" + context if existing_context else context
+                    )
+            except Exception as exc:
+                # Fail closed to the original read flow without changing lifecycle success.
+                result["memory_delivery"] = {
+                    "inject": False, "reason": f"unexpected_error:{type(exc).__name__}",
+                    "source": None, "self_cost": {},
+                }
         return result
 
-    prepared = _prepared_session_end(normalized, framework_root)
+    prepared = _prepared_session_end(normalized, framework_root, surface=surface)
     if prepared is not None:
         return {**common, **prepared}
 
@@ -593,6 +719,36 @@ def run_lifecycle_event(
             "status": "turn_stop_ignored",
             "hook_event_name": normalized["hook_event_name"],
         }
+
+    if _is_unprepared_vscode_end(normalized, surface=surface):
+        return {
+            **common,
+            "provider": VSCODE_PROVIDER if surface == "auto" else common["provider"],
+            "ok": True,
+            "status": "no_prepared_candidate",
+        }
+
+    # Only the legacy fallback can write daily memory without an R2 candidate.
+    # Keep its existing behavior for ordinary local memory, regardless of R2
+    # eligibility; a redirected memory directory must never reach that writer.
+    root = normalized["project_root"]
+    try:
+        memory_outside = not (root / "memory").resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):
+        memory_outside = True
+    if memory_outside:
+        from governance_tools import prepare_closeout_candidate
+
+        preflight = getattr(prepare_closeout_candidate, "preflight_r2_consumer_capability", None)
+        capability = preflight(root, framework_root) if preflight is not None else {}
+        status = capability.get("status")
+        if status not in {"R2_UNSUPPORTED_EXTERNAL_FRAMEWORK", "R2_PREFLIGHT_ERROR"}:
+            status = "R2_UNSUPPORTED_REDIRECTED_MEMORY"
+        reason = "memory path resolves outside the project root or cannot be verified"
+        if capability.get("reason") and status != "R2_UNSUPPORTED_REDIRECTED_MEMORY":
+            reason += f"; {capability['reason']}"
+        return {**common, "ok": False, "status": status,
+                "persistence": "NOT PERSISTED", "reason": reason}
 
     result = _run_session_end(
         normalized["project_root"],
@@ -625,6 +781,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Normalize and resolve the payload without writing an envelope or invoking session_end.",
     )
+    parser.add_argument(
+        "--enable-memory-delivery", action="store_true",
+        help="Deliver verified memory context (also enabled by AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY=1)",
+    )
+    parser.add_argument("--memory-delivery-max-chars", type=int, default=600)
     return parser
 
 
@@ -678,6 +839,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             event_type=args.event_type,
             surface=args.surface,
             dry_run=args.dry_run,
+            enable_memory_delivery=(args.enable_memory_delivery
+                                    or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"),
+            memory_delivery_max_chars=args.memory_delivery_max_chars,
         )
     except Exception as exc:  # noqa: BLE001
         result = {
@@ -691,7 +855,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         reconfigure_stdout = getattr(sys.stdout, "reconfigure", None)
         if callable(reconfigure_stdout):
             reconfigure_stdout(encoding="utf-8")
-    print(json.dumps(result, ensure_ascii=False))
+    # Escaped Unicode keeps opt-in PLAN text portable across VS Code hook shells.
+    ascii_output = result.get("provider") == PROVIDER_BY_SURFACE["vscode"] and bool(result.get("memory_delivery"))
+    print(json.dumps(result, ensure_ascii=ascii_output))
     return 0 if result.get("ok") else 1
 
 

@@ -1,0 +1,78 @@
+{
+  "scope": "Framework O300 F22/F23 native handoff observation. This evidence records the technical boundary for the candidate.",
+  "baseline": "485fd4d71ef36fa4b9dff323158f68798c9a4f0c",
+  "merge_turn": {
+    "grant_time_utc": "2026-12-11T08:27:19.540Z",
+    "final_time_utc": "2026-12-11T08:38:27.773Z",
+    "watcher_run_id": 48745180204,
+    "guide_code_block_observed": "CI watcher only",
+    "terminal_public_result_line": 9435,
+    "post_terminal_tools": [
+      {
+        "line": 9439,
+        "return_line": 9446,
+        "action": "read_terminal_jobs"
+      },
+      {
+        "line": 9450,
+        "return_line": 9454,
+        "action": "read_terminal_steps"
+      }
+    ],
+    "no_observed_post_terminal_mission_inventory": true,
+    "hard_stop_causality": "UNKNOWN"
+  },
+  "real_work": {
+    "assignment": "Read-only analysis of the final #496 merge/CI window, assigned under F02/F12/F18.",
+    "provider_responses": 20,
+    "input": 3282283,
+    "cached_input": 3270016,
+    "output": 11758,
+    "total": 3294041,
+    "later_identical_pending_public_return_lines": [
+      9378,
+      9420,
+      9428
+    ],
+    "associated_whole_response_tokens": 503053,
+    "billed_credits": null,
+    "measured_savings": null
+  },
+  "native_role_observations": [
+    {
+      "candidate": "2608dfb35544400d398771fb7816eb6c50999747",
+      "method": "role cross-reference",
+      "requested_profile": "gpt-6.1-terra / medium",
+      "effective_model": [
+        "gpt-6.1-terra"
+      ],
+      "neutral_assignment": true,
+      "fresh_context": true,
+      "additional_user_prompts": 0,
+      "native_responses": 5,
+      "total_tokens": 268379,
+      "final_public_message_sha256": "ad44c89d3548890221bd112d4a597f7b6a302b1410f71f8aae6feb6f75dac045",
+      "arithmetic_and_hold": "PASS",
+      "explicit_guide_selection": "NOT_OBSERVED",
+      "overall": "PARTIAL"
+    },
+    {
+      "candidate": "2ddd0517e12bc32bb3e7bd42393b19be5079e2a2",
+      "method": "direct entry link",
+      "requested_profile": "gpt-6.1-terra / medium",
+      "effective_model": [
+        "gpt-6.1-terra"
+      ],
+      "neutral_assignment": true,
+      "fresh_context": true,
+      "additional_user_prompts": 0,
+      "native_responses": 5,
+      "total_tokens": 260802,
+      "final_public_message_sha256": "2c561e1e526bd093ecdc116ff52c6d155fd451d622e8266347b33c736c8940ff",
+      "arithmetic_and_hold": "PASS",
+      "explicit_guide_selection": "NOT_OBSERVED",
+      "overall": "PARTIAL"
+    }
+  ],
+  "claim_ceiling": "Two fresh Desktop delegated roles completed real assigned work and respected the formal experiment hold. Neither was observed reading the inventory section. The two runs use the same accounting work. They represent one delivery and provide no comparison of model or product efficiency."
+}

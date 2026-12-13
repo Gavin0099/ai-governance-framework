@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "C:/Users/daish/AppData/Local/Programs/Python/Python312/python.exe -m pytest tests/test_plan_summary_fidelity.py tests/test_plan_summary_completed_boundaries.py tests/test_plan_summary_backlog.py -q",
+  "exit_code": 0,
+  "started_at": "2026-12-01T08:49:37Z",
+  "finished_at": "2026-12-01T08:49:40Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "c792b84fa4b5253c33002b1e2f09e8715759f59f",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/cap5-plan-companion.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 182,
+    "lines": 3,
+    "sha256": "37a8b6e8b5fb1e2e8d3e35b1f3e164ebfb49a3983a99c0684532244a6a07ef27"
+  }
+}

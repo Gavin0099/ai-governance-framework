@@ -6,6 +6,8 @@ import shutil
 from datetime import date as _date
 from pathlib import Path
 
+import pytest
+
 from governance_tools.external_repo_readiness import assess_external_repo, format_human
 from governance_tools.external_tree_inventory_guard import (
     IDENTITY_CONFIG_REL,
@@ -119,6 +121,38 @@ def test_assess_external_repo_returns_ready_for_complete_repo() -> None:
     assert result.checks["framework_source_canonical"] is True
     assert result.framework_version["state"] == "current"
     assert result.contract["name"] == "sample-contract"
+
+
+@pytest.mark.parametrize(
+    ("declaration", "invalid"),
+    [
+        ("validators: []", None),
+        ("validators:\n  - validators/checker.py", None),
+        ("validators:\n  - validators/missing.py", "validators/missing.py"),
+        ("validators:\n  - validators", "validators"),
+        ("validators:\n  - validators/checker.py\n  - validators", "validators"),
+    ],
+    ids=["empty", "file", "missing", "directory", "file-and-directory"],
+)
+def test_readiness_requires_files_only_for_declared_validators(
+    tmp_path: Path, declaration: str, invalid: str | None,
+) -> None:
+    framework = tmp_path / "framework"
+    target = tmp_path / "target"
+    _make_framework(framework)
+    _make_target_repo(target, framework)
+    _write_lock(target, current_framework_release())
+    contract = target / "contract.yaml"
+    prefix, marker, _ = contract.read_text(encoding="utf-8").partition("validators:")
+    assert marker
+    _write(contract, prefix + declaration + "\n")
+
+    result = assess_external_repo(target)
+
+    expected = [] if invalid is None else [str((target / invalid).resolve())]
+    assert result.contract["missing_validators"] == expected
+    assert result.checks["contract_files_complete"] is (invalid is None)
+    assert result.ready is (invalid is None)
 
 
 def test_assess_external_repo_reports_missing_contract_and_hooks() -> None:

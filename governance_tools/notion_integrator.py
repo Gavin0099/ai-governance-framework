@@ -28,11 +28,17 @@ import os
 import re
 import json
 import time
+import sys
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 import urllib.request
 import urllib.error
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from governance_tools.memory_record import _ensure_memory_write_path
 
 
 class NotionClient:
@@ -417,6 +423,7 @@ class NotionIntegrator:
             replacement = rf'\1 [NOTION:{notion_id}]'
             content = re.sub(pattern, replacement, content)
 
+        _ensure_memory_write_path(self.memory_root.absolute().parent, self.active_task_file.absolute())
         self.active_task_file.write_text(content, encoding="utf-8")
         print(f"✅ 已更新 {len(task_id_mapping)} 個任務的 Notion ID")
 
@@ -428,6 +435,7 @@ class NotionIntegrator:
             f"- **Notion ID**: [{notion_id}]({url})\n"
             f"- **Status**: Created\n"
         )
+        _ensure_memory_write_path(self.memory_root.absolute().parent, self.knowledge_base_file.absolute())
         with open(self.knowledge_base_file, "a", encoding="utf-8") as f:
             f.write(log_entry)
 

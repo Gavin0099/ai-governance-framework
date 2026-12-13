@@ -12,6 +12,7 @@ import pytest
 
 from governance_tools import shared_closeout_ownership as ownership
 from governance_tools.memory_record import WRITER_ID
+from governance_tools.session_end_hook import run_session_end_hook
 from runtime_hooks.adapters.claude_code import session_lifecycle as claude
 from runtime_hooks.adapters.copilot import lifecycle
 from runtime_hooks.core import _canonical_closeout as canonical
@@ -78,6 +79,29 @@ def end_copilot(root, surface):
     )
 
 
+def closeout_state(root):
+    return {
+        path.relative_to(root): path.read_bytes() if path.is_file() else None
+        for area in (root / "artifacts", root / "memory")
+        if area.exists()
+        for path in (area, *area.rglob("*"))
+    }
+
+
+def run_copilot_closeout(root, surface):
+    if surface == "copilot":
+        result = end_copilot(root, surface)
+        assert result["status"] == "session_end_invoked", result
+        return result
+
+    before = closeout_state(root)
+    result = end_copilot(root, surface)
+    assert result["ok"] and result["status"] == "no_prepared_candidate", result
+    assert closeout_state(root) == before
+    # Exercise the same memory-input guards through an explicitly invoked closeout.
+    return run_session_end_hook(root, hook_session_id=SID)
+
+
 def write_input(root, *, candidate=True):
     text = (
         f"TASK_INTENT: {TASK}\nWORK_COMPLETED: {WORK}\n"
@@ -120,7 +144,7 @@ def test_unusable_input_is_written_as_audit_only(repo, canonical_status, observe
 
 @pytest.mark.parametrize("surface", ["vscode", "copilot"])
 @pytest.mark.parametrize("input_state", ["missing", "invalid", "unbound", "mismatched"])
-def test_copilot_generic_closeout_never_projects_invalid_input_as_work(repo, surface, input_state):
+def test_copilot_closeout_never_projects_invalid_input_as_work(repo, surface, input_state):
     start_copilot(repo, surface)
     if input_state == "invalid":
         (repo / "artifacts" / "session-closeout.txt").write_text(
@@ -134,9 +158,8 @@ def test_copilot_generic_closeout_never_projects_invalid_input_as_work(repo, sur
                 WORK, "Untrusted work summary about evidence.txt from a different synthetic task.",
             ), encoding="utf-8")
 
-    result = end_copilot(repo, surface)
+    result = run_copilot_closeout(repo, surface)
 
-    assert result["status"] == "session_end_invoked", result
     expected = {"missing": "closeout_missing", "invalid": "schema_invalid",
                 "unbound": "stale_or_mismatched", "mismatched": "stale_or_mismatched"}[input_state]
     assert result["closeout_status"] == expected, result
@@ -170,7 +193,7 @@ def test_valid_copilot_summary_keeps_the_existing_work_record(repo, surface):
     start_copilot(repo, surface)
     write_input(repo)
 
-    result = end_copilot(repo, surface)
+    result = run_copilot_closeout(repo, surface)
 
     assert result["closeout_status"] == "valid", result
     summary = json.loads((repo / f"artifacts/runtime/summaries/{SID}.json").read_text(encoding="utf-8"))
@@ -193,8 +216,6 @@ def test_valid_copilot_summary_keeps_the_existing_work_record(repo, surface):
     [("B", "incomplete_observation", ["closeout_missing_tier_b"]), ("C", "not_applicable", [])],
 )
 def test_missing_input_audit_keeps_optional_tier_and_r2_initialization(repo, tier, classification, signals):
-    from governance_tools.session_end_hook import run_session_end_hook
-
     start_copilot(repo, "copilot")
     start_copilot(repo, "copilot", "identity-only-session")
     (repo / "governance" / "gate_policy.yaml").write_text(

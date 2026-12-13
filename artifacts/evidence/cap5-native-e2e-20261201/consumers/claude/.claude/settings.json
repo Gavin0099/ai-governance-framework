@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python D:/fw-cap5-baseline/runtime_hooks/adapters/claude_code/session_lifecycle.py --event session_start --project-root D:/fw-cap5-baseline/.cap5-dispatch/consumers/claude",
+            "statusMessage": "Establishing governance session identity..."
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python D:/fw-cap5-baseline/runtime_hooks/adapters/claude_code/session_lifecycle.py --event session_end --project-root D:/fw-cap5-baseline/.cap5-dispatch/consumers/claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

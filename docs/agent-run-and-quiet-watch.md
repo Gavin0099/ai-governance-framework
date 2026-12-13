@@ -26,6 +26,35 @@ codex exec --json -C <repo> -s workspace-write --add-dir <git-dir> -o <out>/last
 - Start it as a background task and let the harness notify you when it exits.
   Do not poll it with `sleep`.
 
+### Select the next approved unit
+
+Take the expected units from the approved Mission and its acceptance items.
+Include local diagnostics inside a slice. Keep an item visible even if it has
+no Task Packet yet. Building this list by globbing existing packets would
+silently drop exactly the work you need to find.
+
+From the Framework root, give the read-only batch evaluator each approved
+task ID and its packet. Use the ID alone for work without a packet.
+
+```bash
+python -m governance_tools.orchestrator_status --unit build=build/packet.md --unit local-check --unit review=review/packet.md
+```
+
+Each row contains the expected ID, status and diagnostic, in input order.
+Exit 2 with rows means at least one ID has no packet, an unreadable packet or
+an identity mismatch. Keep those rows as `UNKNOWN` and use the other results.
+Invalid arguments exit 2 without rows. Exit 0 means all IDs were evaluated.
+For full routing details, use `--task-packet` on the relevant packet.
+
+Read each unresolved item alongside the independent results. A `READY` packet
+has a free worker slot and at least one eligible route. A sibling can still
+have an unresolved attempt in Run State. On resume, let the dispatcher advance
+the eligible route and preserve any outstanding reservation for reconciliation.
+Check current authority, budget and runtime before dispatch. For a diagnostic
+without a packet, check its existing authorization and normal entry point. An empty `summary.next`
+only describes the supplied packets. Account for the remaining acceptance
+items before reporting that the Mission has no work it can run.
+
 ## 2. Judge from the repository, not from the report
 
 When the run ends, check git and rerun the DONE check yourself. The agent's
@@ -33,37 +62,39 @@ final text is a claim, not evidence.
 
 - `git log --oneline <base>..HEAD` and `git status --short`: is the work
   committed on the slice branch, is the tree clean, did anything get pushed?
-- Rerun the DONE command. For a bug fix, also run the new test against the
-  pre-fix tree and confirm that it fails there.
+- Reuse a verified DONE result bound to the same candidate and check conditions.
+  Rerun the applicable check when either changes or the result is missing.
+  For a bug fix, use a targeted pre-fix failure to establish that the new test
+  catches the defect.
 - Check that the work did not grow beyond the slice: no unrequested renames,
   no new files outside it, no second task started.
 
+For short deterministic reads, batch independent T0 commands in one foreground
+tool call. Collect their exit codes and complete outputs inside that call, with
+a shared deadline, and return a compact decision summary once. Keep the
+relevant error detail available for failures. Use the supervised path below
+when the work outlasts the foreground deadline.
+
 ## 3. Watch a PR, CI or review quietly
 
-Poll at a pace that matches how fast the state changes, about once a minute
-for CI and review. Then:
+Prefer the harness's completion notification for a running agent. For review,
+follow the reviewer role's poll limit and read comments for the exact head.
+For CI, bind to one workflow run and its full head SHA. A passing run covers
+that workflow only. Each independent required check still needs its own result.
 
-- **Log every poll** to a local file, one line per poll.
-- **Notify only** when the state changes, when a terminal result appears, or
-  after 3 polls in a row with no change. The 3-poll message is a stall report,
-  not a failure.
-- **Bind to the exact head SHA.** Read every bot comment for that SHA, not only
-  the latest comment. A later comment can be about an older head.
-- **Stop by itself** at a terminal state: review finished for this head and no
-  check pending, the PR merged or closed, or a time limit.
-- Keep the log file name outside any pattern the watcher deletes on start.
+Run the existing T0 command once as a supervised task from the Framework root
+and let the harness deliver its exit.
 
 ```bash
-LOG=<out>/watch.log; prev=""; same=0
-while :; do
-  state=$(<command that prints one line of state for the exact head SHA>)
-  echo "$(date -u +%H:%M:%S) $state" >> "$LOG"
-  if [ "$state" != "$prev" ]; then echo "$state"; prev=$state; same=0; else same=$((same + 1)); fi
-  [ "$same" -eq 3 ] && echo "no change for 3 polls: $state"
-  case "$state" in *terminal*) echo "DONE"; exit 0;; esac
-  sleep 60
-done
+python -m governance_tools.t0_delivery_status watch OWNER/REPO RUN_ID FULL_SHA watch.log
 ```
 
-Run the watcher as a background task too. Its printed lines are the only
-notifications. The log is there if you need the full history.
+The command logs each observation, prints changed states and sends one stall
+notice per stretch of three unchanged polls. Only the terminal attempt fetches
+job details. The final line counts jobs by conclusion, excluding the workflow
+itself. Consult the log for individual job names and conclusions. A workflow
+result does not establish merge eligibility.
+
+Exit 0 requires the bound run to report both `completed` and `success`. Exit 1
+means the run completed with another conclusion. Exit 2 means the observation
+failed or the time limit expired. In those cases keep the log for diagnosis.

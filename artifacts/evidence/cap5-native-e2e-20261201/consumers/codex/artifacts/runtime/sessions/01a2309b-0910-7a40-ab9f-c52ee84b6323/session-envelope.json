@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.1",
+  "session_id": "01a2309b-0910-7a40-ab9f-c52ee84b6323",
+  "started_at": "2026-12-01T07:56:40.578225+00:00",
+  "provider": "codex",
+  "repo_head_before": "10c8b12781c0a86ba238d513cdbf60cd5e4cb24c",
+  "closeout_path": "artifacts/session-closeout.txt",
+  "repo_binding": {
+    "consumer_root": "D:\\cap5-consumer-20261201",
+    "source": "codex_session_start"
+  }
+}

@@ -17,13 +17,14 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Sequence
 
 from governance_tools.composed_hook import (
-    MARKER, CompositionError, atomic_write_hook, declared_fragment, expected_hook,
+    MARKER, CompositionError, _git_environment, atomic_write_hook, declared_fragment, expected_hook,
     matches_prior_composition, normalized,
 )
 from governance_tools.copilot_instructions_projection import (
@@ -772,6 +773,7 @@ def _apply_copilot_surface(
     changed: list[str],
     backups: list[str],
     errors: list[str],
+    preserve_agent_docs: bool = False,
 ) -> str | None:
     mode = _apply_copilot_instructions(
         repo_root,
@@ -789,14 +791,15 @@ def _apply_copilot_surface(
         backups=backups,
         errors=errors,
     )
-    _apply_agent_contract_surfaces(
-        repo_root,
-        framework_root,
-        installed=installed,
-        changed=changed,
-        backups=backups,
-        errors=errors,
-    )
+    if not preserve_agent_docs:
+        _apply_agent_contract_surfaces(
+            repo_root,
+            framework_root,
+            installed=installed,
+            changed=changed,
+            backups=backups,
+            errors=errors,
+        )
     return mode
 
 
@@ -845,6 +848,8 @@ def install_copilot_vscode_lifecycle(
 def install_copilot_surface(
     repo_root: Path,
     framework_root: Path,
+    *,
+    preserve_agent_docs: bool = False,
 ) -> HookInstallApplyResult:
     """Install the whole managed Copilot surface: instructions plus lifecycle.
 
@@ -865,6 +870,7 @@ def install_copilot_surface(
         changed=changed,
         backups=backups,
         errors=errors,
+        preserve_agent_docs=preserve_agent_docs,
     )
     budget_report, budget_warnings = _codex_project_doc_budget(repo_root, installed)
     return HookInstallApplyResult(
@@ -945,12 +951,90 @@ def install_external_tree_identity_config(
     )
 
 
+def _matches_standard_hook(framework_root: Path, hook_name: str, installed: bytes) -> bool:
+    """Recognize exact current or reachable standard hooks, never marker-only edits."""
+    framework_root = framework_root.resolve()
+    relative = f"scripts/hooks/{hook_name}"
+    installed = normalized(installed)
+    if installed == _shell_hook_payload(framework_root / relative):
+        return True
+
+    def git(*args: str) -> bytes:
+        return subprocess.run(
+            ["git", "--no-replace-objects", "-c", f"safe.directory={framework_root.as_posix()}",
+             "-C", str(framework_root), *args],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=10,
+            env=_git_environment(),
+        ).stdout
+
+    try:
+        root = Path(os.fsdecode(git("rev-parse", "--show-toplevel")).strip())
+        if root.resolve() != framework_root:
+            return False
+        revisions = git("log", "--full-history", "--format=%H", "HEAD", "--", relative)
+        for revision in revisions.splitlines():
+            commit = revision.decode("ascii")
+            if not git("ls-tree", "-z", commit, "--", relative):
+                continue
+            if installed == normalized(git("show", f"{commit}:{relative}")):
+                return True
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def _codex_lifecycle_report(
+    repo_root: Path, framework_root: Path, operation: str,
+) -> tuple[Path, int, dict]:
+    """Read the selected checkout's verifier or installer report."""
+    target = repo_root / ".codex" / "hooks.json"
+    if target.resolve() != target or target.is_symlink() or target.parent.is_symlink():
+        raise ValueError("Codex lifecycle hook configuration is redirected")
+    entry = framework_root / "governance_tools" / "manage_agent_closeout.py"
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-B", str(entry), "--project-root", str(repo_root),
+         "--format", "json", operation, "--agent", "codex"],
+        cwd=framework_root, capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    payload = json.loads(result.stdout)
+    if not isinstance(payload, dict):
+        raise ValueError("Codex lifecycle command returned an invalid report")
+    return target, result.returncode, payload
+
+
+def _preflight_codex_lifecycle(repo_root: Path, framework_root: Path) -> None:
+    from governance_tools.codex_session_start_wiring import INSTALLED_CORRECTLY, NOT_INSTALLED
+
+    _, exit_code, payload = _codex_lifecycle_report(repo_root, framework_root, "verify")
+    # A missing or stale framework-owned Stop is installable even though the
+    # existing verifier exits 1. The installer repeats both checks before writing.
+    if (
+        exit_code not in (0, 1)
+        or payload.get("configuration_state") not in {
+            "missing", "standard_stale", "standard_duplicate", "standard", "project_adapter_verified",
+        }
+        or payload.get("session_start_state") not in {NOT_INSTALLED, INSTALLED_CORRECTLY}
+    ):
+        raise ValueError(payload.get("note") or "Codex lifecycle configuration could not be verified for installation")
+
+
+def _install_codex_lifecycle(repo_root: Path, framework_root: Path) -> tuple[Path, bool]:
+    target, exit_code, payload = _codex_lifecycle_report(repo_root, framework_root, "install")
+    if exit_code or payload.get("status") not in {"installed", "already_installed", "already_configured"}:
+        raise ValueError(payload.get("message") or "Codex lifecycle installer did not succeed")
+    if target.resolve() != target or not target.is_file():
+        raise ValueError("Codex lifecycle installer did not leave a local hook file")
+    return target, payload["status"] == "installed"
+
+
 def install_governance_hooks(
     repo_root: Path,
     framework_root: Path,
     *,
     include_copilot: bool = True,
     repository_identities: Sequence[str] | None = None,
+    dry_run: bool = False,
+    codex_lifecycle: bool = False,
 ) -> HookInstallApplyResult:
     repo_root = repo_root.resolve()
     framework_root = framework_root.resolve()
@@ -968,6 +1052,18 @@ def install_governance_hooks(
         errors.append(f"missing framework hooks source: {source_hook_dir}")
     payloads: dict[str, bytes] = {}
     try:
+        # Read both candidates before any writes. Marker helpers deliberately
+        # suppress read errors elsewhere; preflight must refuse those errors.
+        existing_hooks: dict[str, bytes] = {}
+        for hook_name in HOOK_NAMES:
+            target = hook_dir / hook_name
+            if target.is_symlink():
+                raise CompositionError(f"symlink hook {target}; refusing overwrite")
+            if target.is_file():
+                try:
+                    existing_hooks[hook_name] = target.read_bytes()
+                except OSError as exc:
+                    raise CompositionError(f"cannot read existing hook {target}; refusing overwrite: {exc}") from exc
         fragment = declared_fragment(repo_root)
         for hook_name in HOOK_NAMES:
             source = source_hook_dir / hook_name
@@ -975,23 +1071,46 @@ def install_governance_hooks(
                 payloads[hook_name] = expected_hook(repo_root, hook_name, _shell_hook_payload(source))
             elif fragment is not None:
                 errors.append(f"missing source hook: {source}")
-        target = hook_dir / "pre-push"
-        if fragment is None and target.is_file() and MARKER in target.read_bytes():
+        existing_push = existing_hooks.get("pre-push")
+        if fragment is None and existing_push is not None and MARKER in existing_push:
             errors.append("installed consumer extension has no valid declaration; refusing overwrite")
-        if fragment is not None and (target.exists() or target.is_symlink()):
-            if target.is_symlink() or (
-                normalized(target.read_bytes()) != payloads.get("pre-push")
-                and not matches_prior_composition(framework_root, target.read_bytes(), fragment)
+        if fragment is not None and existing_push is not None:
+            if (
+                normalized(existing_push) != payloads.get("pre-push")
+                and not matches_prior_composition(framework_root, existing_push, fragment)
             ):
                 errors.append("declared composed pre-push differs from expected hook; refusing overwrite")
+        # Check both hooks before identity/config writes or any hook backup.
+        # A framework marker identifies ownership, not unedited standard bytes.
+        for hook_name in HOOK_NAMES:
+            if hook_name == "pre-push" and fragment is not None:
+                continue  # The stricter declared-composition check above owns it.
+            existing = existing_hooks.get(hook_name)
+            if existing is not None and FRAMEWORK_MARKER.encode("utf-8") in existing:
+                if not _matches_standard_hook(
+                    framework_root, hook_name, existing,
+                ):
+                    errors.append(f"framework-marked {hook_name} differs from standard hook; refusing overwrite")
     except (CompositionError, OSError) as exc:
         errors.append(str(exc))
+    if codex_lifecycle and not errors:
+        try:
+            _preflight_codex_lifecycle(repo_root, framework_root)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            errors.append(f"Codex lifecycle preflight failed: {exc}")
     if errors:
         return HookInstallApplyResult(
             ok=False,
             repo_root=str(repo_root),
             framework_root=str(framework_root),
             errors=errors,
+        )
+
+    if dry_run:
+        return HookInstallApplyResult(
+            ok=True,
+            repo_root=str(repo_root),
+            framework_root=str(framework_root),
         )
 
     _apply_external_tree_identity_config(
@@ -1054,6 +1173,15 @@ def install_governance_hooks(
     _, dependency_errors = validate_self_smoke_dependency(framework_root)
     errors.extend(dependency_errors)
     budget_report, budget_warnings = _codex_project_doc_budget(repo_root, installed)
+    if codex_lifecycle and not errors:
+        try:
+            native_path, native_changed = _install_codex_lifecycle(repo_root, framework_root)
+            installed.append(str(native_path))
+            if native_changed:
+                changed.append(str(native_path))
+            budget_warnings.append("Codex lifecycle configured; host trust and execution are separate.")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            errors.append(f"Codex lifecycle installation failed: {exc}")
     return HookInstallApplyResult(
         ok=not errors,
         repo_root=str(repo_root),
@@ -1102,11 +1230,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Install the managed Copilot surface (instructions plus lifecycle); do not touch git hooks.",
     )
     parser.add_argument(
+        "--preserve-agent-docs", action="store_true",
+        help="With --copilot-only, leave AGENTS.md, CLAUDE.md and GEMINI.md untouched.",
+    )
+    parser.add_argument(
         "--copilot-vscode-only", action="store_true",
         help="Retire legacy VS Code lifecycle registrations, preserving custom hooks and the managed manifest.",
     )
     parser.add_argument("--format", choices=("human", "json"), default="human")
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="Check hook overwrite safety without writing any files (requires --hooks-only).",
+    )
+    parser.add_argument(
+        "--codex-lifecycle", action="store_true",
+        help="Configure the existing Codex SessionStart and Stop hooks without changing host trust.",
+    )
     args = parser.parse_args(argv)
+
+    if args.preserve_agent_docs and not args.copilot_only:
+        parser.error("--preserve-agent-docs requires --copilot-only")
+
+    if args.codex_lifecycle and (args.identity_config_only or args.copilot_only
+                                 or args.copilot_instructions_only or args.copilot_vscode_only):
+        parser.error("--codex-lifecycle requires the common hook installer")
+
+    if args.dry_run and not args.hooks_only:
+        parser.error("--dry-run requires --hooks-only")
 
     exclusive = [
         args.hooks_only,
@@ -1126,7 +1276,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.copilot_vscode_only:
         result = install_copilot_vscode_lifecycle(args.repo, args.framework_root)
     elif args.copilot_only:
-        result = install_copilot_surface(args.repo, args.framework_root)
+        result = install_copilot_surface(
+            args.repo, args.framework_root, preserve_agent_docs=args.preserve_agent_docs
+        )
     elif args.copilot_instructions_only:
         result = install_copilot_instructions(args.repo, args.framework_root)
     elif args.identity_config_only:
@@ -1141,6 +1293,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.framework_root,
             include_copilot=not args.hooks_only,
             repository_identities=args.repository_ids,
+            dry_run=args.dry_run,
+            codex_lifecycle=args.codex_lifecycle,
         )
     if args.format == "json":
         print(json.dumps(asdict(result), ensure_ascii=False, indent=2))

@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -X utf8 -m pytest -q tests/test_agent_run_and_quiet_watch.py tests/test_orchestrator_batch_status.py",
+  "exit_code": 0,
+  "started_at": "2026-12-11T08:01:00Z",
+  "finished_at": "2026-12-11T08:01:05Z",
+  "runner": "codex-windows",
+  "linked_commit": "88f0ebaba38d86050b302d12e31a46fbc536aa30",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-o300-quiet-watch.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

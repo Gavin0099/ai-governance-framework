@@ -858,3 +858,40 @@ def test_vscode_config_with_wrong_event_wiring_is_not_governed() -> None:
     result = validate_hook_install(repo_root)
 
     assert result.checks["copilot_vscode_hooks_governed"] is False
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_projection_uses_requested_or_self_hosted_source_without_hiding_hook_drift(explicit: bool) -> None:
+    repo, installed = _checkpoint_fixture("projection_source_" + str(explicit))
+    _write(repo / "governance/framework.lock.json", '{"_self_reference_note":"self assessment"}')
+    _write(repo / "governance_tools/adoption_doctor.py", "")
+    _write(repo / "governance_tools/hook_install_validator.py", "")
+    _write(repo / "governance/SYSTEM_PROMPT.md", _CANONICAL_SYSTEM_PROMPT)
+    _write(repo / ".github/copilot-instructions.md", _governed_instructions(_CANONICAL_SYSTEM_PROMPT))
+    _write(installed / "governance/SYSTEM_PROMPT.md", _CANONICAL_SYSTEM_PROMPT.replace("milestone", "older"))
+    if explicit:
+        (repo / "governance/framework.lock.json").unlink()
+    result = validate_hook_install(repo, repo if explicit else None)
+    assert result.checks["copilot_checkpoint_matches_canonical"] is True
+    assert result.framework_root == str(installed.resolve())
+    assert result.comparison_framework_root == str(repo.resolve())
+    assert result.checks["hook_root_matches_comparison"] is False
+    assert any(str(installed.resolve()) in w and str(repo.resolve()) in w for w in result.warnings)
+    assert str(repo.resolve()) in format_human(result)
+    assert json.loads(format_json(result))["comparison_framework_root"] == str(repo.resolve())
+
+    # Passing document comparison must not mask a broken installed dependency.
+    (installed / "governance_tools/plan_freshness.py").unlink()
+    broken = validate_hook_install(repo, repo if explicit else None)
+    assert not broken.valid
+    assert any("plan_freshness.py" in e for e in broken.errors)
+
+
+def test_missing_comparison_source_does_not_fall_back_to_matching_installed_copy() -> None:
+    repo, installed = _checkpoint_fixture("missing_comparison_source")
+    _write(repo / ".github/copilot-instructions.md", _governed_instructions(_CANONICAL_SYSTEM_PROMPT))
+    result = validate_hook_install(repo, repo / "missing")
+    assert not result.checks["copilot_checkpoint_matches_canonical"]
+    assert result.framework_root == str(installed.resolve())
+    assert not result.checks["hook_root_matches_comparison"]
+    assert any("missing" in w for w in result.warnings)

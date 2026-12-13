@@ -16,6 +16,59 @@
 - stage_owner: main_thread | implementer | reviewer | human
 - last_updated_at:
 
+## routing observations
+
+Replace the example values with controller-observed data. Keep actual carrier
+identifiers and evidence references. `as_of` is the status observation cutoff.
+
+```json
+{
+  "task_id": "example",
+  "as_of": "2026-11-30T10:10:00Z",
+  "main": {
+    "thread_id": "main-thread",
+    "invocation_id": "main-turn-request",
+    "started_at": "2026-11-30T10:00:00Z"
+  },
+  "dispatches": []
+}
+```
+
+Each dispatch records `dispatch_id`, `stage`, `role`, `thread_id`,
+`parent_id`, `started_at`, and optional `requested_model` and
+`requested_effort`. Its nested `ack` records the same dispatch ID,
+thread ID and parent ID, plus `observed_at` and `evidence_ref`. The nested
+`result` uses `source_thread_id` for the actual thread that returned it,
+with the dispatch and parent IDs, `observed_at` and `evidence_ref`.
+For reviews, add controller-observed `fresh_context` and the exact `target`
+from the Task Packet to the dispatch. The result supplies the same `target`,
+`inspected_evidence_refs` from the Task Packet's review inputs, and `verdict`.
+Use the Review Report's `pass`, `changes requested`, or `blocked` verdict.
+The Review Packet spellings `ACCEPT`, `CHANGES_REQUESTED`, and `BLOCKED`
+also work. For a blocked review, transcribe the report's reason in
+`result.reason` and keep the original report as the result evidence.
+Use distinguishable references for dispatch acknowledgement and result.
+
+A separately collected native event file is a JSON array. Each entry includes
+`task_id`, `platform`,
+`invocation_id` (dispatch ID for a subagent), `parent_id` (null for Main),
+`role`, `observed_at`, `evidence_ref`, and the native `event` envelope.
+Set the same `platform` on the matching invocation in this Run State and the
+following identifiers from the native transport:
+
+- `codex_app_server`: `turn_id`, paired with the invocation's `thread_id`.
+- `claude_code`: assistant `native_session_id`, `native_event_id` (assistant
+  event UUID), and `native_message_id`. For a subagent, also set
+  `native_parent_tool_use_id`. Keep the native assistant event envelope.
+- `copilot_cli` / `vscode_copilot`: SDK JSON-RPC `session.event`
+  `native_session_id` and `native_event_id` for its `assistant.usage` event.
+  For a subagent, also bind `native_agent_id` and
+  `native_parent_tool_use_id` through the native dispatch.
+
+Review the native source independently before using the controller attestation
+flags. A capture without controller approval, packet field, or subagent statement supplies
+no verified observation.
+
 ## allowed_actions
 
 - record pending implementer or reviewer state

@@ -1,0 +1,160 @@
+{
+  "scope": "Five authorized native review turns. Token counts are endpoint differences for one listed reviewer thread, checked against unique provider responses; completeness is for that listed session only. Inputs retained only redacted metadata during replay. No transcript or charge attribution.",
+  "previous_tip": "cc5630f83b0eecd87d374814d3738bfcdccfc273",
+  "files_sha256": {
+    "scripts/g4_work_item_observer.py": "60c16c2e6e1cf17b1c400b3bdad02565a6796d1c1381aa478e3420ec43f2bcc9",
+    "tests/test_g4_work_item_observer.py": "67e155eed53efb02cc2774e4763fb341d734eacca48c195aa6fe52715b2633e0"
+  },
+  "cases": [
+    {
+      "phase": "F13 initial independent review",
+      "input_prefix_sha256": "09b513e5d8dc7ce539d6ab0360ff05b607e31c656db904ff3968ae82aa16cc80",
+      "turn_lines": [
+        174,
+        237
+      ],
+      "responses": 7,
+      "provider_tokens": 729243,
+      "previous": {
+        "observed_tokens": 729243,
+        "session_complete": false,
+        "roles": [
+          "subagent"
+        ],
+        "anomalies": [
+          "invalid_native_thread_usage"
+        ]
+      },
+      "corrected": {
+        "observed_tokens": 729243,
+        "session_complete": true,
+        "roles": [
+          "subagent"
+        ],
+        "anomalies": []
+      }
+    },
+    {
+      "phase": "F13 corrected exact HEAD independent review",
+      "input_prefix_sha256": "f90edb17bc0fcd5ab181707614f7227df6b4a0709f50d3528731dbaa4e9d6593",
+      "turn_lines": [
+        238,
+        274
+      ],
+      "responses": 4,
+      "provider_tokens": 453003,
+      "previous": {
+        "observed_tokens": 453003,
+        "session_complete": false,
+        "roles": [
+          "subagent"
+        ],
+        "anomalies": [
+          "invalid_native_thread_usage"
+        ]
+      },
+      "corrected": {
+        "observed_tokens": 453003,
+        "session_complete": true,
+        "roles": [
+          "subagent"
+        ],
+        "anomalies": []
+      }
+    },
+    {
+      "phase": "R06 and Bookstore partial independent review",
+      "input_prefix_sha256": "d7fd9034c1d6c7a5d4cdb7de1a6903e8108abbe67d1f7c3568ca8168e0053563",
+      "turn_lines": [
+        191,
+        263
+      ],
+      "responses": 9,
+      "provider_tokens": 1201966,
+      "previous": {
+        "observed_tokens": 1201966,
+        "session_complete": false,
+        "roles": [
+          "subagent"
+        ],
+        "anomalies": [
+          "invalid_native_thread_usage"
+        ]
+      },
+      "corrected": {
+        "observed_tokens": 1201966,
+        "session_complete": true,
+        "roles": [
+          "subagent"
+        ],
+        "anomalies": []
+      }
+    },
+    {
+      "phase": "G4 initial review",
+      "input_prefix_sha256": "4d210f372957cbd4af0a736466187821eadba51fb9a85c0e40e99e3a39f81546",
+      "turn_lines": [
+        225,
+        333
+      ],
+      "responses": 12,
+      "provider_tokens": 1492694,
+      "previous": {
+        "observed_tokens": 1492694,
+        "session_complete": false,
+        "roles": [
+          "subagent"
+        ],
+        "anomalies": [
+          "invalid_native_thread_usage"
+        ]
+      },
+      "corrected": {
+        "observed_tokens": 1492694,
+        "session_complete": true,
+        "roles": [
+          "subagent"
+        ],
+        "anomalies": []
+      }
+    },
+    {
+      "phase": "G4 corrected review",
+      "input_prefix_sha256": "2317e13b94730954b23bc21919025a052a64746abd158db3d126095ba57af182",
+      "turn_lines": [
+        334,
+        389
+      ],
+      "responses": 6,
+      "provider_tokens": 831417,
+      "previous": {
+        "observed_tokens": 831417,
+        "session_complete": false,
+        "roles": [
+          "subagent"
+        ],
+        "anomalies": [
+          "invalid_native_thread_usage"
+        ]
+      },
+      "corrected": {
+        "observed_tokens": 831417,
+        "session_complete": true,
+        "roles": [
+          "subagent"
+        ],
+        "anomalies": []
+      }
+    }
+  ],
+  "validated_implementation_commit": "ab54ca10bddc54f34eaaf2d6bc865091fcb15cbe",
+  "git_blobs": {
+    "scripts/g4_work_item_observer.py": "85a80ee7de651f26592458de6c4d7b2d7585f583",
+    "tests/test_g4_work_item_observer.py": "2ae6cb526e6cf975788b0168f19da4e9a77dbfd2"
+  },
+  "independent_review": {
+    "decision": "accepted",
+    "scope": "thread ownership, two sibling roles and foreign or missing thread IDs",
+    "diff_sha256": "ac4acf5a6f28e654f927ca4ef1ae67302315a122c8d47d11a247f396570397b9"
+  }
+}

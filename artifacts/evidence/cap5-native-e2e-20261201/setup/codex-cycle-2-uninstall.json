@@ -1,0 +1,1 @@
+{"hooks": {"SessionStart": [{"matcher": "^(startup|resume|clear|compact)$", "hooks": []},{"matcher": "^(startup|resume|clear|compact)$", "hooks": []}]}}

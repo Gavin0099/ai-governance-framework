@@ -63,6 +63,7 @@ Selected tests passed does not mean production ready. Any wording that implies o
 ## verdict
 
 - pass | changes requested | blocked
+- reason (for a blocked review):
 
 ## claim_ceiling
 

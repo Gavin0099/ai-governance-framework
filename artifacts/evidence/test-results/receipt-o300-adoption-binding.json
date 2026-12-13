@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B -X utf8 -c \"from pathlib import Path\nimport hashlib,subprocess as sp,json\nfrom governance_tools.adoption_doctor import inspect_adoption\nfrom governance_tools.hook_install_validator import validate_hook_install\ndef git(*a):return sp.check_output(['git',*a])\ndef sha(b):return hashlib.sha256(b).hexdigest()\nassert git('rev-parse','HEAD').decode().strip()=='e082e4ace25a4a15ee3e4de4a5459c045872c71a'\nh=sha(git('diff','HEAD^','HEAD','--binary','--no-ext-diff'))\nassert h=='a86f068252a9019287cbb455c950247740481c62625746e7381dc6de40f20f07'\np=Path.cwd()\nassert inspect_adoption(p).adoption_class.value=='repo_owned_framework_path'\nassert Path(validate_hook_install(p).comparison_framework_root)==p\ne=p.parents[1]/'7f68/ai-governance-framework/memory/evidence/o300-adoption-20261213'\ndef read(k):return json.loads((e/(k+'.json')).read_text(encoding='utf-8'))\nfor k,rc,log in [('scope-cleanenv','rc','output_sha256'),('precommit','exit','log_sha256')]:\n r=read(k);assert r[rc]==0 and r['patch']==h and r[log]==sha((e/(k+'.txt')).read_bytes())\n print(k,rc,0,r[log])\nassert '265 passed, 1 skipped' in read('scope-cleanenv')['result']\nassert read('review')['patch']==h and read('review')['final'].startswith('ACCEPT')\ns=read('same-input');assert s['patch']==h and s['diffs']==[{}]*6\nb,c=[s['runs'][k] for k in ('before','after')]\nassert b['tree']==c['tree']==git('rev-parse','HEAD^^{tree}').decode().strip()\nassert c['roots']==b['roots']\nfor i,(x,y) in enumerate(zip(b['trials'],c['trials'])):\n assert x['after_correction']==y['raw'] and not y['extra']\n assert x['raw']['linked_mutation_blocked']==y['raw']['linked_mutation_blocked']==(i%3!=0)\n assert x['raw']['hook_dependencies']==y['raw']['hook_dependencies']\n assert y['raw']['checkpoint']==(i%3!=0)\n assert Path(y['raw']['projection_source'])==Path(y['root'])\nprint('Scope: local source identity, receipt integrity, 6 corrected outcomes and unchanged hook mutation guard. Native adoption unverified.')\"",
+  "exit_code": 0,
+  "started_at": "2026-12-13T06:43:43Z",
+  "finished_at": "2026-12-13T06:43:44Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "e082e4ace25a4a15ee3e4de4a5459c045872c71a",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-o300-adoption-binding.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

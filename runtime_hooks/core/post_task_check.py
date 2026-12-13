@@ -900,6 +900,7 @@ def run_post_task_check(
         else:
             snapshot_result = create_session_snapshot(
                 memory_root=memory_root,
+                project_root=observed_project_root,
                 task=snapshot_task or fields.get("PLAN", "unspecified-task"),
                 summary=snapshot_summary or "Post-task candidate memory snapshot",
                 source_text=response_text,
