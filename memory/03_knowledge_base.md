@@ -771,3 +771,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: `e082e4ace25a4a15ee3e4de4a5459c045872c71a`
 - Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-adoption-binding.json artifacts/evidence/test-results/receipt-o300-adoption-binding.txt -> exit_code=0
 - Daily record: `memory/2026-12-13.md` (memory_record, commit `e082e4ace25a4a15ee3e4de4a5459c045872c71a`).
+
+## CANDIDATE / UNREVIEWED: Operator preview accepted an empty T0 command
+- Root cause: The CLI preview selected a route separately, bypassing the dispatcher's command argument validation.
+- Fix: Use dispatch_task with dry_run enabled so preview and execution validate the same inputs before any attempt.
+- Fix commit: 183d363152ef2bdb80a987261623a531e7e5f6e7
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-unit-dispatch.json artifacts/evidence/test-results/receipt-o300-unit-dispatch.txt -> exit_code=0
+- Daily record: memory/2026-12-13.md (memory_record, commit 183d363152ef2bdb80a987261623a531e7e5f6e7)

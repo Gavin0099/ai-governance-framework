@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- O300 F11/F12/F18 T0 Quiet Watch at c8547388. Static review accepted. Run 49084890460 matched 7 successful and 5 skipped jobs. Cost effect unknown. <!-- memory_record_projection:active-task-summary:934a7d73d52ce1ba1c99b5b5ba521b23c00956334a068bfe3f8bdaa23ff3a50e -->
+- O300 F12/F16/F18/F23 at 183d3631: approved-unit status and operator preview validation reviewed together. Native selection and overall savings remain open. <!-- memory_record_projection:active-task-summary:9e0e2ce1fc5640960b2f9d0863ae2af9630a45cc1db11a068bc6ad6dc680cd99 -->
