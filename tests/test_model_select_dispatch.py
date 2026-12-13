@@ -1106,6 +1106,79 @@ def vscode_fixture(tmp_path):
     return repo, state, envelope, path
 
 
+@pytest.mark.parametrize("level", ["standard", "high", "max"])
+def test_fusion_explicit_tier_preserves_cli_and_bound_model(policy, tmp_path, native_copilot, level):
+    state = tmp_path / "state"
+    profile = f"fusion:{level}"
+
+    def run(command, **kwargs):
+        assert command[7:] == ["--model", "fusion", "--fusion-tier", level]
+        assert kwargs["env"]["AI_GOVERNANCE_COPILOT_ROUTED"] == "1"
+        events = copilot_events(tmp_path, selected="fusion", tier=None)
+        events[0]["data"]["fusionTier"] = level
+        copilot_state(state, tmp_path, events=events)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), \
+            patch.object(dispatch, "_run_native_command", side_effect=run) as execute:
+        result = dispatch.dispatch_task(
+            "fix the parser", platform="copilot", cwd=tmp_path, policy_path=policy,
+            requested_profile=profile, strict_profile=True, available_profiles=[profile],
+            copilot_state_root=state)
+    execute.assert_called_once()
+    assert result["status"] == "COMPLETED" and result["model_verified"]
+    assert result["final_profile"] == profile and result["final_effective_model"] == COPILOT_MODEL
+    assert result["attempts"][0]["model_evidence"]["fusion_tier"] == level
+
+
+@pytest.mark.parametrize("profile,available,mode", [
+    ("fusion", ["fusion"], "full"),
+    ("fusion:fast", ["fusion:fast"], "full"),
+    ("fusion:High", ["fusion:High"], "full"),
+    ("fusion:high", None, "full"),
+    ("fusion:max", ["fusion:standard"], "full"),
+    ("fusion:standard", ["fusion:standard", "auto:balance"], "auto_only"),
+])
+def test_fusion_request_does_not_fall_back_or_launch(policy, profile, available, mode):
+    execute = Mock()
+    result = dispatch.dispatch_task(
+        "summarize this document", platform="copilot", policy_path=policy,
+        requested_profile=profile, available_profiles=available, account_mode=mode, executor=execute)
+    assert result["status"] == "HOLD" and not result["executed"]
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["missing", "wrong", "auto", "mixed", "marker", "no_usage", "stdout"])
+def test_fusion_incomplete_or_conflicting_native_evidence_holds_once(
+        policy, tmp_path, native_copilot, case):
+    state = tmp_path / "state"
+    events = copilot_events(tmp_path, selected="fusion", tier=None)
+    if case not in ("missing", "stdout"):
+        events[0]["data"]["fusionTier"] = "max" if case == "wrong" else "high"
+    if case == "auto":
+        events[0]["data"]["autoTier"] = "intelligence"
+    if case == "mixed":
+        events.insert(1, {"type": "session.model_change", "data": {"newModel": "auto"}})
+    if case == "marker":
+        events[1]["data"]["responseModel"] = "fusion"
+    if case == "no_usage":
+        del events[2:]
+
+    def run(command, **kwargs):
+        copilot_state(state, tmp_path, events=events)
+        return subprocess.CompletedProcess(command, 0, '{"fusionTier":"high","model":"test"}', "timeout")
+
+    with patch.object(dispatch.uuid, "uuid4", return_value=COPILOT_SID), \
+            patch.object(dispatch, "_run_native_command", side_effect=run) as execute:
+        result = dispatch.dispatch_task(
+            "fix the parser", platform="copilot", cwd=tmp_path, policy_path=policy,
+            requested_profile="fusion:high", available_profiles=["fusion:high"],
+            copilot_state_root=state)
+    execute.assert_called_once()
+    assert result["status"] == "HOLD" and not result["model_verified"]
+    assert result["same_tier_retry_count"] == result["escalation_count"] == 0
+
+
 @pytest.mark.parametrize("host", ["nt", "posix"])
 @pytest.mark.parametrize("profile,model,tier,effort", [
     ("auto:balance", COPILOT_MODEL, "balance", None),
@@ -1121,6 +1194,7 @@ def test_builtin_copilot_routes_argv_and_binds_exact_native_cli_usage(
         assert command[:5] == [str(native_copilot), "--session-id", COPILOT_SID, "--output-format", "json"]
         assert command[5:7] == ["-p", task] and kwargs["input"] is None
         assert kwargs["cwd"] == str(tmp_path)
+        assert kwargs["env"]["AI_GOVERNANCE_COPILOT_ROUTED"] == "1"
         assert command[7:] == (["--model", "auto", "--auto-tier", tier] if tier else
                                ["--model", model] + (["--reasoning-effort", effort] if effort else []))
         copilot_state(state, tmp_path, events=copilot_events(tmp_path, selected="auto" if tier else model,
@@ -2787,6 +2861,48 @@ def run_copilot(policy, tmp_path, events, **kwargs):
         result = dispatch.dispatch_task("summary", platform="copilot", cwd=tmp_path, policy_path=policy,
                                         copilot_state_root=state, **kwargs)
     return result, mocked
+
+
+@pytest.mark.parametrize("attributed", [True, False])
+def test_fusion_accounts_for_native_workers_without_second_dispatch(policy, tmp_path, native_copilot, attributed):
+    events = multi_agent_events(tmp_path, tier=None, agents=attributed)
+    events[0]["data"].update(selectedModel="fusion", fusionTier="high")
+    result, run = run_copilot(policy, tmp_path, events, requested_profile="fusion:high",
+                              available_profiles=["fusion:high"])
+    run.assert_called_once()
+    assert result["model_verified"] is attributed
+    if attributed:
+        assert result["status"] == "COMPLETED"
+        attempt = result["attempts"][0]
+        assert attempt["model_evidence"]["agents"]["8e3d7e45"]["models"].keys() == {SUB_MODEL}
+        assert attempt["usage"]["input_tokens"] == COPILOT_USAGE["inputTokens"] * 11
+        assert result["total_cost_usd"] is None
+    else:
+        assert result["status"] == "HOLD"
+
+
+@pytest.mark.parametrize("profile", ["auto:balance", COPILOT_MODEL])
+def test_auto_and_fixed_profiles_cannot_use_fusion_receipts(policy, tmp_path, native_copilot, profile):
+    events = copilot_events(tmp_path, tier=None, selected="fusion")
+    events[0]["data"]["fusionTier"] = "high"
+    result, run = run_copilot(policy, tmp_path, events, requested_profile=profile,
+                              available_profiles=[profile], account_mode="auto_only" if profile == "auto:balance" else "full")
+    run.assert_called_once()
+    assert result["status"] == "HOLD" and not result["model_verified"]
+    assert result["hold_reason"] == "copilot_fusion_profile_mismatch"
+
+
+def test_fusion_cannot_accept_an_injected_executor_or_bypass_scoped_isolation(policy):
+    args = dict(platform="copilot", requested_profile="fusion:max", available_profiles=["fusion:max"],
+                policy_path=policy)
+    execute = Mock()
+    result = dispatch.dispatch_task("fix the parser", executor=execute, **args)
+    assert result["hold_reason"] == "copilot_fusion_native_required"
+    execute.assert_not_called()
+    with patch.object(dispatch, "_run_native_command") as run:
+        restricted = dispatch.dispatch_task("fix the parser", tool_grant="read", **args)
+    assert restricted["status"] == "HOLD" and not restricted["executed"]
+    run.assert_not_called()
 
 
 def test_auto_subagent_on_another_model_is_attributed_and_accepted(policy, tmp_path, native_copilot):

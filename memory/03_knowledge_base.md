@@ -748,3 +748,19 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: `5dd691ae771e0b16fb301ec4f9899547265fa8f6`
 - Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-f16-native-effort.json artifacts/evidence/test-results/receipt-o300-f16-native-effort.txt.gz -> exit_code=0
 - Daily record: `memory/2026-12-12.md` (memory_record, commit `5dd691ae771e0b16fb301ec4f9899547265fa8f6`).
+
+## CANDIDATE / UNREVIEWED: Copilot Fusion lost its tier in fixed-model dispatch
+
+- Root cause: The CLI adapter treated the bare Fusion mode as a concrete model. The command omitted the tier and the verifier expected the mode name as the response model.
+- Fix: Require the requested Fusion tier in the eligible inventory. Bind it to native session metadata, concrete responses and usage. Hold on missing evidence without another attempt.
+- Fix commit: `bd14a90caa687be7c67ce096a1daddf545d84716`
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-f16-routing-binding.json artifacts/evidence/test-results/receipt-o300-f16-routing-binding.txt -> exit_code=0
+- Daily record: `memory/2026-12-13.md` (memory_record, commit `bd14a90caa687be7c67ce096a1daddf545d84716`).
+
+## CANDIDATE / UNREVIEWED: Shared route hints recommended unavailable or duplicate delegation
+
+- Root cause: The Claude delegation instruction reached agy 1.5.10 subagents without command execution and Copilot sessions with an existing assignment.
+- Fix: Keep agy test execution on the authorized main session or T0. Suppress Copilot model recommendations for routed children and explicit assignments. Preserve qualified cross-provider choices.
+- Fix commit: `bd14a90caa687be7c67ce096a1daddf545d84716`
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-f16-routing-binding.json artifacts/evidence/test-results/receipt-o300-f16-routing-binding.txt -> exit_code=0
+- Daily record: `memory/2026-12-13.md` (memory_record, commit `bd14a90caa687be7c67ce096a1daddf545d84716`).

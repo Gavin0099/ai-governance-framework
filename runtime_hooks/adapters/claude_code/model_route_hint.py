@@ -19,7 +19,7 @@ from pathlib import Path
 FRAMEWORK_ROOT = Path(__file__).resolve().parents[3]
 
 
-def route_hint(prompt: str, platform: str = "claude") -> str | None:
+def route_hint(prompt: str, platform: str = "claude", *, native_assigned: bool = False) -> str | None:
     """Return the context line for one prompt, or None when nothing applies."""
     if str(FRAMEWORK_ROOT) not in sys.path:
         sys.path.insert(0, str(FRAMEWORK_ROOT))
@@ -40,9 +40,22 @@ def route_hint(prompt: str, platform: str = "claude") -> str | None:
     if tier == "T0":
         return (f"[Model Select] This request routes to T0 ({reason}). Run the deterministic "
                 "command yourself; do not use a model or a subagent for it.")
+    if native_assigned:
+        return None
     effort = route.get("effective_effort")
     target = f"`{profile}`" + (f" at effort `{effort}`" if effort else "")
-    return (f"[Model Select] This request routes to {tier} -> {target} ({reason}). "
+    prefix = f"[Model Select] This request routes to {tier} -> {target} ({reason}). "
+    if platform == "antigravity":
+        # agy subagent aliases cannot select these profiles or execute commands.
+        return (prefix + "Main-session profile only. Keep commands, tests and reproductions in "
+                "the authorized main session. Do not spawn a subagent or change models from this hint.")
+    if platform == "copilot":
+        args = f", and `reasoning_effort` `{effort}`" if effort else ""
+        return (prefix + "Reference only for separately authorized manual routing "
+                f"with the `task` tool and model `{profile}`{args}. Do not dispatch from this hint. "
+                "Keep Auto, Fusion and fixed assignments intact. Hold manual dispatch if "
+                "account eligibility, model availability or budget is unknown.")
+    return (prefix +
             f"Standing project rule from the owner: unless your session model is `{profile}`, "
             f"hand the work to a subagent with the Agent tool and model `{profile}`, also when "
             "your session model is stronger. Give it the full task, scope and checks, verify "

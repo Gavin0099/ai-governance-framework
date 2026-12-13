@@ -43,17 +43,31 @@ def test_t0_does_not_instruct_task_or_reasoning_effort():
 
 
 def test_route_without_effort_keeps_model_only_instruction(monkeypatch):
-    from types import SimpleNamespace
+    from governance_tools import model_select_dispatch
 
-    original = "routes to T2 -> `example` (reason). Delegate with the Agent tool and model `example`."
-    monkeypatch.setitem(sys.modules, "model_route_hint", SimpleNamespace(route_hint=lambda *a, **kw: original))
-    text = hint._route_hint("example")
+    monkeypatch.setattr(model_select_dispatch, "select_route", lambda *a: {"effective_profile": "example"})
+    text = hint._route_hint("fix the parser bug")
     assert "with the `task` tool and model `example`" in text
     assert "reasoning_effort" not in text
 
 
 def test_no_signal_prompt_leaves_the_prompt_unchanged():
     assert hint.transform(_payload("ok")) == {}
+
+
+def test_native_dispatch_is_not_redelegated(monkeypatch):
+    base = _payload("fix the failing unit test bug in parser")
+    for fields in ({"selectedModel": "fusion"}, {"model": "Auto"}, {"fusionTier": "high"},
+                   {"autoTier": "balance"}, {"model": "claude-sonnet-5.5"}):
+        out = hint.transform({**base, **fields})
+        assert "task` tool" not in str(out) and "gemini-4-hydrogen" not in str(out)
+    # A missing platform identity does not grant permission to delegate.
+    text = hint.transform(base)["modifiedTransformedPrompt"]
+    assert "hand the work to a subagent" not in text
+    assert "manual" in text and "Fusion" in text
+    monkeypatch.setenv("AI_GOVERNANCE_COPILOT_ROUTED", "1")
+    assert hint.transform(base) == {}
+    assert "routes to T0" in hint.transform(_payload("run the tests"))["modifiedTransformedPrompt"]
 
 
 def test_subagent_payload_is_skipped_to_prevent_recursive_delegation():
