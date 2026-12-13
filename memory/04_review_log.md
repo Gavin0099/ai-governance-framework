@@ -5943,3 +5943,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-unit-dispatch.json artifacts/evidence/test-results/receipt-o300-unit-dispatch.txt -> exit_code=0
 - Next action: Use --unit for independent approved inventories. Keep formal dispatch and live model acceptance separate from previews.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:e1f122bc00906c52c7461aec8d5b85af962883df45ceeefea2212155c9d9693f -->
+### Canonical memory checkpoint — cli-20261213-210021
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `e1f122bc00906c52c7461aec8d5b85af962883df45ceeefea2212155c9d9693f`
+- Commit binding: `d7b4c77747a937779d8082a577d9cf93b0485366` (bound)
+- Record: PR #350 reconciled main 576ef75b. Independent reviewer pr350_review requested changes on tree 17f03ff3 for delayed local claims after quoted CI output. The reviewer approved corrected tree a49ba176 after seven parser probes and the fixture-only delta to 2dc30a44 (implementation d7b4c777). Both earlier c0392a1c blockers on ranges and quote attribution were addressed. Synthetic replay fixtures bind actual envelope bytes on coincident timestamps. No production binding, evidence eligibility, or gate changes.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-closeout-negation-350-20261213.json -> exit_code=0
+- Next action: Verify the final PR head, CI and exact owner decision before any merge.
+- PLAN reconciliation: `not_applicable`

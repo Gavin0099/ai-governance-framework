@@ -791,3 +791,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Round 3 root cause and fix: The splitter still left colon-, parenthesis-, and then-linked affirmative clauses under the preceding denial, while a dash could detach a tool name used as an apposition. `eefb17f1f783585e36a6cc7088eff18c82757394` adds the missing boundaries and keeps clear tool appositions attached to the denial. Standalone tool commands still reach the evidence check.
 - Round 3 test evidence: The same 11 review cases produced 5 failures on both `43e02236` and `c0392a1c` and all matched expectations after the fix. `artifacts/evidence/test-results/receipt-closeout-negation-round3-20261123.json` and its raw log record 632 passes; the closeout suite passed 812 with one PowerShell-dependent skip.
 - Round 3 daily record: memory/2026-11-23.md (memory_record, commit eefb17f1f783585e36a6cc7088eff18c82757394)
+
+## CANDIDATE / UNREVIEWED: CI quotes and number ranges can obscure a later check
+- Root cause: The negation splitter inferred ranges from adjacent digits and inferred CI scope from normalized quoted output, dropping delayed first-person execution claims.
+- Fix: Distinguish numeric and version ranges from later actions. Keep quoted CI output external and recognize local subjects within the following clause.
+- Fix commit: d7b4c77747a937779d8082a577d9cf93b0485366
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-closeout-negation-350-20261213.json -> exit_code=0
+- Daily record: memory/2026-12-13.md (memory_record, commit d7b4c77747a937779d8082a577d9cf93b0485366)
