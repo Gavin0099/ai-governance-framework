@@ -197,16 +197,17 @@ do not bypass routing or silently substitute a model after HOLD.
 
 ## Mission handoff
 
-A worker stops at its assigned DONE and returns its result. A controller with
-an active multi-task Mission uses [Select the next approved unit](../../docs/agent-run-and-quiet-watch.md#select-the-next-approved-unit)
-before handing the Mission back. At terminal CI or a local HOLD, reconcile the
-Owner's approved items and their acceptance work against current evidence.
-Carry forward unchanged conditions and keep items without a Packet visible.
-If another item has scope, budget, prerequisites and an available execution
-path, start it in this session. Otherwise record the outstanding conditions
-under the existing [M5 criteria](../../PLAN.md#m5-continuous-execution-acceptance).
-A completed Memory `next_step` or a merge grant for one HEAD supplies no
-authority for a different action.
+Workers stop at their assigned DONE and return results. At handoff, terminal
+CI or local HOLD, the active Mission controller checks all approved work,
+including acceptance items. Run from the Framework root:
+
+`python -m governance_tools.orchestrator_status --unit ID=PACKET --unit LOCAL_ID`
+
+Repeat `--unit` per item. [Exit 2 with rows](../../docs/agent-run-and-quiet-watch.md#select-the-next-approved-unit)
+preserves other results. Check items without Packets separately.
+Reuse current evidence. Start eligible work now if scope, budget, prerequisites
+and runtime permit. Otherwise [record blockers](../../PLAN.md#m5-continuous-execution-acceptance).
+Neither `next_step` nor another HEAD's approval grants authority.
 
 ## Pending gate check
 
