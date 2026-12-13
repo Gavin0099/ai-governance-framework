@@ -839,6 +839,24 @@ def evaluate_many(paths):
     return {"packets": packets, "summary": summary}
 
 
+def inspect_inventory(expected):
+    """Report each approved ID once, without inferring scope from packet paths."""
+    paths = dict.fromkeys(str(p) for p in expected.values() if p is not None)
+    batch = evaluate_many(paths)
+    packets = {row["task_packet"]: row for row in batch["packets"]}
+    for task_id, path in expected.items():
+        if path is None:
+            yield task_id, "UNKNOWN", "no packet assigned"
+            continue
+        row = packets[str(path)]
+        if "error" in row:
+            yield task_id, "UNKNOWN", row["error"]
+        elif row["task_id"] != task_id:
+            yield task_id, "UNKNOWN", f"packet identifies {row['task_id']}"
+        else:
+            yield task_id, row["status"], ""
+
+
 def _read_native_events(path, approved_digest, provenance):
     if path is None:
         if approved_digest is not None or provenance is not None:
@@ -856,15 +874,28 @@ def _read_native_events(path, approved_digest, provenance):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--task-packet", required=True, action="append")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--task-packet", action="append")
+    source.add_argument("--unit", action="append", metavar="ID[=PATH]",
+                        help="Compare each expected task with its packet, or give just its ID if absent")
     parser.add_argument("--native-events", type=Path, help="Optional, separately collected native event candidates")
     parser.add_argument("--approved-native-sha256", help="Exact digest checked by the controller")
     parser.add_argument("--approved-native-provenance", help="Original native capture independently checked by the controller")
     args = parser.parse_args(argv)
-    if len(args.task_packet) > 1:
+    if args.unit or len(args.task_packet) > 1:
         if any(value is not None for value in (
                 args.native_events, args.approved_native_sha256, args.approved_native_provenance)):
             parser.error("native event options require a single task packet")
+        if args.unit:
+            expected = {}
+            for value in args.unit:
+                task_id, sep, path = value.partition("=")
+                if not _nonempty(task_id) or task_id in expected or (sep and not _nonempty(path)):
+                    parser.error("use a unique ID or ID=PATH for each --unit")
+                expected[task_id] = path or None
+            rows = list(inspect_inventory(expected))
+            print(json.dumps(rows, separators=(",", ":")))
+            return 2 if any(status == "UNKNOWN" for _, status, _ in rows) else 0
         status = evaluate_many(args.task_packet)
         print(json.dumps(status, indent=2))
         return 2 if status["summary"]["errors"] else 0

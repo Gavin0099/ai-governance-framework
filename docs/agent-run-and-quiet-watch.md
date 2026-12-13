@@ -33,28 +33,18 @@ Include local diagnostics inside a slice. Keep an item visible even if it has
 no Task Packet yet. Building this list by globbing existing packets would
 silently drop exactly the work you need to find.
 
-From the framework root, pass that independent mapping of unique task IDs to
-packet paths (or `None`) to the existing read-only batch evaluator:
+From the Framework root, give the read-only batch evaluator each approved
+task ID and its packet. Use the ID alone for work without a packet.
 
-```python
-from governance_tools.orchestrator_status import evaluate_many
-
-
-def inspect_inventory(expected):
-    batch = evaluate_many(path for path in expected.values() if path is not None)
-    packets = {row["task_packet"]: row for row in batch["packets"]}
-    for task_id, path in expected.items():
-        if path is None:
-            yield task_id, "UNKNOWN", "no packet assigned"
-            continue
-        row = packets[str(path)]
-        if "error" in row:
-            yield task_id, "UNKNOWN", row["error"]
-        elif row["task_id"] != task_id:
-            yield task_id, "UNKNOWN", f"packet identifies {row['task_id']}"
-        else:
-            yield task_id, row["status"], ""
+```bash
+python -m governance_tools.orchestrator_status --unit build=build/packet.md --unit local-check --unit review=review/packet.md
 ```
+
+Each row contains the expected ID, status and diagnostic, in input order.
+Exit 2 with rows means at least one ID has no packet, an unreadable packet or
+an identity mismatch. Keep those rows as `UNKNOWN` and use the other results.
+Invalid arguments exit 2 without rows. Exit 0 means all IDs were evaluated.
+For full routing details, use `--task-packet` on the relevant packet.
 
 Read each unresolved item alongside the independent results. A `READY` packet
 has a free worker slot and at least one eligible route. A sibling can still

@@ -5932,3 +5932,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-t0-quiet-watch.json artifacts/evidence/test-results/receipt-o300-t0-quiet-watch.txt -> exit_code=0
 - Next action: Use the T0 watch command for the next authorized CI run. Compare equivalent outcomes before attributing any model cost change.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:9e0e2ce1fc5640960b2f9d0863ae2af9630a45cc1db11a068bc6ad6dc680cd99 -->
+### Canonical memory checkpoint — cli-20261213-184418
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `9e0e2ce1fc5640960b2f9d0863ae2af9630a45cc1db11a068bc6ad6dc680cd99`
+- Commit binding: `183d363152ef2bdb80a987261623a531e7e5f6e7` (bound)
+- Record: F12/F18/F23 f73d52c1 moved the operator inventory example to orchestrator_status --unit and reads each distinct supplied packet once. An offline comparison preserved missing and mismatched IDs alongside two completed items. F16 183d3631 removed a duplicate operator routing branch that accepted an empty T0 command in preview. Independent static review by review_t0_watch approved the combined patch SHA256 9981bee65ab02d2b4ba4ebb9532e96461de82f8f9d96e75e5608f1e319fe97c5, including integration with #512. Author ran 959 focused tests, local enforce smoke and 236 tests. Five CLI controls preserved valid previews and existing holds while rejecting the empty command. No new live model, merge or cost claim.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-unit-dispatch.json artifacts/evidence/test-results/receipt-o300-unit-dispatch.txt -> exit_code=0
+- Next action: Use --unit for independent approved inventories. Keep formal dispatch and live model acceptance separate from previews.
+- PLAN reconciliation: `not_applicable`

@@ -302,3 +302,50 @@ def test_duplicate_route_attempts_are_an_error_not_a_hidden_status(tmp_path, ear
     for entry in result["packets"]:
         assert set(entry) == {"task_packet", "error"}
     assert result["summary"]["by_status"] == {} and result["summary"]["terminal"] == []
+
+
+def test_units_keep_partial_results_and_reject_wrong_identity(batch, tmp_path):
+    missing = tmp_path / "missing.md"
+    shared = batch["ready-d"].rename(tmp_path / "d" / "check=1.md")
+    result = cli("--unit", f"hold-b={batch['hold-b']}", "--unit", "diagnostic",
+                 "--unit", f"missing={missing}", "--unit", f"other={shared}",
+                 "--unit", f"ready-d={shared}")
+    assert result.returncode == 2
+    rows = json.loads(result.stdout)
+    assert [row[:2] for row in rows] == [
+        ["hold-b", "HOLD"], ["diagnostic", "UNKNOWN"], ["missing", "UNKNOWN"],
+        ["other", "UNKNOWN"], ["ready-d", "READY"]]
+    assert "no packet" in rows[1][2] and "missing.md" in rows[2][2]
+    assert "ready-d" in rows[3][2]
+
+
+def test_unit_status_is_compact_even_for_one_packet(batch):
+    result = cli("--unit", f"done-a={batch['done-a']}")
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == [["done-a", "COMPLETED", ""]]
+
+
+@pytest.mark.parametrize("extra", [
+    ["--unit", "same"], ["--unit", "=packet"], ["--unit", "bad="],
+    ["--task-packet", "p.md"], ["--native-events", "capture.json"],
+    ["--approved-native-sha256", "a" * 64], ["--approved-native-provenance", "ref"],
+])
+def test_units_reject_ambiguous_input_and_unrelated_evidence(extra):
+    result = cli("--unit", "same", *extra)
+    assert result.returncode == 2 and not result.stdout
+    assert "usage:" in result.stderr
+
+
+def test_inventory_reads_one_shared_packet_and_state_once(batch, monkeypatch):
+    packet = batch["ready-d"]
+    calls = []
+    original = Path.read_text
+
+    def counted(path, *args, **kwargs):
+        calls.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    rows = list(orchestrator_status.inspect_inventory({"wrong": str(packet), "ready-d": packet}))
+    assert [row[1] for row in rows] == ["UNKNOWN", "READY"]
+    assert calls == [packet, packet.with_name("run-state.md")]
