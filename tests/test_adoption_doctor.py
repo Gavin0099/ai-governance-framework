@@ -640,3 +640,89 @@ def test_two_declared_frameworks_both_checked_out_still_fail_closed(tmp_path: Pa
     assert report.framework_submodule.value == "ambiguous"
     assert report.adoption_class.value == "unknown"
     assert report.submodule_pin.value == "unknown"
+
+
+def test_self_hosted_worktrees_keep_their_own_pin_and_report_shared_hooks(tmp_path: Path) -> None:
+    primary = _make_git_framework(tmp_path / "primary")
+    _write(primary / "governance/framework.lock.json", '{"_self_reference_note": "self assessment"}')
+    _write(primary / "governance_tools/adoption_doctor.py")
+    _write(primary / "governance_tools/hook_install_validator.py")
+    _run_git(["add", "."], primary)
+    _run_git(["commit", "-m", "framework tooling"], primary)
+    linked = tmp_path / "linked"
+    _run_git(["worktree", "add", "--detach", str(linked), "HEAD"], primary)
+    _run_git(["commit", "--allow-empty", "-m", "advance primary"], primary)
+    _run_git(["update-ref", "refs/remotes/origin/main", "HEAD"], primary)
+
+    # A clean standalone developer checkout needs no installed hook to be detected.
+    assert inspect_adoption(primary).submodule_pin.value == "current_vs_local_tracking"
+    config = primary / ".git/hooks/ai-governance-framework-root"
+    _write(config, str(primary))
+    for arg in (None, linked):
+        report = inspect_adoption(linked, framework_root=arg)
+        assert report.adoption_class.value == "repo_owned_framework_path"
+        assert report.root_level_leftover_runtime_hooks.value == "present_expected_framework_repo"
+        assert report.submodule_pin.value == "behind_local_tracking"
+        assert report.hook_config_framework_root.value == "external"
+        assert _run_git(["rev-parse", "HEAD"], linked) in format_human(report)
+        assert _run_git(["rev-parse", "HEAD"], primary) in format_human(report)
+        assert any(f.code == "external_hook_framework_root" for f in report.findings)
+        assert str(primary) in format_human(report)
+    assert config.read_text(encoding="utf-8") == str(primary)
+
+
+@pytest.mark.parametrize("lock", ['{}', '[]', '{', '{"_self_reference_note": false}'])
+def test_copied_surfaces_do_not_identify_a_framework_checkout(tmp_path: Path, lock: str) -> None:
+    consumer = _make_repo(tmp_path)
+    _make_framework_root(consumer)
+    _write(consumer / "governance_tools/adoption_doctor.py")
+    _write(consumer / "governance_tools/hook_install_validator.py")
+    _write(consumer / "governance/framework.lock.json", lock)
+    report = inspect_adoption(consumer)
+    assert report.adoption_class.value == "copy_based"
+    assert report.submodule_pin.value == "not_applicable"
+
+
+def test_consumer_pin_is_not_replaced_by_external_git_hook(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    _write_multi_gitmodules(repo, [("agf", "ai-governance-framework")])
+    consumer_pin = _make_git_framework(repo / "ai-governance-framework")
+    _run_git(["update-ref", "refs/remotes/origin/main", "HEAD"], consumer_pin)
+    hook = _make_git_framework(tmp_path / "installed")
+    _write(repo / ".git/hooks/ai-governance-framework-root", str(hook))
+    report = inspect_adoption(repo)
+    assert report.submodule_pin.value == "current_vs_local_tracking"
+    assert report.hook_config_framework_root.value == "external"
+    assert report.adoption_class.value == "submodule_consumer"
+
+
+def test_missing_requested_framework_is_reported_without_hook_substitution(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    hook = _make_git_framework(tmp_path / "installed")
+    _write(repo / ".git/hooks/ai-governance-framework-root", str(hook))
+    report = inspect_adoption(repo, framework_root=repo / "missing")
+    assert any(f.code == "framework_root_unresolved" for f in report.findings)
+    assert report.hook_config_framework_root.value == "external"
+    assert report.submodule_pin.value == "not_applicable"
+
+
+@pytest.mark.parametrize("also_submodule", [True, False])
+def test_explicit_checkout_conflicting_with_declared_consumer_pin_is_ambiguous(
+    tmp_path: Path, also_submodule: bool,
+) -> None:
+    repo = _make_repo(tmp_path)
+    modules = [("agf", "ai-governance-framework")]
+    if also_submodule:
+        modules.append(("other", "alternate"))
+    _write_multi_gitmodules(repo, modules)
+    pinned = _make_git_framework(repo / "ai-governance-framework")
+    _run_git(["update-ref", "refs/remotes/origin/main", "HEAD"], pinned)
+    other = _make_git_framework(repo / "alternate")
+    report = inspect_adoption(repo, framework_root=other)
+    assert report.framework_submodule.value == "ambiguous"
+    assert report.adoption_class.value == "unknown"
+    assert report.submodule_pin.value == "unknown"
+    assert report.self_contained.value != "yes"
+    assert str(other) in format_human(report)
+    assert str(pinned) in format_human(report)
+    assert inspect_adoption(repo, framework_root=pinned).submodule_pin.value == "current_vs_local_tracking"

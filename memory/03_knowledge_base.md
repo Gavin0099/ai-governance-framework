@@ -764,3 +764,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: `bd14a90caa687be7c67ce096a1daddf545d84716`
 - Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-f16-routing-binding.json artifacts/evidence/test-results/receipt-o300-f16-routing-binding.txt -> exit_code=0
 - Daily record: `memory/2026-12-13.md` (memory_record, commit `bd14a90caa687be7c67ce096a1daddf545d84716`).
+
+## CANDIDATE / UNREVIEWED: Self-hosted checkout and shared Git hook can resolve to different revisions
+- Root cause: Doctor looked inside .git/hooks even for linked checkouts. Validator replaced the requested comparison source with the installed dependency path.
+- Fix: Use Git's shared directory, recognize the source checkout, keep named consumer pins distinct and compare instructions against the intended source while checking actual configured dependencies.
+- Fix commit: `e082e4ace25a4a15ee3e4de4a5459c045872c71a`
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-adoption-binding.json artifacts/evidence/test-results/receipt-o300-adoption-binding.txt -> exit_code=0
+- Daily record: `memory/2026-12-13.md` (memory_record, commit `e082e4ace25a4a15ee3e4de4a5459c045872c71a`).
