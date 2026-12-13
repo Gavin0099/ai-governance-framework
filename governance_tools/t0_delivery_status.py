@@ -1,11 +1,15 @@
 """Collect pull request and branch CI delivery status."""
 
 import argparse
+from collections import Counter
 import html
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
+import sys
+import time
 
 
 PR_FIELDS = ("number,state,isDraft,headRefOid,baseRefName,mergeStateStatus,"
@@ -13,9 +17,9 @@ PR_FIELDS = ("number,state,isDraft,headRefOid,baseRefName,mergeStateStatus,"
 RUN_FIELDS = "databaseId,name,headSha,status,conclusion,createdAt"
 
 
-def _runner(argv):
+def _runner(argv, *, timeout=None):
     return subprocess.run(argv, check=True, capture_output=True, text=True,
-                          encoding="utf-8").stdout
+                          encoding="utf-8", timeout=timeout).stdout
 
 
 def _pr(data):
@@ -184,8 +188,102 @@ def merge_check(pr, expect_head, repo=None, runner=None):
             "blocking": blocking, "reasons": reasons, "ready": not reasons}
 
 
+def _job_summary(jobs):
+    if not isinstance(jobs, list):
+        raise ValueError("missing workflow jobs")
+    outcomes = [(job["name"], job["conclusion"]) for job in jobs]
+    if any(not isinstance(v, str) or not v.strip() for pair in outcomes for v in pair):
+        raise ValueError("incomplete workflow job")
+    counts = Counter(value for _, value in outcomes)
+    summary = f"jobs={len(jobs)}" + "".join(
+        f" {key}={count}" for key, count in sorted(counts.items()))
+    return summary, outcomes
+
+
+def watch(repo, run_id, head, log_path, *, deadline_seconds=900, interval=60, runner=None):
+    """Watch one bound workflow. Fetch job details only for the terminal attempt."""
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", head) or not str(run_id).isdigit():
+        raise ValueError("supply the full head SHA and numeric workflow run ID")
+    command = ["gh", "run", "view", str(run_id), "--repo", repo]
+    deadline = time.monotonic() + deadline_seconds
+
+    def fetch(attempt=None):
+        fields = "databaseId,headSha,attempt,status,conclusion"
+        argv = command + ["--json", fields + (",jobs" if attempt is not None else "")]
+        if attempt is not None:
+            argv.extend(["--attempt", str(attempt)])
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(argv, 0)
+        raw = _runner(argv, timeout=remaining) if runner is None else runner(argv)
+        run = json.loads(raw)
+        if time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(argv, remaining)
+        if str(run["databaseId"]) != str(run_id) or run["headSha"] != head.lower():
+            raise ValueError("workflow run or head differs from the requested binding")
+        number, status, conclusion = run["attempt"], run["status"], run["conclusion"]
+        if type(number) is not int or number < 1 or not isinstance(status, str) or not status:
+            raise ValueError("incomplete workflow state")
+        if status == "completed" and (not isinstance(conclusion, str) or not conclusion):
+            raise ValueError("completed workflow has no conclusion")
+        return (number, status, conclusion), run.get("jobs")
+
+    previous = None
+    unchanged = 0
+    with Path(log_path).open("a", encoding="utf-8") as log:
+        def record(message):
+            print(f"{time.time():.0f} {repo} {run_id} {head} {message}", file=log, flush=True)
+
+        try:
+            while time.monotonic() < deadline:
+                state, _ = fetch()
+                attempt, status, conclusion = state
+                message = f"attempt {attempt} {status} {conclusion or ''}".rstrip()
+                if status == "completed":
+                    terminal, jobs = fetch(attempt)
+                    if terminal != state:
+                        raise ValueError("workflow state changed while reading jobs")
+                    summary, outcomes = _job_summary(jobs)
+                    record(f"{message} {summary} {json.dumps(outcomes)}")
+                    print(f"{message} {summary}", flush=True)
+                    return 0 if conclusion == "success" else 1
+                record(message)
+                if state != previous:
+                    print(message, flush=True)
+                    previous, unchanged = state, 0
+                else:
+                    unchanged += 1
+                    if unchanged == 3:
+                        print(f"unchanged for three polls: {message}", flush=True)
+                time.sleep(max(0, min(interval, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+            record(f"observation failed: {error}")
+            print(f"observation failed: {error}", file=sys.stderr)
+            return 2
+        record("deadline expired")
+        print("deadline expired", file=sys.stderr)
+        return 2
+
+
 def main(argv=None, runner=None):
-    parser = argparse.ArgumentParser()
+    argv = sys.argv[1:] if argv is None else argv
+    parser = argparse.ArgumentParser(
+        epilog="Quiet Watch: watch OWNER/REPO RUN_ID FULL_SHA LOG_PATH")
+    if argv and argv[0] == "watch":
+        parser.prog += " watch"
+        parser.add_argument("repo", metavar="OWNER/REPO")
+        parser.add_argument("run_id", metavar="RUN_ID")
+        parser.add_argument("head", metavar="FULL_SHA")
+        parser.add_argument("log_path", metavar="LOG_PATH")
+        args = parser.parse_args(argv[1:])
+        try:
+            return watch(args.repo, args.run_id, args.head, args.log_path, runner=runner)
+        except (OSError, ValueError) as error:
+            print(f"observation failed: {error}", file=sys.stderr)
+            return 2
+
     parser.add_argument("--repo")
     parser.add_argument("--merge-check", action="store_true")
     parser.add_argument("--expect-head")

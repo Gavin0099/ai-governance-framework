@@ -5921,3 +5921,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-adoption-binding.json artifacts/evidence/test-results/receipt-o300-adoption-binding.txt -> exit_code=0
 - Next action: Verify native lifecycle only within the trusted isolated checkout. Preserve distinct hook configuration and execution evidence.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:934a7d73d52ce1ba1c99b5b5ba521b23c00956334a068bfe3f8bdaa23ff3a50e -->
+### Canonical memory checkpoint — cli-20261213-181325
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `934a7d73d52ce1ba1c99b5b5ba521b23c00956334a068bfe3f8bdaa23ff3a50e`
+- Commit binding: `c8547388bd95617da051949b22d253f2dac118a0` (bound)
+- Record: O300 F11/F12/F18: moved the CI watch example into t0_delivery_status. Non-author review_t0_watch approved the three-file patch SHA256 b38bfc39f8217b3acea1b6e3e38b446fbd322e6f752876680c94b9cb3ff077ec by static review only. No blocking findings. Tests reject changed run, SHA, attempt, terminal state, invalid jobs and deadline overrun. Author ran 99 focused tests, smoke and 236 precommit tests. The real completed run 49084890460 matched all 12 job names and results, excluding the workflow conclusion. No merge eligibility or cost claim.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-t0-quiet-watch.json artifacts/evidence/test-results/receipt-o300-t0-quiet-watch.txt -> exit_code=0
+- Next action: Use the T0 watch command for the next authorized CI run. Compare equivalent outcomes before attributing any model cost change.
+- PLAN reconciliation: `not_applicable`

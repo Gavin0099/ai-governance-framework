@@ -92,88 +92,18 @@ follow the reviewer role's poll limit and read comments for the exact head.
 For CI, bind to one workflow run and its full head SHA. A passing run covers
 that workflow only. Each independent required check still needs its own result.
 
-The following foreground example uses the installed GitHub CLI and Python's
-standard library. Save the block as a local script and pass the repository,
-run ID and full SHA with a log path. It logs each observation, prints changed
-states and gives one stall notice per stretch of three unchanged polls.
-The caller can deliver those events or just wait for the process to exit.
-For example, run `python watch_ci.py OWNER/REPO RUN_ID FULL_SHA watch.log`
-once as a supervised task and let the harness deliver its exit.
+Run the existing T0 command once as a supervised task from the Framework root
+and let the harness deliver its exit.
 
-```python
-import json
-from pathlib import Path
-import re
-import subprocess
-import sys
-import time
-
-
-def watch(repo, run_id, head, log_path, *, deadline_seconds=900, interval=60):
-    if not re.fullmatch(r"[0-9a-fA-F]{40}", head) or not str(run_id).isdigit():
-        raise ValueError("supply the full head SHA and numeric workflow run ID")
-    command = ["gh", "run", "view", str(run_id), "--repo", repo, "--json",
-               "databaseId,headSha,attempt,status,conclusion"]
-    deadline = time.monotonic() + deadline_seconds
-    previous = None
-    unchanged = 0
-    with Path(log_path).open("a", encoding="utf-8") as log:
-        def record(message):
-            print(f"{time.time():.0f} {repo} {run_id} {head} {message}", file=log, flush=True)
-
-        try:
-            while (remaining := deadline - time.monotonic()) > 0:
-                result = subprocess.run(command, capture_output=True, text=True,
-                                        check=True, timeout=remaining)
-                if time.monotonic() >= deadline:
-                    break
-                run = json.loads(result.stdout)
-                if str(run["databaseId"]) != str(run_id) or run["headSha"] != head.lower():
-                    raise ValueError("workflow run or head differs from the requested binding")
-                attempt, status, conclusion = run["attempt"], run["status"], run["conclusion"]
-                if type(attempt) is not int or attempt < 1 or not isinstance(status, str) or not status:
-                    raise ValueError("incomplete workflow state")
-                if status == "completed" and (not isinstance(conclusion, str) or not conclusion):
-                    raise ValueError("completed workflow has no conclusion")
-                state = (attempt, status, conclusion)
-                message = f"attempt {attempt} {status} {conclusion or ''}".rstrip()
-                record(message)
-                if state != previous:
-                    print(message, flush=True)
-                    previous, unchanged = state, 0
-                else:
-                    unchanged += 1
-                    if unchanged == 3:
-                        print(f"unchanged for three polls: {message}", flush=True)
-                if status == "completed":
-                    return 0 if conclusion == "success" else 1
-                time.sleep(max(0, min(interval, deadline - time.monotonic())))
-        except subprocess.TimeoutExpired:
-            pass
-        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
-            record(f"observation failed: {error}")
-            print(f"observation failed: {error}", file=sys.stderr)
-            return 2
-        record("deadline expired")
-        print("deadline expired", file=sys.stderr)
-        return 2
-
-
-def main(args):
-    if len(args) != 4:
-        print("usage: watch_ci.py OWNER/REPO RUN_ID FULL_SHA LOG_PATH", file=sys.stderr)
-        return 2
-    try:
-        return watch(*args)
-    except (OSError, ValueError) as error:
-        # The log itself may be unusable; report the observation error to stderr.
-        print(f"observation failed: {error}", file=sys.stderr)
-        return 2
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+```bash
+python -m governance_tools.t0_delivery_status watch OWNER/REPO RUN_ID FULL_SHA watch.log
 ```
+
+The command logs each observation, prints changed states and sends one stall
+notice per stretch of three unchanged polls. Only the terminal attempt fetches
+job details. The final line counts jobs by conclusion, excluding the workflow
+itself. Consult the log for individual job names and conclusions. A workflow
+result does not establish merge eligibility.
 
 Exit 0 requires the bound run to report both `completed` and `success`. Exit 1
 means the run completed with another conclusion. Exit 2 means the observation
