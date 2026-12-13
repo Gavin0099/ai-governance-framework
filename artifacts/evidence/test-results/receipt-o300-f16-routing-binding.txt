@@ -1,0 +1,4 @@
+fusion:high DRY_RUN
+auto:intelligence DRY_RUN
+gemini-4-hydrogen DRY_RUN
+Reviewed diff f17d1c834c86f9bb6c7640ae90d05aa4ba42eee4ba1049c27de90842f9b3894a matches. Regression receipt predates commit. No live dispatch.

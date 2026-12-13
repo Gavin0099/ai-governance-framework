@@ -5899,3 +5899,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-f16-native-effort.json artifacts/evidence/test-results/receipt-o300-f16-native-effort.txt.gz -> exit_code=0
 - Next action: Publish the reviewed code and validation evidence as one Draft, then verify its own CI. Preserve formal merge and R10 boundaries.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:84dfc95071b26890070f55886d8e8dbfab4745da378e9c981f37db037bbf1cb7 -->
+### Canonical memory checkpoint — cli-20261213-115758
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `84dfc95071b26890070f55886d8e8dbfab4745da378e9c981f37db037bbf1cb7`
+- Commit binding: `bd14a90caa687be7c67ce096a1daddf545d84716` (bound)
+- Record: O300 F16 / #401. The independent read-only reviewer on the routed Terra/medium profile accepted diff SHA-256 f17d1c834c86f9bb6c7640ae90d05aa4ba42eee4ba1049c27de90842f9b3894a for explicit Copilot Fusion tiers, native ownership, fixed/Auto isolation, and agy main-session test execution. No blocking finding. The 1,411-case offline regression receipt under memory/evidence/o300-b2-mission-20261212/f16-native-routing-regression.json names the parent. The reviewer did not rerun tests. A separate post-commit check matched the reviewed patch to this implementation and exercised offline routing. No native Fusion execution or R2 acceptance.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-f16-routing-binding.json artifacts/evidence/test-results/receipt-o300-f16-routing-binding.txt -> exit_code=0
+- Next action: Preserve the offline claim boundary in the Draft and require separate authority and eligible usage before any live Fusion comparison.
+- PLAN reconciliation: `not_applicable`
