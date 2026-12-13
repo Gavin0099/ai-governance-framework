@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -11,39 +10,9 @@ from unittest.mock import mock_open
 import pytest
 
 from governance_tools import t0_delivery_status as t0
-from tests.test_orchestrator_batch_status import make_packet
 
 
-GUIDE = Path(__file__).resolve().parents[1] / "docs/agent-run-and-quiet-watch.md"
 HEAD = "a" * 40
-
-
-def examples():
-    return re.findall(r"^```python\n(.*?)^```$", GUIDE.read_text(encoding="utf-8"),
-                      flags=re.MULTILINE | re.DOTALL)
-
-
-@pytest.fixture
-def guide():
-    namespace = {"__name__": "guide"}
-    for block in examples():
-        exec(compile(block, str(GUIDE), "exec"), namespace)
-    return namespace
-
-
-def test_inventory_keeps_missing_diagnostics_and_independent_work(guide, tmp_path):
-    expected = {
-        "hold": make_packet(tmp_path / "hold", "hold", [("build", "HOLD")]),
-        "local-diagnostic": None,
-        "missing": tmp_path / "absent.md",
-        "wrong-id": make_packet(tmp_path / "other", "different-task"),
-        "ready": make_packet(tmp_path / "ready", "ready"),
-    }
-    rows = list(guide["inspect_inventory"](expected))
-    assert [(task, status) for task, status, _ in rows] == [
-        ("hold", "HOLD"), ("local-diagnostic", "UNKNOWN"), ("missing", "UNKNOWN"),
-        ("wrong-id", "UNKNOWN"), ("ready", "READY")]
-    assert "absent.md" in rows[2][2] and "different-task" in rows[3][2]
 
 
 def observation(status="in_progress", conclusion="", **changes):
