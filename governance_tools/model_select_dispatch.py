@@ -46,9 +46,11 @@ if __package__ in (None, ""):
 
 from governance_tools.model_select_router import (
     ACCOUNT_MODES,
+    COPILOT_FUSION_PROFILES,
     DEFAULT_POLICY_PATH,
     PROFILE_REGISTRY,
     escalate_route,
+    is_fusion_request,
     parse_vscode_profiles,
     select_route,
 )
@@ -763,6 +765,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     if not isinstance(context, dict) or not (context.get("cwd") or context.get("gitRoot")):
         raise ValueError("copilot_repository_binding_missing")
     selected, responses, auto_tiers, event_ids = set(), set(), set(), set()
+    fusion_tiers = set()
     if sum(event.get("type") == "session.shutdown" for event in events) > 1:
         raise ValueError("copilot_shutdown_ambiguous")
     session_usage, agent_metrics, model_metrics = {}, None, None
@@ -855,6 +858,8 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
             continue
         model_change = kind == "session.model_change" and "newModel" in data
         metadata = [("selectedModel", selected), ("responseModel", responses), ("autoTier", auto_tiers)]
+        if data.get("fusionTier") is not None:
+            metadata.append(("fusionTier", fusion_tiers))
         if model_change:
             metadata.append(("newModel", selected))
         for key, target in metadata:
@@ -891,10 +896,20 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 # Use the existing CLI hold path for invalid accounting evidence.
                 raise ValueError(f"{exc}: copilot_model_unattributed") from exc
             raise
-    markers = {"auto", "auto:balance", "auto:intelligence"}
+    fusion = expected_profile in COPILOT_FUSION_PROFILES
+    if fusion:
+        tier = expected_profile.split(":")[1]
+        start = starts[0]["data"]
+        if (provider != "github-copilot" or start.get("selectedModel") != "fusion"
+                or start.get("fusionTier") != tier or fusion_tiers != {tier}
+                or selected != {"fusion"} or auto_tiers):
+            raise ValueError("copilot_fusion_tier_unverified")
+    elif fusion_tiers or any(is_fusion_request(name) for name in selected):
+        raise ValueError("copilot_fusion_profile_mismatch")
+    markers = {"auto", "auto:balance", "auto:intelligence", "fusion"}
     models = responses | (selected - markers)
     if (not models or not responses or responses & markers or "deterministic" in models
-            or any(model.startswith("auto:") for model in models)):
+            or any(model.startswith("auto:") or is_fusion_request(model) for model in models)):
         raise ValueError("copilot_model_missing_or_conflicting")
     if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) for name in models):
         raise ValueError("copilot_concrete_model_invalid")
@@ -907,7 +922,7 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
                 raise ValueError("copilot_auto_tier_mismatch")
             if auto_tiers != {tier} and expected_profile not in selected:
                 raise ValueError("copilot_auto_tier_missing")
-        elif models != {expected_profile} or selected & markers:
+        elif not fusion and (models != {expected_profile} or selected & markers):
             # A fixed model is a restriction on every agent, subagents included.
             raise ValueError("copilot_profile_mismatch")
     if native_calls is not None and models != {call["model"] for call in native_calls}:
@@ -975,6 +990,10 @@ def _copilot_telemetry(repo_root, session_id, *, provider, expected_profile, sta
     evidence = {"provider": provider, "session_id": sid, "events_path": str(path),
                 "workspace_path": str(workspace), "selected_models": sorted(selected),
                 "response_models": sorted(responses), "auto_tiers": sorted(auto_tiers), "agents": agents}
+    if fusion:
+        if not measurements or any(usage.get(k) is None for k in ("input_tokens", "output_tokens")):
+            raise ValueError("copilot_model_unattributed")
+        evidence["fusion_tier"] = tier
     if from_calls:
         # True only when the last nano-AIU checkpoint covers every call; otherwise unknown.
         covered = call_checkpoint.get("covered_calls")
@@ -1231,8 +1250,9 @@ def _model_matches(platform, profile, model):
         return False
     if platform == "claude" and profile in ("haiku", "sonnet", "opus"):
         return model.startswith(f"claude-{profile}-") and len(model) > len(f"claude-{profile}-")
-    if platform == "copilot" and profile in ("auto:balance", "auto:intelligence"):
-        return bool(model.strip()) and model not in ("auto", "auto:balance", "auto:intelligence", "deterministic")
+    if platform == "copilot" and profile in ("auto:balance", "auto:intelligence", *COPILOT_FUSION_PROFILES):
+        return (bool(model.strip()) and not is_fusion_request(model)
+                and model not in ("auto", "auto:balance", "auto:intelligence", "deterministic"))
     return model == profile
 
 
@@ -1490,12 +1510,12 @@ def _stop_native_process_tree(process) -> bool:
     return False
 
 
-def _run_native_command(command, *, input, cwd, timeout):
+def _run_native_command(command, *, input, cwd, timeout, env=None):
     with TemporaryFile() as stdin, TemporaryFile() as stdout, TemporaryFile() as stderr:
         if input is not None:
             stdin.write(input.encode("utf-8"))
             stdin.seek(0)
-        process = subprocess.Popen(command, cwd=cwd, stdin=stdin if input is not None else None,
+        process = subprocess.Popen(command, cwd=cwd, env=env, stdin=stdin if input is not None else None,
                                    stdout=stdout, stderr=stderr, shell=False, start_new_session=os.name != "nt")
         try:
             rc = process.wait(timeout=timeout)
@@ -1724,6 +1744,7 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     """Invoke only the selected adapter, without shell interpolation."""
     profile = route["effective_profile"]
     effort = route.get("effective_effort")
+    native_options = {}
     if route["tier"] == "T0":
         if not deterministic_cmd:
             raise ValueError("T0 requires deterministic_cmd (an argument sequence)")
@@ -1743,6 +1764,7 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         command += ["--disable", "multi_agent", "--disable", "memories", "--disable", "plugins", "--disable", "apps", "-C", cwd, "-s", "read-only", "--json", "-"]
         prompt = task_description
     elif route["platform"] == "copilot":
+        native_options["env"] = {**os.environ, "AI_GOVERNANCE_COPILOT_ROUTED": "1"}
         sid = str(uuid.uuid4())
         if (_copilot_root(copilot_state_root) / sid).exists():
             raise ValueError("copilot_session_already_exists")
@@ -1760,6 +1782,10 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         command = [str(executable), "--session-id", sid, "--output-format", "json", "-p", task_description]
         if profile in ("auto:balance", "auto:intelligence"):
             command += ["--model", "auto", "--auto-tier", profile.split(":")[1]]
+        elif profile in COPILOT_FUSION_PROFILES:
+            command += ["--model", "fusion", "--fusion-tier", profile.split(":")[1]]
+        elif is_fusion_request(profile):
+            raise ValueError("invalid_copilot_fusion_tier")
         elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", profile) and profile not in ("auto", "deterministic"):
             command += ["--model", profile]
             if effort:
@@ -1783,7 +1809,7 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     timed_out = False
     if timeout is None:
         try:
-            completed = _run_native_command(command, input=prompt, cwd=cwd, timeout=timeout_seconds)
+            completed = _run_native_command(command, input=prompt, cwd=cwd, timeout=timeout_seconds, **native_options)
         except subprocess.TimeoutExpired as exc:
             timed_out = True
             tree_unconfirmed = isinstance(exc, _NativeProcessTreeUnconfirmed)
@@ -2078,6 +2104,10 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         if dry_run:
             return audit("DRY_RUN", tier, reason, route, attempts, escalations)
 
+        fusion = platform == "copilot" and route["effective_profile"] in COPILOT_FUSION_PROFILES
+        if fusion and executor is not None:
+            return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_fusion_native_required")
+
         if scoped_read:
             execute = partial(_scoped_read_executor, proof=scoped_config, timeout_seconds=timeout_seconds)
             execution_cwd = None
@@ -2087,7 +2117,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                 antigravity_conversations_root=antigravity_conversations_root, **executor_limits)
             execution_cwd = str(Path.cwd() if cwd is None else cwd)
         attempt = _attempt(route, attempt_task, execution_cwd, deterministic_cmd, execute, acceptance_check,
-                           require_model=scoped_read or (strict_profile and requested_profile is not None),
+                           require_model=fusion or scoped_read or (strict_profile and requested_profile is not None),
                            scoped_read=scoped_read)
         attempts.append(attempt)
         attempt_task = task_description
@@ -2099,6 +2129,9 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         telemetry_error = str(attempt.get("telemetry_error", ""))
         if telemetry_error.endswith("copilot_model_unattributed"):
             return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_model_unattributed")
+        if telemetry_error.startswith("ValueError: copilot_fusion_"):
+            return audit("HOLD", tier, reason, route, attempts, escalations,
+                         telemetry_error.removeprefix("ValueError: "))
         if telemetry_error.endswith("codex_subagent_usage_unattributed"):
             return audit("HOLD", tier, reason, route, attempts, escalations, "codex_subagent_usage_unattributed")
         if telemetry_error.startswith("ValueError: codex_effort_"):
@@ -2110,6 +2143,11 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
         if attempt.get("dispatch_uncertain") is True:
             hold = "executor_timeout_unconfirmed_cleanup" if attempt.get("timed_out") else f"{platform}_dispatch_unconfirmed"
             return audit("HOLD", tier, reason, route, attempts, escalations, hold)
+        if fusion:
+            # The native strategy already owns internal attempts. Never buy a
+            # second attempt or silently switch models after an uncertain result.
+            return audit("HOLD", tier, reason, route, attempts, escalations,
+                         "copilot_fusion_unverified" if not attempt["model_verified"] else "copilot_fusion_rejected")
         cls = attempt["failure_class"]
         # A deterministic T0 command has no model to retry or replace: its exit
         # status is the product verdict, so it keeps the terminal-tier path.

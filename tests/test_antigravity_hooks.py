@@ -46,6 +46,8 @@ def test_pre_invocation_routes_prompt(prompt, tier, profile):
     assert list(output) == ["injectSteps"] and len(output["injectSteps"]) == 1
     hint = output["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert tier in hint and profile in hint
+    assert "Agent tool" not in hint and "hand the work to a subagent" not in hint
+    assert "main session" in hint
 
 
 def test_pre_invocation_t0_guidance():

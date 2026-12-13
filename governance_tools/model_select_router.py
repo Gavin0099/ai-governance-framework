@@ -23,6 +23,7 @@ DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[1] / ".agent" / "model-ro
 TIERS = ("T0", "T1", "T2", "T3")
 ACCOUNT_MODES = ("full", "auto_only")
 _COPILOT_AUTO_PROFILES = ("auto:balance", "auto:intelligence")
+COPILOT_FUSION_PROFILES = ("fusion:standard", "fusion:high", "fusion:max")
 _REQUIRED_SECTIONS = ("Task Routing Table", "Replacement and hold")
 
 
@@ -367,9 +368,15 @@ def _strength(platform: str, name: str, profiles: Mapping) -> int:
     raise ValueError(f"Unregistered profile: {name!r}")
 
 
+def is_fusion_request(name):
+    """Reserve the mode name, including malformed requests, from fixed-model fallback."""
+    return isinstance(name, str) and re.match(r"^fusion(?:$|[^a-z0-9])", name.strip(), re.I) is not None
+
+
 def _native_copilot_profile(name):
     # Short aliases from other platforms are not Copilot native model IDs.
-    return (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) is not None
+    return (isinstance(name, str) and not is_fusion_request(name)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) is not None
             and name not in {"auto", "deterministic", "haiku", "sonnet", "opus", "delegated", "flash_lite", "flash", "pro"})
 
 
@@ -431,6 +438,17 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
     error = _policy_error(policy_path)
     if error:
         return hold(error)
+    # Fusion is a platform strategy. It has no implicit tier, relative strength
+    # or authorization to replace a fixed model (even on a flexible request).
+    if platform == "copilot" and is_fusion_request(requested_profile):
+        if requested_profile not in COPILOT_FUSION_PROFILES:
+            return hold("invalid_copilot_fusion_tier")
+        if auto_only or tier == "T0" or previous_profile is not None:
+            return hold("copilot_fusion_route_unavailable")
+        if not available or requested_profile not in available:
+            return hold(f"required_profile_unavailable: {requested_profile}")
+        return _result(platform, tier, requested_profile, policy_path, decision="SELECTED",
+                       effective_profile=requested_profile, account_mode=account_mode)
     candidates = _candidates(platform, profiles, tier)
     if auto_only and (tier != "T0" or unsupported_request):
         candidates = [p for p in candidates if p.name in _COPILOT_AUTO_PROFILES]
@@ -520,7 +538,7 @@ def escalate_route(previous_result: Mapping, available_profiles: Iterable[str] |
             raise ValueError("previous_result HOLD must not have an effective_profile")
     elif (platform == "copilot" and tier != "T0"
           and effective == previous_result.get("requested_profile")
-          and _native_copilot_profile(effective)):
+          and (_native_copilot_profile(effective) or effective in COPILOT_FUSION_PROFILES)):
         # No evidence establishes a stronger replacement for an explicit native
         # model; do not silently substitute an Auto tier after its failure.
         return _result(platform, tier, None, source,

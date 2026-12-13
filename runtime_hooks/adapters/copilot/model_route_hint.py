@@ -12,7 +12,7 @@ failure exits 0 with no output, and the prompt is left unchanged.
 from __future__ import annotations
 
 import json
-import re
+import os
 import sys
 from pathlib import Path
 
@@ -20,21 +20,12 @@ FRAMEWORK_ROOT = Path(__file__).resolve().parents[3]
 CLAUDE_ADAPTER = FRAMEWORK_ROOT / "runtime_hooks" / "adapters" / "claude_code"
 
 
-def _route_hint(prompt: str) -> str | None:
+def _route_hint(prompt: str, *, native_assigned: bool = False) -> str | None:
     if str(CLAUDE_ADAPTER) not in sys.path:
         sys.path.insert(0, str(CLAUDE_ADAPTER))
     from model_route_hint import route_hint
 
-    hint = route_hint(prompt, platform="copilot")
-    if not hint:
-        return hint
-    hint = hint.replace("with the Agent tool", "with the `task` tool")
-    route = re.search(r"routes to T\d+ -> `([^`]+)` at effort `([^`]+)`", hint)
-    if route:
-        profile, effort = route.groups()
-        clause = f"with the `task` tool and model `{profile}`"
-        hint = hint.replace(clause, f"{clause}, and `reasoning_effort` `{effort}`")
-    return hint
+    return route_hint(prompt, platform="copilot", native_assigned=native_assigned)
 
 
 def transform(payload: dict) -> dict:
@@ -47,7 +38,12 @@ def transform(payload: dict) -> dict:
     transformed = payload.get("transformedPrompt", payload.get("transformed_prompt"))
     if not isinstance(prompt, str) or not isinstance(transformed, str):
         return {}
-    hint = _route_hint(prompt)
+    # The CLI need not include a model in the hook payload. The dispatcher
+    # marks only its own child process. Neither signal proves eligibility.
+    assigned = os.environ.get("AI_GOVERNANCE_COPILOT_ROUTED") == "1" or any(
+        payload.get(k) for k in ("model", "selectedModel", "autoTier", "fusionTier",
+                                 "selected_model", "auto_tier", "fusion_tier"))
+    hint = _route_hint(prompt, native_assigned=assigned)
     if not hint:
         return {}
     return {"modifiedTransformedPrompt": f"{transformed}\n\n{hint}"}

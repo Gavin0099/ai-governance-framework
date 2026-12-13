@@ -594,6 +594,22 @@ def test_copilot_explicit_native_model_requires_request_and_inventory(policy, pr
     assert escalate_route(route)["hold_reason"] == "no_stronger_profile_available"
 
 
+def test_fusion_is_never_an_implicit_model_fallback_or_escalation(policy):
+    profile = "fusion:high"
+    options = dict(available_profiles=[profile], policy_path=policy)
+    route = select_route("copilot", "T2", requested_profile=profile, **options)
+    assert route["effective_profile"] == profile and route["effective_effort"] is None
+    assert escalate_route(route)["hold_reason"] == "no_stronger_profile_available"
+    assert select_route("copilot", "T2", **options)["decision"] == "HOLD"
+    assert select_route("copilot", "T0", requested_profile=profile, **options)["decision"] == "HOLD"
+    assert select_route("copilot", "T2", requested_profile=profile, escalation_from="T1",
+                        **options)["decision"] == "HOLD"
+    for name in ("fusion", "fusion:fast", "fusion:", "fusion:High", "fusion-high", "FUSION"):
+        route = select_route("copilot", "T2", requested_profile=name, policy_path=policy,
+                             available_profiles=[name, "gemini-4-hydrogen"])
+        assert route["hold_reason"] == "invalid_copilot_fusion_tier"
+
+
 @pytest.mark.parametrize("profile", ["auto", "auto:efficiency", "--model=other", "model with spaces", "deterministic", "flash_lite"])
 def test_copilot_native_inventory_cannot_authorize_policy_markers_or_invalid_names(policy, profile):
     route = select_route("copilot", "T1", requested_profile=profile, strict_profile=True,

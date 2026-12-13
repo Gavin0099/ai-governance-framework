@@ -100,6 +100,18 @@ only when native telemetry records it: Codex rollout `turn_context`, Copilot
 `usage_record`, and the Antigravity configured model ID. Claude Code subagent
 transcripts and Copilot custom agents do not record or apply effort, so report
 it as unknown there.
+
+Copilot CLI accepts an explicit `--requested-profile fusion:standard`,
+`fusion:high` or `fusion:max` only with the matching authorized inventory
+entry in `--available-profiles` and a full account. This maps to `--model
+fusion --fusion-tier <level>`. A Fusion tier describes the native strategy,
+not a fixed model or reasoning effort. Keep the packet budget and model
+qualification checks. The dispatcher requires the CLI session to identify
+Fusion and the matching tier, concrete responses and attributable usage.
+Missing evidence holds that attempt without retry or fallback. A routed CLI
+child gets no second model recommendation. With no assignment metadata, the
+prompt hint is a manual reference only and grants no authority to delegate.
+
 When a CLI is not on `PATH`, point `MODEL_SELECT_CLAUDE_BIN`,
 `MODEL_SELECT_CODEX_BIN`, `MODEL_SELECT_COPILOT_BIN` or `MODEL_SELECT_AGY_BIN`
 at it. Copilot and Antigravity take the prompt in argv, so they need the
