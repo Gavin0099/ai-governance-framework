@@ -112,3 +112,5 @@ projection superseded them. History only; not current state.
 - O300 F11/F24: checkout vs Git hook root review accepted at e082e4ac. Six real inputs agree with corrected controls. Native adoption and cost savings remain open. <!-- memory_record_projection:active-task-summary:d00de241ea8b9994f8dd9d85f083e83ec362ca93202ef9d291ff724ff490e1d8 -->
 
 - O300 F11/F12/F18 T0 Quiet Watch at c8547388. Static review accepted. Run 49084890460 matched 7 successful and 5 skipped jobs. Cost effect unknown. <!-- memory_record_projection:active-task-summary:934a7d73d52ce1ba1c99b5b5ba521b23c00956334a068bfe3f8bdaa23ff3a50e -->
+
+- O300 F12/F16/F18/F23 at 183d3631: approved-unit status and operator preview validation reviewed together. Native selection and overall savings remain open. <!-- memory_record_projection:active-task-summary:9e0e2ce1fc5640960b2f9d0863ae2af9630a45cc1db11a068bc6ad6dc680cd99 -->
