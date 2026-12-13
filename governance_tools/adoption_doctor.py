@@ -23,6 +23,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from governance_tools.hook_install_validator import (
+    _normalize_framework_root, _resolve_hook_dir, is_self_hosted_framework,
+)
 from governance_tools.hook_host_probe import parse_version, probe_hosts
 from governance_tools.hook_infra_installer import (
     CLAUDE_CLEANUP_EVENTS, CLAUDE_CLEANUP_NOTE, CODEX_OBSERVATIONS, CODEX_OBSERVER,
@@ -132,13 +135,13 @@ def _audit_surface_present(repo_root: Path) -> bool:
 
 
 def _read_hook_framework_root(repo_root: Path) -> Path | None:
-    config = repo_root / ".git" / "hooks" / "ai-governance-framework-root"
+    config = _resolve_hook_dir(repo_root) / "ai-governance-framework-root"
     if not config.is_file():
         return None
     raw = config.read_text(encoding="utf-8-sig").strip()
     if not raw:
         return None
-    return _resolve(Path(raw))
+    return _resolve(_normalize_framework_root(raw))
 
 
 def _parse_gitmodules_entries(repo_root: Path) -> list[tuple[str, str]]:
@@ -180,7 +183,9 @@ def _parse_gitmodules(repo_root: Path) -> list[str]:
 def _framework_candidates(repo_root: Path, explicit_framework_root: Path | None) -> list[tuple[str, Path]]:
     candidates: list[tuple[str, Path]] = []
     if explicit_framework_root is not None:
-        candidates.append(("explicit", explicit_framework_root))
+        return [("explicit", explicit_framework_root)]
+    if is_self_hosted_framework(repo_root):
+        return [("self_hosted", repo_root)]
 
     hook_root = _read_hook_framework_root(repo_root)
     if hook_root is not None:
@@ -273,12 +278,12 @@ def _resolve_framework_submodule(
     if not declared:
         return SubmoduleResolution(None, "none_declared", [".gitmodules does not declare a submodule"])
 
-    # An explicitly supplied framework root settles it, when it names one of the
-    # declared submodules.
+    # An unrelated submodule cannot override a named framework declaration.
+    by_declaration = [rel for rel, url in entries if _declares_framework(rel, url)]
     if explicit_framework_root is not None:
-        target = str(_resolve(explicit_framework_root)).lower()
-        for rel in declared:
-            if str(_resolve(repo_root / rel)).lower() == target:
+        target = _resolve(explicit_framework_root)
+        for rel in by_declaration or declared:
+            if _resolve(repo_root / rel) == target:
                 return SubmoduleResolution(
                     rel,
                     "resolved",
@@ -293,7 +298,6 @@ def _resolve_framework_submodule(
     # `runtime_hooks/` directory, so an unrelated submodule can collide with a
     # real framework on content alone; asking content first turned that into a
     # spurious `ambiguous` without ever consulting identity.
-    by_declaration = [rel for rel, url in entries if _declares_framework(rel, url)]
     if len(by_declaration) == 1:
         return SubmoduleResolution(
             by_declaration[0],
@@ -580,6 +584,7 @@ def _classify_git_root_pin(framework_root: Path, subject: str) -> PinStatus:
     if not head:
         return PinStatus("unknown", checked=True, reasons=[f"unable to read {subject} HEAD"])
 
+    revision = f"{subject} checkout HEAD={head}"
     upstream = _git_stdout(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], framework_root)
     if not upstream:
         for candidate in ("origin/main", "origin/HEAD"):
@@ -594,7 +599,7 @@ def _classify_git_root_pin(framework_root: Path, subject: str) -> PinStatus:
             checked=True,
             remote_tracking_freshness=freshness,
             last_fetch=last_fetch,
-            reasons=["no local remote-tracking ref is available; no fetch was attempted"],
+            reasons=[revision, "no local remote-tracking ref is available; no fetch was attempted"],
         )
 
     tracking = _git_stdout(["rev-parse", "--verify", upstream], framework_root)
@@ -606,9 +611,10 @@ def _classify_git_root_pin(framework_root: Path, subject: str) -> PinStatus:
             remote_tracking_ref=upstream,
             remote_tracking_freshness=freshness,
             last_fetch=last_fetch,
-            reasons=["local remote-tracking ref could not be resolved; no fetch was attempted"],
+            reasons=[revision, "local remote-tracking ref could not be resolved; no fetch was attempted"],
         )
 
+    revision += f", local {upstream}={tracking}"
     if head == tracking:
         return PinStatus(
             "current_vs_local_tracking",
@@ -618,6 +624,7 @@ def _classify_git_root_pin(framework_root: Path, subject: str) -> PinStatus:
             last_fetch=last_fetch,
             reasons=[
                 f"{subject} HEAD matches the local remote-tracking ref",
+                revision,
                 "this does not prove the pin matches the true current remote head",
             ],
         )
@@ -639,7 +646,7 @@ def _classify_git_root_pin(framework_root: Path, subject: str) -> PinStatus:
         remote_tracking_ref=upstream,
         remote_tracking_freshness=freshness,
         last_fetch=last_fetch,
-        reasons=[reason, "no fetch was attempted"],
+        reasons=[reason, revision, "no fetch was attempted"],
     )
 
 
@@ -656,10 +663,6 @@ def _classify_pin(
         # beside `submodule_pin=current_vs_local_tracking`, which is the
         # cross-surface disagreement this resolution exists to remove.
         return PinStatus("unknown", checked=True, reasons=resolution.reasons)
-
-    hook_root = _read_hook_framework_root(repo_root)
-    if hook_root is not None and _looks_like_framework_root(hook_root) and _is_git_worktree_root(hook_root):
-        return _classify_git_root_pin(hook_root, _pin_subject(repo_root, hook_root))
 
     # Same resolution the topology used, so the pin cannot describe a different
     # directory than the one classified.
@@ -705,8 +708,8 @@ def _findings(report: AdoptionDoctorReport) -> list[Finding]:
             Finding(
                 "warning",
                 "external_hook_framework_root",
-                "Runtime hooks execute from an external framework checkout, not the repo-owned framework path; "
-                "static self_contained=yes does not prove runtime self-contained hook execution.",
+                "Git hooks are configured for an external framework checkout. "
+                "Static configuration does not prove which version ran.",
             )
         )
     if report.root_level_leftover_runtime_hooks.value == "present":
@@ -747,11 +750,23 @@ def _findings(report: AdoptionDoctorReport) -> list[Finding]:
 def inspect_adoption(repo_root: Path, framework_root: Path | None = None) -> AdoptionDoctorReport:
     repo_root = _resolve(repo_root)
     explicit_framework_root = _resolve(framework_root) if framework_root is not None else None
-    framework_source, selected_framework_root, external_seen, framework_reasons = _select_framework_candidate(
-        repo_root,
-        explicit_framework_root,
-    )
     submodule_resolution = _resolve_framework_submodule(repo_root, explicit_framework_root)
+    requested = explicit_framework_root
+    if submodule_resolution.path:
+        # A consumer's own pin cannot describe a different explicit checkout.
+        pinned = _resolve(repo_root / submodule_resolution.path)
+        if requested is not None and requested != pinned:
+            submodule_resolution = SubmoduleResolution(
+                None, "ambiguous",
+                [f"Requested framework root {requested} conflicts with declared checkout {pinned}."],
+                submodule_resolution.candidates,
+            )
+        requested = pinned
+    framework_source, selected_framework_root, external_seen, framework_reasons = _select_framework_candidate(
+        repo_root, requested,
+    )
+    if submodule_resolution.status == "ambiguous":
+        selected_framework_root = None
     submodule = _classify_submodule(repo_root, submodule_resolution)
     adoption_class = _classify_adoption(
         repo_root,
@@ -781,6 +796,12 @@ def inspect_adoption(repo_root: Path, framework_root: Path | None = None) -> Ado
         hook_config_framework_root=_classify_hook_config_framework_root(repo_root),
     )
     report.findings = _findings(report)
+    if (explicit_framework_root is not None and selected_framework_root is None
+            and submodule_resolution.status != "ambiguous"):
+        report.findings.append(Finding(
+            "warning", "framework_root_unresolved",
+            f"Requested framework root has no recognizable tooling: {explicit_framework_root}",
+        ))
     return report
 
 
