@@ -778,3 +778,23 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 183d363152ef2bdb80a987261623a531e7e5f6e7
 - Test evidence: PASS: artifacts/evidence/test-results/receipt-o300-unit-dispatch.json artifacts/evidence/test-results/receipt-o300-unit-dispatch.txt -> exit_code=0
 - Daily record: memory/2026-12-13.md (memory_record, commit 183d363152ef2bdb80a987261623a531e7e5f6e7)
+
+## CANDIDATE / UNREVIEWED: A negated closeout clause hid execution after a dash
+- Root cause: The `CHECKS_RUN` clause splitter left dash-separated clauses together. `_without_negated_execution` discarded the text after the negated predicate, including an affirmative pytest claim with missing local evidence.
+- Fix: In the existing quote-aware splitter, recognize em dashes, en dashes, and spaced hyphens that introduce an affirmative execution predicate after a negation.
+- Fix commit: 7a7e6fb49b9868cdfb6b6d3887d28b69a519397a
+- Test evidence: On `4a0f4089`, all 3 dash cases failed with `consistent` instead of `inconsistent`, and 21 controls passed. `artifacts/evidence/test-results/receipt-closeout-negation-20261123.json` records exit code 0 and the linked log reports 24 passing cases on the fix commit.
+- Daily record: memory/2026-11-23.md (memory_record, commit 7a7e6fb49b9868cdfb6b6d3887d28b69a519397a)
+- Round 2 root cause and fix: The first fix still required a short English predicate list after the dash. `84bc108c03e59309717df78493671e1d4ae96cfb` ends the negated clause at an unquoted em/en dash or spaced ASCII hyphen so the following text reaches the existing classifier regardless of its wording.
+- Round 2 test evidence: On `962f39c4`, all 5 new affirmative cases returned `consistent` where `inconsistent` was expected, and 25 controls passed. The same selection passed all 30 cases after the fix. `artifacts/evidence/test-results/receipt-closeout-negation-round2-20261123.json` records 607 passing execution-claim tests at the follow-up fix commit.
+- Round 2 daily record: memory/2026-11-23.md (memory_record, commit 84bc108c03e59309717df78493671e1d4ae96cfb)
+- Round 3 root cause and fix: The splitter still left colon-, parenthesis-, and then-linked affirmative clauses under the preceding denial, while a dash could detach a tool name used as an apposition. `eefb17f1f783585e36a6cc7088eff18c82757394` adds the missing boundaries and keeps clear tool appositions attached to the denial. Standalone tool commands still reach the evidence check.
+- Round 3 test evidence: The same 11 review cases produced 5 failures on both `43e02236` and `c0392a1c` and all matched expectations after the fix. `artifacts/evidence/test-results/receipt-closeout-negation-round3-20261123.json` and its raw log record 632 passes; the closeout suite passed 812 with one PowerShell-dependent skip.
+- Round 3 daily record: memory/2026-11-23.md (memory_record, commit eefb17f1f783585e36a6cc7088eff18c82757394)
+
+## CANDIDATE / UNREVIEWED: CI quotes and number ranges can obscure a later check
+- Root cause: The negation splitter inferred ranges from adjacent digits and inferred CI scope from normalized quoted output, dropping delayed first-person execution claims.
+- Fix: Distinguish numeric and version ranges from later actions. Keep quoted CI output external and recognize local subjects within the following clause.
+- Fix commit: d7b4c77747a937779d8082a577d9cf93b0485366
+- Test evidence: PASS: artifacts/evidence/test-results/receipt-closeout-negation-350-20261213.json -> exit_code=0
+- Daily record: memory/2026-12-13.md (memory_record, commit d7b4c77747a937779d8082a577d9cf93b0485366)

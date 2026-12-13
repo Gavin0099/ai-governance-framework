@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B -m pytest -p no:cacheprovider -q tests/test_closeout_execution_claims.py -k \"round_three_review_execution_claims or affirmative_execution_after_negation or negated_clause_boundaries or numeric_range or external_result_stays or quoted_negation_preserves or same_tick_closeout_requires\" tests/test_session_end_hook_closeout_bridge.py",
+  "exit_code": 0,
+  "started_at": "2026-12-13T12:59:58Z",
+  "finished_at": "2026-12-13T13:00:06Z",
+  "runner": "pytest",
+  "linked_commit": "d7b4c77747a937779d8082a577d9cf93b0485366",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-closeout-negation-350-20261213.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

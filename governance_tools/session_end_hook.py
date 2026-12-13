@@ -291,6 +291,20 @@ _NEGATED_EXECUTION = re.compile(
     r"(?:\bnot\s+|(?:未|沒有|没有)\s*)(?=" + _TOOL_NAME_PATTERN.pattern + r")",
     re.IGNORECASE,
 )
+_CHECK_CLAUSE_DASH = re.compile(r"[—–]+|(?<=\s)-(?=\s)")
+_CHECK_CLAUSE_AFTER_NEGATION = re.compile(
+    r":(?=\s|$)|：|(?<=\s)\(|（|(?<=\s)then(?=\s)", re.IGNORECASE,
+)
+_CHECK_RANGE_LEFT = re.compile(r"\b[vV]?\d+(?:\.\d+)*$")
+_CHECK_RANGE_RIGHT = re.compile(r"[vV]?\d+(?:\.\d+)*\b")
+_CHECK_NEW_ACTION = re.compile(
+    r"(?:(?:seconds?|minutes?|hours?|days?)\s+)?later\b|(?:秒|分鐘|分钟|小時|小时|天)後",
+    re.IGNORECASE,
+)
+_CHECK_LOCAL_SUBJECT = re.compile(r"\b(?:I|we)\b|我", re.IGNORECASE)
+_GENERIC_CHECK_TOOL = re.compile(r"\b(?:test runner|test(?:ing)? tool)$|測試工具$|测试工具$", re.IGNORECASE)
+_CHECK_APPOSITION_INTRO = re.compile(r"(?:namely\s+|也就是\s*)", re.IGNORECASE)
+_CHECK_APPOSITION_LOCATION = re.compile(r"(?:on|in|at)\s+|(?:here|locally)\b", re.IGNORECASE)
 _NEGATED_CHECK_SUBJECT = re.compile(
     r"^\s*(?:" + _TOOL_NAME_PATTERN.pattern + r")\s*"
     r"(?:(?:was|were|is|are)(?:\s+being)?\s*|[:：]\s*)?$", re.IGNORECASE,
@@ -324,6 +338,22 @@ _QUOTED_ASSERTION_HEAD = re.compile(
 )
 
 
+def _is_dash_tool_apposition(prefix: str, suffix: str) -> bool:
+    """Recognize a tool name that identifies the object of a denial."""
+    suffix = suffix.lstrip()
+    intro = _CHECK_APPOSITION_INTRO.match(suffix)
+    if intro:
+        return bool(_TOOL_NAME_PATTERN.fullmatch(suffix[intro.end():].rstrip()))
+    closing_dash = _CHECK_CLAUSE_DASH.search(suffix)
+    # A location resumes the denial. A result ("pytest — 38 passed") can
+    # still use a bare tool name as an execution claim.
+    return bool(
+        closing_dash and _GENERIC_CHECK_TOOL.search(prefix)
+        and _TOOL_NAME_PATTERN.fullmatch(suffix[:closing_dash.start()].rstrip())
+        and _CHECK_APPOSITION_LOCATION.match(suffix[closing_dash.end():].lstrip())
+    )
+
+
 def _split_check_clauses(text: str, *, commas: bool = False) -> list[str]:
     """Split assertions/commands, retaining delimiters inside quoted paths/text."""
     parts: list[str] = []
@@ -339,6 +369,41 @@ def _split_check_clauses(text: str, *, commas: bool = False) -> list[str]:
             quote = _CHECK_QUOTES[char]
         else:
             delimiter = _CHECK_CLAUSE_BREAK.match(text, index)
+            if commas and delimiter is None:
+                dash = _CHECK_CLAUSE_DASH.match(text, index)
+                boundary = dash or _CHECK_CLAUSE_AFTER_NEGATION.match(text, index)
+                if boundary:
+                    prefix = text[start:index].rstrip()
+                    suffix = text[boundary.end():]
+                    # Keep quoted CI output (including nested quotes) attributed
+                    # to CI. A new first-person clause has its own attribution.
+                    if _EXTERNAL_CHECK.match(prefix):
+                        # A time phrase may precede the subject. Don't borrow a
+                        # subject from a quote or a subsequent, separate clause.
+                        unquoted = _QUOTED_CHECK_TEXT.sub(" ", suffix)
+                        following = _CHECK_CLAUSE_DASH.split(unquoted, 1)[0]
+                        if _CHECK_LOCAL_SUBJECT.search(re.split("[,，]", following, maxsplit=1)[0]):
+                            delimiter = boundary
+                    else:
+                        normalized_prefix = _normalize_check_quotes(prefix)
+                        negation = _NEGATED_EXECUTION.search(normalized_prefix)
+                        if negation and dash:
+                            # A second number can start a new claim ("2 minutes
+                            # later I ran ..."), not just a numeric/version range.
+                            right = _CHECK_RANGE_RIGHT.match(suffix.lstrip())
+                            after_number = suffix.lstrip()[right.end():].lstrip() if right else ""
+                            is_range = (
+                                right and _CHECK_RANGE_LEFT.search(prefix)
+                                and not _CHECK_NEW_ACTION.match(after_number)
+                                and not _CHECK_LOCAL_SUBJECT.match(after_number)
+                            )
+                            if is_range or _is_dash_tool_apposition(prefix, suffix):
+                                index = dash.end()
+                                continue
+                            delimiter = dash
+                        elif negation and normalized_prefix[negation.end():].strip():
+                            # Keep the object of a bare denial such as "NOT RUN: pytest".
+                            delimiter = boundary
             end = delimiter.end() if delimiter else index + 1 if commas and char in ",，" else None
             if end is not None:
                 parts.append(text[start:index].strip())
@@ -376,12 +441,8 @@ def _without_negated_execution(clause: str) -> str:
     return "" if _NEGATED_CHECK_SUBJECT.fullmatch(prefix) else prefix
 
 
-def _execution_claims(text: str) -> list[str]:
-    """Keep clauses by default; exclude only explicit non-execution context."""
-    # A later execution claim can refer back to pytest without naming it again.
-    if _SUPPLIED_PYTEST_REFERENCE.fullmatch(text.strip()):
-        return []
-
+def _normalize_check_quotes(text: str) -> str:
+    """Hide quoted assertions while retaining literal commands and tool names."""
     def hide_quoted_assertion(match: re.Match) -> str:
         quoted = match.group()
         body = quoted[1:]
@@ -396,13 +457,22 @@ def _execution_claims(text: str) -> list[str]:
             return " " * len(match.group())
         return body  # literal commands retain tools after any launcher or path
 
+    return _QUOTED_CHECK_TEXT.sub(hide_quoted_assertion, text)
+
+
+def _execution_claims(text: str) -> list[str]:
+    """Keep clauses by default; exclude only explicit non-execution context."""
+    # A later execution claim can refer back to pytest without naming it again.
+    if _SUPPLIED_PYTEST_REFERENCE.fullmatch(text.strip()):
+        return []
+
     claims: list[str] = []
     for statement in _split_check_clauses(text):
         # Attribution may contain commas and quoted first-person assertions.
         if _REPORTED_CHECK.match(statement):
             continue
         for clause in _split_check_clauses(statement, commas=True):
-            clause = _QUOTED_CHECK_TEXT.sub(hide_quoted_assertion, clause).lstrip(" -*•\t")
+            clause = _normalize_check_quotes(clause).lstrip(" -*•\t")
             if (_REPORTED_CHECK.match(clause) or _EXTERNAL_CHECK.match(clause)
                     or _is_check_mention(clause)):
                 continue

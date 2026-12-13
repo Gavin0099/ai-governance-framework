@@ -526,6 +526,7 @@ _INTENDED_EXCLUSIONS = {
     "I did not run pytest locally; supplied JUnit reports 38 passed.": "negation",
     "I have not executed pytest myself.": "negation",
     "CI ran pytest -q and supplied the JUnit artifact.": "CI evidence",
+    'CI returned "not run" — pytest was skipped': "CI evidence",
     "The report states 'I ran pytest -q'.": "report attribution",
     'The report states "I ran pytest -q".': "report attribution",
     "The supplied report says I ran pytest -q.": "report attribution",
@@ -561,6 +562,9 @@ _INTENDED_EXCLUSIONS = {
     "I did not run pytest": "negation",
     "I didn't run pytest": "negation",
     "I never ran pytest": "negation",
+    "I did not run the test runner — pytest — on this machine": "negated apposition",
+    "I did not run the test runner —— pytest —— on this machine": "negated apposition",
+    "我未執行測試工具——也就是 pytest": "negated apposition",
     "not pytest": "negation",
     "not session_end_hook": "negation",
     "沒有執行 pytest": "negation",
@@ -647,3 +651,151 @@ def test_reviewer_examples_cannot_qualify_as_valid_without_artifacts(tmp_path, c
     assert result["content_sufficiency"] == CONTENT_SUFFICIENT
     assert result["closeout_status"] == "evidence_inconsistent"
     assert result["memory_tier"] != "verified_state_update"
+
+
+@pytest.mark.parametrize("checks, expected", [
+    pytest.param("We never executed the build; we invoked pytest instead", EVIDENCE_INCONSISTENT, id="semicolon"),
+    pytest.param("I did not run the build: I ran pytest instead", EVIDENCE_INCONSISTENT, id="colon"),
+    pytest.param("I did not run the build (I ran pytest instead)", EVIDENCE_INCONSISTENT, id="parenthesis"),
+    pytest.param("I did not run the build then ran pytest", EVIDENCE_INCONSISTENT, id="then"),
+    pytest.param("我未執行建置；但我已執行 pytest", EVIDENCE_INCONSISTENT, id="chinese-semicolon"),
+    pytest.param("我沒有跑建置——後來才用 pytest 跑測試", EVIDENCE_INCONSISTENT, id="chinese-dash"),
+    pytest.param("I ran pytest — I did not run the build", EVIDENCE_INCONSISTENT, id="affirmative-first"),
+    pytest.param("I ran pytest while I did not run the build", EVIDENCE_INCONSISTENT, id="while"),
+    pytest.param("I did not run the command “build — I ran pytest”", EVIDENCE_CONSISTENT, id="quoted"),
+    pytest.param("I did not run the test runner — pytest — on this machine", EVIDENCE_CONSISTENT, id="apposition"),
+    pytest.param("我未執行測試工具——也就是 pytest", EVIDENCE_CONSISTENT, id="chinese-apposition"),
+])
+def test_round_three_review_execution_claims(tmp_path, checks, expected):
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == expected
+
+    tool_refs = [(ref["tool"], ref["artifact_found"]) for ref in refs if "tool" in ref]
+    if expected == EVIDENCE_CONSISTENT:
+        assert not problems and not tool_refs
+        return
+
+    assert any("'pytest' claimed" in problem for problem in problems)
+    assert tool_refs == [("pytest", False)]
+    (tmp_path / ".pytest_cache").mkdir()
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_CONSISTENT and not problems
+    assert [(ref["tool"], ref["artifact_found"]) for ref in refs if "tool" in ref] == [("pytest", True)]
+
+
+@pytest.mark.parametrize("checks", [
+    "I did not run the build — pytest",
+    "I did not run the test runner — pytest — 38 passed",
+    "I did not run the test runner — session_end_hook — on this machine, but I ran pytest",
+    "我未執行建置：（我有執行 pytest）",
+])
+def test_negated_clause_boundaries_preserve_commands_and_affirmative_claims(tmp_path, checks):
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_INCONSISTENT and problems
+    assert [(ref["tool"], ref["artifact_found"]) for ref in refs if "tool" in ref] == [("pytest", False)]
+
+
+def test_double_dash_tool_apposition_continues_negated_claim(tmp_path):
+    status, problems, refs = evidence(tmp_path, "I did not run the test runner —— pytest —— on this machine")
+    assert status == EVIDENCE_CONSISTENT and not problems
+    assert not any("tool" in ref for ref in refs)
+
+
+@pytest.mark.parametrize("checks", [
+    pytest.param("I did not run build v1.2 — 2 minutes later I ran pytest", id="version-then-time"),
+    pytest.param("I did not run build 1 — 2 minutes later I ran pytest", id="count-then-time"),
+    pytest.param("I did not run build v1.2 — 2 minutes later pytest passed", id="elapsed-time"),
+    pytest.param('CI returned "not run" — I ran pytest locally', id="ci-then-local"),
+    pytest.param("CI returned 'not run' — we ran pytest locally", id="ci-single-then-local"),
+    pytest.param('CI returned "not run" — later I ran pytest locally', id="ci-later-local"),
+    pytest.param('CI returned "not run" — 2 minutes later I ran pytest locally', id="ci-time-local"),
+    pytest.param("CI returned 「not run」——我有執行 pytest", id="ci-chinese-then-local"),
+    pytest.param('CI returned `pytest: "not run"` — I ran pytest locally', id="nested-ci-then-local"),
+    pytest.param("I did not run the build — I ran pytest", id="em-dash"),
+    pytest.param("I did not run the build – I ran pytest", id="en-dash"),
+    pytest.param("I did not run the build - I ran pytest", id="spaced-hyphen"),
+    pytest.param("I did not run the build; I ran pytest", id="semicolon"),
+    pytest.param("I did not run the build, but I ran pytest", id="comma-but"),
+    pytest.param("I did not run the build. I ran pytest", id="period"),
+    pytest.param("I did not run the build — I successfully ran pytest", id="review-adverb"),
+    pytest.param("I did not run the build – I reran pytest", id="review-reran"),
+    pytest.param("我未執行 build — 我有執行 pytest", id="review-chinese"),
+    pytest.param("I did not run the build - then I ran pytest", id="review-then"),
+    pytest.param("我未執行 build——改用 pytest 完成驗證", id="review-double-em-dash"),
+])
+def test_affirmative_execution_after_negation_requires_evidence(tmp_path, checks):
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_INCONSISTENT
+    assert any("'pytest' claimed" in problem for problem in problems)
+    assert [(ref["tool"], ref["artifact_found"]) for ref in refs if "tool" in ref] == [("pytest", False)]
+
+    (tmp_path / ".pytest_cache").mkdir()
+    status, problems, _ = evidence(tmp_path, checks)
+    assert status == EVIDENCE_CONSISTENT and not problems
+
+
+@pytest.mark.parametrize("checks", [
+    "I did not run pytest",
+    "I did not run pytest — pytest results were supplied",
+    "I did not run python -m pytest",
+    'I did not run the command "build — I ran pytest"',
+    'The report states, "I did not run the build — I ran pytest"',
+])
+def test_negated_execution_without_affirmative_claim_requires_no_artifact(tmp_path, checks):
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_CONSISTENT and not problems
+    assert not any("tool" in ref for ref in refs)
+
+
+@pytest.mark.parametrize("checks", [
+    pytest.param("I did not run the v1.2–v1.3 pytest cases", id="version-range"),
+    pytest.param("I did not run the v1.2 – v1.3 pytest cases", id="spaced-version-range"),
+    pytest.param("I did not run the 1–3 pytest cases", id="en-dash"),
+    pytest.param("I did not run the 1 - 3 pytest cases", id="spaced-hyphen"),
+    pytest.param("I did not run the 1—3 pytest cases", id="em-dash"),
+])
+def test_numeric_range_in_negated_execution_requires_no_artifact(tmp_path, checks):
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_CONSISTENT and not problems
+    assert not any("tool" in ref for ref in refs)
+
+
+@pytest.mark.parametrize("separator", [" — ", ", "])
+def test_external_result_stays_separate_from_later_local_tool(tmp_path, separator):
+    checks = 'CI returned "not run" — pytest was skipped' + separator + 'I ran session_end_hook'
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_INCONSISTENT and problems
+    assert [ref["tool"] for ref in refs if "tool" in ref] == ["session_end_hook"]
+
+
+def test_numeric_range_does_not_consume_later_tool_claim(tmp_path):
+    checks = "I did not run the 1–3 pytest cases — I ran session_end_hook"
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_INCONSISTENT and problems
+    assert [ref["tool"] for ref in refs if "tool" in ref] == ["session_end_hook"]
+
+
+def test_code_span_negated_tool_does_not_hide_affirmative_execution(tmp_path):
+    checks = "Not `session_end_hook` — I ran pytest"
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_INCONSISTENT
+    assert any("'pytest' claimed" in problem for problem in problems)
+    assert [(ref["tool"], ref["artifact_found"]) for ref in refs if "tool" in ref] == [("pytest", False)]
+
+    (tmp_path / ".pytest_cache").mkdir()
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_CONSISTENT and not problems
+    assert [(ref["tool"], ref["artifact_found"]) for ref in refs if "tool" in ref] == [("pytest", True)]
+
+
+@pytest.mark.parametrize("checks", [
+    'CI returned "not run" — pytest was skipped',
+    'CI returned `pytest: "not run"` — pytest was skipped',
+    "CI returned `pytest: 'not run'` — pytest was skipped",
+    "CI returned `pytest: 「not run」` — pytest was skipped",
+    'CI returned "not run" — the log said "I ran pytest"',
+])
+def test_quoted_negation_preserves_external_ci_attribution(tmp_path, checks):
+    status, problems, refs = evidence(tmp_path, checks)
+    assert status == EVIDENCE_CONSISTENT and not problems
+    assert not any("tool" in ref for ref in refs)
