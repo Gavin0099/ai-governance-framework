@@ -781,6 +781,17 @@ def test_cli_dry_run_never_calls_any_executor_and_honors_options(policy, tmp_pat
     assert json.loads(out.read_text(encoding="utf-8")) == audit
 
 
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]])
+def test_operator_rejects_empty_t0_command_before_any_attempt(extra, capsys):
+    with patch.object(dispatch, "_attempt") as attempt, patch.object(dispatch, "_live_executor") as live:
+        rc = dispatch.main(["--task", "git sha", "--platform", "codex", *extra, "--deterministic-cmd"])
+    result = json.loads(capsys.readouterr().out)
+    assert rc == 1 and result["status"] == "FAILED"
+    assert "deterministic_cmd" in result["error"]
+    attempt.assert_not_called()
+    live.assert_not_called()
+
+
 def test_cli_dry_run_t0_model_fallback_holds_without_executor(policy, capsys):
     with patch.object(dispatch, "_live_executor") as execute:
         rc = dispatch.main(["--task", "git sha", "--platform", "claude", "--dry-run", "--risk-level", "L2",

@@ -2246,30 +2246,16 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--require-output-text requires platform vscode and non-empty text")
         args["vscode_profiles"] = parse_vscode_profiles(args["vscode_profiles"])
 
-        if dry_run and args["invocation_source"] == "operator":
-            tier, reason = classify_task_tier(task, task_kind=args["task_kind"], risk_level=args["risk_level"])
-            if args["max_escalations"] < 0:
-                raise ValueError("max_escalations must be a non-negative integer")
-            route = select_route(args["platform"], tier, requested_profile=args["requested_profile"],
-                                 strict_profile=args["strict_profile"], available_profiles=args["available_profiles"],
-                                 policy_path=args["policy_path"], account_mode=args["account_mode"],
-                                 vscode_profiles=args["vscode_profiles"])
-            hold = route["hold_reason"]
-            if tier == "T0" and route["effective_profile"] not in (None, "deterministic"):
-                hold = "t0_requires_deterministic"
-            status = "HOLD" if route["decision"] == "HOLD" or hold else "DRY_RUN"
-            result = _audit(status, tier, reason, route, [], 0, hold)
-        else:
-            def accept_output(attempt):
-                if required_text is not None and required_text not in attempt["stdout"]:
-                    return False, "required_output_text_missing"
-                return cli_check(attempt) if cli_check is not None else (True, None)
+        def accept_output(attempt):
+            if required_text is not None and required_text not in attempt["stdout"]:
+                return False, "required_output_text_missing"
+            return cli_check(attempt) if cli_check is not None else (True, None)
 
-            result = dispatch_task(
-                task, dry_run=dry_run,
-                acceptance_check=accept_output if required_text is not None or cli_check is not None else None,
-                **args,
-            )
+        result = dispatch_task(
+            task, dry_run=dry_run,
+            acceptance_check=accept_output if required_text is not None or cli_check is not None else None,
+            **args,
+        )
         rendered = json.dumps(result, sort_keys=True, allow_nan=False) + "\n"
         if out:
             out.write_text(rendered, encoding="utf-8")
