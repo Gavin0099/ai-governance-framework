@@ -182,7 +182,7 @@ def _validator_declaration_conflicts(contract_path: Path) -> bool:
     return False
 
 
-def _yaml_validator_paths(contract_path: Path) -> list[Path] | None:
+def _yaml_validator_paths(contract_path: Path) -> list[Path] | bool | None:
     """Resolve YAML sequence entries when the flat loader cannot represent them."""
     try:
         import yaml
@@ -195,10 +195,12 @@ def _yaml_validator_paths(contract_path: Path) -> list[Path] | None:
     if not isinstance(root, yaml.MappingNode):
         return None
     entries = [value for key, value in root.value if isinstance(key, yaml.ScalarNode) and key.value == "validators"]
-    if len(entries) != 1 or not isinstance(entries[0], yaml.SequenceNode):
+    if len(entries) != 1:
         return None
+    if not isinstance(entries[0], yaml.SequenceNode):
+        return False
     if any(not isinstance(item, yaml.ScalarNode) or item.tag != "tag:yaml.org,2002:str" for item in entries[0].value):
-        return None
+        return False
     return [(contract_path.parent / item.value).resolve() for item in entries[0].value]
 
 
@@ -239,7 +241,7 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
 
     validators = contract.get("validators", [])
     yaml_paths = _yaml_validator_paths(contract_path)
-    if yaml_paths is not None:
+    if isinstance(yaml_paths, list):
         validators = [{"path": str(path), "exists": path.exists()} for path in yaml_paths]
     raw = contract.get("raw", {})
     reason = _validator_exemption_reason(contract_path) if not validators else None
@@ -252,7 +254,7 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             [f"declared validator path is not a file: {path}" for path in missing_paths]
             if missing_paths else ["all declared validator files are present"]
         )
-        if yaml_paths is None and isinstance(raw.get("validators"), str):
+        if yaml_paths is False or (yaml_paths is None and isinstance(raw.get("validators"), str)):
             value = False
             reasons = ["validators declaration is not a valid list"]
         elif not missing_paths and _validator_declaration_conflicts(contract_path):

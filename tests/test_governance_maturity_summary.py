@@ -624,6 +624,10 @@ def test_external_hook_root_is_reported_as_signal_conflict_not_blocker(tmp_path:
             False, "validator_surface", "validators declaration is not a valid list", id="invalid-scalar-validator",
         ),
         pytest.param(
+            "validators:\n  - 42\n",
+            False, "validator_surface", "validators declaration is not a valid list", id="invalid-number-item",
+        ),
+        pytest.param(
             "validators:\n  - validators/check_contract.py\n  - validators/missing.py\n",
             False, "validator_surface", "missing.py", id="partial-list",
         ),
@@ -732,6 +736,7 @@ def test_maturity_distinguishes_declared_validator_files_from_unknown_applicabil
     _write_repo_specific_agents(repo)
     _write(repo / ".git" / "hooks" / "ai-governance-framework-root", str(framework.resolve()))
     _write(repo / "validators" / "check_contract.py", "print('ok')\n")
+    _write(repo / "42", "existing file\n")
     _write(repo / "contract.yaml", "name: full-candidate-test\n" + declaration)
 
     summary = build_governance_maturity_summary(repo, framework_root=framework)
