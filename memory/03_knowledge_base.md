@@ -805,3 +805,7 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 5bea265a
 - Test evidence: Scoped pytest run: 1788 passed, 1 skipped, including nested shell and quoted text cases.
 - Daily record: memory/2026-12-14.md (memory_record, commit 5bea265a)
+- Follow-up root cause: tokenization erased quote provenance and treated wrapper words as commands even when they were arguments; newlines and grouped punctuation were not reliable command boundaries.
+- Follow-up fix commit: 795ead2369048b2378966ec2ac8b6cc45980a69d; preserve quoted punctuation and recognize visible separators and command-prefix position.
+- Follow-up test evidence: scoped pytest 1798 passed, 1 skipped, including quoted text, newline and grouped command regression cases.
+- Follow-up daily record: memory/2026-12-14.md (memory_record, commit 795ead23).
