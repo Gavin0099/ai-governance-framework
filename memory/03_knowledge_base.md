@@ -798,3 +798,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: d7b4c77747a937779d8082a577d9cf93b0485366
 - Test evidence: PASS: artifacts/evidence/test-results/receipt-closeout-negation-350-20261213.json -> exit_code=0
 - Daily record: memory/2026-12-13.md (memory_record, commit d7b4c77747a937779d8082a577d9cf93b0485366)
+
+## CANDIDATE / UNREVIEWED: Nested shell argument boundaries
+- Root cause: Shell payload reconstruction lost quoted argument boundaries and did not recognize the combined -lc option.
+- Fix: Inspect literal shell payloads with their argument boundaries and recognize -lc; do not infer subprocesses inside opaque programs.
+- Fix commit: 5bea265a
+- Test evidence: Scoped pytest run: 1788 passed, 1 skipped, including nested shell and quoted text cases.
+- Daily record: memory/2026-12-14.md (memory_record, commit 5bea265a)
