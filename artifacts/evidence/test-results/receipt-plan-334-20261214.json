@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B -X utf8 -m governance_tools.plan_freshness --format json",
+  "exit_code": 0,
+  "started_at": "2026-12-14T02:23:43Z",
+  "finished_at": "2026-12-14T02:23:43Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "20baa683672ca7f9f1de4abb0d466f5b74ad3037",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-plan-334-20261214.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "plan_path": "PLAN.md",
+  "status": "FRESH",
+  "last_updated": "2026-12-14",
+  "owner": "GavinWu",
+  "policy": "Sprint (7d)",
+  "threshold_days": 7,
+  "days_since_update": 0,
+  "errors": [],
+  "warnings": []
+}
