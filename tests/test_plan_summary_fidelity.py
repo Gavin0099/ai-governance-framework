@@ -261,6 +261,8 @@ def test_real_plan_legacy_keys_keep_types_and_phase_e_uses_current_sprint(real_s
 
 def test_current_summary_retains_original_limits_and_pending_sources():
     human = plan_summary.format_human(plan_summary.build_plan_summary(PLAN, ROOT))
+    units = re.findall(r"^\| (F\d+) ", human, re.MULTILINE)
+    assert units == [f"F{n:02d}" for n in range(1, 31)]
     # The ten-line archive header shifts the reviewed source coordinates.
     for span in ("26-L36", "44-L49", "76-L84", "86-L92", "93-L2104", "2105-L2152",
                  "2429-L3262", "3263-L3314", "3324-L3404", "3421-L3467", "3469-L3514"):
