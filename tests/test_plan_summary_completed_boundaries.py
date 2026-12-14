@@ -15,34 +15,14 @@ from scripts import plan_summary
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "PLAN.md"
+# W14, M1702 and M0659 remain explicit completed items on the current PLAN.
 COMPLETED_BOUNDARY_RANGES = {
-    54: 54, 911: 914, 2434: 2438,
+    170: 170, 171: 171, 172: 172,
 }
-# Explicit retained or superseding condition ranges from the original completed
-# sources. Their full source text must survive even after checkbox-to-prose moves.
+# Current restrictions, linked evidence and consumed grants after #334.
 RELOCATED_CONSTRAINT_RANGES = [
-    (152, 165), (171, 182), (188, 202), (208, 220), (241, 265),
-    (271, 292), (298, 338), (344, 370), (376, 409), (415, 442),
-    (468, 485), (487, 501), (503, 516), (518, 532), (569, 575),
-    (587, 599), (610, 615), (621, 634), (636, 649), (692, 714),
-    (742, 748), (750, 765), (785, 797), (808, 812), (814, 835),
-    (837, 846), (848, 862), (906, 909), (958, 962), (1001, 1006),
-    (1032, 1040), (1042, 1049), (1057, 1066), (1083, 1090), (1092, 1103),
-    (1105, 1114), (1133, 1139), (1141, 1145), (1147, 1151), (1188, 1206),
-    (1208, 1218), (1220, 1233), (1235, 1247), (1249, 1262), (1264, 1283),
-    (1289, 1302), (1304, 1330), (1332, 1347), (1353, 1357), (1359, 1373),
-    (1375, 1389), (1397, 1415), (1417, 1463), (1465, 1506), (1508, 1529),
-    (1531, 1542), (1544, 1561), (1563, 1574), (1576, 1593), (1595, 1610),
-    (1612, 1617), (1653, 1660), (1721, 1724), (1726, 1736), (1769, 1774),
-    (1784, 1787), (1789, 1794), (1820, 1825), (1835, 1839), (1850, 1853),
-    (1855, 1858), (1864, 1867), (1873, 1876), (1882, 1886), (1888, 1892),
-    (1903, 1946), (1961, 1966), (1968, 1973), (1975, 1979), (2009, 2015),
-    (2023, 2028), (2078, 2084), (2298, 2305), (2313, 2316), (2335, 2342),
-    (2425, 2432), (2459, 2464), (2500, 2505), (2570, 2573), (2618, 2628),
-    (2630, 2636), (2638, 2645), (2647, 2654), (2739, 2748), (2750, 2760),
-    (2784, 2795), (2815, 2817), (2889, 2895), (2940, 2953), (2959, 2969),
-    (2978, 2987), (3046, 3048), (3050, 3079), (3163, 3167), (3292, 3304),
-    (3375, 3393),
+    (29, 31), (33, 40), (42, 48), (50, 58), (60, 71), (73, 108),
+    (110, 130), (168, 169), (179, 191), (193, 200),
 ]
 
 
@@ -70,8 +50,8 @@ def test_real_plan_every_matching_completed_boundary_has_full_text_in_its_sectio
         assert actual[start]["status"] == "done"
         assert f"PLAN.md:{start}-{end} | completed |" in section
         assert expected in section, f"Missing full completed boundary at PLAN.md:{start}-{end}"
-    # These were missed by the original evaluation; neither becomes pending work.
-    assert {54, 911, 2434}.issubset(actual)
+    # These were missed by the original evaluation; none becomes pending work.
+    assert {170, 171, 172}.issubset(actual)
     assert {t["line"] for t in summary["open_items"]}.isdisjoint(actual)
 
 
