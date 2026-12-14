@@ -138,3 +138,5 @@ projection superseded them. History only; not current state.
 - Independent review of ac46284e requested changes for shell wrapper command boundaries; fixed in be7ee884, final review pending. <!-- memory_record_projection:active-task-summary:8959b5ad7286425e3f279407311344ca3d0873b161c4cae081489a3e38f7564a -->
 
 - Independent review of 6c3b09a4 found prefixed nested shell bypass; fixed in 0c597418, exact-head review pending. <!-- memory_record_projection:active-task-summary:5264994913b029b46856f533e00da27965f68e7c653a6faff94bb1845253e2be -->
+
+- Review of 4008ee20 found exec and then visible command bypass; fixed in 7bb39d7a, re-review pending. <!-- memory_record_projection:active-task-summary:2ea30ca31aa6dddb24c6980b9102cccfe50968ced5b01437cf994cbb8b0a6bba -->

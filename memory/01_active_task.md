@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Review of 4008ee20 found exec and then visible command bypass; fixed in 7bb39d7a, re-review pending. <!-- memory_record_projection:active-task-summary:2ea30ca31aa6dddb24c6980b9102cccfe50968ced5b01437cf994cbb8b0a6bba -->
+- Review of 675054e3 found command substitution condition bypass; fixed in 373aa95a, re-review pending. <!-- memory_record_projection:active-task-summary:1a6173c970d928aa35b125ead332a98327090abaacf13aecbd17463001fd05c1 -->

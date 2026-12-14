@@ -6020,3 +6020,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Reviewer reported 244 passed, 1 skipped; hook helper reproduced missing blocks without executing codex.
 - Next action: Independently review final candidate HEAD.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:1a6173c970d928aa35b125ead332a98327090abaacf13aecbd17463001fd05c1 -->
+### Canonical memory checkpoint — cli-20261214-173837
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `1a6173c970d928aa35b125ead332a98327090abaacf13aecbd17463001fd05c1`
+- Commit binding: `675054e3` (bound)
+- Record: Independent reviewer requested changes to 675054e3: if and while condition positions allowed visible codex exec, including inside substitution. Complete receipt: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7694050935. Known shell grammar limitations remain; no complete shell or isolation claim.
+- Validation boundary: Reviewer reported 247 passed, 1 skipped; hook helper reproduced missing blocks without executing codex.
+- Next action: Independently review final candidate HEAD.
+- PLAN reconciliation: `not_applicable`
