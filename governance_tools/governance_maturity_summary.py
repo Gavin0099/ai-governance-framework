@@ -242,7 +242,6 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
     if yaml_paths is not None:
         validators = [{"path": str(path), "exists": path.exists()} for path in yaml_paths]
     raw = contract.get("raw", {})
-    applicability = raw.get("validator_applicability")
     reason = _validator_exemption_reason(contract_path) if not validators else None
     if validators:
         missing_paths = [
@@ -253,7 +252,10 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             [f"declared validator path is not a file: {path}" for path in missing_paths]
             if missing_paths else ["all declared validator files are present"]
         )
-        if not missing_paths and _validator_declaration_conflicts(contract_path):
+        if yaml_paths is None and isinstance(raw.get("validators"), str):
+            value = False
+            reasons = ["validators declaration is not a valid list"]
+        elif not missing_paths and _validator_declaration_conflicts(contract_path):
             value = "unknown"
             reasons = ["validator applicability conflicts with declared validator files"]
     else:
