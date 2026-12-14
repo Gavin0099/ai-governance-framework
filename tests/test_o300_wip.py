@@ -121,6 +121,24 @@ def test_one_global_identity_across_sessions_and_consumer_pr(sources, tmp_path):
     assert request.observe()["global"] == "UNKNOWN"
 
 
+def test_one_explicit_candidate_published_across_repos_counts_once(sources):
+    sources[current.FRAMEWORK] = [PR]
+    sources[CONSUMER.lower()] = [dict(PR, headRefOid="b" * 40, isDraft=True)]
+    framework = ("same", current.FRAMEWORK + "#7", "a" * 40)
+    consumer = ("same", CONSUMER + "#7", "b" * 40)
+    request = replace(REQUEST, units=("same", "same"), links=(framework, consumer))
+    assert request.observe()["global"] == 1
+    assert request.admit("O300-new", None)["allowed"]
+    assert replace(request, links=(framework, consumer, consumer)).observe()["global"] == 1
+    sources[current.FRAMEWORK].append(dict(PR, number=8))
+    assert request.observe()["global"] == 2
+    extra = ("same", current.FRAMEWORK + "#8", "a" * 40)
+    assert replace(request, links=(*request.links, extra)).observe()["global"] == "UNKNOWN"
+    conflict = ("another", current.FRAMEWORK + "#7", "a" * 40)
+    bad = replace(request, units=("same", "another"), links=(*request.links, conflict))
+    assert bad.observe()["global"] == "UNKNOWN"
+
+
 @pytest.mark.parametrize("changes", [
     {"consumers": ()}, {"consumers": ("other/Bookstore-Scraper",)},
     {"units": ("missing=not-present.md",)}, {"complete_at": None},

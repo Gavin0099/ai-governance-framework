@@ -79,7 +79,9 @@ python -m governance_tools.plan_current_state --unit O300-F26 --consumer Gavin00
 * Framework PRs are queried automatically. Include Bookstore-Scraper and
   repeat `--consumer OWNER/REPO` for every additional authorized Consumer.
   Bind a local unit to its published candidate with
-  `--unit-pr ID OWNER/REPO#N FULL_HEAD`. Each unmatched open PR, including
+  `--unit-pr ID OWNER/REPO#N FULL_HEAD`. For the same confirmed candidate
+  spanning repositories, repeat the binding once per repository. Never
+  group independent PRs by title, branch or shared HEAD. Each unmatched open PR, including
   Draft, counts separately. Resolve ambiguous matches before attesting
   completeness. Missing sources, stale links and truncated queries give UNKNOWN.
 * `--complete-at` is the trusted controller's attestation that all sources,

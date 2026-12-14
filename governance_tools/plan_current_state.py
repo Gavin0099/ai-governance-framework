@@ -175,11 +175,18 @@ class O300:
         for repo in [FRAMEWORK, *sorted(repos - {FRAMEWORK.casefold()})]:
             for number, (head, _) in _open_prs(runner, repo).items():
                 prs[f"{repo.casefold()}#{number}"] = head
-        linked = set()
+        # Repeated session observations are idempotent. The same approved
+        # candidate can have one exact publication per repository.
+        linked = {}
         for key, pr, head in self.links:
-            if key not in expected or key in linked or not _known(head) or prs.pop(pr.casefold(), None) != head:
+            pr = pr.casefold()
+            repo = pr.partition("#")[0]
+            if (key not in expected or not _known(head) or prs.get(pr) != head
+                    or linked.setdefault((key, repo), pr) != pr):
                 raise ValueError("conflicting or stale candidate/PR link")
-            linked.add(key)
+        for pr in linked.values():
+            if prs.pop(pr, None) is None:
+                raise ValueError("PR assigned to multiple candidates")
         # Unclassified PRs count individually, including identical heads.
         return len(expected.keys() - parked) + len(prs)
 
