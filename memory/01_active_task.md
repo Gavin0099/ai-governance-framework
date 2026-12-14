@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- PR #350 reconciled main and fixed mixed CHECKS_RUN claims at d7b4c777. Independent scope review passed. Final delivery checks pending. <!-- memory_record_projection:active-task-summary:e1f122bc00906c52c7461aec8d5b85af962883df45ceeefea2212155c9d9693f -->
+- O300 F18/F23 at ccc08389: controller handoff uses #513 directly. Both examples matched. Routine adoption and full cost still need natural evidence. <!-- memory_record_projection:active-task-summary:af4d3acf46331b72ee14957754fb8205e2bc8689b6efe426af5a55353de87f2f -->

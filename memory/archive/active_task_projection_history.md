@@ -120,3 +120,5 @@ projection superseded them. History only; not current state.
 - Draft PR #350 round 3 fix eefb17f1 passed 46 focused cases and 812 closeout tests (1 skipped). Independent review of the updated Draft is pending. <!-- memory_record_projection:active-task-summary:63f1ca4e3291d13532305b2d2447840ca1ee757149328610dd8e65ca9da5f28b -->
 
 - O300 F12/F16/F18/F23 at 183d3631: approved-unit status and operator preview validation reviewed together. Native selection and overall savings remain open. <!-- memory_record_projection:active-task-summary:9e0e2ce1fc5640960b2f9d0863ae2af9630a45cc1db11a068bc6ad6dc680cd99 -->
+
+- PR #350 reconciled main and fixed mixed CHECKS_RUN claims at d7b4c777. Independent scope review passed. Final delivery checks pending. <!-- memory_record_projection:active-task-summary:e1f122bc00906c52c7461aec8d5b85af962883df45ceeefea2212155c9d9693f -->

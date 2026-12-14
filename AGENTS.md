@@ -375,10 +375,11 @@ successful closeout on one platform is not evidence for any other platform.
 
 ### Active Mission controller handoff
 
-At a task handoff, terminal CI, or local HOLD, an active multi-task Mission
-controller applies [Select the next approved unit](docs/agent-run-and-quiet-watch.md#select-the-next-approved-unit).
-Include approved items without Packets. Start the next eligible action, or
-record its blockers under the [controller handoff](.agent/roles/orchestrator.md#mission-handoff).
+At handoff, terminal CI or local HOLD, an active multi-task Mission controller uses
+`python -m governance_tools.orchestrator_status --unit ID=PACKET --unit LOCAL_ID`
+from the Framework root for all approved items, with or without Packets.
+Keep usable rows on exit 2.
+[Continue eligible work or record blockers](.agent/roles/orchestrator.md#mission-handoff).
 
 ### 5. Scope-Matched Validation
 

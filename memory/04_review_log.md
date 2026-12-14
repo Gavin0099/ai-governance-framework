@@ -5954,3 +5954,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-closeout-negation-350-20261213.json -> exit_code=0
 - Next action: Verify the final PR head, CI and exact owner decision before any merge.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:af4d3acf46331b72ee14957754fb8205e2bc8689b6efe426af5a55353de87f2f -->
+### Canonical memory checkpoint — cli-20261213-190041
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `af4d3acf46331b72ee14957754fb8205e2bc8689b6efe426af5a55353de87f2f`
+- Commit binding: `ccc083899f83077012cf7f7265dc8261ff30d441` (bound)
+- Record: F18/F23. Non-author review_t0_watch approved the two controller entry edits by static review, patch SHA256 2adacbd8cd719b3128b738191dd6a730266207f55e47294c20b3a778f9ad37a4. No blocking findings. Same read-only --unit example in both places. One historical completed packet and an approved local item without a packet returned both rows on exit 2. The existing preflight passed 12 instruction-loading cases. Local enforce passed smoke and 236 tests. No native adoption or cost claim.
+- Validation boundary: PASS: artifacts/evidence/test-results/receipt-o300-unit-handoff.json artifacts/evidence/test-results/receipt-o300-unit-handoff.txt -> exit_code=0
+- Next action: Keep partial results visible at the next authorized handoff and inspect only unresolved items.
+- PLAN reconciliation: `not_applicable`
