@@ -612,6 +612,14 @@ def test_external_hook_root_is_reported_as_signal_conflict_not_blocker(tmp_path:
             True, None, "all declared validator files are present", id="present",
         ),
         pytest.param(
+            "validators:\n  - validators/check_contract.py # existing file\n",
+            True, None, "all declared validator files are present", id="present-with-comment",
+        ),
+        pytest.param(
+            "validators: [validators/check_contract.py]\n",
+            True, None, "all declared validator files are present", id="present-inline-list",
+        ),
+        pytest.param(
             "validators:\n  - validators/check_contract.py\n  - validators/missing.py\n",
             False, "validator_surface", "missing.py", id="partial-list",
         ),

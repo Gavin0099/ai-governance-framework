@@ -182,6 +182,26 @@ def _validator_declaration_conflicts(contract_path: Path) -> bool:
     return False
 
 
+def _yaml_validator_paths(contract_path: Path) -> list[Path] | None:
+    """Resolve YAML sequence entries when the flat loader cannot represent them."""
+    try:
+        import yaml
+    except ImportError:
+        return None
+    try:
+        root = yaml.compose(contract_path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return None
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    entries = [value for key, value in root.value if isinstance(key, yaml.ScalarNode) and key.value == "validators"]
+    if len(entries) != 1 or not isinstance(entries[0], yaml.SequenceNode):
+        return None
+    if any(not isinstance(item, yaml.ScalarNode) or item.tag != "tag:yaml.org,2002:str" for item in entries[0].value):
+        return None
+    return [(contract_path.parent / item.value).resolve() for item in entries[0].value]
+
+
 def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]:
     candidate = repo_root / "contract.yaml"
     if not candidate.is_file():
@@ -218,6 +238,9 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
         )
 
     validators = contract.get("validators", [])
+    yaml_paths = _yaml_validator_paths(contract_path)
+    if yaml_paths is not None:
+        validators = [{"path": str(path), "exists": path.exists()} for path in yaml_paths]
     raw = contract.get("raw", {})
     applicability = raw.get("validator_applicability")
     reason = _validator_exemption_reason(contract_path) if not validators else None
