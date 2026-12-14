@@ -26,17 +26,17 @@ M1 選模、M2 成本與上下文、M3 執行可靠性、M4 記憶、M5 自主�
 ## Authorizations And Owner Decisions
 2026-12-13 Owner 確認以 M6 為唯一成果目標，先收斂既有 PR，再同步工程計畫。
 
-Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670439995) 和 [PLAN 同步順序](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670948101) 排序。原有授權只適用其指定範圍與期限，已用畢的授權不恢復。
-[原授權與決定](docs/status/plan-history-2026-12-14-841ae2db.md#L93-L2104)及 [N6/N7 交接](docs/status/plan-history-2026-12-14-841ae2db.md#L86-L92)保留作查核依據，未完成的原生驗收仍受原條件限制。
-[Wave A–E](docs/status/plan-history-2026-12-14-841ae2db.md#L76-L84) 依 F01–F10 保留未結驗收。原 Consumer 限 Bookstore-Scraper，其他庫需另行授權。
+Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670439995) 和 [PLAN 同步順序](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670948101) 排序。原有授權只適用其指定範圍與期限，已用畢的授權不恢復。 [原範圍與限制](docs/status/plan-history-2026-12-14-841ae2db.md#L26-L36)中未解除的條件繼續適用，八月九項限制仍待 Owner 裁決。
+[原授權與決定](docs/status/plan-history-2026-12-14-841ae2db.md#L93-L2104)、[證據缺口](docs/status/plan-history-2026-12-14-841ae2db.md#L2105-L2152)與 [N6/N7 交接](docs/status/plan-history-2026-12-14-841ae2db.md#L86-L92)依原條件追蹤。原生重播、覆蓋分類與跨平台驗收仍有缺口，切換工作樹或恢復時先重核目前根目錄、計畫與進度。
+[Wave A–E](docs/status/plan-history-2026-12-14-841ae2db.md#L76-L84) 保留實際採用與成本比較、四平台驗收、#487 逾時恢復及完成事件、凍結對照與自然樣本，最後只對帳。原 Consumer 限 Bookstore-Scraper，其他庫需另行授權。
 
 ## Active Claim Boundaries
 ### 工作准入與停止條件
 
 - 新增 Framework 改善須有可重現的具體缺陷，或已有記錄量到 M6 差距，且能說明改動如何處理該差距。
-- 另須具備原授權、預算、依賴、可執行環境、驗證入口與適用的 WIP 條件。預估收益、填滿編號或提高覆蓋率不足以開工。
+- 另須具備原授權、預算、依賴、可執行環境、驗證入口與適用的 WIP 條件。預估收益、填滿編號或提高覆蓋率不足以開工。 查詢失敗或資料過期不得推定名額或放行。
 - 真實產品需求、必要安全處置及既有 PR 的修正與收尾依原權限辦理。工作達標、預算用盡或無合法高價值動作就停止。
-- 只處理授權範圍。既有無關修改保持原樣，使用乾淨工作樹，暫存明列的檔案。遇到重疊先隔離。
+- 無關修改保持原樣，使用乾淨工作樹，重疊先隔離，僅暫存明列檔案。依 [Option B](docs/status/plan-history-2026-12-14-841ae2db.md#L3263-L3314)，文件、記憶及 F-7 提交不得夾帶執行期帳本。審查證據須明確稽核或匯出，帳本或換行殘留未清時不得宣稱乾淨。
 - 合併逐件遵守[五項條件](governance/SOLO_OWNER_MERGE_AUTHORITY_CONTRACT.md)。Owner 明確授權、獨立技術審查、必要檢查、受審 HEAD 保持一致及當前 base 整合證據缺一不可。
 
 ### WIP 候選條件（尚未啟用）
@@ -52,14 +52,14 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 - 同一工作計入主控、子代理、審查、T0、失敗、重試與等待引發的呼叫。分列估算 Credits、實扣及未歸因用量，未知不填零，不跨供應商加總。
 - 開工前固定同庫、同類功能、風險及驗收負擔。初擬 8–20 個非生成檔、1–3 個產品測試檔，預列案例數，與首件完整基準相差約 ±30% 且至少一例。
 - [WordTreeGarden #7](https://github.com/Gavin0099/wordtreegarden-site/pull/7) 的 376.85 Credits 等值及 30m28s 僅供歷史參考。首件獲授權自然交付建基準，下一件相近工作才比較。
-- 3× 合格成果效率、30× 同類治理流程、300× 局部確定性操作各自未證明，不相乘。G4-S1 需自然任務、獨立 clone 與可信互動環境，S2 需 3–5 件合格樣本。
-- [R10 凍結條件與六項指標](docs/status/o300-batch2-r04-rework-and-prep-2026-12-10.md#L254-L298)維持。每組 20 Credits 可驗證停損、隔離、相同基準與驗收、試驗授權缺一就暫停。
+- 3× 成果、30× 同類治理、300× 局部操作各自未證明，不相乘。[G4-S1/S2、#363、#342、#404](docs/status/plan-history-2026-12-14-841ae2db.md#L44-L49) 及改序均由 Owner 決定。S1 需另授權的自然任務、獨立 clone 與可信互動環境，S2 需 3–5 件合格樣本。
+- 依 [R10 凍結條件與六項指標](docs/status/o300-batch2-r04-rework-and-prep-2026-12-10.md#L254-L298)，每組 20 Credits 可驗證停損、隔離、相同基準與驗收、試驗授權缺一就暫停。達上限或安全退步即停，未歸因費用存在時不得判定淨效益。
 - Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。
-- #426 仍延後。須先完成 #401 四平台真實 Consumer 零提示驗收、#334 可比較效益驗收、固定基準及 Owner 另行授權。
+- #426 仍延後。[R12](docs/status/o300-batch2-r04-rework-and-prep-2026-12-10.md#L290-L297) 要求固定基準、#401 四平台真實 Consumer 零提示驗收（核實模型、成果及升級或 HOLD）、#334 可比較效益驗收。須經 Owner 確認並取得 Owner 另行唯讀授權。實作仍須另批。
 
 ### M5 continuous-execution acceptance
 在已授權 Mission 的交接、CI 結束或局部受阻時，依[既有流程](docs/agent-run-and-quiet-watch.md#select-the-next-approved-unit)核對所有工作，包含尚無 Packet 的項目。
-保留有效結果，記錄未滿足的前置，嘗試已授權的恢復，優先繼續其他符合准入的工作。缺少可觀測記錄標 UNKNOWN。
+保留有效結果，記錄缺失前置、可執行清單與下一決策，嘗試已授權恢復，僅暫停受阻項，依效益繼續其他合格工作。缺少可觀測記錄標 UNKNOWN。
 每個觀測窗口分別記錄下列五項，目標各為零。正常價值停止、必要的新決策及指定版本的合併授權不算失敗。
 
 | 事件 | 計入時機 |
@@ -72,12 +72,12 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 
 ### O300 long-term mission continuation
 
-沿用 [Batch 2](docs/status/o300-batch2-2026-12-10.md) 與 [F01–F30](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7610194475) 原分工。下表是狀態與缺口，不自動排入執行。F01–F10 保留已驗證成果，F11–F30 只依實際缺口沿用原 S0–S9。局部完成不提升整批驗收結論。
+沿用 [Batch 2](docs/status/o300-batch2-2026-12-10.md) 與 [F01–F30](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7610194475) 原分工。下表是狀態與缺口，不自動排入執行。F01–F10 保留已驗證成果，F11–F30 只依實際缺口沿用原 S0–S9。局部完成不提升整批驗收結論。 [原分工與停止條件](docs/status/plan-history-2026-12-14-841ae2db.md#L3469-L3514)繼續適用。
 
 | 工作 | 狀態 | 已有依據或下一項缺口 |
 |---|---|---|
-| F01 正式交付 | 有實例 | [#504](https://github.com/Gavin0099/ai-governance-framework/pull/504)、[#514](https://github.com/Gavin0099/ai-governance-framework/pull/514)。逐件保留授權與整合證據。 |
-| F02 預算 | 部分 | 已保留未知費用，正式停損與實扣仍待核。 |
+| F02 預算 | 部分 | [D3](tests/GAPS.md#L18-L81) 尚未接入正式呼叫。收費後失敗有漏計風險，#500 已在函式庫保留未知費用。共用預算須共用狀態，未核銷不得續跑，估算不能證明實扣或硬上限。 |
+| F03 原生派工 | 未驗收 | #401 核對實際模型、用量與成果，Copilot 各入口分開。R3 付費對照、Gemini CLI 執行及 D4 實驗未授權。 |
 | F03 原生派工 | 未驗收 | #401 依平台核對實際模型、用量與結果，Copilot 各入口分開。 |
 | F04 環境恢復 | 部分 | 沿用程序清理正例，保留沙箱、完成事件及有限重試條件。 |
 | F05 自主修正 | 有實例 | [#490](https://github.com/Gavin0099/ai-governance-framework/pull/490) 與 [#491](https://github.com/Gavin0099/ai-governance-framework/pull/491) 分別核對成功與受阻原因。 |
@@ -102,7 +102,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 | F24 工作交接 | 部分 | 區分記錄、實際恢復及正確使用。 |
 | F25 事件通知 | 延後 | #280 先核實 #279 後續三代理第二輪、獨立驗證及結案，再請 Owner 裁決。 |
 | F26 批次交付 | 已有工具 | 重建相同檔案樹後仍逐件核對當前 base。 |
-| F27 執行約束 | 延後 | #426 REL-00/01，區分強制與提示。 |
+| F27 執行約束 | 延後 | #426 REL-00/01，區分強制與提示。#255、#254、#248、#247 是否納入仍待 Owner 決定。 |
 | F28 可信記憶 | 延後 | #426 REL-02–04，保留來源、完整性、鮮度與實際使用。 |
 | F29 成果回饋 | 延後 | #426 REL-05–07，沿用 F07/F09。 |
 | F30 跨庫驗收 | 未驗收 | 各 Consumer 分別授權，核實獨立採用與產品成果。 |
@@ -130,7 +130,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 | 用量與預算 | [#500](https://github.com/Gavin0099/ai-governance-framework/pull/500)、[#502](https://github.com/Gavin0099/ai-governance-framework/pull/502)、[#504](https://github.com/Gavin0099/ai-governance-framework/pull/504) | 2026-12-13 查未知費用及子代理歸帳 | 費率、模型、快取或歸因改變須重核，未證明 R10 硬上限。 |
 
 ## Phase Overview
-
+[階段限制與名詞](docs/status/plan-history-2026-12-14-841ae2db.md#L3324-L3404)仍適用。先驗證再擴張，無實際失敗與限定證據不得擴大強制執行。
 - [x] Phase A: Core governance tooling and baseline.
 - [x] Phase B: Adoption, validators, freshness, and memory foundations.
 - [x] Phase C: Runtime governance, DBL, and observation surfaces.
@@ -165,8 +165,8 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 
 ## Standing constraints
 
-- [原條件](docs/status/plan-history-2026-12-14-841ae2db.md#L2429-L3262)在原範圍持續適用，含 [P0b](docs/status/plan-history-2026-12-14-841ae2db.md#L2950-L2963) 的 PR 觸發、關鍵漂移阻擋、合併後稽核與回歸要求。雜湊一致無法代替授權。
-- M0154 維持。Framework 不提供通用多代理平台、完整執行環境、語意裁決權、OS 沙箱、RBAC 或企業 AIMS 替代品。
+- [原條件](docs/status/plan-history-2026-12-14-841ae2db.md#L2429-L3262)在原範圍持續適用，含 [P0b](docs/status/plan-history-2026-12-14-841ae2db.md#L2950-L2963) 的 PR 觸發、關鍵漂移阻擋、合併後稽核與回歸要求。雜湊一致無法代替授權。 [宣稱上限](docs/status/plan-history-2026-12-14-841ae2db.md#L3421-L3467)仍有效，計畫不證明外部採納、全域執行或歷史缺口已消除。
+- M0154 維持。Framework 不提供通用多代理平台、完整執行環境、語意裁決權、OS 沙箱、RBAC 或企業 AIMS 替代品。 Gate 3 持續停止，須滿足原條件與 Owner 明確核准。
 - [x] W14 Orchestrator resume and multi-packet status, from observed Batch 1 gaps. Multi-packet status done in #480 (5ccda4d8); native resume is not claimed.
 - [x] M1702 Do not upgrade historical `missing_canonical_memory` or `unbound_memory` warnings into blockers without separate approval. [source](docs/status/plan-history-2026-11-16-6c7e24c3.md#L1712-L1713)
 - [x] M0659 Validator census frozen at `e737572e` (197 modules). No further census action is currently authorized. Refresh and downstream use require separate approval. [source](docs/status/plan-history-2026-11-16-6c7e24c3.md#L669-L671)
