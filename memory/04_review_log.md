@@ -5987,3 +5987,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Reviewer reported python -m pytest tests/test_controlled_codex_route.py tests/test_shared_tool_hook.py -q -p no:cacheprovider: 233 passed, 1 skipped; reproduction used hook helper, not real codex.
 - Next action: Re-review final candidate HEAD after the corrective commit.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:8959b5ad7286425e3f279407311344ca3d0873b161c4cae081489a3e38f7564a -->
+### Canonical memory checkpoint — cli-20261214-171807
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `8959b5ad7286425e3f279407311344ca3d0873b161c4cae081489a3e38f7564a`
+- Commit binding: `ac46284e` (bound)
+- Record: Independent reviewer CHANGES REQUESTED on ac46284e: cmd /c and PowerShell -Command payloads followed by separators allowed visible codex exec. Reviewer confirmed prior fixes and 35 controlled-route tests passed. Full original receipt: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7693507706. Backticks, env -i, and shell comments remain observed unsupported forms; no full shell, live Antigravity, isolation or CI claim.
+- Validation boundary: Reviewer reported python -m pytest -q -p no:cacheprovider tests/test_controlled_codex_route.py: 35 passed; hook helper reproduction without executing codex.
+- Next action: Obtain independent review of the final candidate.
+- PLAN reconciliation: `not_applicable`
