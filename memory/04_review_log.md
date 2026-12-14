@@ -6097,3 +6097,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: memory/evidence/issue-404-review4-pytest.json memory/evidence/issue-404-review4-pytest.txt.gz -> exit_code=0; reviewer isolated helper reproductions
 - Next action: Push updated candidate and obtain independent final-head review and CI.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:cd7eab6c4310294b6047423e824f51516ff42d550ed7be8e6d5809eb9a403f55 -->
+### Canonical memory checkpoint — cli-20261214-190505
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `cd7eab6c4310294b6047423e824f51516ff42d550ed7be8e6d5809eb9a403f55`
+- Commit binding: `ba699a6c` (bound)
+- Record: Independent review of 484a2817: CHANGES_REQUESTED, valid YAML inline sequences and list entries with inline comments were interpreted as missing validator paths by the flat loader. Fix ba699a6c resolves YAML sequence paths in the summary, preserving the shared loader. Scope Issue 404; no runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-review5-pytest.json memory/evidence/issue-404-review5-pytest.txt.gz -> exit_code=0; reviewer: 80 maturity tests on 484a2817
+- Next action: Push updated candidate and obtain independent final-head review and CI.
+- PLAN reconciliation: `not_applicable`

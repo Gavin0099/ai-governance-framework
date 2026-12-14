@@ -154,3 +154,5 @@ projection superseded them. History only; not current state.
 - Issue 404: second review findings addressed in 69d01946; final review and CI pending. <!-- memory_record_projection:active-task-summary:1077f7f07e761721974a4ba2d47bb0ba27573dd0decff6ba2f28b0c954d9eae4 -->
 
 - Issue 404: third review findings addressed in eae84d12; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:9eb423553102768d9a7aa1f521c61d33b2830b5e0365bcff9ae533b92cf9bfdc -->
+
+- Issue 404: fourth review findings addressed in 9fe95e1e; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:6a0532750a6502a00f593edc68f1fc17980c71d148ab7b2e3a7b1ba4738fcaa9 -->
