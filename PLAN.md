@@ -40,7 +40,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 - 合併逐件遵守[五項條件](governance/SOLO_OWNER_MERGE_AUTHORITY_CONTRACT.md)。Owner 明確授權、獨立技術審查、必要檢查、受審 HEAD 保持一致及當前 base 整合證據缺一不可。
 
 ### WIP 條件（Owner 核准，已啟用）
-- 初始上限為整個 O300 組合最多 2 件。Framework 與範圍內 Consumer 合計，跨代理、工作樹、視窗與工作階段去重。
+- 初始上限最多 2 件，跨代理、工作樹、視窗與工作階段去重。現階段依 2026-12-14 Owner 裁決僅計 AI Governance Framework（原 O300 跨 Consumer 合計條件於 Bookstore-Scraper 擱置期間暫停，2026-12-28 複查）。
 - 未開 PR 的活躍候選、Draft、Open、等待 CI、審查或 Owner 的工作都計入。同一候選只計一次，獨立候選分計，範圍不明者保守計入。
 - 換庫、拆分、重開 Mission 或貼標籤不釋出名額。只有 Owner 能確認擱置或排除。30 天無提交只觸發檢視，建議至少每 30 天複查理由、下次檢視點或恢復計入。
 - 額滿只收尾，未滿仍需符合准入；UNKNOWN 不得開新工作。分類、Owner 裁決、活躍工作收斂、PLAN 採納與適用入口仍須核對。PR 數量無法單獨證明全域 WIP。

@@ -179,16 +179,27 @@ def observable_direct_codex_exec(command, _depth=0):
             end = i + 1
             while end < len(tokens) and not boundary(tokens[end]):
                 end += 1
-            for j in range(i + 1, end):
+            j = i + 1
+            while j < end:
                 opt = tokens[j]
                 if opt == "--":
                     break
                 if opt in ("-S", "--split-string") and j + 1 < end:
                     if observable_direct_codex_exec(restore(tokens[j + 1]), _depth + 1):
                         return True
+                    j += 2
                 elif opt.startswith("--split-string="):
                     if observable_direct_codex_exec(restore(opt.split("=", 1)[1]), _depth + 1):
                         return True
+                    j += 1
+                elif opt in ("-u", "--unset", "-C", "--chdir"):
+                    j += 2
+                elif opt.startswith("-") and opt != "-":
+                    j += 1
+                elif re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", opt):
+                    j += 1
+                else:
+                    break
         if executable in shell_names and command_position(i):
             end = i + 1
             while end < len(tokens) and not boundary(tokens[end]):

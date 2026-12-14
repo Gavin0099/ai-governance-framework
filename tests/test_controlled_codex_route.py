@@ -68,6 +68,8 @@ def test_visible_nested_commands_are_denied(command):
 
 @pytest.mark.parametrize("command", [
     'echo "codex exec -m gpt-6.3-astra"',
+    'env echo -S "codex exec test"',
+    'env echo --split-string="codex exec test"',
     'git commit -m "block codex exec"',
     'rg "codex exec"',
     'bash -c \'echo "codex exec"\'',
