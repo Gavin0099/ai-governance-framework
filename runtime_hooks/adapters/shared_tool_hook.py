@@ -158,7 +158,7 @@ def observable_direct_codex_exec(command, _depth=0):
                     if opt == "--":
                         pos += 1
                         break
-                    if opt in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
+                    if opt in ("-u", "--unset", "-C", "--chdir"):
                         pos += 2
                     elif opt.startswith("-") and opt != "-":
                         pos += 1
@@ -175,6 +175,20 @@ def observable_direct_codex_exec(command, _depth=0):
     # remain outside the hook's observation boundary.
     for i, token in enumerate(tokens):
         executable = token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        if executable == "env" and command_position(i):
+            end = i + 1
+            while end < len(tokens) and not boundary(tokens[end]):
+                end += 1
+            for j in range(i + 1, end):
+                opt = tokens[j]
+                if opt == "--":
+                    break
+                if opt in ("-S", "--split-string") and j + 1 < end:
+                    if observable_direct_codex_exec(restore(tokens[j + 1]), _depth + 1):
+                        return True
+                elif opt.startswith("--split-string="):
+                    if observable_direct_codex_exec(restore(opt.split("=", 1)[1]), _depth + 1):
+                        return True
         if executable in shell_names and command_position(i):
             end = i + 1
             while end < len(tokens) and not boundary(tokens[end]):

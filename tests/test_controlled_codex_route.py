@@ -123,6 +123,8 @@ def test_argument_text_does_not_create_command_boundary(command):
     'env --unset FOO -i -- codex exec test',
     'env --unset=FOO --chdir /tmp BAR=1 codex exec test',
     'command -p -- codex exec test',
+    'env -S "codex exec test"',
+    'env --split-string="codex exec test"',
     'echo $(echo `codex exec test`)',
 ])
 def test_visible_grouped_or_newline_commands_are_denied(command):
