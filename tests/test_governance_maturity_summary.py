@@ -693,6 +693,21 @@ def test_external_hook_root_is_reported_as_signal_conflict_not_blocker(tmp_path:
             'validators:\n  - validators/check_contract.py\nvalidator_applicability_reason: "unclosed\n',
             "unknown", "validator_applicability_unconfirmed", "conflicts", id="malformed-with-validator",
         ),
+        pytest.param(
+            'validators:\n  - validators/missing.py\nvalidators:\n  - validators/check_contract.py\n',
+            "unknown", "validator_applicability_unconfirmed", "conflicts", id="duplicate-validator-overwrites-missing",
+        ),
+        *[
+            pytest.param(
+                'validators:\n  - validators/check_contract.py\n' + declaration,
+                "unknown", "validator_applicability_unconfirmed", "conflicts", id="invalid-applicable-" + str(index),
+            )
+            for index, declaration in enumerate((
+                'validator_applicability: false\n',
+                'validator_applicability: nonsense\n',
+                'validator_applicability: applicable\nvalidator_applicability_reason: null\n',
+            ))
+        ],
     ],
 )
 def test_maturity_distinguishes_declared_validator_files_from_unknown_applicability(

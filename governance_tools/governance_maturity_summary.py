@@ -169,8 +169,14 @@ def _validator_declaration_conflicts(contract_path: Path) -> bool:
             if key.value in seen:
                 return True
             seen.add(key.value)
-            if key.value == "validator_applicability" and (
-                not isinstance(value, yaml.ScalarNode) or value.value == "not_applicable"
+            if key.value == "validator_applicability" and not (
+                isinstance(value, yaml.ScalarNode) and value.tag == "tag:yaml.org,2002:str"
+                and value.value == "applicable"
+            ):
+                return True
+            if key.value == "validator_applicability_reason" and not (
+                isinstance(value, yaml.ScalarNode) and value.tag == "tag:yaml.org,2002:str"
+                and value.value.strip()
             ):
                 return True
     return False
@@ -224,8 +230,7 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             [f"declared validator path is not a file: {path}" for path in missing_paths]
             if missing_paths else ["all declared validator files are present"]
         )
-        if (not missing_paths and ("validator_applicability" in raw or "validator_applicability_reason" in raw)
-                and _validator_declaration_conflicts(contract_path)):
+        if not missing_paths and _validator_declaration_conflicts(contract_path):
             value = "unknown"
             reasons = ["validator applicability conflicts with declared validator files"]
     else:
