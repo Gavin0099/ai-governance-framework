@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -48,6 +49,196 @@ def extract(data):
     name = data.get("tool_name", data.get("toolName", call.get("name", "")))
     command = args.get("command", args.get("CommandLine", ""))
     return name if isinstance(name, str) else "", command if isinstance(command, str) else ""
+
+
+def observable_direct_codex_exec(command, _depth=0):
+    """Recognize literal shell commands, not opaque programs or OS activity.
+
+    This is not a shell interpreter or an OS isolation boundary.
+    """
+    if _depth > 4:
+        return False
+    # Command substitution still executes inside double quotes. Inspect its
+    # literal contents independently while leaving ordinary quoted text inert.
+    quote = None
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if char == "\\" and quote != "'":
+            i += 2
+            continue
+        if char in "'\"" and (quote is None or quote == char):
+            quote = None if quote else char
+        elif char == "`" and quote != "'":
+            j = i + 1
+            while j < len(command):
+                if command[j] == "\\":
+                    j += 2
+                    continue
+                if command[j] == "`":
+                    break
+                j += 1
+            if j < len(command) and observable_direct_codex_exec(command[i + 1:j], _depth + 1):
+                return True
+            i = j + 1
+            continue
+        elif quote != "'" and command.startswith("$(", i):
+            start, depth, inner_quote = i + 2, 1, None
+            j = start
+            while j < len(command) and depth:
+                c = command[j]
+                if c == "\\" and inner_quote != "'":
+                    j += 2
+                    continue
+                if c in "'\"" and (inner_quote is None or inner_quote == c):
+                    inner_quote = None if inner_quote else c
+                elif inner_quote is None:
+                    if c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0 and observable_direct_codex_exec(command[start:j - 1], _depth + 1):
+                return True
+            i = j
+            continue
+        i += 1
+    # Protect quoted punctuation from being confused with shell separators.
+    protected = {char: chr(0xE000 + i) for i, char in enumerate(";&|(){}\n'\" $")}
+    masked, quote = [], None
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if char == "\\" and quote != "'" and i + 1 < len(command) and command[i + 1] in protected:
+            masked.append(protected[command[i + 1]])
+            i += 2
+            continue
+        if char in "'\"" and (quote is None or quote == char):
+            quote = None if quote else char
+        masked.append(protected.get(char, char) if quote and char not in "'\"" else (";" if char == "\n" and not quote else char))
+        i += 1
+    try:
+        lexer = shlex.shlex("".join(masked), posix=True, punctuation_chars=";&|(){}")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        lexer.escape = ""  # Preserve Windows executable paths.
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    separators = set(";&|(){}")
+    def boundary(token):
+        return bool(token) and all(char in separators for char in token)
+
+    def restore(token):
+        for char, replacement in protected.items():
+            token = token.replace(replacement, char)
+        return token
+
+    def command_position(index):
+        start = index
+        while start > 0 and not boundary(tokens[start - 1]):
+            start -= 1
+        pos = start
+        while pos < index:
+            tok = tokens[pos]
+            if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tok):
+                pos += 1
+            elif tok in ("nohup", "exec", "if", "while", "until", "then", "do", "else", "!"):
+                pos += 1
+            elif tok == "command":
+                pos += 1
+                while pos < index and tokens[pos] in ("-p", "-v", "-V"):
+                    pos += 1
+                if pos < index and tokens[pos] == "--":
+                    pos += 1
+            elif tok == "env":
+                pos += 1
+                while pos < index:
+                    opt = tokens[pos]
+                    if opt == "--":
+                        pos += 1
+                        break
+                    if opt in ("-u", "--unset", "-C", "--chdir"):
+                        pos += 2
+                    elif opt.startswith("-") and opt != "-":
+                        pos += 1
+                    elif re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", opt):
+                        pos += 1
+                    else:
+                        break
+            else:
+                return False
+        return pos == index
+
+    shell_names = {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "bash", "sh"}
+    # Inspect literal shell payloads only; opaque executables such as Python
+    # remain outside the hook's observation boundary.
+    for i, token in enumerate(tokens):
+        executable = token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        if executable == "env" and command_position(i):
+            end = i + 1
+            while end < len(tokens) and not boundary(tokens[end]):
+                end += 1
+            def _env_split_hits(head_str, tail_start):
+                payload = restore(head_str)
+                if tail_start < end:
+                    payload = " ".join([payload] + [restore(t) for t in tokens[tail_start:end]])
+                return observable_direct_codex_exec(payload, _depth + 1)
+
+            j = i + 1
+            while j < end:
+                opt = tokens[j]
+                if opt == "--":
+                    break
+                if opt in ("-S", "--split-string") and j + 1 < end:
+                    if _env_split_hits(tokens[j + 1], j + 2):
+                        return True
+                    j += 2
+                elif opt.startswith("--split-string="):
+                    if _env_split_hits(opt.split("=", 1)[1], j + 1):
+                        return True
+                    j += 1
+                elif opt.startswith("-") and not opt.startswith("--") and "S" in opt[1:]:
+                    attached = opt[opt.index("S", 1) + 1:]
+                    if attached:
+                        if _env_split_hits(attached, j + 1):
+                            return True
+                        j += 1
+                    elif j + 1 < end:
+                        if _env_split_hits(tokens[j + 1], j + 2):
+                            return True
+                        j += 2
+                    else:
+                        j += 1
+                elif opt in ("-u", "--unset", "-C", "--chdir"):
+                    j += 2
+                elif opt.startswith("-") and opt != "-":
+                    j += 1
+                elif re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", opt):
+                    j += 1
+                else:
+                    break
+        if executable in shell_names and command_position(i):
+            end = i + 1
+            while end < len(tokens) and not boundary(tokens[end]):
+                end += 1
+            for j in range(i + 1, end - 1):
+                if tokens[j].casefold() in ("/c", "/k", "-c", "-lc", "-command"):
+                    # A quoted shell program is one argument. Preserve that
+                    # boundary; rejoining later arguments can turn text into code.
+                    payload = restore(tokens[j + 1])
+                    if tokens[j].casefold() in ("/c", "/k", "-command") and end > j + 2:
+                        payload = " ".join(shlex.quote(restore(t)) for t in tokens[j + 1:end])
+                    if observable_direct_codex_exec(payload, _depth + 1):
+                        return True
+                    break
+    for i, token in enumerate(tokens[:-1]):
+        name = token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        if name in ("codex", "codex.exe", "codex.cmd", "codex.bat") and tokens[i + 1].casefold() == "exec":
+            # Do not mistake text passed as an argument to a program for a command.
+            if command_position(i):
+                return True
+    return False
 
 
 def _unique_object(pairs):
@@ -502,6 +693,10 @@ def main():
         if options.event != "pre_tool_use":
             record(data, options.platform, name, started, options.event)
             emit({})
+            return
+        if (options.platform == "antigravity" and name.casefold() in SHELLS
+                and observable_direct_codex_exec(command)):
+            emit({"decision": "deny", "reason": "Direct agent codex exec is denied; use the existing isolated dispatch path. A routing receipt is not execution authorization. This hook cannot see subprocesses inside opaque programs."})
             return
         enabled = options.enable_destructive_guard or os.environ.get("AI_GOVERNANCE_ENABLE_DESTRUCTIVE_GUARD") == "1"
         if enabled and name.casefold() in SHELLS and any(re.search(p, command, re.I) for p in PATTERNS):

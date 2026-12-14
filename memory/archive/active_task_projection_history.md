@@ -130,3 +130,17 @@ projection superseded them. History only; not current state.
 - Issue #334 Slice 2 at 2fed13bc: read-only Current State, global WIP unknown. Draft review and exact Owner decision pending. No Hook or WIP activation. <!-- memory_record_projection:active-task-summary:86bc7c94a0d222dbe0f058112afd9388a0813fd4867f3ba7829ff3f4403d3ae8 -->
 
 - PR #516: review of 9a282554 requested a capability reference, corrected at 9088bab9. Require fresh CI and independent review before an exact Owner decision. <!-- memory_record_projection:active-task-summary:95b5638bc961fda177372dbe0dd7bf67107afe2128887e729c36a5d0cfd4c0f5 -->
+
+- F24 Slice 3 at 5af21bb2 adds Codex PLAN delivery. Draft only, pending CI and independent review. Clean-clone Memory was unverified. <!-- memory_record_projection:active-task-summary:d6777a80fbe31764cd55cdb5efeaa91471573d9e4e81572e1e91ee015f7b4979 -->
+
+- Independent review of 793ea8f9 requested changes for quoted substitution and escaping; fixed in 036d782c, final candidate re-review pending. <!-- memory_record_projection:active-task-summary:19bc9518c56ecfa2500e7d649b154ec3d551c715509da8b732810362ed759e4a -->
+
+- Independent review of ac46284e requested changes for shell wrapper command boundaries; fixed in be7ee884, final review pending. <!-- memory_record_projection:active-task-summary:8959b5ad7286425e3f279407311344ca3d0873b161c4cae081489a3e38f7564a -->
+
+- Independent review of 6c3b09a4 found prefixed nested shell bypass; fixed in 0c597418, exact-head review pending. <!-- memory_record_projection:active-task-summary:5264994913b029b46856f533e00da27965f68e7c653a6faff94bb1845253e2be -->
+
+- Review of 4008ee20 found exec and then visible command bypass; fixed in 7bb39d7a, re-review pending. <!-- memory_record_projection:active-task-summary:2ea30ca31aa6dddb24c6980b9102cccfe50968ced5b01437cf994cbb8b0a6bba -->
+
+- Review of 675054e3 found command substitution condition bypass; fixed in 373aa95a, re-review pending. <!-- memory_record_projection:active-task-summary:1a6173c970d928aa35b125ead332a98327090abaacf13aecbd17463001fd05c1 -->
+
+- Review of d310b63f found negated commands in groups bypassed detection; fixes 1e0f31b4 and 9a0d166a await re-review. <!-- memory_record_projection:active-task-summary:c47254395c883a245abbffa45b4586da16eade048f9adf6ee1b6fd30a1a55e48 -->

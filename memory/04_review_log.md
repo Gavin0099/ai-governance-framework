@@ -5976,3 +5976,80 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-current-state-20261214-r2.json -> exit_code=0
 - Next action: Check CI and independent review for the corrected HEAD. Retain Draft until explicit Owner authorization.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:19bc9518c56ecfa2500e7d649b154ec3d551c715509da8b732810362ed759e4a -->
+### Canonical memory checkpoint — cli-20261214-171400
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `19bc9518c56ecfa2500e7d649b154ec3d551c715509da8b732810362ed759e4a`
+- Commit binding: `793ea8f9` (bound)
+- Record: Independent reviewer CHANGES_REQUESTED on 793ea8f9: P1 double-quoted command substitution was allowed; P1/P2 escaped quotes or semicolons caused missed or false blocks. Reviewer reproduced with actual hook helper and reported 233 passed, 1 skipped; review inputs and complete original receipt: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7693404795. Full shell semantics, live Antigravity, isolation and CI were not verified.
+- Validation boundary: Reviewer reported python -m pytest tests/test_controlled_codex_route.py tests/test_shared_tool_hook.py -q -p no:cacheprovider: 233 passed, 1 skipped; reproduction used hook helper, not real codex.
+- Next action: Re-review final candidate HEAD after the corrective commit.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:8959b5ad7286425e3f279407311344ca3d0873b161c4cae081489a3e38f7564a -->
+### Canonical memory checkpoint — cli-20261214-171807
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `8959b5ad7286425e3f279407311344ca3d0873b161c4cae081489a3e38f7564a`
+- Commit binding: `ac46284e` (bound)
+- Record: Independent reviewer CHANGES REQUESTED on ac46284e: cmd /c and PowerShell -Command payloads followed by separators allowed visible codex exec. Reviewer confirmed prior fixes and 35 controlled-route tests passed. Full original receipt: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7693507706. Backticks, env -i, and shell comments remain observed unsupported forms; no full shell, live Antigravity, isolation or CI claim.
+- Validation boundary: Reviewer reported python -m pytest -q -p no:cacheprovider tests/test_controlled_codex_route.py: 35 passed; hook helper reproduction without executing codex.
+- Next action: Obtain independent review of the final candidate.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:5264994913b029b46856f533e00da27965f68e7c653a6faff94bb1845253e2be -->
+### Canonical memory checkpoint — cli-20261214-172453
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `5264994913b029b46856f533e00da27965f68e7c653a6faff94bb1845253e2be`
+- Commit binding: `6c3b09a4` (bound)
+- Record: Independent reviewer rejected 6c3b09a4: env bash -c and assignment or command prefixed shell payloads missed visible codex exec; 38 route tests passed. Full review receipt: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7693608099. No shell completeness, isolation, CI or production claim.
+- Validation boundary: Reviewer reported 38 passed in controlled route tests and reproduced hook allow without executing codex.
+- Next action: Review final candidate HEAD independently.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2ea30ca31aa6dddb24c6980b9102cccfe50968ced5b01437cf994cbb8b0a6bba -->
+### Canonical memory checkpoint — cli-20261214-173354
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2ea30ca31aa6dddb24c6980b9102cccfe50968ced5b01437cf994cbb8b0a6bba`
+- Commit binding: `4008ee20` (bound)
+- Record: Independent reviewer requested changes to 4008ee20: exec prefix and then control structure bypassed visible command detection. Review receipt: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7693959302. Backticks, env -i and shell comments remain limitations; no complete shell, live Antigravity or isolation claim.
+- Validation boundary: Reviewer reported 244 passed, 1 skipped; hook helper reproduced missing blocks without executing codex.
+- Next action: Independently review final candidate HEAD.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:1a6173c970d928aa35b125ead332a98327090abaacf13aecbd17463001fd05c1 -->
+### Canonical memory checkpoint — cli-20261214-173837
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `1a6173c970d928aa35b125ead332a98327090abaacf13aecbd17463001fd05c1`
+- Commit binding: `675054e3` (bound)
+- Record: Independent reviewer requested changes to 675054e3: if and while condition positions allowed visible codex exec, including inside substitution. Complete receipt: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7694050935. Known shell grammar limitations remain; no complete shell or isolation claim.
+- Validation boundary: Reviewer reported 247 passed, 1 skipped; hook helper reproduced missing blocks without executing codex.
+- Next action: Independently review final candidate HEAD.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:c47254395c883a245abbffa45b4586da16eade048f9adf6ee1b6fd30a1a55e48 -->
+### Canonical memory checkpoint — cli-20261214-174354
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `c47254395c883a245abbffa45b4586da16eade048f9adf6ee1b6fd30a1a55e48`
+- Commit binding: `d310b63f` (bound)
+- Record: Independent reviewer held d310b63f: shell negation caused grouped visible command bypass; env -i and backticks were also observed. Complete raw review: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7694204305. No shell completeness or isolation claim.
+- Validation boundary: Reviewer reported 47 target tests passed and reproduced bypass via hook helper without executing codex.
+- Next action: Independently review final candidate HEAD.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:fa0ec79b6fc98a97e19f1a887db73bb50d6ee87e7ff5f2808668ae85927745a4 -->
+### Canonical memory checkpoint — cli-20261214-174733
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `fa0ec79b6fc98a97e19f1a887db73bb50d6ee87e7ff5f2808668ae85927745a4`
+- Commit binding: `eb9e3386` (bound)
+- Record: Independent reviewer CHANGES_REQUESTED on eb9e3386: grouped env -i -- and env --ignore-environment -- bypass visible command guard; bash comments cause false denial. Full review and machine envelope: memory/f16-independent-review-eb9e3386.txt and https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7694336030. Actual reviewer model UNKNOWN; no complete shell or isolation claim.
+- Validation boundary: Reviewer reported 54 target tests passed; hook helper reproduced the blocking bypass; raw review memory/f16-independent-review-eb9e3386.txt.
+- Next action: Resolve the blocking env option terminator issue and independently review the candidate.
+- PLAN reconciliation: `not_applicable`

@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -m pytest -q E:\\f16-401-codex\\tests\\test_antigravity_acp_reconciler.py E:\\f16-401-codex\\tests\\test_antigravity_hooks.py E:\\f16-401-codex\\tests\\test_antigravity_session_start.py E:\\f16-401-codex\\tests\\test_controlled_codex_route.py E:\\f16-401-codex\\tests\\test_model_select_copilot_hook.py E:\\f16-401-codex\\tests\\test_model_select_dispatch.py E:\\f16-401-codex\\tests\\test_model_select_hooks.py E:\\f16-401-codex\\tests\\test_model_select_registry_consistency.py E:\\f16-401-codex\\tests\\test_model_select_router.py E:\\f16-401-codex\\tests\\test_model_select_same_tier_reask.py E:\\f16-401-codex\\tests\\test_model_select_task_corpus.py E:\\f16-401-codex\\tests\\test_model_select_verify_claude.py E:\\f16-401-codex\\tests\\test_model_select_verify_claude_tool_results.py E:\\f16-401-codex\\tests\\test_model_select_verify_vscode.py E:\\f16-401-codex\\tests\\test_model_select_vscode_accounting.py E:\\f16-401-codex\\tests\\test_model_select_vscode_subagents.py E:\\f16-401-codex\\tests\\test_model_select_vscode_subagent_identity.py E:\\f16-401-codex\\tests\\test_o300_wip.py E:\\f16-401-codex\\tests\\test_plan_current_state.py E:\\f16-401-codex\\tests\\test_plan_summary_backlog.py E:\\f16-401-codex\\tests\\test_plan_summary_completed_boundaries.py E:\\f16-401-codex\\tests\\test_plan_summary_fidelity.py E:\\f16-401-codex\\tests\\test_shared_tool_hook.py",
+  "exit_code": 0,
+  "started_at": "2026-12-14T09:27:09Z",
+  "finished_at": "2026-12-14T09:29:31Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "7bb39d7a76f32ab32ff8a9bc5b056704d6fb8146",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-f16-shell-prefix-7bb39d7a.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 2268,
+    "lines": 29,
+    "sha256": "83ad9bd3bf4176b04f764a49114b483c18e8f7fc08af0b6dd9dbc341275287da"
+  }
+}

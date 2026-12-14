@@ -14,17 +14,17 @@
 |---|---|
 | 北極星 | M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。 |
 | 優先序 | 既有候選依序為 #401/F16、#404、#334 成本／歸因、#327；各項仍須符合授權與准入。 |
-| 模式 | F26/M5 全域 WIP 管制已啟用，上限 2；UNKNOWN 不開新工作，額滿只收尾。 |
+| 模式 | F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。 |
 | 工作來源 | 用 `python -m governance_tools.plan_current_state` 核對 PLAN 與 GitHub，按需附 Task Packet 與 Run State。查詢過期、缺漏或失敗保留 UNKNOWN。 |
-| 下一步 | 核對跨庫及未開 PR 候選，先完成全域去重；未知時不放行新工作。 |
+| 下一步 | 核對 Framework 候選並去重；未知時不放行新工作。 |
 | 權限 | Owner 決定方向與授權。只限原範圍與預算，達上限即停。 |
 
 ## Current Sprint - 2026-12-14
-- [>] O300 全域 WIP 盤點：跨庫及未開 PR 候選尚未完整去重，維持 UNKNOWN。
-- [ ] 後續獨立工作待授權。每次派工前重核全域清單，未知不得開新工作，額滿只收尾。
+- [>] O300 Framework WIP 盤點：未開 PR 候選尚未完整去重，維持 UNKNOWN。
+- [ ] 後續獨立工作待授權。每次派工前重核 Framework 清單，未知不得開新工作，額滿只收尾。
 
 ## Authorizations And Owner Decisions
-2026-12-13 Owner 確認以 M6 為唯一成果目標，先收斂既有 PR，再同步工程計畫。Issue 保存理由，Memory 保存經驗，PR 與收據保存交付證據。任何一項都不能自行擴權。
+2026-12-13 Owner 確認以 M6 為唯一成果目標，先收斂既有 PR，再同步工程計畫。Issue 保存理由，Memory 保存經驗，PR 與收據保存交付證據。任何一項都不能自行擴權。2026-12-14 Owner 裁定開發聚焦 AI Governance Framework；Bookstore-Scraper O300 Consumer 驗證正式暫停，原因是聚焦 Framework 缺陷收斂；2026-12-28 複查。保留所有歷史 PR、分支與 worktree，不關閉、不清理。
 F10 #515、F18/F11 #516、F24 #517、F26/M5 #518 均已合併至 `main@8c26160c`；[主線 CI #49235764809](https://github.com/Gavin0099/ai-governance-framework/actions/runs/49235764809) 通過。Owner 已核准啟用 WIP 管制；[能力索引](#current-capability)及實際 PR、CI 與工作仍需即時查核。
 Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670439995) 和 [PLAN 同步順序](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670948101) 排序。原有授權只適用其指定範圍與期限，已用畢的授權不恢復。 [原範圍與限制](docs/status/plan-history-2026-12-14-841ae2db.md#L26-L36)中未解除的條件繼續適用，八月九項限制仍待 Owner 裁決。
 [原授權與決定](docs/status/plan-history-2026-12-14-841ae2db.md#L93-L2104)、[證據缺口](docs/status/plan-history-2026-12-14-841ae2db.md#L2105-L2152)與 [N6/N7 交接](docs/status/plan-history-2026-12-14-841ae2db.md#L86-L92)依原條件追蹤。原生重播、覆蓋分類與跨平台驗收仍有缺口，切換工作樹或恢復時先重核目前根目錄、計畫與進度。
@@ -40,7 +40,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 - 合併逐件遵守[五項條件](governance/SOLO_OWNER_MERGE_AUTHORITY_CONTRACT.md)。Owner 明確授權、獨立技術審查、必要檢查、受審 HEAD 保持一致及當前 base 整合證據缺一不可。
 
 ### WIP 條件（Owner 核准，已啟用）
-- 初始上限為整個 O300 組合最多 2 件。Framework 與範圍內 Consumer 合計，跨代理、工作樹、視窗與工作階段去重。
+- 初始上限最多 2 件，跨代理、工作樹、視窗與工作階段去重。現階段依 2026-12-14 Owner 裁決僅計 AI Governance Framework（原 O300 跨 Consumer 合計條件於 Bookstore-Scraper 擱置期間暫停，2026-12-28 複查）。
 - 未開 PR 的活躍候選、Draft、Open、等待 CI、審查或 Owner 的工作都計入。同一候選只計一次，獨立候選分計，範圍不明者保守計入。
 - 換庫、拆分、重開 Mission 或貼標籤不釋出名額。只有 Owner 能確認擱置或排除。30 天無提交只觸發檢視，建議至少每 30 天複查理由、下次檢視點或恢復計入。
 - 額滿只收尾，未滿仍需符合准入；UNKNOWN 不得開新工作。分類、Owner 裁決、活躍工作收斂、PLAN 採納與適用入口仍須核對。PR 數量無法單獨證明全域 WIP。
