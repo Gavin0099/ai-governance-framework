@@ -152,3 +152,5 @@ projection superseded them. History only; not current state.
 - Issue 404: blocking independent review finding addressed in 51c7a438; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:2e7f0c6663fefa232f81523766ef44c855313ac57e4aab6b6d9d9bcb03ab6654 -->
 
 - Issue 404: second review findings addressed in 69d01946; final review and CI pending. <!-- memory_record_projection:active-task-summary:1077f7f07e761721974a4ba2d47bb0ba27573dd0decff6ba2f28b0c954d9eae4 -->
+
+- Issue 404: third review findings addressed in eae84d12; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:9eb423553102768d9a7aa1f521c61d33b2830b5e0365bcff9ae533b92cf9bfdc -->
