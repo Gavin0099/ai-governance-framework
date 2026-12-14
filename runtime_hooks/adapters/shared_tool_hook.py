@@ -192,6 +192,19 @@ def observable_direct_codex_exec(command, _depth=0):
                     if observable_direct_codex_exec(restore(opt.split("=", 1)[1]), _depth + 1):
                         return True
                     j += 1
+                elif opt.startswith("-") and not opt.startswith("--") and "S" in opt[1:]:
+                    attached = opt[opt.index("S", 1) + 1:]
+                    if attached:
+                        payload = restore(attached) if j + 1 == end else " ".join([restore(attached)] + [restore(t) for t in tokens[j + 1:end]])
+                        if observable_direct_codex_exec(payload, _depth + 1):
+                            return True
+                        j += 1
+                    elif j + 1 < end:
+                        if observable_direct_codex_exec(restore(tokens[j + 1]), _depth + 1):
+                            return True
+                        j += 2
+                    else:
+                        j += 1
                 elif opt in ("-u", "--unset", "-C", "--chdir"):
                     j += 2
                 elif opt.startswith("-") and opt != "-":
