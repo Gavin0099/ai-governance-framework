@@ -117,6 +117,93 @@ def _repo_specific_rules_present(status: str) -> bool:
     return status in {"repo_specific_minimal", "reviewer_verified"}
 
 
+def _validator_exemption_reason(contract_path: Path) -> str | None:
+    """Validate the explicit exemption without changing the shared loader."""
+    try:
+        import yaml
+    except ImportError:
+        return None  # Without a YAML parser, do not infer non-applicability.
+    try:
+        root = yaml.compose(contract_path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return None
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    fields = {}
+    for key, value in root.value:
+        if not isinstance(key, yaml.ScalarNode):
+            return None
+        if key.value in {"validators", "validator_applicability", "validator_applicability_reason"}:
+            if key.value in fields:
+                return None
+            fields[key.value] = value
+    validators = fields.get("validators")
+    if validators is not None and (not isinstance(validators, yaml.SequenceNode) or validators.value):
+        return None
+    applicability = fields.get("validator_applicability")
+    reason = fields.get("validator_applicability_reason")
+    if not (isinstance(applicability, yaml.ScalarNode) and applicability.tag == "tag:yaml.org,2002:str"
+            and applicability.value == "not_applicable" and isinstance(reason, yaml.ScalarNode)
+            and reason.tag == "tag:yaml.org,2002:str" and reason.value.strip()):
+        return None
+    return reason.value.strip()
+
+
+def _validator_declaration_conflicts(contract_path: Path) -> bool:
+    """Fail closed on malformed or contradictory applicability declarations."""
+    try:
+        import yaml
+    except ImportError:
+        return True
+    try:
+        root = yaml.compose(contract_path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return True
+    if not isinstance(root, yaml.MappingNode):
+        return True
+    seen = set()
+    for key, value in root.value:
+        if not isinstance(key, yaml.ScalarNode):
+            return True
+        if key.value in {"validators", "validator_applicability", "validator_applicability_reason"}:
+            if key.value in seen:
+                return True
+            seen.add(key.value)
+            if key.value == "validator_applicability" and not (
+                isinstance(value, yaml.ScalarNode) and value.tag == "tag:yaml.org,2002:str"
+                and value.value == "applicable"
+            ):
+                return True
+            if key.value == "validator_applicability_reason" and not (
+                isinstance(value, yaml.ScalarNode) and value.tag == "tag:yaml.org,2002:str"
+                and value.value.strip()
+            ):
+                return True
+    return False
+
+
+def _yaml_validator_paths(contract_path: Path) -> list[Path] | bool | None:
+    """Resolve YAML sequence entries when the flat loader cannot represent them."""
+    try:
+        import yaml
+    except ImportError:
+        return None
+    try:
+        root = yaml.compose(contract_path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return None
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    entries = [value for key, value in root.value if isinstance(key, yaml.ScalarNode) and key.value == "validators"]
+    if len(entries) != 1:
+        return None
+    if not isinstance(entries[0], yaml.SequenceNode):
+        return False
+    if any(not isinstance(item, yaml.ScalarNode) or item.tag != "tag:yaml.org,2002:str" for item in entries[0].value):
+        return False
+    return [(contract_path.parent / item.value).resolve() for item in entries[0].value]
+
+
 def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]:
     candidate = repo_root / "contract.yaml"
     if not candidate.is_file():
@@ -153,6 +240,11 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
         )
 
     validators = contract.get("validators", [])
+    yaml_paths = _yaml_validator_paths(contract_path)
+    if isinstance(yaml_paths, list):
+        validators = [{"path": str(path), "exists": path.exists()} for path in yaml_paths]
+    raw = contract.get("raw", {})
+    reason = _validator_exemption_reason(contract_path) if not validators else None
     if validators:
         missing_paths = [
             item["path"] for item in validators if not item["exists"] or not Path(item["path"]).is_file()
@@ -162,6 +254,12 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             [f"declared validator path is not a file: {path}" for path in missing_paths]
             if missing_paths else ["all declared validator files are present"]
         )
+        if yaml_paths is False or (yaml_paths is None and isinstance(raw.get("validators"), str)):
+            value = False
+            reasons = ["validators declaration is not a valid list"]
+        elif not missing_paths and _validator_declaration_conflicts(contract_path):
+            value = "unknown"
+            reasons = ["validator applicability conflicts with declared validator files"]
     else:
         # The legal contract permits an empty declaration. Neither an empty
         # list nor an omitted declaration establishes domain applicability.
@@ -169,8 +267,12 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             "contract declares an empty validator list"
             if "validators" in contract.get("raw", {}) else "contract omits the validators declaration"
         )
-        value = "unknown"
-        reasons = [declaration, "domain validator applicability is unconfirmed"]
+        if reason is not None:
+            value = "not_applicable"
+            reasons = [f"domain validator not applicable; declared reason: {reason.strip()}"]
+        else:
+            value = "unknown"
+            reasons = [declaration, "domain validator applicability is unconfirmed"]
     return (
         _summary_value(True, "domain_contract_loader.resolve_domain_contract", [str(contract_path)]),
         _summary_value(value, "domain_contract_loader.load_domain_contract.validators", reasons),
@@ -456,7 +558,7 @@ def _derive_user_facing_status(
     pin_acceptable = pin_state == "current_vs_local_tracking"
     hooks_inside_repo = adoption_report.hook_config_framework_root.value == "inside_repo"
     domain_ready = domain_contract_present.value is True
-    validator_ready = validator_surface_present.value is True
+    validator_ready = validator_surface_present.value is True or validator_surface_present.value == "not_applicable"
 
     if (
         topology in {"repo_owned_framework_path", "submodule_consumer"}
@@ -474,6 +576,8 @@ def _derive_user_facing_status(
             "governance_maturity_summary.derived",
             [
                 "Visible static governance surfaces are present.",
+                *(["Domain validator is not applicable: " + validator_surface_present.reasons[0]]
+                  if validator_surface_present.value == "not_applicable" else []),
                 "This is still only a candidate; runtime enforcement and semantic correctness are not proven.",
             ],
         )
@@ -613,6 +717,7 @@ def _derive_human_readable_adoption_summary(
     )
     validator_status = (
         "缺漏" if validator_surface_present.value is False
+        else "不適用（已宣告理由）" if validator_surface_present.value == "not_applicable"
         else _capability_status(validator_surface_present.value)
     )
     lines = [
@@ -704,7 +809,9 @@ def _derive_human_readable_adoption_summary(
             _capability_row(
                 "自動驗證層（Validator surface）",
                 validator_status,
-                "檢查合約宣告的 validator 檔案。適用性未知時先確認需求。檔案存在後仍需驗證執行效果。",
+                ("合約已宣告不適用；理由：" + str(validator_surface_present.reasons[0]).replace("|", "\\|") + "。未表示已執行 validator。"
+                 if validator_surface_present.value == "not_applicable"
+                 else "檢查合約宣告的 validator 檔案。適用性未知時先確認需求。檔案存在後仍需驗證執行效果。"),
             ),
             _capability_row(
                 "記憶工作流（Memory workflow）",

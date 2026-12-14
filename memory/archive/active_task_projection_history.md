@@ -144,3 +144,19 @@ projection superseded them. History only; not current state.
 - Review of 675054e3 found command substitution condition bypass; fixed in 373aa95a, re-review pending. <!-- memory_record_projection:active-task-summary:1a6173c970d928aa35b125ead332a98327090abaacf13aecbd17463001fd05c1 -->
 
 - Review of d310b63f found negated commands in groups bypassed detection; fixes 1e0f31b4 and 9a0d166a await re-review. <!-- memory_record_projection:active-task-summary:c47254395c883a245abbffa45b4586da16eade048f9adf6ee1b6fd30a1a55e48 -->
+
+- Independent review of eb9e3386 requests changes: env -i -- inside substitution is allowed; Draft held. <!-- memory_record_projection:active-task-summary:fa0ec79b6fc98a97e19f1a887db73bb50d6ee87e7ff5f2808668ae85927745a4 -->
+
+- Issue 404 implementation fcd36be9 passed 68 scoped tests; draft PR and independent review pending. <!-- memory_record_projection:active-task-summary:5e6edf24cc5a8eb7466b420a8a65b77d9c710ca6941237483b4d6fc92ffd2da0 -->
+
+- Issue 404: blocking independent review finding addressed in 51c7a438; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:2e7f0c6663fefa232f81523766ef44c855313ac57e4aab6b6d9d9bcb03ab6654 -->
+
+- Issue 404: second review findings addressed in 69d01946; final review and CI pending. <!-- memory_record_projection:active-task-summary:1077f7f07e761721974a4ba2d47bb0ba27573dd0decff6ba2f28b0c954d9eae4 -->
+
+- Issue 404: third review findings addressed in eae84d12; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:9eb423553102768d9a7aa1f521c61d33b2830b5e0365bcff9ae533b92cf9bfdc -->
+
+- Issue 404: fourth review findings addressed in 9fe95e1e; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:6a0532750a6502a00f593edc68f1fc17980c71d148ab7b2e3a7b1ba4738fcaa9 -->
+
+- Issue 404: fifth review finding addressed in ba699a6c; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:cd7eab6c4310294b6047423e824f51516ff42d550ed7be8e6d5809eb9a403f55 -->
+
+- Issue 404: sixth review finding addressed in 2c0a781c; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:83c31f716bbc3b40d812c1d5104b5c8f1005b1456a684c700506ca74481e3af2 -->

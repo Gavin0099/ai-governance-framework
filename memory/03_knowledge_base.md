@@ -817,3 +817,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Further review found shell condition positions inside command substitution missing; fix commit 373aa95a handles the observed if and while cases. Evidence: artifacts/evidence/test-results/receipt-f16-conditions-373aa95a.json and artifacts/evidence/test-results/receipt-f16-conditions-373aa95a.txt.gz, 1815 passed and 1 skipped. Daily record: memory/2026-12-14.md (memory_record, commit 373aa95a). Review: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7694050935.
 - Further review found negated command positions and observed env -i and backtick cases; fixes 1e0f31b4 and 9a0d166a handle the listed forms. Evidence: artifacts/evidence/test-results/receipt-f16-visible-9a0d166a.json and artifacts/evidence/test-results/receipt-f16-visible-9a0d166a.txt.gz, 1822 passed and 1 skipped. Daily record: memory/2026-12-14.md (memory_record, commit 9a0d166a). Review: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7694204305.
 - Further review found the env option terminator was not recognized in a visible command; fix commit 20fd5870 handles the observed forms. Evidence: artifacts/evidence/test-results/receipt-f16-env-end-20fd5870.json and artifacts/evidence/test-results/receipt-f16-env-end-20fd5870.txt.gz, 1824 passed and 1 skipped. Daily record: memory/2026-12-14.md (memory_record, commit 20fd5870). Review: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7694336030.
+
+## CANDIDATE / UNREVIEWED: Validator applicability in maturity summaries
+- Root cause: An omitted or empty validators list could only be unknown, so a reasoned non-applicability declaration had no path to a full static candidate.
+- Fix: Accept an explicit non-applicability declaration with a nonempty reason, while keeping missing, invalid and contradictory declarations fail-closed.
+- Fix commit: fcd36be9
+- Test evidence: memory/evidence/issue-404-final-pytest.json (68 scoped tests passed)
+- Daily record: memory/2026-12-14.md (memory_record, commit fcd36be9)

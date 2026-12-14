@@ -6053,3 +6053,80 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Reviewer reported 54 target tests passed; hook helper reproduced the blocking bypass; raw review memory/f16-independent-review-eb9e3386.txt.
 - Next action: Resolve the blocking env option terminator issue and independently review the candidate.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2e7f0c6663fefa232f81523766ef44c855313ac57e4aab6b6d9d9bcb03ab6654 -->
+### Canonical memory checkpoint — cli-20261214-184827
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2e7f0c6663fefa232f81523766ef44c855313ac57e4aab6b6d9d9bcb03ab6654`
+- Commit binding: `51c7a438` (bound)
+- Record: Independent review of e1e7d095: CHANGES_REQUESTED, blocking: the flat YAML parser accepted null, quoted empty, and tilde reasons followed by inline comments as nonempty, allowing not_applicable and potentially full_candidate. Fix 51c7a438 conservatively rejects inline-comment reasons and adds regression cases. Review scope: Issue 404 diff against 018fcfeb; no runtime enforcement or CI claims.
+- Validation boundary: PASS: memory/evidence/issue-404-review-fix-pytest.json memory/evidence/issue-404-review-fix-pytest.txt.gz -> exit_code=0; reviewer: 63 maturity tests passed on e1e7d095
+- Next action: Push updated candidate and obtain fresh independent final-head review and CI results.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:1077f7f07e761721974a4ba2d47bb0ba27573dd0decff6ba2f28b0c954d9eae4 -->
+### Canonical memory checkpoint — cli-20261214-185437
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `1077f7f07e761721974a4ba2d47bb0ba27573dd0decff6ba2f28b0c954d9eae4`
+- Commit binding: `69d01946` (bound)
+- Record: Independent review of 495222bb: CHANGES_REQUESTED, high: non-string and malformed YAML reasons, duplicate declarations, and valid quoted hash reasons were misclassified. Fix 69d01946 uses the existing PyYAML dependency to inspect typed declaration nodes and reject duplicates for exemptions; missing parser fails closed. Review scope Issue 404 against 018fcfeb; no CI or runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-final2-pytest.json memory/evidence/issue-404-final2-pytest.txt.gz -> exit_code=0; reviewer: 66 maturity tests on 495222bb
+- Next action: Push updated candidate and independently review final HEAD and CI.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:9eb423553102768d9a7aa1f521c61d33b2830b5e0365bcff9ae533b92cf9bfdc -->
+### Canonical memory checkpoint — cli-20261214-185830
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `9eb423553102768d9a7aa1f521c61d33b2830b5e0365bcff9ae533b92cf9bfdc`
+- Commit binding: `eae84d12` (bound)
+- Record: Independent review of 57b81e80: CHANGES_REQUESTED, blocking: nonempty validator branch accepted duplicate contradictory applicability declarations and malformed YAML. Fix eae84d12 checks relevant declarations even when validator files exist and preserves missing-file failures. Scope Issue 404 against 018fcfeb; no runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-review3-pytest.json memory/evidence/issue-404-review3-pytest.txt.gz -> exit_code=0; reviewer: 74 maturity tests on 57b81e80
+- Next action: Push updated candidate and obtain independent final-head review and CI.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:6a0532750a6502a00f593edc68f1fc17980c71d148ab7b2e3a7b1ba4738fcaa9 -->
+### Canonical memory checkpoint — cli-20261214-190126
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `6a0532750a6502a00f593edc68f1fc17980c71d148ab7b2e3a7b1ba4738fcaa9`
+- Commit binding: `9fe95e1e` (bound)
+- Record: Independent review of eb4eb169: CHANGES_REQUESTED with two P1 findings: invalid applicability or reason values and duplicate validators could still lead to a positive candidate. Fix 9fe95e1e validates typed values and checks duplicate validators in the nonempty branch. Scope Issue 404 against 018fcfeb; no runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-review4-pytest.json memory/evidence/issue-404-review4-pytest.txt.gz -> exit_code=0; reviewer isolated helper reproductions
+- Next action: Push updated candidate and obtain independent final-head review and CI.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:cd7eab6c4310294b6047423e824f51516ff42d550ed7be8e6d5809eb9a403f55 -->
+### Canonical memory checkpoint — cli-20261214-190505
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `cd7eab6c4310294b6047423e824f51516ff42d550ed7be8e6d5809eb9a403f55`
+- Commit binding: `ba699a6c` (bound)
+- Record: Independent review of 484a2817: CHANGES_REQUESTED, valid YAML inline sequences and list entries with inline comments were interpreted as missing validator paths by the flat loader. Fix ba699a6c resolves YAML sequence paths in the summary, preserving the shared loader. Scope Issue 404; no runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-review5-pytest.json memory/evidence/issue-404-review5-pytest.txt.gz -> exit_code=0; reviewer: 80 maturity tests on 484a2817
+- Next action: Push updated candidate and obtain independent final-head review and CI.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:83c31f716bbc3b40d812c1d5104b5c8f1005b1456a684c700506ca74481e3af2 -->
+### Canonical memory checkpoint — cli-20261214-190830
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `83c31f716bbc3b40d812c1d5104b5c8f1005b1456a684c700506ca74481e3af2`
+- Commit binding: `2c0a781c` (bound)
+- Record: Independent review of 943a2a6f: CHANGES_REQUESTED, blocking: scalar validators pointing to an existing file were accepted although a list is required. Fix 2c0a781c reports an invalid list as false and missing. Reviewer reproduced from exact commit; its concurrent working-tree test is not attributed to that commit. Scope Issue 404; no runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-review6-pytest.json memory/evidence/issue-404-review6-pytest.txt.gz -> exit_code=0
+- Next action: Push updated candidate and obtain independent final-head review and CI.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2dd41fdc32b041c12fb946598c0a1215215b33829c5b129942b559d9bc571e97 -->
+### Canonical memory checkpoint — cli-20261214-191210
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2dd41fdc32b041c12fb946598c0a1215215b33829c5b129942b559d9bc571e97`
+- Commit binding: `e6010113` (bound)
+- Record: Independent review of 31a0eba9: CHANGES_REQUESTED, blocking: numeric YAML validator items were stringified and could match a file, causing a false positive. Fix e6010113 rejects non-string list items as invalid and adds a regression with the matching file present. Scope Issue 404; no runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-review7-pytest.json memory/evidence/issue-404-review7-pytest.txt.gz -> exit_code=0
+- Next action: Push updated candidate and obtain independent final-head review and CI.
+- PLAN reconciliation: `not_applicable`
