@@ -149,6 +149,33 @@ def _validator_exemption_reason(contract_path: Path) -> str | None:
     return reason.value.strip()
 
 
+def _validator_declaration_conflicts(contract_path: Path) -> bool:
+    """Fail closed on malformed or contradictory applicability declarations."""
+    try:
+        import yaml
+    except ImportError:
+        return True
+    try:
+        root = yaml.compose(contract_path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return True
+    if not isinstance(root, yaml.MappingNode):
+        return True
+    seen = set()
+    for key, value in root.value:
+        if not isinstance(key, yaml.ScalarNode):
+            return True
+        if key.value in {"validators", "validator_applicability", "validator_applicability_reason"}:
+            if key.value in seen:
+                return True
+            seen.add(key.value)
+            if key.value == "validator_applicability" and (
+                not isinstance(value, yaml.ScalarNode) or value.value == "not_applicable"
+            ):
+                return True
+    return False
+
+
 def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]:
     candidate = repo_root / "contract.yaml"
     if not candidate.is_file():
@@ -197,7 +224,8 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             [f"declared validator path is not a file: {path}" for path in missing_paths]
             if missing_paths else ["all declared validator files are present"]
         )
-        if isinstance(applicability, str) and "not_applicable" in applicability and not missing_paths:
+        if (not missing_paths and ("validator_applicability" in raw or "validator_applicability_reason" in raw)
+                and _validator_declaration_conflicts(contract_path)):
             value = "unknown"
             reasons = ["validator applicability conflicts with declared validator files"]
     else:
