@@ -6031,3 +6031,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Reviewer reported 247 passed, 1 skipped; hook helper reproduced missing blocks without executing codex.
 - Next action: Independently review final candidate HEAD.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:c47254395c883a245abbffa45b4586da16eade048f9adf6ee1b6fd30a1a55e48 -->
+### Canonical memory checkpoint — cli-20261214-174354
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `c47254395c883a245abbffa45b4586da16eade048f9adf6ee1b6fd30a1a55e48`
+- Commit binding: `d310b63f` (bound)
+- Record: Independent reviewer held d310b63f: shell negation caused grouped visible command bypass; env -i and backticks were also observed. Complete raw review: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7694204305. No shell completeness or isolation claim.
+- Validation boundary: Reviewer reported 47 target tests passed and reproduced bypass via hook helper without executing codex.
+- Next action: Independently review final candidate HEAD.
+- PLAN reconciliation: `not_applicable`

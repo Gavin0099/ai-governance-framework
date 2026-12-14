@@ -140,3 +140,5 @@ projection superseded them. History only; not current state.
 - Independent review of 6c3b09a4 found prefixed nested shell bypass; fixed in 0c597418, exact-head review pending. <!-- memory_record_projection:active-task-summary:5264994913b029b46856f533e00da27965f68e7c653a6faff94bb1845253e2be -->
 
 - Review of 4008ee20 found exec and then visible command bypass; fixed in 7bb39d7a, re-review pending. <!-- memory_record_projection:active-task-summary:2ea30ca31aa6dddb24c6980b9102cccfe50968ced5b01437cf994cbb8b0a6bba -->
+
+- Review of 675054e3 found command substitution condition bypass; fixed in 373aa95a, re-review pending. <!-- memory_record_projection:active-task-summary:1a6173c970d928aa35b125ead332a98327090abaacf13aecbd17463001fd05c1 -->
