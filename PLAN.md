@@ -6,26 +6,26 @@
 > **Freshness**: Sprint (7d)
 > **Created**: 2026-04-10
 > **Risk tier**: L2
-> **Task Level**: L2 framework, L1 planning sync.
+> **Task Level**: L2 framework, L1 read-only tooling.
 
-**唯一工程計畫入口。** M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。
-M1 選模、M2 成本與上下文、M3 執行可靠性、M4 記憶、M5 自主交付都依對 M6 的貢獻決定保留、修正、簡化、移除或不變。
+**唯一工程計畫入口。** M1 選模、M2 成本與上下文、M3 執行可靠性、M4 記憶、M5 自主交付都依對 M6 的貢獻決定保留、修正、簡化、移除或不變。
 
 | Current State | 依據與行動 |
 |---|---|
-| 優先序 | #334 計畫同步與收尾。其他新功能 PR 暫停。本次只交付一件文件 PR。 |
-| 交付基準 | [#514](https://github.com/Gavin0099/ai-governance-framework/pull/514) 合併於 `841ae2db`。[能力索引](#current-capability)記錄適用版本，實際 PR、CI 與進行中工作需即時查核。 |
-| 工作來源 | 用現有 [T0 查詢](governance_tools/t0_delivery_status.py)、GitHub、Task Packet 與 Run State 交叉核對。查詢過期、缺漏或失敗保留 UNKNOWN。 |
-| 下一步 | 此 PLAN 合併並取得下一段授權後，先核對能否重用現有摘要提供共用 PLAN Current State 指令，再接既有 Hook，最後才評估啟用 WIP。 |
-| 權限 | Owner 決定方向與授權。Issue 保存理由，Memory 保存經驗，PR 與收據保存交付證據。任何一項都不能自行擴權。 |
+| 北極星 | M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。 |
+| 優先序 | #334 Slice 2（F18/F11）共用 PLAN Current State 指令。其他新功能 PR 暫停。 |
+| 模式 | 唯讀查核，限一件 Draft PR。Hook 接入與 WIP 啟用待另行授權。 |
+| 工作來源 | 用 `python -m governance_tools.plan_current_state` 核對 PLAN 與 GitHub，按需附 Task Packet 與 Run State。查詢過期、缺漏或失敗保留 UNKNOWN。 |
+| 下一步 | 核對短摘要、CI 與獨立審查，交 Owner 裁決精確 HEAD。 |
+| 權限 | Owner 決定方向與授權。只限原範圍與預算，達上限即停。 |
 
 ## Current Sprint - 2026-12-14
-- [>] #334 維持一份可追溯的 PLAN。確認能力版本、歷史原文、引用、摘要與合併限制，再交 Owner 裁決。
-- [ ] 後續獨立工作待授權。以一條實際路徑驗證短摘要的來源、鮮度與必要限制，缺口不存在就不新增實作。
+- [>] #334 驗證跨平台共用唯讀摘要，保留來源、鮮度與必要限制。
+- [ ] 後續獨立工作待授權。先確認既有 Hook 交付，再評估啟用 WIP。
 
 ## Authorizations And Owner Decisions
-2026-12-13 Owner 確認以 M6 為唯一成果目標，先收斂既有 PR，再同步工程計畫。
-
+2026-12-13 Owner 確認以 M6 為唯一成果目標，先收斂既有 PR，再同步工程計畫。Issue 保存理由，Memory 保存經驗，PR 與收據保存交付證據。任何一項都不能自行擴權。
+[#515](https://github.com/Gavin0099/ai-governance-framework/pull/515) 計畫同步已合併於 `6c7592cb`。[能力索引](#current-capability)記錄適用版本，實際 PR、CI 與進行中工作需即時查核。
 Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670439995) 和 [PLAN 同步順序](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670948101) 排序。原有授權只適用其指定範圍與期限，已用畢的授權不恢復。 [原範圍與限制](docs/status/plan-history-2026-12-14-841ae2db.md#L26-L36)中未解除的條件繼續適用，八月九項限制仍待 Owner 裁決。
 [原授權與決定](docs/status/plan-history-2026-12-14-841ae2db.md#L93-L2104)、[證據缺口](docs/status/plan-history-2026-12-14-841ae2db.md#L2105-L2152)與 [N6/N7 交接](docs/status/plan-history-2026-12-14-841ae2db.md#L86-L92)依原條件追蹤。原生重播、覆蓋分類與跨平台驗收仍有缺口，切換工作樹或恢復時先重核目前根目錄、計畫與進度。
 [Wave A–E](docs/status/plan-history-2026-12-14-841ae2db.md#L76-L84) 保留實際採用與成本比較、四平台驗收、#487 逾時恢復及完成事件、凍結對照與自然樣本，最後只對帳。原 Consumer 限 Bookstore-Scraper，其他庫需另行授權。

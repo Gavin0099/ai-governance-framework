@@ -1,0 +1,192 @@
+"""Slice 2 acceptance: one short read-only view, no inferred WIP capacity."""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from governance_tools import plan_current_state as current
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NOW = datetime(2026, 12, 14, 3, tzinfo=timezone.utc)
+PR = {"number": 12, "state": "OPEN", "isDraft": True, "headRefOid": "b" * 40,
+      "statusCheckRollup": [{"__typename": "CheckRun", "status": "IN_PROGRESS"}]}
+
+
+@pytest.fixture
+def plan(tmp_path):
+    path = tmp_path / "PLAN.md"
+    path.write_text("""# PLAN
+## Canonical Planning Surface
+> **最後更新**: 2026-12-14
+> **Owner**: test
+> **Freshness**: Sprint (7d)
+| Current State | Value |
+|---|---|
+| 北極星 | Goal |
+| 優先序 | First |
+| 模式 | Read only |
+| 下一步 | Review |
+| 權限 | Owner only. |
+~~~
+| 模式 | PRIVATE |
+~~~
+## Current Sprint
+- [>] Live
+- [ ] Future
+- [x] Old
+## Active Claim Boundaries
+### M6 驗收與成本
+- Batch 2 frozen
+## Current Capability
+| 模式 | PRIVATE |
+- [>] PRIVATE
+## History
+- [>] PRIVATE
+""" + "PRIVATE" * 1000, encoding="utf-8")
+    return path
+
+
+def query(plan, data=None, days=0, packets=()):
+    def runner(argv, *, timeout):
+        assert argv[:3] == ["gh", "pr", "list"] and timeout > 0
+        assert argv[argv.index("--state") + 1] == "open"
+        if isinstance(data, Exception):
+            raise data
+        return "[]" if data is None else data
+
+    return current.build_state(plan, packets, now=NOW + timedelta(days=days), runner=runner)
+
+
+def test_live_draft_open_and_empty_inventory_are_not_global_wip(plan):
+    empty = query(plan)
+    assert empty["wip"]["open_prs"] == 0
+    assert empty["wip"]["global"] == "UNKNOWN" and empty["wip"]["reason"]
+    assert "未開 PR" in empty["next_action"]
+    state = query(plan, json.dumps([PR, dict(PR, number=13, isDraft=False)]))
+    assert state["wip"]["open_prs"] == 2
+    assert state["wip"]["global"] == "UNKNOWN"
+    assert state["active_work"] == ["#12 Draft bbbbbbbb CI=IN_PROGRESS:1",
+                                    "#13 Open bbbbbbbb CI=IN_PROGRESS:1", "Live"]
+    assert state["next_action"] == "先核對現有 PR。Review"
+    assert state["restrictions"] == "Owner only. Batch 2 frozen"
+    assert state["source"] == {"sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+                               "queried_at": NOW.isoformat(), "freshness": "FRESH",
+                               "capability_ref": "PLAN.md:23"}
+
+
+def test_real_plan_is_short_and_contains_limits_not_index_or_history():
+    state = query(ROOT / "PLAN.md")
+    human = current.format_human(state)
+    assert state["source"]["capability_ref"] == "PLAN.md:110"
+    assert "capability_ref=PLAN.md:110" in human
+    assert "M6" in state["north_star"]
+    assert "#334" in state["priority"] and "唯讀" in state["mode"]
+    for term in ("Owner", "600 Credits", "凍結"):
+        assert term in state["restrictions"]
+    assert len(human) < 700 and len(json.dumps(state, ensure_ascii=False)) < 850
+    for marker in ("Current Capability", "plan-history-", "F30 ", "Authorized R0", "section_index"):
+        assert marker not in human and marker not in json.dumps(state)
+
+
+@pytest.mark.parametrize("data,reason", [
+    (FileNotFoundError(), "FileNotFoundError"), (ConnectionError(), "ConnectionError"),
+    (subprocess.TimeoutExpired("gh", 15), "TimeoutExpired"),
+    (subprocess.CalledProcessError(4, "gh", output="[]"), "exit=4"),
+    ("", "JSONDecodeError"), ("null", "incomplete"), ("{}", "incomplete"),
+    ("[null]", "invalid PR"), ("[{}]", "incomplete"),
+    (json.dumps([dict(PR, number=True)]), "incomplete"),
+    (json.dumps([PR, PR]), "duplicate"),
+    (json.dumps([dict(PR, number=i + 1) for i in range(101)]), "incomplete"),
+])
+def test_failed_or_incomplete_query_never_means_zero(plan, data, reason):
+    state = query(plan, data)
+    assert state["wip"]["open_prs"] == state["wip"]["global"] == "UNKNOWN"
+    assert reason in state["wip"]["reason"]
+    assert "不推定" in state["next_action"]
+
+
+@pytest.mark.parametrize("days,status", [(-1, "ERROR"), (7, "FRESH"), (8, "STALE"), (15, "CRITICAL")])
+def test_freshness_boundary(plan, days, status):
+    state = query(plan, days=days)
+    assert state["source"]["freshness"] == status
+    if status != "FRESH":
+        assert state["wip"]["global"] == "UNKNOWN" and "PLAN" in state["wip"]["reason"]
+        assert "Review" not in state["next_action"]
+
+
+@pytest.mark.parametrize("key", ["最後更新", "Freshness", "北極星", "模式", "Batch 2"])
+def test_missing_metadata_or_restriction(plan, key):
+    plan.write_text(plan.read_text(encoding="utf-8").replace(key, "absent"), encoding="utf-8")
+    state = query(plan)
+    assert state["source"]["freshness"] == "ERROR"
+    assert "不推定" in state["next_action"]
+
+
+def test_missing_capability_index_does_not_invent_a_reference(plan):
+    plan.write_text(plan.read_text(encoding="utf-8").replace("## Current Capability", "## Other"),
+                    encoding="utf-8")
+    assert query(plan)["source"]["capability_ref"] == "UNKNOWN"
+
+
+def test_archived_metadata_cannot_refresh_a_stale_header(plan):
+    with plan.open("a", encoding="utf-8") as stream:
+        stream.write("\n> **最後更新**: 2026-12-30\n")
+    state = query(plan, days=16)
+    assert state["source"]["freshness"] == "ERROR"
+    assert "conflicting" in state["wip"]["reason"]
+
+
+def test_missing_or_invalid_plan(tmp_path):
+    path = tmp_path / "PLAN.md"
+    assert query(path)["source"]["sha256"] == "UNKNOWN"
+    path.write_bytes(b"\xff")
+    assert query(path)["source"]["freshness"] == "ERROR"
+
+
+def test_linked_run_state_is_read_only_and_missing_state_is_visible(plan):
+    packet = plan.parent / "packet.md"
+    run = plan.parent / "state.md"
+    route = dict(stage="review", role="reviewer", candidates=[], provider="test",
+                 tier="T2", budget_remaining=0)
+    fence = "```"
+
+    def block(data):
+        return f"{fence}json\n{json.dumps(data)}\n{fence}\n"
+
+    packet.write_text("## identity\n- task_id: candidate\n## routing\n" +
+                      block(dict(run_state=run.name, routes=[route])), encoding="utf-8")
+    assert "Run State" in query(plan, packets=[packet])["wip"]["reason"]
+    main = dict(thread_id="main", invocation_id="one", started_at=NOW.isoformat())
+    run.write_text("## routing observations\n" + block(dict(
+        task_id="candidate", main=main, as_of=NOW.isoformat())), encoding="utf-8")
+    before = run.read_bytes()
+    assert "candidate HOLD" in query(plan, packets=[packet])["active_work"]
+    assert run.read_bytes() == before
+
+
+def test_cli_same_data_no_sidecar_no_history_or_llm(plan, monkeypatch, capsys):
+    monkeypatch.chdir(plan.parent)
+    monkeypatch.setattr(current.t0, "_runner", lambda *a, **k: "[]")
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            assert tz == timezone.utc
+            return NOW
+
+    monkeypatch.setattr(current, "datetime", Clock)
+    current.main(["--format", "json"])
+    state = json.loads(capsys.readouterr().out)
+    current.main([])
+    text = capsys.readouterr().out.strip()
+    assert text == current.format_human(state)
+    assert state["source"]["capability_ref"] == "PLAN.md:23" and "PLAN.md:23" in text
+    assert state["active_work"] == ["Live"]
+    for value in ("Goal", "First", "Read only", "Live", "UNKNOWN", "Review", "frozen", NOW.isoformat()):
+        assert value in text
+    assert "PRIVATE" not in text and "PRIVATE" not in str(state)
+    assert list(plan.parent.iterdir()) == [plan]

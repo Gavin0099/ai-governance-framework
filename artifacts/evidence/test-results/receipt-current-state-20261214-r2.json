@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -m pytest -q tests/test_plan_current_state.py tests/test_plan_summary_backlog.py tests/test_plan_summary_completed_boundaries.py tests/test_plan_summary_fidelity.py tests/test_state_generator.py tests/test_t0_delivery_status.py tests/test_plan_freshness.py tests/test_orchestrator_status.py",
+  "exit_code": 0,
+  "started_at": "2026-12-14T03:29:31Z",
+  "finished_at": "2026-12-14T03:29:47Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "9088bab9f16f419df79b989b82fa3d08dfe7a10c",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-current-state-20261214-r2.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}
