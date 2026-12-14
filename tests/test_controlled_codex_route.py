@@ -118,6 +118,11 @@ def test_argument_text_does_not_create_command_boundary(command):
     'command -- codex exec test',
     'echo $(env -i -- codex exec test)',
     'echo $(env --ignore-environment -- codex exec test)',
+    'env -u FOO codex exec test',
+    "env -u FOO bash -c 'codex exec test'",
+    'env --unset FOO -i -- codex exec test',
+    'env --unset=FOO --chdir /tmp BAR=1 codex exec test',
+    'command -p -- codex exec test',
     'echo $(echo `codex exec test`)',
 ])
 def test_visible_grouped_or_newline_commands_are_denied(command):

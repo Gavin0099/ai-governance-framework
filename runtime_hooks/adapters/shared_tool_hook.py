@@ -135,23 +135,40 @@ def observable_direct_codex_exec(command, _depth=0):
         return token
 
     def command_position(index):
-        while index:
-            if (index >= 3 and tokens[index - 3] == "env"
-                    and tokens[index - 2] in ("-i", "--ignore-environment")
-                    and tokens[index - 1] == "--"):
-                index -= 3
-            elif (index >= 2 and tokens[index - 2] == "env"
-                    and tokens[index - 1] in ("-i", "--ignore-environment")):
-                index -= 2
-            elif (index >= 2 and tokens[index - 2] in ("env", "command")
-                    and tokens[index - 1] == "--"):
-                index -= 2
-            elif (re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[index - 1])
-                  or tokens[index - 1] in ("env", "command", "nohup", "exec", "if", "while", "until", "then", "do", "else", "!")):
-                index -= 1
+        start = index
+        while start > 0 and not boundary(tokens[start - 1]):
+            start -= 1
+        pos = start
+        while pos < index:
+            tok = tokens[pos]
+            if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tok):
+                pos += 1
+            elif tok in ("nohup", "exec", "if", "while", "until", "then", "do", "else", "!"):
+                pos += 1
+            elif tok == "command":
+                pos += 1
+                while pos < index and tokens[pos] in ("-p", "-v", "-V"):
+                    pos += 1
+                if pos < index and tokens[pos] == "--":
+                    pos += 1
+            elif tok == "env":
+                pos += 1
+                while pos < index:
+                    opt = tokens[pos]
+                    if opt == "--":
+                        pos += 1
+                        break
+                    if opt in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
+                        pos += 2
+                    elif opt.startswith("-") and opt != "-":
+                        pos += 1
+                    elif re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", opt):
+                        pos += 1
+                    else:
+                        break
             else:
-                break
-        return index == 0 or boundary(tokens[index - 1])
+                return False
+        return pos == index
 
     shell_names = {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "bash", "sh"}
     # Inspect literal shell payloads only; opaque executables such as Python
