@@ -6119,3 +6119,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: memory/evidence/issue-404-review6-pytest.json memory/evidence/issue-404-review6-pytest.txt.gz -> exit_code=0
 - Next action: Push updated candidate and obtain independent final-head review and CI.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2dd41fdc32b041c12fb946598c0a1215215b33829c5b129942b559d9bc571e97 -->
+### Canonical memory checkpoint — cli-20261214-191210
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2dd41fdc32b041c12fb946598c0a1215215b33829c5b129942b559d9bc571e97`
+- Commit binding: `e6010113` (bound)
+- Record: Independent review of 31a0eba9: CHANGES_REQUESTED, blocking: numeric YAML validator items were stringified and could match a file, causing a false positive. Fix e6010113 rejects non-string list items as invalid and adds a regression with the matching file present. Scope Issue 404; no runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-review7-pytest.json memory/evidence/issue-404-review7-pytest.txt.gz -> exit_code=0
+- Next action: Push updated candidate and obtain independent final-head review and CI.
+- PLAN reconciliation: `not_applicable`
