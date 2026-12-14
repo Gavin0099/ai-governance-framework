@@ -58,13 +58,52 @@ def observable_direct_codex_exec(command, _depth=0):
     """
     if _depth > 4:
         return False
+    # Command substitution still executes inside double quotes. Inspect its
+    # literal contents independently while leaving ordinary quoted text inert.
+    quote = None
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if char == "\\" and quote != "'":
+            i += 2
+            continue
+        if char in "'\"" and (quote is None or quote == char):
+            quote = None if quote else char
+        elif quote != "'" and command.startswith("$(", i):
+            start, depth, inner_quote = i + 2, 1, None
+            j = start
+            while j < len(command) and depth:
+                c = command[j]
+                if c == "\\" and inner_quote != "'":
+                    j += 2
+                    continue
+                if c in "'\"" and (inner_quote is None or inner_quote == c):
+                    inner_quote = None if inner_quote else c
+                elif inner_quote is None:
+                    if c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0 and observable_direct_codex_exec(command[start:j - 1], _depth + 1):
+                return True
+            i = j
+            continue
+        i += 1
     # Protect quoted punctuation from being confused with shell separators.
-    protected = {char: chr(0xE000 + i) for i, char in enumerate(";&|(){}\n")}
+    protected = {char: chr(0xE000 + i) for i, char in enumerate(";&|(){}\n'\" $")}
     masked, quote = [], None
-    for char in command:
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if char == "\\" and quote != "'" and i + 1 < len(command) and command[i + 1] in protected:
+            masked.append(protected[command[i + 1]])
+            i += 2
+            continue
         if char in "'\"" and (quote is None or quote == char):
             quote = None if quote else char
         masked.append(protected.get(char, char) if quote and char not in "'\"" else (";" if char == "\n" and not quote else char))
+        i += 1
     try:
         lexer = shlex.shlex("".join(masked), posix=True, punctuation_chars=";&|(){}")
         lexer.whitespace_split = True
