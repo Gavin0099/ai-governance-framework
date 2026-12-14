@@ -94,6 +94,9 @@ def test_argument_text_does_not_create_command_boundary(command):
     '{ codex exec test; }',
     '(echo ok); codex exec test',
     r'echo \"; codex exec test',
+    'cmd /c "codex exec test" & echo done',
+    'powershell -Command "codex exec test"; echo done',
+    'cmd /c codex exec test & echo done',
 ])
 def test_visible_grouped_or_newline_commands_are_denied(command):
     assert run("antigravity", "pre_tool_use", {"toolName": "run_command", "toolArgs": {"command": command}})["decision"] == "deny"

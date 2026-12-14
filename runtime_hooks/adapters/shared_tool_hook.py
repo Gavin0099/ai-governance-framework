@@ -127,13 +127,16 @@ def observable_direct_codex_exec(command, _depth=0):
     for i, token in enumerate(tokens):
         executable = token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
         if executable in shell_names and (i == 0 or boundary(tokens[i - 1])):
-            for j in range(i + 1, len(tokens) - 1):
+            end = i + 1
+            while end < len(tokens) and not boundary(tokens[end]):
+                end += 1
+            for j in range(i + 1, end - 1):
                 if tokens[j].casefold() in ("/c", "/k", "-c", "-lc", "-command"):
                     # A quoted shell program is one argument. Preserve that
                     # boundary; rejoining later arguments can turn text into code.
                     payload = restore(tokens[j + 1])
-                    if tokens[j].casefold() in ("/c", "/k", "-command") and len(tokens) > j + 2:
-                        payload = " ".join(shlex.quote(restore(t)) for t in tokens[j + 1:])
+                    if tokens[j].casefold() in ("/c", "/k", "-command") and end > j + 2:
+                        payload = " ".join(shlex.quote(restore(t)) for t in tokens[j + 1:end])
                     if observable_direct_codex_exec(payload, _depth + 1):
                         return True
                     break
