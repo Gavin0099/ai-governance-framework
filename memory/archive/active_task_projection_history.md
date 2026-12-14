@@ -122,3 +122,5 @@ projection superseded them. History only; not current state.
 - O300 F12/F16/F18/F23 at 183d3631: approved-unit status and operator preview validation reviewed together. Native selection and overall savings remain open. <!-- memory_record_projection:active-task-summary:9e0e2ce1fc5640960b2f9d0863ae2af9630a45cc1db11a068bc6ad6dc680cd99 -->
 
 - PR #350 reconciled main and fixed mixed CHECKS_RUN claims at d7b4c777. Independent scope review passed. Final delivery checks pending. <!-- memory_record_projection:active-task-summary:e1f122bc00906c52c7461aec8d5b85af962883df45ceeefea2212155c9d9693f -->
+
+- O300 F18/F23 at ccc08389: controller handoff uses #513 directly. Both examples matched. Routine adoption and full cost still need natural evidence. <!-- memory_record_projection:active-task-summary:af4d3acf46331b72ee14957754fb8205e2bc8689b6efe426af5a55353de87f2f -->

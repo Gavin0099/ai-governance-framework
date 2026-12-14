@@ -11,16 +11,28 @@ import pytest
 
 from governance_tools.state_generator import parse_plan_tasks
 from scripts import plan_summary
+from tests.test_plan_summary_fidelity import archived_plan
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "PLAN.md"
+# W14, M1702 and M0659 remain explicit completed items on the current PLAN.
 COMPLETED_BOUNDARY_RANGES = {
+    170: 170, 171: 171, 172: 172,
+}
+# Current restrictions, linked evidence and consumed grants after #334.
+RELOCATED_CONSTRAINT_RANGES = [
+    (29, 31), (33, 40), (42, 48), (50, 58), (60, 71), (73, 108),
+    (110, 130), (168, 169), (179, 191), (193, 200),
+]
+
+
+BASE_COMPLETED_BOUNDARY_RANGES = {
     54: 54, 911: 914, 2434: 2438,
 }
 # Explicit retained or superseding condition ranges from the original completed
 # sources. Their full source text must survive even after checkbox-to-prose moves.
-RELOCATED_CONSTRAINT_RANGES = [
+BASE_RELOCATED_CONSTRAINT_RANGES = [
     (152, 165), (171, 182), (188, 202), (208, 220), (241, 265),
     (271, 292), (298, 338), (344, 370), (376, 409), (415, 442),
     (468, 485), (487, 501), (503, 516), (518, 532), (569, 575),
@@ -46,22 +58,31 @@ RELOCATED_CONSTRAINT_RANGES = [
 ]
 
 
+@pytest.fixture(scope="module", params=["current", "841ae2db"])
+def boundary_plan(request, tmp_path_factory):
+    if request.param == "current":
+        return PLAN, COMPLETED_BOUNDARY_RANGES, RELOCATED_CONSTRAINT_RANGES
+    return (archived_plan(tmp_path_factory.mktemp("prior-boundaries")),
+            BASE_COMPLETED_BOUNDARY_RANGES, BASE_RELOCATED_CONSTRAINT_RANGES)
+
+
 def _completed_section(human):
     return human.split("## Standing boundaries recorded in completed items\n", 1)[1].split(
         "## Authorization, navigation and standing constraints", 1)[0]
 
 
-def test_real_plan_every_matching_completed_boundary_has_full_text_in_its_section():
-    text = PLAN.read_text(encoding="utf-8")
+def test_real_plan_every_matching_completed_boundary_has_full_text_in_its_section(boundary_plan):
+    path, completed, _ = boundary_plan
+    text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
     matching = {t["line"]: t["end_line"] for t in parse_plan_tasks(text)
                 if t["done"] and plan_summary._completed_boundary_signals(t["text"])}
-    assert matching == COMPLETED_BOUNDARY_RANGES, "Review the inventory when PLAN or the wording rule changes"
-    summary = plan_summary.build_plan_summary(PLAN, ROOT)
+    assert matching == completed, "Review the inventory when PLAN or the wording rule changes"
+    summary = plan_summary.build_plan_summary(path, ROOT)
     actual = {t["line"]: t for t in summary["completed_item_boundaries"]}
     assert set(actual) == set(matching)
     section = _completed_section(plan_summary.format_human(summary))
-    for start, end in COMPLETED_BOUNDARY_RANGES.items():
+    for start, end in completed.items():
         expected = "\n".join(lines[start - 1:end])
         assert re.match(r"\s*[-+*] \[[xX]\]", lines[start - 1])
         assert actual[start]["end_line"] == end
@@ -70,18 +91,19 @@ def test_real_plan_every_matching_completed_boundary_has_full_text_in_its_sectio
         assert actual[start]["status"] == "done"
         assert f"PLAN.md:{start}-{end} | completed |" in section
         assert expected in section, f"Missing full completed boundary at PLAN.md:{start}-{end}"
-    # These were missed by the original evaluation; neither becomes pending work.
-    assert {54, 911, 2434}.issubset(actual)
+    # These were missed by the original evaluation; none becomes pending work.
+    assert ({170, 171, 172} if path == PLAN else {54, 911, 2434}).issubset(actual)
     assert {t["line"] for t in summary["open_items"]}.isdisjoint(actual)
 
 
-def test_real_plan_relocated_completed_constraints_keep_their_full_effective_text():
-    lines = PLAN.read_text(encoding="utf-8").splitlines()
-    summary = plan_summary.build_plan_summary(PLAN, ROOT)
+def test_real_plan_relocated_completed_constraints_keep_their_full_effective_text(boundary_plan):
+    path, _, relocated = boundary_plan
+    lines = path.read_text(encoding="utf-8").splitlines()
+    summary = plan_summary.build_plan_summary(path, ROOT)
     human = plan_summary.format_human(summary)
     spans = (summary["carried_sections"] + summary["open_items"]
              + summary["completed_item_boundaries"])
-    for start, end in RELOCATED_CONSTRAINT_RANGES:
+    for start, end in relocated:
         expected = "\n".join(lines[start - 1:end]).rstrip()
         assert expected in human, f"Missing relocated constraint at PLAN.md:{start}-{end}"
         assert any(span["line"] <= start and span["end_line"] >= end

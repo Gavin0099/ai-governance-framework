@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- O300 F18/F23 at ccc08389: controller handoff uses #513 directly. Both examples matched. Routine adoption and full cost still need natural evidence. <!-- memory_record_projection:active-task-summary:af4d3acf46331b72ee14957754fb8205e2bc8689b6efe426af5a55353de87f2f -->
+- Issue #334 at 20baa683: 200-line PLAN and archives pending review. Feature PRs paused. No Current State command, Hook wiring or WIP activation. <!-- memory_record_projection:active-task-summary:c215e9d9016fb2bc3e151f23131ccf614d3e6b5b87afc78c9aef50c06b44ad8f -->

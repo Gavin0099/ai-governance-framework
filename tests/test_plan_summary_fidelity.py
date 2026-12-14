@@ -16,6 +16,22 @@ from governance_tools import state_generator
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "PLAN.md"
 OPEN_RANGES = {
+    23: 23, 24: 24, 138: 138,
+    145: 145, 146: 146, 147: 147, 148: 148, 149: 149,
+    152: 152, 153: 153, 154: 154, 155: 155, 156: 156, 157: 157,
+    158: 158, 159: 159, 162: 162, 163: 163, 164: 164,
+}
+# Current State, owner limits, admission, WIP, M6, M5, F01-F30, capability
+# evidence, phase posture, standing restrictions and both consumed R0 grants.
+CONSTRAINT_RANGES = [
+    (3, 21), (29, 31), (33, 41), (42, 49), (50, 59), (60, 72),
+    (73, 109), (110, 131), (132, 139), (166, 173), (179, 192), (193, 200),
+]
+
+
+# Keep the pre-cutover oracles on the original multiline input. The archive
+# is a regression fixture only. It is never merged into current sprint state.
+BASE_OPEN_RANGES = {
     69: 69, 70: 70, 71: 71, 72: 72, 73: 73,
     79: 79, 2154: 2167, 2175: 2182, 2190: 2202, 2215: 2221,
     2229: 2234, 2242: 2247, 2255: 2266, 2286: 2290, 2298: 2305,
@@ -27,7 +43,7 @@ OPEN_RANGES = {
 # These ranges cover the reviewed verbatim condition/scope excerpts after the
 # history cutover; completed-source limits also have a relocation inventory in
 # test_plan_summary_completed_boundaries. No range is derived from the parser.
-CONSTRAINT_RANGES = [
+BASE_CONSTRAINT_RANGES = [
     (3, 26), (30, 30), (89, 90), (81, 81), (85, 85), (94, 94), (96, 102),
     (104, 109), (111, 117), (119, 123), (125, 130), (132, 138),
     (140, 142), (144, 146), (150, 150), (152, 165), (169, 169),
@@ -108,9 +124,36 @@ CONSTRAINT_RANGES = [
 ]
 
 
+BASE_DECISIONS = [
+    92, 87, 148, 167, 184, 204, 222, 237, 267, 294,
+    340, 372, 411, 444, 464, 546, 565, 669, 767, 916,
+    1016, 1285, 1717, 1747, 1957, 1998, 2052, 2068, 2086, 2421,
+    2592, 2712,
+]
+HISTORY = "docs/status/plan-history-2026-12-14-841ae2db.md"
+
+
+def archived_plan(directory):
+    lines = (ROOT / HISTORY).read_text(encoding="utf-8").splitlines(keepends=True)
+    assert lines[9].strip() == "````markdown" and lines[-1].strip() == "````"
+    body = "".join(lines[10:-1]).encode("utf-8")
+    # git show 841ae2db:PLAN.md, with checkout line endings normalized.
+    assert hashlib.sha256(body).hexdigest() == "00fcb67e048372cc0abd714f80c04b0bfe2cfc9b10035a9fc6a81abff285e271"
+    path = directory / "PLAN.md"
+    path.write_bytes(body)
+    return path
+
+
+@pytest.fixture(scope="module", params=["current", "841ae2db"])
+def plan_path(request, tmp_path_factory):
+    if request.param == "current":
+        return PLAN
+    return archived_plan(tmp_path_factory.mktemp("prior-plan"))
+
+
 @pytest.fixture(scope="module")
-def real_summary():
-    return plan_summary.build_plan_summary(PLAN, ROOT)
+def real_summary(plan_path):
+    return plan_summary.build_plan_summary(plan_path, ROOT)
 
 
 def _build(tmp_path, text):
@@ -119,31 +162,34 @@ def _build(tmp_path, text):
     return plan_summary.build_plan_summary(plan, tmp_path)
 
 
-def test_real_plan_every_current_checkbox_has_exact_full_text_and_lines(real_summary):
-    lines = PLAN.read_text(encoding="utf-8").splitlines()
+def test_real_plan_every_current_checkbox_has_exact_full_text_and_lines(real_summary, plan_path):
+    lines = plan_path.read_text(encoding="utf-8").splitlines()
     # No unchecked/in-progress examples occur in the current file's historical
     # sections. Scan the actual file independently to catch any newly lost item.
     observed = {n for n, line in enumerate(lines, 1) if re.match(r"\s*- \[[ >~]\]", line)}
-    assert observed == set(OPEN_RANGES), "Review the inventory when PLAN changes"
+    ranges = OPEN_RANGES if plan_path == PLAN else BASE_OPEN_RANGES
+    assert observed == set(ranges), "Review the inventory when PLAN changes"
     actual = {item["line"]: item for item in real_summary["open_items"]}
     assert set(actual) == observed
     human = plan_summary.format_human(real_summary)
-    for start, end in OPEN_RANGES.items():
+    for start, end in ranges.items():
         expected = "\n".join(lines[start - 1:end])
         assert actual[start]["end_line"] == end
         assert actual[start]["text"] == expected
         assert expected in human
         assert f"PLAN.md:{start}-{end}" in human
-    assert actual[79]["status"] == "in_progress"
-    assert actual[2360]["priority"] == "P3"
+    active, p3 = (23, 162) if plan_path == PLAN else (79, 2360)
+    assert actual[active]["status"] == "in_progress"
+    assert actual[p3]["priority"] == "P3"
     assert real_summary["backlog_open"] == {"P0": 0, "P1": 5, "P2": 8}
     assert state_generator.parse_backlog_counts("\n".join(lines)) == real_summary["backlog_open"]
 
 
-def test_real_plan_constraint_sections_carry_content_not_just_titles(real_summary):
-    lines = PLAN.read_text(encoding="utf-8").splitlines()
+def test_real_plan_constraint_sections_carry_content_not_just_titles(real_summary, plan_path):
+    lines = plan_path.read_text(encoding="utf-8").splitlines()
     human = plan_summary.format_human(real_summary)
-    for start, end in CONSTRAINT_RANGES:
+    ranges = CONSTRAINT_RANGES if plan_path == PLAN else BASE_CONSTRAINT_RANGES
+    for start, end in ranges:
         # Ignore terminal blank lines when the merged excerpt stops at the last
         # substantive line; every source content line must remain verbatim.
         expected = "\n".join(lines[start - 1:end]).rstrip()
@@ -152,8 +198,8 @@ def test_real_plan_constraint_sections_carry_content_not_just_titles(real_summar
                    for span in real_summary["carried_sections"])
 
 
-def test_real_plan_index_is_valid_gap_free_and_contains_every_markdown_heading(real_summary):
-    lines = PLAN.read_text(encoding="utf-8").splitlines()
+def test_real_plan_index_is_valid_gap_free_and_contains_every_markdown_heading(real_summary, plan_path):
+    lines = plan_path.read_text(encoding="utf-8").splitlines()
     sections = real_summary["section_index"]
     assert sections[0]["line"] == 1
     assert sections[-1]["end_line"] == len(lines)
@@ -169,17 +215,18 @@ def test_real_plan_index_is_valid_gap_free_and_contains_every_markdown_heading(r
     assert {s["line"] for s in sections if s["kind"] == "markdown"} == expected
     assert "only indexed" in real_summary["read_rule"]
     assert real_summary["source"] == {
-        "sha256": hashlib.sha256(PLAN.read_bytes()).hexdigest(),
-        "bytes": len(PLAN.read_bytes()), "lines": len(lines),
+        "sha256": hashlib.sha256(plan_path.read_bytes()).hexdigest(),
+        "bytes": len(plan_path.read_bytes()), "lines": len(lines),
     }
 
 
-def test_real_plan_decisions_have_date_effect_and_source_range(real_summary):
-    lines = PLAN.read_text(encoding="utf-8").splitlines()
+def test_real_plan_decisions_have_date_effect_and_source_range(real_summary, plan_path):
+    lines = plan_path.read_text(encoding="utf-8").splitlines()
     decisions = {d["line"]: d for d in real_summary["decision_index"]}
-    # Authorizations, decided priorities, and the append-only owner decisions
-    # carry audit authority even when their engineering work is completed.
-    for start in [92, 87, 148, 167, 184, 204, 222, 237, 267, 294, 340, 372, 411, 444, 464, 546, 565, 669, 767, 916, 1016, 1285, 1717, 1747, 1957, 1998, 2052, 2068, 2086, 2421, 2592, 2712]:
+    # Owner direction and the retained R0 decisions. Prior grants live in
+    # the immutable history snapshot linked by the current plan.
+    required = [26, 179, 193] if plan_path == PLAN else BASE_DECISIONS
+    for start in required:
         decision = decisions[start]
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", decision["date"])
         assert decision["effect"]
@@ -188,7 +235,7 @@ def test_real_plan_decisions_have_date_effect_and_source_range(real_summary):
         assert decision["heading"] in " ".join(lines[start - 1:start + 2])
 
 
-def test_real_plan_legacy_keys_keep_types_and_phase_e_uses_current_sprint(real_summary):
+def test_real_plan_legacy_keys_keep_types_and_phase_e_uses_current_sprint(real_summary, plan_path):
     expected = {
         "generated_at": str, "head_commit": str, "plan_path": str,
         "last_updated": str, "owner": str, "current_phase": dict,
@@ -200,10 +247,44 @@ def test_real_plan_legacy_keys_keep_types_and_phase_e_uses_current_sprint(real_s
     for key, kind in expected.items():
         assert isinstance(real_summary[key], kind)
     assert real_summary["current_phase"]["id"] == "PhaseE"
-    assert len(real_summary["open_sprint_items"]) == 6
+    if plan_path != PLAN:
+        assert len(real_summary["open_sprint_items"]) == 6
+        assert real_summary["open_phase_e_tasks"] == real_summary["open_sprint_items"]
+        assert "Wave A" in real_summary["open_sprint_items"][0]
+        assert any("reviewable" in item for item in real_summary["open_sprint_items"])
+        return
+    assert len(real_summary["open_sprint_items"]) == 2
     assert real_summary["open_phase_e_tasks"] == real_summary["open_sprint_items"]
-    assert "Wave A" in real_summary["open_sprint_items"][0]
-    assert any("reviewable" in item for item in real_summary["open_sprint_items"])
+    assert "#334" in real_summary["open_sprint_items"][0]
+    assert "後續獨立工作待授權" in real_summary["open_sprint_items"][1]
+
+
+def test_current_summary_retains_original_limits_and_pending_sources():
+    human = plan_summary.format_human(plan_summary.build_plan_summary(PLAN, ROOT))
+    units = re.findall(r"^\| (F\d+) ", human, re.MULTILINE)
+    assert units == [f"F{n:02d}" for n in range(1, 31)]
+    # The ten-line archive header shifts the reviewed source coordinates.
+    for span in ("26-L36", "44-L49", "76-L84", "86-L92", "93-L2104", "2105-L2152",
+                 "2429-L3262", "3263-L3314", "3324-L3404", "3421-L3467", "3469-L3514"):
+        assert f"({HISTORY}#L{span})" in human
+    pending = {
+        "M1738": (2158, 2177), "M0515": (2219, 2231), "M0520": (2233, 2244),
+        "M0524": (2246, 2257), "M0539": (2259, 2276), "M0363": (2179, 2192),
+        "M0388": (2194, 2217), "M1300": (2290, 2300), "M1625": (2302, 2315),
+        "M1631": (2317, 2326), "M1769": (2328, 2337), "M1771": (2339, 2352),
+        "M2928": (2416, 2427), "M2743": (2364, 2373), "M2745": (2375, 2388),
+        "M2756": (2390, 2414),
+    }
+    for key, (start, end) in pending.items():
+        assert f"[{key}]({HISTORY}#L{start}-L{end})" in human
+    for limit in ("#426 仍延後", "Owner 另行唯讀授權", "升級或 HOLD", "#376 H5 凍結",
+                  "o300-batch2-r04-rework-and-prep-2026-12-10.md#L290-L297",
+                  "#363、#342、#404", "不得夾帶執行期帳本", "收費後失敗有漏計風險",
+                  "未核銷不得續跑", "實作仍須另批", "核實模型、成果",
+                  "每組 20 Credits", "安全退步即停", "原有授權只適用其指定範圍與期限"):
+        assert limit in human
+    for unit in ("F27", "F28", "F29"):
+        assert re.search(rf"^\| {unit} [^|]+\| 延後 \| #426 ", human, re.MULTILINE)
 
 
 def test_summary_preserves_nested_constraints_and_excludes_explicit_history(tmp_path):
