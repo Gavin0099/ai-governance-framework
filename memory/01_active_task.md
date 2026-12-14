@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- F24 Slice 3 at 5af21bb2 adds Codex PLAN delivery. Draft only, pending CI and independent review. Clean-clone Memory was unverified. <!-- memory_record_projection:active-task-summary:d6777a80fbe31764cd55cdb5efeaa91471573d9e4e81572e1e91ee015f7b4979 -->
+- Independent review of 793ea8f9 requested changes for quoted substitution and escaping; fixed in 036d782c, final candidate re-review pending. <!-- memory_record_projection:active-task-summary:19bc9518c56ecfa2500e7d649b154ec3d551c715509da8b732810362ed759e4a -->

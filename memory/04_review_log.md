@@ -5976,3 +5976,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: artifacts/evidence/test-results/receipt-current-state-20261214-r2.json -> exit_code=0
 - Next action: Check CI and independent review for the corrected HEAD. Retain Draft until explicit Owner authorization.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:19bc9518c56ecfa2500e7d649b154ec3d551c715509da8b732810362ed759e4a -->
+### Canonical memory checkpoint — cli-20261214-171400
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `19bc9518c56ecfa2500e7d649b154ec3d551c715509da8b732810362ed759e4a`
+- Commit binding: `793ea8f9` (bound)
+- Record: Independent reviewer CHANGES_REQUESTED on 793ea8f9: P1 double-quoted command substitution was allowed; P1/P2 escaped quotes or semicolons caused missed or false blocks. Reviewer reproduced with actual hook helper and reported 233 passed, 1 skipped; review inputs and complete original receipt: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7693404795. Full shell semantics, live Antigravity, isolation and CI were not verified.
+- Validation boundary: Reviewer reported python -m pytest tests/test_controlled_codex_route.py tests/test_shared_tool_hook.py -q -p no:cacheprovider: 233 passed, 1 skipped; reproduction used hook helper, not real codex.
+- Next action: Re-review final candidate HEAD after the corrective commit.
+- PLAN reconciliation: `not_applicable`

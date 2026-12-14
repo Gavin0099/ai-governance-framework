@@ -809,3 +809,5 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Follow-up fix commit: 795ead2369048b2378966ec2ac8b6cc45980a69d; preserve quoted punctuation and recognize visible separators and command-prefix position.
 - Follow-up test evidence: scoped pytest 1798 passed, 1 skipped, including quoted text, newline and grouped command regression cases.
 - Follow-up daily record: memory/2026-12-14.md (memory_record, commit 795ead23).
+- Independent review found the follow-up still missed substitution inside double quotes and misinterpreted escaped quotes and separators; fix commit 036d782c recognizes these visible forms and preserves escaped literals.
+- Review-fix test evidence: scoped pytest 1803 passed, 1 skipped; daily record: memory/2026-12-14.md (memory_record, commit 036d782c). Complete prior review: https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7693404795.
