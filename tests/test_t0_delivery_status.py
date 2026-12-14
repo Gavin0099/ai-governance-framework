@@ -430,3 +430,67 @@ def test_missing_head_is_not_ready():
     data["headRefOid"] = None
     e = collect(Fake({1: data}, []), [1])["prs"][0]
     assert e["ready"] is False
+
+
+def test_pr_watch_pending_then_success(monkeypatch, capsys):
+    m = _mod()
+    monkeypatch.setattr(m.time, "sleep", lambda _: None)
+    responses = iter([pr_json(1, checks=[cr("CI", status="IN_PROGRESS")]),
+                      pr_json(1, checks=[cr("CI")])])
+    rc = m.main(["--pr", "1", "--expect-head", SHA, "--watch", "--json"],
+                runner=lambda _: json.dumps(next(responses)))
+    result = json.loads(capsys.readouterr().out)
+    assert rc == 0 and result["ci_status"] == "passed"
+    assert result["head_sha"] == SHA and result["poll_count"] == 2
+    assert result["required_checks"] == [{"name": "CI", "status": "SUCCESS"}]
+
+
+def test_pr_watch_failure(capsys):
+    m = _mod()
+    rc = m.main(["--pr", "1", "--expect-head", SHA, "--watch"],
+                runner=lambda _: json.dumps(pr_json(1, checks=[cr("CI", "FAILURE")])))
+    result = json.loads(capsys.readouterr().out)
+    assert rc != 0 and result["ci_status"] == "failed" and result["poll_count"] == 1
+    assert result["required_checks"][0]["status"] == "FAILURE"
+
+
+def test_pr_watch_head_drift(monkeypatch, capsys):
+    m = _mod()
+    monkeypatch.setattr(m.time, "sleep", lambda _: None)
+    changed = pr_json(1, checks=[cr("CI")])
+    changed["headRefOid"] = OLD_SHA
+    responses = iter([pr_json(1, checks=[cr("CI", status="IN_PROGRESS")]), changed])
+    rc = m.main(["--pr", "1", "--expect-head", SHA, "--watch"],
+                runner=lambda _: json.dumps(next(responses)))
+    result = json.loads(capsys.readouterr().out)
+    assert rc != 0 and result["ci_status"] == "head_drifted" and result["poll_count"] == 2
+
+
+def test_pr_watch_timeout_preserves_pending(monkeypatch, capsys):
+    m = _mod()
+    clock = [0.0]
+    monkeypatch.setattr(m.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(m.time, "sleep", lambda duration: clock.__setitem__(0, clock[0] + duration))
+    rc = m.main(["--pr", "1", "--expect-head", SHA, "--watch",
+                 "--timeout-seconds", "2", "--poll-interval-seconds", "1"],
+                runner=lambda _: json.dumps(pr_json(1, checks=[cr("CI", status="IN_PROGRESS")])))
+    result = json.loads(capsys.readouterr().out)
+    assert rc != 0 and result["ci_status"] == "timeout" and result["poll_count"] == 2
+    assert result["required_checks"] == [{"name": "CI", "status": "PENDING"}]
+
+
+def test_pr_watch_query_error_is_unknown(capsys):
+    m = _mod()
+    def offline(_):
+        raise OSError("offline")
+    rc = m.main(["--pr", "1", "--expect-head", SHA, "--watch"], runner=offline)
+    result = json.loads(capsys.readouterr().out)
+    assert rc != 0 and result["ci_status"] == "unknown" and result["poll_count"] == 1
+
+
+def test_pr_watch_missing_rollup_is_unknown(capsys):
+    data = pr_json(1)
+    del data["statusCheckRollup"]
+    rc = _mod().main(["--pr", "1", "--expect-head", SHA, "--watch"],
+                     runner=lambda _: json.dumps(data))
+    assert rc != 0 and json.loads(capsys.readouterr().out)["ci_status"] == "unknown"

@@ -200,6 +200,82 @@ def _job_summary(jobs):
     return summary, outcomes
 
 
+def watch_pr(pr, expect_head, *, repo=None, timeout_seconds=900, interval=30, runner=None):
+    """Wait for the observed PR rollup; never infer success from missing checks."""
+    start = time.monotonic()
+    deadline = start + timeout_seconds
+    result = {"head_sha": expect_head, "ci_status": "unknown",
+              "required_checks": [], "elapsed_seconds": 0, "poll_count": 0}
+    command = ["gh", "pr", "view", str(pr), "--json", "headRefOid,statusCheckRollup"]
+    if repo:
+        command += ["--repo", repo]
+    try:
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            result["poll_count"] += 1
+            if runner is None:
+                raw = _runner(command, timeout=remaining)
+            elif getattr(runner, "supports_timeout", False):
+                raw = runner(command, timeout=remaining)
+            else:
+                raw = runner(command)
+            data = json.loads(raw)
+            if time.monotonic() >= deadline:
+                result["ci_status"] = "timeout"
+                break
+            head = data.get("headRefOid")
+            if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
+                raise ValueError("missing or invalid PR head")
+            if head != expect_head:
+                result["ci_status"] = "head_drifted"
+                break
+            rollup = data.get("statusCheckRollup")
+            if not isinstance(rollup, list):
+                raise ValueError("missing check rollup")
+            checks = []
+            for item in rollup:
+                if not isinstance(item, dict):
+                    raise ValueError("invalid check")
+                kind = item.get("__typename")
+                name = item.get("name") if kind == "CheckRun" else item.get("context")
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError("missing check name")
+                if kind == "CheckRun":
+                    state, conclusion = item.get("status"), item.get("conclusion")
+                    if state == "COMPLETED":
+                        status = conclusion
+                    elif state in ("QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED"):
+                        status = "PENDING"
+                    else:
+                        status = None
+                elif kind == "StatusContext":
+                    status = item.get("state")
+                else:
+                    status = None
+                checks.append({"name": name, "status": status or "UNKNOWN"})
+            result["required_checks"] = checks
+            states = [check["status"] for check in checks]
+            if any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "STARTUP_FAILURE") for s in states):
+                result["ci_status"] = "failed"
+                break
+            if any(s not in ("SUCCESS", "SKIPPED", "NEUTRAL", "PENDING", "EXPECTED") for s in states):
+                raise ValueError("unknown check state")
+            if checks and all(s in ("SUCCESS", "SKIPPED", "NEUTRAL") for s in states):
+                result["ci_status"] = "passed"
+                break
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(interval, remaining))
+        else:
+            result["ci_status"] = "timeout"
+    except subprocess.TimeoutExpired:
+        result["ci_status"] = "timeout"
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
+        result["error"] = str(error)
+    result["elapsed_seconds"] = round(time.monotonic() - start, 3)
+    return result
+
+
 def watch(repo, run_id, head, log_path, *, deadline_seconds=900, interval=60, runner=None):
     """Watch one bound workflow. Fetch job details only for the terminal attempt."""
     if not re.fullmatch(r"[0-9a-fA-F]{40}", head) or not str(run_id).isdigit():
@@ -286,11 +362,21 @@ def main(argv=None, runner=None):
 
     parser.add_argument("--repo")
     parser.add_argument("--merge-check", action="store_true")
+    parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--timeout-seconds", type=float, default=900)
+    parser.add_argument("--poll-interval-seconds", type=float, default=30)
+    parser.add_argument("--json", action="store_true")
     parser.add_argument("--expect-head")
     parser.add_argument("--pr", action="append", type=int, default=[])
     parser.add_argument("--branch", default="main")
     parser.add_argument("--format", choices=("json", "human"), default="json")
     args = parser.parse_args(argv)
+    if args.watch:
+        if (args.merge_check or len(args.pr) != 1 or not args.expect_head or
+                not re.fullmatch(r"[0-9a-f]{40}", args.expect_head) or
+                not 0 < args.timeout_seconds < float("inf") or
+                not 0 < args.poll_interval_seconds < float("inf")):
+            parser.error("--watch requires one --pr, a full lowercase --expect-head and positive finite intervals")
     if args.merge_check:
         if (len(args.pr) != 1 or not isinstance(args.expect_head, str) or
                 not re.fullmatch(r"[0-9a-f]{40}", args.expect_head)):
@@ -299,16 +385,33 @@ def main(argv=None, runner=None):
         directory = os.path.abspath(args.repo)
         original_runner = _runner if runner is None else runner
 
-        def directory_runner(command):
+        def directory_runner(command, *, timeout=None):
             previous = os.getcwd()
             try:
                 os.chdir(directory)
+                if original_runner is _runner:
+                    return original_runner(command, timeout=timeout)
                 return original_runner(command)
             finally:
                 os.chdir(previous)
 
+        directory_runner.supports_timeout = original_runner is _runner
         runner = directory_runner
         args.repo = None
+    if args.watch:
+        result = watch_pr(args.pr[0], args.expect_head, repo=args.repo,
+                          timeout_seconds=args.timeout_seconds,
+                          interval=args.poll_interval_seconds, runner=runner)
+        if args.json or args.format == "json":
+            print(json.dumps(result))
+        else:
+            print("head_sha={} ci_status={} elapsed_seconds={} poll_count={}".format(
+                result["head_sha"], result["ci_status"], result["elapsed_seconds"], result["poll_count"]))
+            for check in result["required_checks"]:
+                print("  {}: {}".format(check["name"], check["status"]))
+            if "error" in result:
+                print("  error: {}".format(result["error"]))
+        return 0 if result["ci_status"] == "passed" else 1
     if args.merge_check:
         try:
             result = merge_check(args.pr[0], args.expect_head, repo=args.repo, runner=runner)

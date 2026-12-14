@@ -142,6 +142,21 @@ when the work outlasts the foreground deadline.
 
 Prefer the harness's completion notification for a running agent. For review,
 follow the reviewer role's poll limit and read comments for the exact head.
+For PR CI, use one blocking T0 command or `gh run watch`; never repeatedly
+call `gh pr checks` or `gh run view` from the LLM turn loop. Run the command
+as a supervised task and wait for its completion notification:
+
+```bash
+python -m governance_tools.t0_delivery_status --repo OWNER/REPO --pr 123 --expect-head FULL_SHA --watch --timeout-seconds 900 --poll-interval-seconds 30 --json
+```
+
+This waits on the PR's observed check rollup, including optional checks. The
+`required_checks` output lists those observed checks; it does not establish
+which checks branch protection requires or detect a check absent from the
+rollup. Empty rollups wait until timeout. A passing result is not merge
+eligibility; check branch protection and review separately. HEAD drift or an
+unreadable state fails closed.
+
 For CI, bind to one workflow run and its full head SHA. A passing run covers
 that workflow only. Each independent required check still needs its own result.
 
