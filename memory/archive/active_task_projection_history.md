@@ -134,3 +134,5 @@ projection superseded them. History only; not current state.
 - F24 Slice 3 at 5af21bb2 adds Codex PLAN delivery. Draft only, pending CI and independent review. Clean-clone Memory was unverified. <!-- memory_record_projection:active-task-summary:d6777a80fbe31764cd55cdb5efeaa91471573d9e4e81572e1e91ee015f7b4979 -->
 
 - Independent review of 793ea8f9 requested changes for quoted substitution and escaping; fixed in 036d782c, final candidate re-review pending. <!-- memory_record_projection:active-task-summary:19bc9518c56ecfa2500e7d649b154ec3d551c715509da8b732810362ed759e4a -->
+
+- Independent review of ac46284e requested changes for shell wrapper command boundaries; fixed in be7ee884, final review pending. <!-- memory_record_projection:active-task-summary:8959b5ad7286425e3f279407311344ca3d0873b161c4cae081489a3e38f7564a -->
