@@ -136,7 +136,11 @@ def observable_direct_codex_exec(command, _depth=0):
 
     def command_position(index):
         while index:
-            if (index >= 2 and tokens[index - 2] == "env"
+            if (index >= 3 and tokens[index - 3] == "env"
+                    and tokens[index - 2] in ("-i", "--ignore-environment")
+                    and tokens[index - 1] == "--"):
+                index -= 3
+            elif (index >= 2 and tokens[index - 2] == "env"
                     and tokens[index - 1] in ("-i", "--ignore-environment")):
                 index -= 2
             elif (re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[index - 1])

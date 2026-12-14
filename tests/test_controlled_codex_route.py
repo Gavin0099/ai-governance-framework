@@ -112,6 +112,8 @@ def test_argument_text_does_not_create_command_boundary(command):
     '{ ! codex exec test; }',
     'echo ok\n! codex exec test',
     'echo $(env -i codex exec test)',
+    'echo $(env -i -- codex exec test)',
+    'echo $(env --ignore-environment -- codex exec test)',
     'echo $(echo `codex exec test`)',
 ])
 def test_visible_grouped_or_newline_commands_are_denied(command):
