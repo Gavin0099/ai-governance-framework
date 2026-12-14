@@ -153,6 +153,9 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
         )
 
     validators = contract.get("validators", [])
+    raw = contract.get("raw", {})
+    applicability = raw.get("validator_applicability")
+    reason = raw.get("validator_applicability_reason")
     if validators:
         missing_paths = [
             item["path"] for item in validators if not item["exists"] or not Path(item["path"]).is_file()
@@ -162,6 +165,9 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             [f"declared validator path is not a file: {path}" for path in missing_paths]
             if missing_paths else ["all declared validator files are present"]
         )
+        if applicability == "not_applicable" and not missing_paths:
+            value = "unknown"
+            reasons = ["validator applicability conflicts with declared validator files"]
     else:
         # The legal contract permits an empty declaration. Neither an empty
         # list nor an omitted declaration establishes domain applicability.
@@ -169,8 +175,14 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             "contract declares an empty validator list"
             if "validators" in contract.get("raw", {}) else "contract omits the validators declaration"
         )
-        value = "unknown"
-        reasons = [declaration, "domain validator applicability is unconfirmed"]
+        reason_text = reason.strip() if isinstance(reason, str) else ""
+        valid_reason = bool(reason_text) and reason_text.lower() not in {"null", "~"} and not reason_text.startswith("#")
+        if applicability == "not_applicable" and valid_reason:
+            value = "not_applicable"
+            reasons = [f"domain validator not applicable; declared reason: {reason_text}"]
+        else:
+            value = "unknown"
+            reasons = [declaration, "domain validator applicability is unconfirmed"]
     return (
         _summary_value(True, "domain_contract_loader.resolve_domain_contract", [str(contract_path)]),
         _summary_value(value, "domain_contract_loader.load_domain_contract.validators", reasons),
@@ -456,7 +468,7 @@ def _derive_user_facing_status(
     pin_acceptable = pin_state == "current_vs_local_tracking"
     hooks_inside_repo = adoption_report.hook_config_framework_root.value == "inside_repo"
     domain_ready = domain_contract_present.value is True
-    validator_ready = validator_surface_present.value is True
+    validator_ready = validator_surface_present.value is True or validator_surface_present.value == "not_applicable"
 
     if (
         topology in {"repo_owned_framework_path", "submodule_consumer"}
@@ -474,6 +486,8 @@ def _derive_user_facing_status(
             "governance_maturity_summary.derived",
             [
                 "Visible static governance surfaces are present.",
+                *(["Domain validator is not applicable: " + validator_surface_present.reasons[0]]
+                  if validator_surface_present.value == "not_applicable" else []),
                 "This is still only a candidate; runtime enforcement and semantic correctness are not proven.",
             ],
         )
@@ -613,6 +627,7 @@ def _derive_human_readable_adoption_summary(
     )
     validator_status = (
         "缺漏" if validator_surface_present.value is False
+        else "不適用（已宣告理由）" if validator_surface_present.value == "not_applicable"
         else _capability_status(validator_surface_present.value)
     )
     lines = [
@@ -704,7 +719,9 @@ def _derive_human_readable_adoption_summary(
             _capability_row(
                 "自動驗證層（Validator surface）",
                 validator_status,
-                "檢查合約宣告的 validator 檔案。適用性未知時先確認需求。檔案存在後仍需驗證執行效果。",
+                ("合約已宣告不適用；理由：" + str(validator_surface_present.reasons[0]).replace("|", "\\|") + "。未表示已執行 validator。"
+                 if validator_surface_present.value == "not_applicable"
+                 else "檢查合約宣告的 validator 檔案。適用性未知時先確認需求。檔案存在後仍需驗證執行效果。"),
             ),
             _capability_row(
                 "記憶工作流（Memory workflow）",

@@ -638,6 +638,22 @@ def test_external_hook_root_is_reported_as_signal_conflict_not_blocker(tmp_path:
             "unknown", "validator_applicability_unconfirmed", "domain validator applicability is unconfirmed",
             id="unrecognized-exemption",
         ),
+        pytest.param(
+            "validators: []\nvalidator_applicability: not_applicable\nvalidator_applicability_reason: No domain-specific rules\n",
+            "not_applicable", None, "No domain-specific rules", id="not-applicable",
+        ),
+        pytest.param(
+            "validator_applicability: not_applicable\nvalidator_applicability_reason: '   '\n",
+            "unknown", "validator_applicability_unconfirmed", "domain validator applicability is unconfirmed", id="blank-reason",
+        ),
+        pytest.param(
+            "validator_applicability: not_applicable\nvalidator_applicability_reason: null\n",
+            "unknown", "validator_applicability_unconfirmed", "domain validator applicability is unconfirmed", id="null-reason",
+        ),
+        pytest.param(
+            "validators:\n  - validators/check_contract.py\nvalidator_applicability: not_applicable\nvalidator_applicability_reason: No domain-specific rules\n",
+            "unknown", "validator_applicability_unconfirmed", "conflicts", id="contradiction",
+        ),
     ],
 )
 def test_maturity_distinguishes_declared_validator_files_from_unknown_applicability(
@@ -675,6 +691,11 @@ def test_maturity_distinguishes_declared_validator_files_from_unknown_applicabil
         assert any(line.startswith(row) for line in f7_rows)
     else:
         assert summary.user_facing_status.value == "full_candidate"
+        if validator_value == "not_applicable":
+            assert "不適用（已宣告理由）" in rendered
+            assert "No domain-specific rules" in rendered
+            assert "未表示已執行 validator" in rendered
+            assert "No domain-specific rules" in " ".join(summary.user_facing_status.reasons)
         assert "runtime enforcement and semantic correctness are not proven" in " ".join(
             summary.user_facing_status.reasons
         )
