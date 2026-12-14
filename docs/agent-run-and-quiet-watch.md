@@ -2,8 +2,8 @@
 
 How to hand a coding agent one approved slice and get told only when something
 needs you. The tools already exist: `codex exec` (or any agent CLI), the agent's
-own exit, `git`, `gh`, and the harness's background-task notification. Nothing
-here is a gate, a daemon or a new tool. It is report-only practice.
+own exit, `git`, `gh`, and the harness's background-task notification. The O300 section describes the scoped dispatch check. The general watch
+practice remains report-only.
 
 ## 1. Run one slice
 
@@ -54,6 +54,69 @@ Check current authority, budget and runtime before dispatch. For a diagnostic
 without a packet, check its existing authorization and normal entry point. An empty `summary.next`
 only describes the supplied packets. Account for the remaining acceptance
 items before reporting that the Mission has no work it can run.
+
+### O300 WIP
+
+Apply after explicit Owner activation and merge. Use the approved Mission
+inventory above across **all** sessions, worktrees and repositories. One
+controller must serialize starts, record each start in that inventory before
+the next decision, and reconcile it on resume. If that cannot be confirmed,
+omit `--complete-at`. The result is UNKNOWN and new work stays on hold.
+This check takes a snapshot. It has no distributed lock or private work ledger.
+
+For example, from the Framework root, inspect one active local candidate.
+Replace the timestamp with the actual time of the complete reconciliation.
+
+```bash
+python -m governance_tools.plan_current_state --unit O300-F26 --consumer Gavin0099/Bookstore-Scraper --complete-at 2026-12-14T03:00:00Z
+```
+
+* Supply each active global candidate as `--unit ID[=PACKET]`, including
+  unpublished work, waiting, blocked and worker-complete work pending delivery.
+  Use the same ID across sessions, one authoritative packet per ID, and separate
+  IDs for independent candidates. Reconcile every in-progress sprint row by
+  its leading ID. Missing or stale PLAN information cannot release a slot.
+* Framework PRs are queried automatically. Include Bookstore-Scraper and
+  repeat `--consumer OWNER/REPO` for every additional authorized Consumer.
+  Bind a local unit to its published candidate with
+  `--unit-pr ID OWNER/REPO#N FULL_HEAD`. For the same confirmed candidate
+  spanning repositories, repeat the binding once per repository. Never
+  group independent PRs by title, branch or shared HEAD. Each unmatched open PR, including
+  Draft, counts separately. Resolve ambiguous matches before attesting
+  completeness. Missing sources, stale links and truncated queries give UNKNOWN.
+* `--complete-at` is the trusted controller's attestation that all sources,
+  including local work without a packet, are reconciled. Use a zoned timestamp
+  no more than five minutes old and refresh immediately on any change.
+  Neither a new session nor an empty PR list establishes completeness.
+* Only after verifying an explicit Owner decision for that candidate, supply
+  `--owner-park ID DECISION_REF REASON REVIEW_AT` with a future zoned review
+  time within 30 days. Keep the unit and exact PR link in the inventory.
+  An expired decision needs review. Labels, inactivity and Draft never park
+  work. The controller verifies Owner provenance and eligibility externally.
+  Workers may not supply these inputs.
+
+For both `orchestrator_dispatch` and its `--delivery-worktree` mode, pass the
+same inventory plus **one** of the following and `--qualified-by REF` citing
+the controller's verified scope, value basis, budget, dependencies, environment
+and acceptance path. Keep the existing approved digest and route controls.
+
+* `--o300-start ID` for a qualified new packet outside the active list.
+  Requires a known global count under two.
+* `--o300-finish ID` only for the exact active `--unit ID=PACKET` and existing
+  authorized scope (repair, test, review or delivery). This remains possible
+  at capacity and when other sources fail. It cannot restart parked work.
+
+Use an `O300-` task ID for new O300 packets. Such IDs without inputs are
+held. For legacy IDs the controller must explicitly select the O300 action.
+Unmarked generic packets retain their existing behavior. A WIP hold returns
+exit 2 before reservation. A positive WIP decision grants no route, push or
+merge authority. Recheck these assumptions when the portfolio or controller
+changes, or when concurrent admission becomes possible.
+
+GitHub's existing Full Test Suite runs the admission tests on pull requests.
+A required check can constrain merge, but runs after PR creation and cannot
+observe local candidates. A count-only blocker would also stall the existing
+work needed to drain a full portfolio. Keep live admission at dispatch.
 
 ## 2. Judge from the repository, not from the report
 
