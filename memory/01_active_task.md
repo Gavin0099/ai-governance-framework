@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Independent review of eb9e3386 requests changes: env -i -- inside substitution is allowed; Draft held. <!-- memory_record_projection:active-task-summary:fa0ec79b6fc98a97e19f1a887db73bb50d6ee87e7ff5f2808668ae85927745a4 -->
+- Issue 404 implementation fcd36be9 passed 68 scoped tests; draft PR and independent review pending. <!-- memory_record_projection:active-task-summary:5e6edf24cc5a8eb7466b420a8a65b77d9c710ca6941237483b4d6fc92ffd2da0 -->

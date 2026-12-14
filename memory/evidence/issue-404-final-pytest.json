@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -m pytest tests/test_governance_maturity_summary.py tests/test_domain_contract_loader.py -q",
+  "exit_code": 0,
+  "started_at": "2026-12-14T10:43:37Z",
+  "finished_at": "2026-12-14T10:44:23Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "018fcfeb49fd22e0df03d25e38b195d2fa571c8a",
+  "output_artifacts": [
+    "memory/evidence/issue-404-final-pytest.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 102,
+    "lines": 2,
+    "sha256": "56ddb245fcc8ce906d0b5c58d64665c99d252f345cb2dd065f73446262ec3d89"
+  }
+}
