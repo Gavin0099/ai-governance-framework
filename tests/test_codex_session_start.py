@@ -639,6 +639,48 @@ def prior_session_closeout(repo, monkeypatch):
     return path
 
 
+@pytest.mark.parametrize("source", ["startup", "resume", "compact"])
+def test_plan_preserves_memory(repo, monkeypatch, capsys, prior_session_closeout, source):
+    def deliver(trigger):
+        payload = json.dumps(event(repo, source=trigger, sid="session-b"))
+        assert _invoke_main(repo, monkeypatch, "--enable-memory-delivery", raw_payload=payload) == 0
+        captured = capsys.readouterr()
+        return (
+            json.loads(captured.out)["hookSpecificOutput"]["additionalContext"],
+            json.loads(captured.err)["memory_delivery"],
+        )
+
+    memory, baseline = deliver("startup")
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "PLAN.md", repo / "PLAN.md")
+    combined, audit = deliver(source)
+    assert combined.startswith(memory + "\n\nCurrent State\n")
+    assert combined.count("Current State\n") == 1
+    assert len(combined) > 600
+    assert len(combined[len(memory) + 2:]) <= session_start.PLAN_MAX_CHARS
+    assert audit["self_cost"]["payload_chars"] == baseline["self_cost"]["payload_chars"] == len(memory) <= 600
+
+
+@pytest.mark.parametrize("failure", [OSError(), subprocess.TimeoutExpired("plan", 4), ValueError()])
+def test_plan_failure_keeps_memory(repo, monkeypatch, capsys, prior_session_closeout, failure):
+    original = subprocess.run
+
+    def unavailable(command, *args, **kwargs):
+        if "-I" in command:
+            raise failure
+        return original(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", unavailable)
+    (repo / "PLAN.md").write_text("private plan", encoding="utf-8")
+    payload = json.dumps(event(repo, source="startup", sid="session-b"))
+    assert _invoke_main(repo, monkeypatch, "--enable-memory-delivery", raw_payload=payload) == 0
+    captured = capsys.readouterr()
+    context = json.loads(captured.out)["hookSpecificOutput"]["additionalContext"]
+    memory, status = context.split("\n\nPLAN: ")
+    assert status.startswith("UNKNOWN")
+    assert "private plan" not in context
+    assert len(memory) == json.loads(captured.err)["memory_delivery"]["self_cost"]["payload_chars"]
+
+
 def test_main_cross_session_delivers_prior_verified_session(
     repo, monkeypatch, capsys, prior_session_closeout,
 ):

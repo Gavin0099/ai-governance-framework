@@ -151,6 +151,35 @@ def install(project_root: Path) -> dict:
     return result
 
 
+PLAN_MAX_CHARS = 1000
+PLAN_TIMEOUT_SECONDS = 4
+
+
+def _plan_context(root: Path) -> str:
+    try:
+        if not (root / "PLAN.md").is_file():
+            return ""
+        process = subprocess.run(
+            [
+                sys.executable, "-I", "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "from governance_tools.plan_current_state import main; "
+                "sys.stdout.reconfigure(encoding='utf-8'); sys.exit(main([]))",
+                str(Path(__file__).resolve().parents[3]),
+            ],
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
+            check=True, timeout=PLAN_TIMEOUT_SECONDS,
+        )
+        snapshot = process.stdout.decode("utf-8").replace("\r\n", "\n").strip()
+        if snapshot.startswith("Current State\n") and len(snapshot) <= PLAN_MAX_CHARS:
+            return snapshot
+        return "PLAN: UNKNOWN (invalid or oversized snapshot)"
+    except subprocess.TimeoutExpired:
+        return "PLAN: UNKNOWN (timeout)"
+    except Exception:
+        return "PLAN: UNKNOWN (snapshot unavailable)"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, required=True)
@@ -164,7 +193,7 @@ def main() -> int:
     except (ValueError, OSError, subprocess.SubprocessError, TypeError, AttributeError) as exc:
         print(json.dumps({"systemMessage": f"Governance SessionStart failed: {exc}"}))
         return 1
-    output = "{}"
+    output = {}
     if not args.install and (args.enable_memory_delivery
                              or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"
                              or has_memory_delivery_opt_in(Path(result["project_root"]), "codex")):
@@ -189,16 +218,22 @@ def main() -> int:
                 "self_cost": delivery.get("self_cost", delivery.get("telemetry", {})),
             }
             if inject:
-                output = json.dumps(envelope)
+                output = envelope
         except Exception as exc:
             # Memory delivery is optional; identity failures never reach this block.
             result["memory_delivery"] = {
                 "inject": False, "reason": f"unexpected_error:{type(exc).__name__}",
                 "source": None, "self_cost": {},
             }
+    if not args.install:
+        snapshot = _plan_context(Path(result["project_root"]))
+        if snapshot:
+            hook = output.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})
+            memory = hook.get("additionalContext", "")
+            hook["additionalContext"] = f"{memory}\n\n{snapshot}" if memory else snapshot
     # Native hook stdout uses documented fields; detail goes to stderr for audit.
     print(json.dumps(result), file=sys.stderr)
-    print(output)
+    print(json.dumps(output))
     return 0
 
 
