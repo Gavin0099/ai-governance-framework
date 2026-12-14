@@ -106,6 +106,10 @@ def test_argument_text_does_not_create_command_boundary(command):
     'echo "$(if codex exec test; then echo ok; fi)"',
     'if codex exec test; then echo ok; fi',
     'echo $(while codex exec test; do break; done)',
+    'echo $(if ! codex exec test; then echo ok; fi)',
+    '( ! codex exec test )',
+    '{ ! codex exec test; }',
+    'echo ok\n! codex exec test',
 ])
 def test_visible_grouped_or_newline_commands_are_denied(command):
     assert run("antigravity", "pre_tool_use", {"toolName": "run_command", "toolArgs": {"command": command}})["decision"] == "deny"

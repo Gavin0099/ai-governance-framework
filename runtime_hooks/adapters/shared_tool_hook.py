@@ -123,7 +123,7 @@ def observable_direct_codex_exec(command, _depth=0):
 
     def command_position(index):
         while index and (re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[index - 1])
-                         or tokens[index - 1] in ("env", "command", "nohup", "exec", "if", "while", "until", "then", "do", "else")):
+                         or tokens[index - 1] in ("env", "command", "nohup", "exec", "if", "while", "until", "then", "do", "else", "!")):
             index -= 1
         return index == 0 or boundary(tokens[index - 1])
 
