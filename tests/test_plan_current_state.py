@@ -74,12 +74,15 @@ def test_live_draft_open_and_empty_inventory_are_not_global_wip(plan):
     assert state["next_action"] == "先核對現有 PR。Review"
     assert state["restrictions"] == "Owner only. Batch 2 frozen"
     assert state["source"] == {"sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
-                               "queried_at": NOW.isoformat(), "freshness": "FRESH"}
+                               "queried_at": NOW.isoformat(), "freshness": "FRESH",
+                               "capability_ref": "PLAN.md:23"}
 
 
 def test_real_plan_is_short_and_contains_limits_not_index_or_history():
     state = query(ROOT / "PLAN.md")
     human = current.format_human(state)
+    assert state["source"]["capability_ref"] == "PLAN.md:110"
+    assert "capability_ref=PLAN.md:110" in human
     assert "M6" in state["north_star"]
     assert "#334" in state["priority"] and "唯讀" in state["mode"]
     for term in ("Owner", "600 Credits", "凍結"):
@@ -121,6 +124,12 @@ def test_missing_metadata_or_restriction(plan, key):
     state = query(plan)
     assert state["source"]["freshness"] == "ERROR"
     assert "不推定" in state["next_action"]
+
+
+def test_missing_capability_index_does_not_invent_a_reference(plan):
+    plan.write_text(plan.read_text(encoding="utf-8").replace("## Current Capability", "## Other"),
+                    encoding="utf-8")
+    assert query(plan)["source"]["capability_ref"] == "UNKNOWN"
 
 
 def test_archived_metadata_cannot_refresh_a_stale_header(plan):
@@ -175,6 +184,7 @@ def test_cli_same_data_no_sidecar_no_history_or_llm(plan, monkeypatch, capsys):
     current.main([])
     text = capsys.readouterr().out.strip()
     assert text == current.format_human(state)
+    assert state["source"]["capability_ref"] == "PLAN.md:23" and "PLAN.md:23" in text
     assert state["active_work"] == ["Live"]
     for value in ("Goal", "First", "Read only", "Live", "UNKNOWN", "Review", "frozen", NOW.isoformat()):
         assert value in text

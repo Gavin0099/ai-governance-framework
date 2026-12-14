@@ -38,6 +38,9 @@ def _plan(path, now):
         return [lines[i - 1] for i in range(s["line"] + 1, s["end_line"] + 1) if i not in code]
 
     fields = {}
+    indexes = [s["line"] for s in summary["section_index"]
+               if s["kind"] == "markdown" and s["heading"] == "Current Capability"]
+    source["capability_ref"] = f"PLAN.md:{indexes[0]}" if len(indexes) == 1 else UNKNOWN
     canonical = section("Canonical Planning Surface")
     for line in canonical:
         cells = _markdown_table_cells(line)
