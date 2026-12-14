@@ -650,6 +650,14 @@ def test_external_hook_root_is_reported_as_signal_conflict_not_blocker(tmp_path:
             "validator_applicability: not_applicable\nvalidator_applicability_reason: null\n",
             "unknown", "validator_applicability_unconfirmed", "domain validator applicability is unconfirmed", id="null-reason",
         ),
+        *[
+            pytest.param(
+                "validator_applicability: not_applicable\nvalidator_applicability_reason: " + reason + "\n",
+                "unknown", "validator_applicability_unconfirmed", "domain validator applicability is unconfirmed",
+                id="commented-empty-" + str(index),
+            )
+            for index, reason in enumerate(('null # no reason', '"" # blank', '~ # absent'))
+        ],
         pytest.param(
             "validators:\n  - validators/check_contract.py\nvalidator_applicability: not_applicable\nvalidator_applicability_reason: No domain-specific rules\n",
             "unknown", "validator_applicability_unconfirmed", "conflicts", id="contradiction",

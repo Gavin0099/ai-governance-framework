@@ -176,7 +176,14 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             if "validators" in contract.get("raw", {}) else "contract omits the validators declaration"
         )
         reason_text = reason.strip() if isinstance(reason, str) else ""
-        valid_reason = bool(reason_text) and reason_text.lower() not in {"null", "~"} and not reason_text.startswith("#")
+        # The flat contract parser does not interpret YAML inline comments.
+        # Reject them conservatively rather than mistake a commented-out empty
+        # scalar (such as `null # reason`) for an actual explanation.
+        has_comment = reason_text.startswith("#") or any(
+            char == "#" and reason_text[index - 1].isspace()
+            for index, char in enumerate(reason_text) if index > 0
+        )
+        valid_reason = bool(reason_text) and reason_text.lower() not in {"null", "~"} and not has_comment
         if applicability == "not_applicable" and valid_reason:
             value = "not_applicable"
             reasons = [f"domain validator not applicable; declared reason: {reason_text}"]
