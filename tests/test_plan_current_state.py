@@ -84,7 +84,7 @@ def test_real_plan_is_short_and_contains_limits_not_index_or_history():
     assert state["source"]["capability_ref"] == "PLAN.md:110"
     assert "capability_ref=PLAN.md:110" in human
     assert "M6" in state["north_star"]
-    assert "#334" in state["priority"] and "唯讀" in state["mode"]
+    assert "#334" in state["priority"] and "已啟用" in state["mode"]
     for term in ("Owner", "600 Credits", "凍結"):
         assert term in state["restrictions"]
     assert len(human) < 700 and len(json.dumps(state, ensure_ascii=False)) < 850

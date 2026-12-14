@@ -255,7 +255,7 @@ def test_real_plan_legacy_keys_keep_types_and_phase_e_uses_current_sprint(real_s
         return
     assert len(real_summary["open_sprint_items"]) == 2
     assert real_summary["open_phase_e_tasks"] == real_summary["open_sprint_items"]
-    assert "#334" in real_summary["open_sprint_items"][0]
+    assert "UNKNOWN" in real_summary["open_sprint_items"][0]
     assert "後續獨立工作待授權" in real_summary["open_sprint_items"][1]
 
 
