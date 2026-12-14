@@ -691,7 +691,7 @@ def _advance_summary(evaluated, outputs, attempts, dependencies):
     return {**evaluated, "advance": {"routes": list(outputs.values()), "attempts": list(attempts.values())}}
 
 
-def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authority_binding: dict | None = None):
+def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authority_binding: dict | None = None, o300=None):
     """Advance an approved packet in the foreground, with two workers per Run State.
 
     The caller owns the trusted Run State directory and authority for every
@@ -719,6 +719,17 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     dependencies = _dependencies(packet["routes"])
     validate_test_repair_sources(packet["routes"], dependencies)
     route_inputs = {_route_key(route): route for route in packet["routes"]}
+    # Both dispatch adapters converge here. Check once per approved candidate,
+    # before the first reservation, never once per worker or retry.
+    admission = None
+    if o300 is not None or task_id.casefold().startswith("o300"):
+        if o300 is None:
+            admission = {"global": UNKNOWN, "allowed": False, "reason": "missing O300 inventory"}
+        else:
+            admission = o300.admit(task_id, packet_path)
+        if admission["allowed"] is not True:
+            return {"task_id": task_id, "status": "HOLD", "wip": admission,
+                    "commit_authorized": False, "push_authorized": False}
     jobs = {}
     with ThreadPoolExecutor(max_workers=ADVANCE_PARALLELISM) as executor:
         while True:
@@ -754,7 +765,10 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 future = executor.submit(dispatch, task_id, deepcopy(route_inputs[key]), deepcopy(profile), attempt_id)
                 jobs[future] = (key, attempt_id)
             if not jobs:
-                return _advance_summary(evaluated, outputs, attempts, dependencies)
+                result = _advance_summary(evaluated, outputs, attempts, dependencies)
+                if admission is not None:
+                    result["wip"] = admission
+                return result
             completed, _ = wait(jobs, return_when=FIRST_COMPLETED)
             results = []
             for future in completed:
@@ -839,6 +853,17 @@ def evaluate_many(paths):
     return {"packets": packets, "summary": summary}
 
 
+def unit_inventory(values):
+    """Parse the controller's existing ID[=PATH] inventory."""
+    expected = {}
+    for value in values:
+        task_id, sep, path = value.partition("=")
+        if not _nonempty(task_id) or task_id in expected or (sep and not _nonempty(path)):
+            raise ValueError("use a unique ID or ID=PATH for each --unit")
+        expected[task_id] = path or None
+    return expected
+
+
 def inspect_inventory(expected):
     """Report each approved ID once, without inferring scope from packet paths."""
     paths = dict.fromkeys(str(p) for p in expected.values() if p is not None)
@@ -887,12 +912,10 @@ def main(argv=None):
                 args.native_events, args.approved_native_sha256, args.approved_native_provenance)):
             parser.error("native event options require a single task packet")
         if args.unit:
-            expected = {}
-            for value in args.unit:
-                task_id, sep, path = value.partition("=")
-                if not _nonempty(task_id) or task_id in expected or (sep and not _nonempty(path)):
-                    parser.error("use a unique ID or ID=PATH for each --unit")
-                expected[task_id] = path or None
+            try:
+                expected = unit_inventory(args.unit)
+            except ValueError as exc:
+                parser.error(str(exc))
             rows = list(inspect_inventory(expected))
             print(json.dumps(rows, separators=(",", ":")))
             return 2 if any(status == "UNKNOWN" for _, status, _ in rows) else 0

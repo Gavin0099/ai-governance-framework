@@ -1,6 +1,7 @@
-"""Read-only PLAN Current State. Run from the framework root. No admission decision."""
+"""Read-only PLAN Current State. Run from the framework root. Controller inputs are required for O300 admission."""
 import argparse
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ import sys
 
 from governance_tools import t0_delivery_status as t0
 from governance_tools.governance_update_reporting import _markdown_table_cells
-from governance_tools.orchestrator_status import UNKNOWN, evaluate_many
+from governance_tools.orchestrator_status import UNKNOWN, evaluate_many, inspect_inventory, unit_inventory
 from governance_tools.plan_freshness import check_freshness, parse_header_fields
 from governance_tools.state_generator import plan_source_lines
 from scripts.plan_summary import build_plan_summary
@@ -67,9 +68,13 @@ def _plan(path, now):
     return fields, active, source, "" if fresh.status == "FRESH" else f"PLAN {fresh.status}"
 
 
-def _open_prs(runner):
+FRAMEWORK = "Gavin0099/ai-governance-framework"
+WIP_LIMIT = 2
+
+
+def _open_prs(runner, repo=FRAMEWORK):
     # One bounded T0 query includes drafts. A saturated page is not a complete count.
-    args = ["gh", "pr", "list", "--repo", "Gavin0099/ai-governance-framework",
+    args = ["gh", "pr", "list", "--repo", repo,
             "--state", "open", "--limit", "101", "--json",
             "number,state,isDraft,headRefOid,statusCheckRollup"]
     data = json.loads(runner(args, timeout=15))
@@ -90,8 +95,136 @@ def _open_prs(runner):
                       if re.fullmatch("[A-Z_]+", k)) or UNKNOWN
         if len(ci) > 48:
             ci = "mixed"
-        prs[n] = f"#{n} {'Draft' if pr['draft'] else 'Open'} {pr['head_short']} CI={ci}"
+        prs[n] = pr["head"], f"#{n} {'Draft' if pr['draft'] else 'Open'} {pr['head_short']} CI={ci}"
     return prs
+
+
+def add_o300_arguments(parser, *, dispatch=True):
+    group = parser.add_argument_group("O300 controller observations")
+    group.add_argument("--unit", action="append", metavar="ACTIVE_ID[=PACKET]")
+    group.add_argument("--consumer", action="append", metavar="OWNER/REPO")
+    group.add_argument("--complete-at", help="UTC timestamp attesting complete O300 inventory")
+    group.add_argument("--unit-pr", action="append", nargs=3, metavar=("ID", "OWNER/REPO#N", "HEAD"))
+    group.add_argument("--owner-park", action="append", nargs=4, metavar=("ID", "DECISION_REF", "REASON", "REVIEW_AT"))
+    if dispatch:
+        action = group.add_mutually_exclusive_group()
+        action.add_argument("--o300-start", metavar="ID")
+        action.add_argument("--o300-finish", metavar="ID")
+        group.add_argument("--qualified-by", help="Controller's original eligibility evidence reference")
+
+
+def o300_request(args):
+    request = O300(
+        units=tuple(args.unit or ()), consumers=tuple(args.consumer or ()), complete_at=args.complete_at,
+        links=tuple(args.unit_pr or ()), parked=tuple(args.owner_park or ()),
+        start=getattr(args, "o300_start", None), finish=getattr(args, "o300_finish", None),
+        qualified_by=getattr(args, "qualified_by", None),
+    )
+    return request if request != O300() else None
+
+
+def _known(value):
+    return isinstance(value, str) and value.strip().upper() not in {"", UNKNOWN}
+
+
+@dataclass(frozen=True)
+class O300:
+    """One trusted controller invocation. No persisted capacity or authorization."""
+    units: tuple = ()
+    consumers: tuple = ()
+    complete_at: str | None = None
+    links: tuple = ()
+    parked: tuple = ()
+    start: str | None = None
+    finish: str | None = None
+    qualified_by: str | None = None
+
+    def _active(self, now):
+        expected = unit_inventory(dict.fromkeys(self.units))
+        if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", key)
+               or not _known(key) for key in expected):
+            raise ValueError("invalid active ID")
+        parked = set()
+        for key, ref, reason, review in self.parked:
+            if key not in expected or key in parked or not _known(ref) or not _known(reason):
+                raise ValueError("missing or conflicting Owner decision")
+            if not now < datetime.fromisoformat(review) <= now + timedelta(days=30):
+                raise ValueError("Owner parking review due or outside review window")
+            parked.add(key)
+        return expected, parked
+
+    def _count(self, now, runner, plan, expected, parked):
+        if not self.complete_at or not timedelta(0) <= now - datetime.fromisoformat(
+                self.complete_at) <= timedelta(minutes=5):
+            raise ValueError("missing or stale complete inventory")
+        _, sprint, source, problem = _plan(plan, now)
+        if problem or source["freshness"] != "FRESH":
+            raise ValueError(problem or "PLAN freshness unknown")
+        if any(row.split(" ", 1)[0] not in expected for row in sprint):
+            raise ValueError("unreconciled active sprint item")
+        for key, status, _ in inspect_inventory(expected):
+            # Packetless candidates still count. Even a completed worker can
+            # be waiting for CI, review or Owner acceptance.
+            if expected[key] is not None and status == UNKNOWN:
+                raise ValueError("invalid Task Packet or Run State")
+        repos = {repo.casefold() for repo in self.consumers}
+        if ("gavin0099/bookstore-scraper" not in repos
+                or any(not re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", repo) for repo in repos)):
+            raise ValueError("incomplete O300 repository coverage")
+        prs = {}
+        for repo in [FRAMEWORK, *sorted(repos - {FRAMEWORK.casefold()})]:
+            for number, (head, _) in _open_prs(runner, repo).items():
+                prs[f"{repo.casefold()}#{number}"] = head
+        linked = set()
+        for key, pr, head in self.links:
+            if key not in expected or key in linked or not _known(head) or prs.pop(pr.casefold(), None) != head:
+                raise ValueError("conflicting or stale candidate/PR link")
+            linked.add(key)
+        # Unclassified PRs count individually, including identical heads.
+        return len(expected.keys() - parked) + len(prs)
+
+    def observe(self, *, now=None, runner=None, plan=None):
+        now = now or datetime.now(timezone.utc)
+        result = {"global": UNKNOWN, "limit": WIP_LIMIT, "reason": ""}
+        try:
+            expected, parked = self._active(now)
+            count = self._count(now, runner or t0._runner, plan or Path(__file__).resolve().parents[1] / "PLAN.md",
+                                expected, parked)
+            result["global"] = count
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError,
+                KeyError, RecursionError, OverflowError) as exc:
+            result["reason"] = str(exc) if type(exc) is ValueError else type(exc).__name__
+        return result
+
+    def admit(self, task_id, packet, *, now=None, runner=None, plan=None):
+        now = now or datetime.now(timezone.utc)
+        result = self.observe(now=now, runner=runner, plan=plan)
+        result["allowed"] = False
+        try:
+            # An unrelated missing source (including an overdue parking
+            # decision) must not spread to a separately identified finish.
+            expected = unit_inventory(dict.fromkeys(self.units))
+            parked = {row[0] for row in self.parked}
+            if not _known(self.qualified_by) or not _known(task_id):
+                result["decision"] = "missing original eligibility"
+            elif self.finish == task_id and self.start is None:
+                # Only the exact approved active packet can drain at capacity
+                # or during an outage. A label or a matching ID alone cannot.
+                path = expected.get(task_id)
+                if path and task_id not in parked and Path(path).resolve(strict=True) == packet:
+                    result.update(allowed=True, decision="finish")
+                else:
+                    result["decision"] = "not the active packet"
+            elif self.start == task_id and self.finish is None and task_id not in expected:
+                if result["global"] != UNKNOWN and result["global"] < WIP_LIMIT:
+                    result.update(allowed=True, decision="start")
+                else:
+                    result["decision"] = "no confirmed capacity"
+            else:
+                result["decision"] = "action or candidate mismatch"
+        except (ValueError, TypeError, OSError, RuntimeError, OverflowError, IndexError):
+            result["decision"] = "invalid active inventory"
+        return result
 
 
 def build_state(path, packets=(), *, now=None, runner=None):
@@ -106,7 +239,7 @@ def build_state(path, packets=(), *, now=None, runner=None):
     try:
         prs = _open_prs(runner or t0._runner)
         count = len(prs)
-        active = list(prs.values()) + active
+        active = [text for _, text in prs.values()] + active
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
         count = UNKNOWN
         detail = type(exc).__name__
@@ -159,8 +292,15 @@ def main(argv=None):
     parser.add_argument("--format", choices=("human", "json"), default="human")
     parser.add_argument("--task-packet", action="append", type=Path, default=[],
                         help="Include a known packet and linked Run State (repeatable)")
+    add_o300_arguments(parser, dispatch=False)
     args = parser.parse_args(argv)
-    state = build_state(Path("PLAN.md"), args.task_packet)
+    request = o300_request(args)
+    if request:
+        if args.task_packet:
+            parser.error("use --unit ID=PACKET for O300 active work")
+        state = {"wip": request.observe(plan=Path("PLAN.md"))}
+    else:
+        state = build_state(Path("PLAN.md"), args.task_packet)
     print(json.dumps(state, ensure_ascii=False) if args.format == "json" else format_human(state))
 
 

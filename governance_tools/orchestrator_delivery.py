@@ -596,7 +596,7 @@ def _validate_graph(routing: dict, approved: set[str], allow_repair: bool) -> di
 def advance_delivery(
     packet: Path, *, repo_root: Path, worktree: Path, expected_head: str,
     approved_packet_sha256: str, approved_paths: tuple[str, ...],
-    approved_profiles: tuple[str, ...], test_files: tuple[str, ...], allow_repair: bool = False,
+    approved_profiles: tuple[str, ...], test_files: tuple[str, ...], allow_repair: bool = False, o300=None,
 ) -> dict:
     """Execute an approved packet using a controller-owned checkout and existing Run State."""
     root, worktree = repo_root.resolve(strict=True), worktree.resolve(strict=True)
@@ -966,7 +966,7 @@ def advance_delivery(
                 or (last_patch is not None and current_files != last_files)):
             raise ValueError("engineering worktree differs from the last controller-applied candidate")
         return advance(packet, approved_packet_sha256=approved_packet_sha256,
-                       authorize=authorize, dispatch=dispatch, authority_binding={
+                       authorize=authorize, dispatch=dispatch, o300=o300, authority_binding={
                            "controller": str(root), "worktree": str(worktree), "head": expected_head,
                            "paths": sorted(scope), "profiles": sorted(set(approved_profiles)),
                            "test_files": list(test_files), "allow_repair": allow_repair,

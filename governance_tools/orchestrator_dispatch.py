@@ -17,6 +17,7 @@ from governance_tools.composed_hook import _git_environment
 from governance_tools.model_select_dispatch import _cli, _run_bounded_codex, dispatch_task
 from governance_tools.model_select_router import select_route
 from governance_tools.orchestrator_status import TARGET, advance
+from governance_tools.plan_current_state import add_o300_arguments, o300_request
 
 
 _GIT_HEAD = ("rev-parse", "--verify", "HEAD^{commit}")
@@ -73,7 +74,7 @@ def _git_head_command(command: object) -> bool:
 
 def advance_codex(
     packet: Path, *, repo_root: Path, approved_packet_sha256: str,
-    expected_head: str, approved_profiles: tuple[str, ...] = (),
+    expected_head: str, approved_profiles: tuple[str, ...] = (), o300=None,
 ) -> dict:
     """Bind an approved packet to one worktree and a read-only route inventory.
 
@@ -188,7 +189,7 @@ def advance_codex(
         return {"status": "HOLD", "reason": "authorized worktree HEAD could not be confirmed",
                 "preflight": preflight}
     return advance(
-        packet, approved_packet_sha256=approved_packet_sha256, authorize=authorize, dispatch=dispatch,
+        packet, approved_packet_sha256=approved_packet_sha256, authorize=authorize, dispatch=dispatch, o300=o300,
         authority_binding={"worktree": str(repo), "head": expected_head, "profiles": sorted(set(approved_profiles))},
     )
 
@@ -204,7 +205,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-path", action="append", default=[], help="Exact approved writable file in the linked worktree")
     parser.add_argument("--test-file", action="append", default=[], help="Approved tracked pytest file outside the writable scope")
     parser.add_argument("--allow-repair", action="store_true", help="Authorize the approved Packet's one conditional correction")
+    add_o300_arguments(parser)
     args = parser.parse_args(argv)
+    o300 = o300_request(args)
     try:
         if args.delivery_worktree is not None:
             from governance_tools.orchestrator_delivery import advance_delivery
@@ -213,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.task_packet, repo_root=args.repo_root, worktree=args.delivery_worktree,
                 approved_packet_sha256=args.approved_packet_sha256, expected_head=args.expected_head,
                 approved_profiles=tuple(args.approved_profile), approved_paths=tuple(args.allow_path),
-                test_files=tuple(args.test_file), allow_repair=args.allow_repair,
+                test_files=tuple(args.test_file), allow_repair=args.allow_repair, o300=o300,
             )
         elif args.allow_path or args.test_file or args.allow_repair:
             parser.error("engineering delivery flags require --delivery-worktree")
@@ -221,12 +224,12 @@ def main(argv: list[str] | None = None) -> int:
             outcome = advance_codex(
                 args.task_packet, repo_root=args.repo_root,
                 approved_packet_sha256=args.approved_packet_sha256, expected_head=args.expected_head,
-                approved_profiles=tuple(args.approved_profile),
+                approved_profiles=tuple(args.approved_profile), o300=o300,
             )
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"orchestrator dispatch: {exc}\n")
     print(json.dumps(outcome, indent=2))
-    return 0
+    return 2 if outcome.get("wip", {}).get("allowed") is False else 0
 
 
 if __name__ == "__main__":
