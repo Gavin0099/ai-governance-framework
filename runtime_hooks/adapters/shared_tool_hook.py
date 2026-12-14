@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -48,6 +49,51 @@ def extract(data):
     name = data.get("tool_name", data.get("toolName", call.get("name", "")))
     command = args.get("command", args.get("CommandLine", ""))
     return name if isinstance(name, str) else "", command if isinstance(command, str) else ""
+
+
+def observable_direct_codex_exec(command, _depth=0):
+    """Recognize literal shell commands, not opaque programs or OS activity.
+
+    This is not a shell interpreter or an OS isolation boundary.
+    """
+    if _depth > 4:
+        return False
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        lexer.escape = ""  # Preserve Windows executable paths.
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    shell_names = {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "bash", "sh"}
+    # Inspect literal shell payloads only; opaque executables such as Python
+    # remain outside the hook's observation boundary.
+    for i, token in enumerate(tokens):
+        executable = token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        if executable in shell_names and (i == 0 or tokens[i - 1] in (";", "&&", "||", "|", "&", "(")):
+            for j in range(i + 1, len(tokens) - 1):
+                if tokens[j].casefold() in ("/c", "/k", "-c", "-lc", "-command"):
+                    # A quoted shell program is one argument. Preserve that
+                    # boundary; rejoining later arguments can turn text into code.
+                    payload = tokens[j + 1]
+                    if tokens[j].casefold() in ("/c", "/k", "-command") and len(tokens) > j + 2:
+                        payload = " ".join(shlex.quote(t) for t in tokens[j + 1:])
+                    if observable_direct_codex_exec(payload, _depth + 1):
+                        return True
+                    break
+    for i, token in enumerate(tokens[:-1]):
+        name = token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        if name in ("codex", "codex.exe", "codex.cmd", "codex.bat") and tokens[i + 1].casefold() == "exec":
+            # Do not mistake text passed as an argument to a program for a command.
+            if i == 0 or tokens[i - 1] in (";", "&&", "||", "|", "&", "(", "env", "command", "nohup"):
+                return True
+            start = i
+            while start and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[start - 1]):
+                start -= 1
+            if start < i and (start == 0 or tokens[start - 1] in ("env", ";", "&&", "||", "|", "&", "(")):
+                return True
+    return False
 
 
 def _unique_object(pairs):
@@ -502,6 +548,10 @@ def main():
         if options.event != "pre_tool_use":
             record(data, options.platform, name, started, options.event)
             emit({})
+            return
+        if (options.platform == "antigravity" and name.casefold() in SHELLS
+                and observable_direct_codex_exec(command)):
+            emit({"decision": "deny", "reason": "Direct agent codex exec is denied; use the existing isolated dispatch path. A routing receipt is not execution authorization. This hook cannot see subprocesses inside opaque programs."})
             return
         enabled = options.enable_destructive_guard or os.environ.get("AI_GOVERNANCE_ENABLE_DESTRUCTIVE_GUARD") == "1"
         if enabled and name.casefold() in SHELLS and any(re.search(p, command, re.I) for p in PATTERNS):
