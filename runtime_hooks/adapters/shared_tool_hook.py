@@ -121,12 +121,18 @@ def observable_direct_codex_exec(command, _depth=0):
             token = token.replace(replacement, char)
         return token
 
+    def command_position(index):
+        while index and (re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[index - 1])
+                         or tokens[index - 1] in ("env", "command", "nohup")):
+            index -= 1
+        return index == 0 or boundary(tokens[index - 1])
+
     shell_names = {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "bash", "sh"}
     # Inspect literal shell payloads only; opaque executables such as Python
     # remain outside the hook's observation boundary.
     for i, token in enumerate(tokens):
         executable = token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
-        if executable in shell_names and (i == 0 or boundary(tokens[i - 1])):
+        if executable in shell_names and command_position(i):
             end = i + 1
             while end < len(tokens) and not boundary(tokens[end]):
                 end += 1
@@ -144,13 +150,7 @@ def observable_direct_codex_exec(command, _depth=0):
         name = token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
         if name in ("codex", "codex.exe", "codex.cmd", "codex.bat") and tokens[i + 1].casefold() == "exec":
             # Do not mistake text passed as an argument to a program for a command.
-            if i == 0 or boundary(tokens[i - 1]):
-                return True
-            start = i
-            while start and (re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[start - 1])
-                             or tokens[start - 1] in ("env", "command", "nohup")):
-                start -= 1
-            if start < i and (start == 0 or boundary(tokens[start - 1])):
+            if command_position(i):
                 return True
     return False
 
