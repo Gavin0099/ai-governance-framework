@@ -1,0 +1,17 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -m pytest -q tests/test_o300_wip.py tests/test_plan_current_state.py tests/test_orchestrator_status.py tests/test_orchestrator_batch_status.py tests/test_t0_delivery_status.py tests/test_orchestrator_dispatch.py tests/test_plan_summary_fidelity.py --tb=short",
+  "exit_code": 0,
+  "started_at": "2026-12-14T07:04:39Z",
+  "finished_at": "2026-12-14T07:05:04Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "2917a2e76b445c1dea2e638c3866d03d8fd77eac",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-f26-s4-r2.txt"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ]
+}
