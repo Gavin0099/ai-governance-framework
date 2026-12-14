@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Review of d310b63f found negated commands in groups bypassed detection; fixes 1e0f31b4 and 9a0d166a await re-review. <!-- memory_record_projection:active-task-summary:c47254395c883a245abbffa45b4586da16eade048f9adf6ee1b6fd30a1a55e48 -->
+- Independent review of eb9e3386 requests changes: env -i -- inside substitution is allowed; Draft held. <!-- memory_record_projection:active-task-summary:fa0ec79b6fc98a97e19f1a887db73bb50d6ee87e7ff5f2808668ae85927745a4 -->

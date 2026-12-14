@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -m pytest -q E:\\f16-401-codex\\tests\\test_antigravity_acp_reconciler.py E:\\f16-401-codex\\tests\\test_antigravity_hooks.py E:\\f16-401-codex\\tests\\test_antigravity_session_start.py E:\\f16-401-codex\\tests\\test_controlled_codex_route.py E:\\f16-401-codex\\tests\\test_model_select_copilot_hook.py E:\\f16-401-codex\\tests\\test_model_select_dispatch.py E:\\f16-401-codex\\tests\\test_model_select_hooks.py E:\\f16-401-codex\\tests\\test_model_select_registry_consistency.py E:\\f16-401-codex\\tests\\test_model_select_router.py E:\\f16-401-codex\\tests\\test_model_select_same_tier_reask.py E:\\f16-401-codex\\tests\\test_model_select_task_corpus.py E:\\f16-401-codex\\tests\\test_model_select_verify_claude.py E:\\f16-401-codex\\tests\\test_model_select_verify_claude_tool_results.py E:\\f16-401-codex\\tests\\test_model_select_verify_vscode.py E:\\f16-401-codex\\tests\\test_model_select_vscode_accounting.py E:\\f16-401-codex\\tests\\test_model_select_vscode_subagents.py E:\\f16-401-codex\\tests\\test_model_select_vscode_subagent_identity.py E:\\f16-401-codex\\tests\\test_o300_wip.py E:\\f16-401-codex\\tests\\test_plan_current_state.py E:\\f16-401-codex\\tests\\test_plan_summary_backlog.py E:\\f16-401-codex\\tests\\test_plan_summary_completed_boundaries.py E:\\f16-401-codex\\tests\\test_plan_summary_fidelity.py E:\\f16-401-codex\\tests\\test_shared_tool_hook.py",
+  "exit_code": 0,
+  "started_at": "2026-12-14T09:48:49Z",
+  "finished_at": "2026-12-14T09:51:02Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "20fd5870527a2a7f9e3ebcc41fe265bc94422cf4",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-f16-env-end-20fd5870.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 2151,
+    "lines": 27,
+    "sha256": "db73a1c8d69501e29403da3d4b08335af577fea926a17765aa3835bcebe63731"
+  }
+}

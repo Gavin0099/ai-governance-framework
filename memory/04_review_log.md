@@ -6042,3 +6042,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Reviewer reported 47 target tests passed and reproduced bypass via hook helper without executing codex.
 - Next action: Independently review final candidate HEAD.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:fa0ec79b6fc98a97e19f1a887db73bb50d6ee87e7ff5f2808668ae85927745a4 -->
+### Canonical memory checkpoint — cli-20261214-174733
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `fa0ec79b6fc98a97e19f1a887db73bb50d6ee87e7ff5f2808668ae85927745a4`
+- Commit binding: `eb9e3386` (bound)
+- Record: Independent reviewer CHANGES_REQUESTED on eb9e3386: grouped env -i -- and env --ignore-environment -- bypass visible command guard; bash comments cause false denial. Full review and machine envelope: memory/f16-independent-review-eb9e3386.txt and https://github.com/Gavin0099/ai-governance-framework/pull/520#issuecomment-7694336030. Actual reviewer model UNKNOWN; no complete shell or isolation claim.
+- Validation boundary: Reviewer reported 54 target tests passed; hook helper reproduced the blocking bypass; raw review memory/f16-independent-review-eb9e3386.txt.
+- Next action: Resolve the blocking env option terminator issue and independently review the candidate.
+- PLAN reconciliation: `not_applicable`

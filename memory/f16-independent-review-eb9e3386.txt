@@ -1,0 +1,74 @@
+結果：指定 HEAD 的修正擋住第六輪列出的例子，但相鄰的 `env -i --` 形式仍可繞過，建議維持 Draft 並修正後重新審查。
+
+原因：透過 hook 測試 helper，包含可見 `codex exec` 的 `env -i --` 命令獲得允許；另有 Bash 註解文字被誤擋。
+
+下一步：由主代理依已授權範圍處理發現，並在新 HEAD 進行獨立複審。
+
+### 原始審查收據
+
+- **審查者**：本代理為獨立非作者；與作者分開執行本輪唯讀審查。實際模型身分在本上下文中 **UNKNOWN**，無法獨立驗證。
+- **多代理 SESSION**：**UNKNOWN**；主代理確認上下文沒有可驗證的識別，未自行推測。
+- **HEAD**：`eb9e33860815ade284919529a6597ccd66eaa392`
+- **Base**：`5227b2afcabeed7c31069a83cc30458ea834c760`
+- **判定**：`CHANGES_REQUESTED`，即現有阻擋問題需要修正。風險：中。
+- **決策邊界**：第六輪 `!`、`env -i`、反引號修正及必要相鄰路徑；一般引號文字不誤判；換行、括號、`$()`、`{}` 中可見命令的偵測。這不是完整 shell 語義或作業系統隔離審查。
+- **輸入**：指定 base-to-HEAD diff、`governance/SYSTEM_PROMPT.md`、`governance/REVIEW_CRITERIA.md`、`governance/RESPONSE_ENVELOPE_CONTRACT.md`、相關 `PLAN.md`、`memory/04_review_log.md` 與 `memory/03_knowledge_base.md`。後兩者核對到第六輪已記錄的三種漏判及修正。
+- **工作樹**：`git status --short` 無輸出；審查未修改工作樹。唯讀限制下，未將本審查寫入 repository memory。
+
+### Findings
+
+1. **BLOCKING — `env` 選項終止符使可見命令漏判。**
+   位置：[shared_tool_hook.py](E:/f16-401-codex/runtime_hooks/adapters/shared_tool_hook.py:137)。歸因：本次新增辨識邏輯；狀態 open；對本次決策影響 yes；處置 fix now。
+
+   透過 `tests.test_shared_tool_hook.run`，以下兩項均回傳 `{"decision": "allow"}`：
+
+   ```text
+   echo $(env -i -- codex exec test)
+   echo $(env --ignore-environment -- codex exec test)
+   ```
+
+   `--` 是 `env` 的選項終止符，而 `command_position` 僅特判 `env` 緊接 `-i` 或 `--ignore-environment`，沒有跨過 `--`。這與第六輪已納入的 `env -i` 可見形式直接相鄰，因此在本次凍結範圍內構成阻擋；判定不依賴要求完整 shell 解析。規則依據：`REVIEW_CRITERIA.md` §2.1–2.2，以及本輪指定的可見命令偵測範圍。
+
+2. **WARNING — Bash 註解中的文字可誤觸攔截。**
+   位置：[shared_tool_hook.py](E:/f16-401-codex/runtime_hooks/adapters/shared_tool_hook.py:123)。歸因：本次新增辨識邏輯；狀態 open；對本次決策影響 no；處置由主代理評估是否在相同修正範圍處理。
+
+   helper 對 `echo hi # ; codex exec test` 回傳 `deny`。在 Bash 中，空格後的 `#` 開始註解，其後文字不執行；此處 lexer 明確停用註解辨識。這是可觀察的誤擋，但不是使用者特別指定的普通**引號**文字案例，因此單獨列為警告，不以此擴張完整 shell 語義要求。規則依據：`REVIEW_CRITERIA.md` §2.1、§3.3。
+
+### 已確認的修正與驗證
+
+- 第六輪列出的 `( ! codex exec test )`、`{ ! codex exec test; }`、`echo $(env -i codex exec test)` 及 `echo $(echo \`codex exec test\`)`，hook helper 均回傳 `deny`。
+- 普通引號文字 `echo "plain ; codex exec"` 回傳 `allow`。
+- `python -B -m pytest tests/test_controlled_codex_route.py -q -p no:cacheprovider`：**54 passed**。
+- `git diff --check 5227b2afcabeed7c31069a83cc30458ea834c760 eb9e33860815ade284919529a6597ccd66eaa392`：通過，無輸出。
+- 原生介面安全與執行緒安全：本輪不適用；未改動程式碼。上述測試為指定 helper 和目標測試檔的局部證據。
+
+### 機器可讀審查摘要
+
+```json
+{
+  "mode": "VALIDATION",
+  "mode_source": "independent_review",
+  "task_authority": "parent explicit bounded read-only review",
+  "scope": "F16 exact-head sixth-review corrections and necessary adjacent shell-recognition paths",
+  "done": "independent bounded review completed; correction remains incomplete",
+  "claim_ceiling": "CHANGES_REQUESTED for the examined helper behavior at the specified HEAD",
+  "not_claimed": [
+    "complete shell parsing or OS isolation",
+    "actual Codex execution or model identity verification",
+    "production enforcement, CI status, merge eligibility, or owner merge authorization",
+    "GitHub review submission, repository memory persistence, merge, or closeout"
+  ],
+  "evidence_refs": [
+    "HEAD eb9e33860815ade284919529a6597ccd66eaa392",
+    "base 5227b2afcabeed7c31069a83cc30458ea834c760",
+    "targeted pytest: 54 passed",
+    "hook helper reproductions stated above",
+    "git diff --check: exit 0"
+  ],
+  "risk": "visible env option-terminator form is allowed; Bash comment text can be denied",
+  "next_action": "fix the blocking adjacent env form and independently review the resulting exact HEAD",
+  "reviewer_independence": "non-author",
+  "actual_model": "UNKNOWN",
+  "session": "UNKNOWN"
+}
+```
