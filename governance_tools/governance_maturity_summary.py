@@ -117,6 +117,38 @@ def _repo_specific_rules_present(status: str) -> bool:
     return status in {"repo_specific_minimal", "reviewer_verified"}
 
 
+def _validator_exemption_reason(contract_path: Path) -> str | None:
+    """Validate the explicit exemption without changing the shared loader."""
+    try:
+        import yaml
+    except ImportError:
+        return None  # Without a YAML parser, do not infer non-applicability.
+    try:
+        root = yaml.compose(contract_path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return None
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    fields = {}
+    for key, value in root.value:
+        if not isinstance(key, yaml.ScalarNode):
+            return None
+        if key.value in {"validators", "validator_applicability", "validator_applicability_reason"}:
+            if key.value in fields:
+                return None
+            fields[key.value] = value
+    validators = fields.get("validators")
+    if validators is not None and (not isinstance(validators, yaml.SequenceNode) or validators.value):
+        return None
+    applicability = fields.get("validator_applicability")
+    reason = fields.get("validator_applicability_reason")
+    if not (isinstance(applicability, yaml.ScalarNode) and applicability.tag == "tag:yaml.org,2002:str"
+            and applicability.value == "not_applicable" and isinstance(reason, yaml.ScalarNode)
+            and reason.tag == "tag:yaml.org,2002:str" and reason.value.strip()):
+        return None
+    return reason.value.strip()
+
+
 def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]:
     candidate = repo_root / "contract.yaml"
     if not candidate.is_file():
@@ -155,7 +187,7 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
     validators = contract.get("validators", [])
     raw = contract.get("raw", {})
     applicability = raw.get("validator_applicability")
-    reason = raw.get("validator_applicability_reason")
+    reason = _validator_exemption_reason(contract_path) if not validators else None
     if validators:
         missing_paths = [
             item["path"] for item in validators if not item["exists"] or not Path(item["path"]).is_file()
@@ -165,7 +197,7 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             [f"declared validator path is not a file: {path}" for path in missing_paths]
             if missing_paths else ["all declared validator files are present"]
         )
-        if applicability == "not_applicable" and not missing_paths:
+        if isinstance(applicability, str) and "not_applicable" in applicability and not missing_paths:
             value = "unknown"
             reasons = ["validator applicability conflicts with declared validator files"]
     else:
@@ -175,18 +207,9 @@ def _load_contract_surface(repo_root: Path) -> tuple[SummaryValue, SummaryValue]
             "contract declares an empty validator list"
             if "validators" in contract.get("raw", {}) else "contract omits the validators declaration"
         )
-        reason_text = reason.strip() if isinstance(reason, str) else ""
-        # The flat contract parser does not interpret YAML inline comments.
-        # Reject them conservatively rather than mistake a commented-out empty
-        # scalar (such as `null # reason`) for an actual explanation.
-        has_comment = reason_text.startswith("#") or any(
-            char == "#" and reason_text[index - 1].isspace()
-            for index, char in enumerate(reason_text) if index > 0
-        )
-        valid_reason = bool(reason_text) and reason_text.lower() not in {"null", "~"} and not has_comment
-        if applicability == "not_applicable" and valid_reason:
+        if reason is not None:
             value = "not_applicable"
-            reasons = [f"domain validator not applicable; declared reason: {reason_text}"]
+            reasons = [f"domain validator not applicable; declared reason: {reason.strip()}"]
         else:
             value = "unknown"
             reasons = [declaration, "domain validator applicability is unconfirmed"]

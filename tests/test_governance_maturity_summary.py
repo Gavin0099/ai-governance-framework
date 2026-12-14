@@ -658,6 +658,29 @@ def test_external_hook_root_is_reported_as_signal_conflict_not_blocker(tmp_path:
             )
             for index, reason in enumerate(('null # no reason', '"" # blank', '~ # absent'))
         ],
+        *[
+            pytest.param(
+                "validator_applicability: not_applicable\nvalidator_applicability_reason: " + reason + "\n",
+                "unknown", "validator_applicability_unconfirmed", "domain validator applicability is unconfirmed",
+                id="invalid-scalar-" + str(index),
+            )
+            for index, reason in enumerate(('false', '42', '{}', '"unclosed'))
+        ],
+        pytest.param(
+            'validator_applicability: not_applicable\nvalidator_applicability_reason: "No # validators needed"\n',
+            "not_applicable", None, "No # validators needed", id="quoted-hash-reason",
+        ),
+        *[
+            pytest.param(
+                declaration, "unknown", "validator_applicability_unconfirmed", "domain validator applicability is unconfirmed",
+                id="duplicate-" + str(index),
+            )
+            for index, declaration in enumerate((
+                'validators:\n  - validators/check_contract.py\nvalidators: []\nvalidator_applicability: not_applicable\nvalidator_applicability_reason: No rules\n',
+                'validator_applicability: applicable\nvalidator_applicability: not_applicable\nvalidator_applicability_reason: No rules\n',
+                'validator_applicability: not_applicable\nvalidator_applicability_reason: null\nvalidator_applicability_reason: No rules\n',
+            ))
+        ],
         pytest.param(
             "validators:\n  - validators/check_contract.py\nvalidator_applicability: not_applicable\nvalidator_applicability_reason: No domain-specific rules\n",
             "unknown", "validator_applicability_unconfirmed", "conflicts", id="contradiction",
@@ -701,9 +724,9 @@ def test_maturity_distinguishes_declared_validator_files_from_unknown_applicabil
         assert summary.user_facing_status.value == "full_candidate"
         if validator_value == "not_applicable":
             assert "不適用（已宣告理由）" in rendered
-            assert "No domain-specific rules" in rendered
+            assert expected_reason in rendered
             assert "未表示已執行 validator" in rendered
-            assert "No domain-specific rules" in " ".join(summary.user_facing_status.reasons)
+            assert expected_reason in " ".join(summary.user_facing_status.reasons)
         assert "runtime enforcement and semantic correctness are not proven" in " ".join(
             summary.user_facing_status.reasons
         )
