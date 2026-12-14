@@ -83,6 +83,7 @@ def test_quoted_text_is_not_a_command(command):
     'echo env codex exec', "echo '$(codex exec test)'",
     r'echo "\$(codex exec test)"',
     r'echo foo\; codex exec test',
+    "echo '`codex exec test`'",
 ])
 def test_argument_text_does_not_create_command_boundary(command):
     assert run("antigravity", "pre_tool_use", {"toolName": "run_command", "toolArgs": {"command": command}}) == {"decision": "allow"}
@@ -110,6 +111,8 @@ def test_argument_text_does_not_create_command_boundary(command):
     '( ! codex exec test )',
     '{ ! codex exec test; }',
     'echo ok\n! codex exec test',
+    'echo $(env -i codex exec test)',
+    'echo $(echo `codex exec test`)',
 ])
 def test_visible_grouped_or_newline_commands_are_denied(command):
     assert run("antigravity", "pre_tool_use", {"toolName": "run_command", "toolArgs": {"command": command}})["decision"] == "deny"

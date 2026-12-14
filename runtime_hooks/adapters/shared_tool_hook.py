@@ -69,6 +69,19 @@ def observable_direct_codex_exec(command, _depth=0):
             continue
         if char in "'\"" and (quote is None or quote == char):
             quote = None if quote else char
+        elif char == "`" and quote != "'":
+            j = i + 1
+            while j < len(command):
+                if command[j] == "\\":
+                    j += 2
+                    continue
+                if command[j] == "`":
+                    break
+                j += 1
+            if j < len(command) and observable_direct_codex_exec(command[i + 1:j], _depth + 1):
+                return True
+            i = j + 1
+            continue
         elif quote != "'" and command.startswith("$(", i):
             start, depth, inner_quote = i + 2, 1, None
             j = start
@@ -122,9 +135,15 @@ def observable_direct_codex_exec(command, _depth=0):
         return token
 
     def command_position(index):
-        while index and (re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[index - 1])
-                         or tokens[index - 1] in ("env", "command", "nohup", "exec", "if", "while", "until", "then", "do", "else", "!")):
-            index -= 1
+        while index:
+            if (index >= 2 and tokens[index - 2] == "env"
+                    and tokens[index - 1] in ("-i", "--ignore-environment")):
+                index -= 2
+            elif (re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[index - 1])
+                  or tokens[index - 1] in ("env", "command", "nohup", "exec", "if", "while", "until", "then", "do", "else", "!")):
+                index -= 1
+            else:
+                break
         return index == 0 or boundary(tokens[index - 1])
 
     shell_names = {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "bash", "sh"}
