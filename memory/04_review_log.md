@@ -6075,3 +6075,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: memory/evidence/issue-404-final2-pytest.json memory/evidence/issue-404-final2-pytest.txt.gz -> exit_code=0; reviewer: 66 maturity tests on 495222bb
 - Next action: Push updated candidate and independently review final HEAD and CI.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:9eb423553102768d9a7aa1f521c61d33b2830b5e0365bcff9ae533b92cf9bfdc -->
+### Canonical memory checkpoint — cli-20261214-185830
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `9eb423553102768d9a7aa1f521c61d33b2830b5e0365bcff9ae533b92cf9bfdc`
+- Commit binding: `eae84d12` (bound)
+- Record: Independent review of 57b81e80: CHANGES_REQUESTED, blocking: nonempty validator branch accepted duplicate contradictory applicability declarations and malformed YAML. Fix eae84d12 checks relevant declarations even when validator files exist and preserves missing-file failures. Scope Issue 404 against 018fcfeb; no runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-review3-pytest.json memory/evidence/issue-404-review3-pytest.txt.gz -> exit_code=0; reviewer: 74 maturity tests on 57b81e80
+- Next action: Push updated candidate and obtain independent final-head review and CI.
+- PLAN reconciliation: `not_applicable`

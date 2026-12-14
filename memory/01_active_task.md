@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Issue 404: second review findings addressed in 69d01946; final review and CI pending. <!-- memory_record_projection:active-task-summary:1077f7f07e761721974a4ba2d47bb0ba27573dd0decff6ba2f28b0c954d9eae4 -->
+- Issue 404: third review findings addressed in eae84d12; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:9eb423553102768d9a7aa1f521c61d33b2830b5e0365bcff9ae533b92cf9bfdc -->
