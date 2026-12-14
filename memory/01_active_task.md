@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Issue #334 at 20baa683: 200-line PLAN and archives pending review. Feature PRs paused. No Current State command, Hook wiring or WIP activation. <!-- memory_record_projection:active-task-summary:c215e9d9016fb2bc3e151f23131ccf614d3e6b5b87afc78c9aef50c06b44ad8f -->
+- Issue #334 Slice 2 at 2fed13bc: read-only Current State, global WIP unknown. Draft review and exact Owner decision pending. No Hook or WIP activation. <!-- memory_record_projection:active-task-summary:86bc7c94a0d222dbe0f058112afd9388a0813fd4867f3ba7829ff3f4403d3ae8 -->
