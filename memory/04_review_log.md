@@ -6108,3 +6108,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: memory/evidence/issue-404-review5-pytest.json memory/evidence/issue-404-review5-pytest.txt.gz -> exit_code=0; reviewer: 80 maturity tests on 484a2817
 - Next action: Push updated candidate and obtain independent final-head review and CI.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:83c31f716bbc3b40d812c1d5104b5c8f1005b1456a684c700506ca74481e3af2 -->
+### Canonical memory checkpoint — cli-20261214-190830
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `83c31f716bbc3b40d812c1d5104b5c8f1005b1456a684c700506ca74481e3af2`
+- Commit binding: `2c0a781c` (bound)
+- Record: Independent review of 943a2a6f: CHANGES_REQUESTED, blocking: scalar validators pointing to an existing file were accepted although a list is required. Fix 2c0a781c reports an invalid list as false and missing. Reviewer reproduced from exact commit; its concurrent working-tree test is not attributed to that commit. Scope Issue 404; no runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-review6-pytest.json memory/evidence/issue-404-review6-pytest.txt.gz -> exit_code=0
+- Next action: Push updated candidate and obtain independent final-head review and CI.
+- PLAN reconciliation: `not_applicable`
