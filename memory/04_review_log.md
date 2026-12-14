@@ -6064,3 +6064,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: memory/evidence/issue-404-review-fix-pytest.json memory/evidence/issue-404-review-fix-pytest.txt.gz -> exit_code=0; reviewer: 63 maturity tests passed on e1e7d095
 - Next action: Push updated candidate and obtain fresh independent final-head review and CI results.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:1077f7f07e761721974a4ba2d47bb0ba27573dd0decff6ba2f28b0c954d9eae4 -->
+### Canonical memory checkpoint — cli-20261214-185437
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `1077f7f07e761721974a4ba2d47bb0ba27573dd0decff6ba2f28b0c954d9eae4`
+- Commit binding: `69d01946` (bound)
+- Record: Independent review of 495222bb: CHANGES_REQUESTED, high: non-string and malformed YAML reasons, duplicate declarations, and valid quoted hash reasons were misclassified. Fix 69d01946 uses the existing PyYAML dependency to inspect typed declaration nodes and reject duplicates for exemptions; missing parser fails closed. Review scope Issue 404 against 018fcfeb; no CI or runtime enforcement claim.
+- Validation boundary: PASS: memory/evidence/issue-404-final2-pytest.json memory/evidence/issue-404-final2-pytest.txt.gz -> exit_code=0; reviewer: 66 maturity tests on 495222bb
+- Next action: Push updated candidate and independently review final HEAD and CI.
+- PLAN reconciliation: `not_applicable`
