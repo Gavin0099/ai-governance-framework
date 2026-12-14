@@ -58,27 +58,43 @@ def observable_direct_codex_exec(command, _depth=0):
     """
     if _depth > 4:
         return False
+    # Protect quoted punctuation from being confused with shell separators.
+    protected = {char: chr(0xE000 + i) for i, char in enumerate(";&|(){}\n")}
+    masked, quote = [], None
+    for char in command:
+        if char in "'\"" and (quote is None or quote == char):
+            quote = None if quote else char
+        masked.append(protected.get(char, char) if quote and char not in "'\"" else (";" if char == "\n" and not quote else char))
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+        lexer = shlex.shlex("".join(masked), posix=True, punctuation_chars=";&|(){}")
         lexer.whitespace_split = True
         lexer.commenters = ""
         lexer.escape = ""  # Preserve Windows executable paths.
         tokens = list(lexer)
     except ValueError:
         return False
+    separators = set(";&|(){}")
+    def boundary(token):
+        return bool(token) and all(char in separators for char in token)
+
+    def restore(token):
+        for char, replacement in protected.items():
+            token = token.replace(replacement, char)
+        return token
+
     shell_names = {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "bash", "sh"}
     # Inspect literal shell payloads only; opaque executables such as Python
     # remain outside the hook's observation boundary.
     for i, token in enumerate(tokens):
         executable = token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
-        if executable in shell_names and (i == 0 or tokens[i - 1] in (";", "&&", "||", "|", "&", "(")):
+        if executable in shell_names and (i == 0 or boundary(tokens[i - 1])):
             for j in range(i + 1, len(tokens) - 1):
                 if tokens[j].casefold() in ("/c", "/k", "-c", "-lc", "-command"):
                     # A quoted shell program is one argument. Preserve that
                     # boundary; rejoining later arguments can turn text into code.
-                    payload = tokens[j + 1]
+                    payload = restore(tokens[j + 1])
                     if tokens[j].casefold() in ("/c", "/k", "-command") and len(tokens) > j + 2:
-                        payload = " ".join(shlex.quote(t) for t in tokens[j + 1:])
+                        payload = " ".join(shlex.quote(restore(t)) for t in tokens[j + 1:])
                     if observable_direct_codex_exec(payload, _depth + 1):
                         return True
                     break
@@ -86,12 +102,13 @@ def observable_direct_codex_exec(command, _depth=0):
         name = token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
         if name in ("codex", "codex.exe", "codex.cmd", "codex.bat") and tokens[i + 1].casefold() == "exec":
             # Do not mistake text passed as an argument to a program for a command.
-            if i == 0 or tokens[i - 1] in (";", "&&", "||", "|", "&", "(", "env", "command", "nohup"):
+            if i == 0 or boundary(tokens[i - 1]):
                 return True
             start = i
-            while start and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[start - 1]):
+            while start and (re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", tokens[start - 1])
+                             or tokens[start - 1] in ("env", "command", "nohup")):
                 start -= 1
-            if start < i and (start == 0 or tokens[start - 1] in ("env", ";", "&&", "||", "|", "&", "(")):
+            if start < i and (start == 0 or boundary(tokens[start - 1])):
                 return True
     return False
 
