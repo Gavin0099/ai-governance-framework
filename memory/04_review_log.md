@@ -6053,3 +6053,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Reviewer reported 54 target tests passed; hook helper reproduced the blocking bypass; raw review memory/f16-independent-review-eb9e3386.txt.
 - Next action: Resolve the blocking env option terminator issue and independently review the candidate.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2e7f0c6663fefa232f81523766ef44c855313ac57e4aab6b6d9d9bcb03ab6654 -->
+### Canonical memory checkpoint — cli-20261214-184827
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2e7f0c6663fefa232f81523766ef44c855313ac57e4aab6b6d9d9bcb03ab6654`
+- Commit binding: `51c7a438` (bound)
+- Record: Independent review of e1e7d095: CHANGES_REQUESTED, blocking: the flat YAML parser accepted null, quoted empty, and tilde reasons followed by inline comments as nonempty, allowing not_applicable and potentially full_candidate. Fix 51c7a438 conservatively rejects inline-comment reasons and adds regression cases. Review scope: Issue 404 diff against 018fcfeb; no runtime enforcement or CI claims.
+- Validation boundary: PASS: memory/evidence/issue-404-review-fix-pytest.json memory/evidence/issue-404-review-fix-pytest.txt.gz -> exit_code=0; reviewer: 63 maturity tests passed on e1e7d095
+- Next action: Push updated candidate and obtain fresh independent final-head review and CI results.
+- PLAN reconciliation: `not_applicable`

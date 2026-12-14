@@ -146,3 +146,5 @@ projection superseded them. History only; not current state.
 - Review of d310b63f found negated commands in groups bypassed detection; fixes 1e0f31b4 and 9a0d166a await re-review. <!-- memory_record_projection:active-task-summary:c47254395c883a245abbffa45b4586da16eade048f9adf6ee1b6fd30a1a55e48 -->
 
 - Independent review of eb9e3386 requests changes: env -i -- inside substitution is allowed; Draft held. <!-- memory_record_projection:active-task-summary:fa0ec79b6fc98a97e19f1a887db73bb50d6ee87e7ff5f2808668ae85927745a4 -->
+
+- Issue 404 implementation fcd36be9 passed 68 scoped tests; draft PR and independent review pending. <!-- memory_record_projection:active-task-summary:5e6edf24cc5a8eb7466b420a8a65b77d9c710ca6941237483b4d6fc92ffd2da0 -->

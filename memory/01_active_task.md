@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Issue 404 implementation fcd36be9 passed 68 scoped tests; draft PR and independent review pending. <!-- memory_record_projection:active-task-summary:5e6edf24cc5a8eb7466b420a8a65b77d9c710ca6941237483b4d6fc92ffd2da0 -->
+- Issue 404: blocking independent review finding addressed in 51c7a438; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:2e7f0c6663fefa232f81523766ef44c855313ac57e4aab6b6d9d9bcb03ab6654 -->
