@@ -13,19 +13,19 @@
 | Current State | 依據與行動 |
 |---|---|
 | 北極星 | M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。 |
-| 優先序 | #334 Slice 4（F26/M5）全域 WIP 准入與交付。其他新功能 PR 暫停。 |
-| 模式 | 摘要唯讀，限一件 Draft PR。Owner 授權合併並啟用後才適用全域上限 2。 |
+| 優先序 | 既有候選依序為 #401/F16、#404、#334 成本／歸因、#327；各項仍須符合授權與准入。 |
+| 模式 | F26/M5 全域 WIP 管制已啟用，上限 2；UNKNOWN 不開新工作，額滿只收尾。 |
 | 工作來源 | 用 `python -m governance_tools.plan_current_state` 核對 PLAN 與 GitHub，按需附 Task Packet 與 Run State。查詢過期、缺漏或失敗保留 UNKNOWN。 |
-| 下一步 | 核對准入測試、CI 與獨立審查，交 Owner 裁決精確 HEAD 及啟用。 |
+| 下一步 | 核對跨庫及未開 PR 候選，先完成全域去重；未知時不放行新工作。 |
 | 權限 | Owner 決定方向與授權。只限原範圍與預算，達上限即停。 |
 
 ## Current Sprint - 2026-12-14
-- [>] O300-F26 #334 派工與交付准入待 Owner 裁決。活躍候選依即時清單核對。
-- [ ] 後續獨立工作待授權。啟用後每次派工前重核全域清單，未知或額滿只收尾。
+- [>] O300 全域 WIP 盤點：跨庫及未開 PR 候選尚未完整去重，維持 UNKNOWN。
+- [ ] 後續獨立工作待授權。每次派工前重核全域清單，未知不得開新工作，額滿只收尾。
 
 ## Authorizations And Owner Decisions
 2026-12-13 Owner 確認以 M6 為唯一成果目標，先收斂既有 PR，再同步工程計畫。Issue 保存理由，Memory 保存經驗，PR 與收據保存交付證據。任何一項都不能自行擴權。
-[#515](https://github.com/Gavin0099/ai-governance-framework/pull/515) 計畫同步已合併於 `6c7592cb`。[能力索引](#current-capability)記錄適用版本，實際 PR、CI 與進行中工作需即時查核。
+F10 #515、F18/F11 #516、F24 #517、F26/M5 #518 均已合併至 `main@8c26160c`；[主線 CI #49235764809](https://github.com/Gavin0099/ai-governance-framework/actions/runs/49235764809) 通過。Owner 已核准啟用 WIP 管制；[能力索引](#current-capability)及實際 PR、CI 與工作仍需即時查核。
 Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670439995) 和 [PLAN 同步順序](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670948101) 排序。原有授權只適用其指定範圍與期限，已用畢的授權不恢復。 [原範圍與限制](docs/status/plan-history-2026-12-14-841ae2db.md#L26-L36)中未解除的條件繼續適用，八月九項限制仍待 Owner 裁決。
 [原授權與決定](docs/status/plan-history-2026-12-14-841ae2db.md#L93-L2104)、[證據缺口](docs/status/plan-history-2026-12-14-841ae2db.md#L2105-L2152)與 [N6/N7 交接](docs/status/plan-history-2026-12-14-841ae2db.md#L86-L92)依原條件追蹤。原生重播、覆蓋分類與跨平台驗收仍有缺口，切換工作樹或恢復時先重核目前根目錄、計畫與進度。
 [Wave A–E](docs/status/plan-history-2026-12-14-841ae2db.md#L76-L84) 保留實際採用與成本比較、四平台驗收、#487 逾時恢復及完成事件、凍結對照與自然樣本，最後只對帳。原 Consumer 限 Bookstore-Scraper，其他庫需另行授權。
@@ -39,11 +39,11 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 - 只處理授權範圍。無關修改保持原樣，使用乾淨工作樹，重疊先隔離，僅暫存明列檔案。依 [Option B](docs/status/plan-history-2026-12-14-841ae2db.md#L3263-L3314)，文件、記憶及 F-7 提交不得夾帶執行期帳本。審查證據須明確稽核或匯出，帳本或換行殘留未清時不得宣稱乾淨。
 - 合併逐件遵守[五項條件](governance/SOLO_OWNER_MERGE_AUTHORITY_CONTRACT.md)。Owner 明確授權、獨立技術審查、必要檢查、受審 HEAD 保持一致及當前 base 整合證據缺一不可。
 
-### WIP 條件（Owner 明確核准啟用並合併後生效）
+### WIP 條件（Owner 核准，已啟用）
 - 初始上限為整個 O300 組合最多 2 件。Framework 與範圍內 Consumer 合計，跨代理、工作樹、視窗與工作階段去重。
 - 未開 PR 的活躍候選、Draft、Open、等待 CI、審查或 Owner 的工作都計入。同一候選只計一次，獨立候選分計，範圍不明者保守計入。
 - 換庫、拆分、重開 Mission 或貼標籤不釋出名額。只有 Owner 能確認擱置或排除。30 天無提交只觸發檢視，建議至少每 30 天複查理由、下次檢視點或恢復計入。
-- 啟用後額滿只收尾，未滿仍需符合准入。先完成分類、Owner 裁決、活躍工作收斂、PLAN 採納與適用入口確認。PR 數量無法單獨證明全域 WIP。
+- 額滿只收尾，未滿仍需符合准入；UNKNOWN 不得開新工作。分類、Owner 裁決、活躍工作收斂、PLAN 採納與適用入口仍須核對。PR 數量無法單獨證明全域 WIP。
 - 共用摘要限目標、優先序、模式、工作與 WIP、下一步、限制、能力引用、版本與查詢時間。保留 Memory Delivery 的 600 字元獨立預算。
 - 啟動或必要恢復只交付短結果。真正開工前再核對鮮度。Hook 提示及建 PR 後的 Action 均不能證明事前阻擋。
 
@@ -85,7 +85,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 | F07 對照試驗 | 暫停 | R10 尚缺完整可執行前置。 |
 | F08 自然樣本 | 不足 | 同一工作的多輪審查不得重複計數。 |
 | F09 整批驗收 | 未完成 | 獨立核對返工、品質、成本與缺口。 |
-| F10 計畫對帳 | 本次範圍 | 只同步已定案內容，保留 #426 前置。 |
+| F10 計畫對帳 | 已合併 | #515 已同步定案內容，保留 #426 前置。 |
 | F11 T0 採用 | 部分 | 重用批次查詢與 Quiet Watch，日常採用待證。 |
 | F12 重複操作 | 部分 | 依實際記錄確認重讀、重查與成本。 |
 | F13 證據整理 | 已交付預檢 | [原收據預檢](scripts/o300_f13_receipt_preflight.py)核對預期雜湊，過期時保留舊證據並取得新結果。 |
@@ -101,7 +101,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 | F23 平行與恢復 | 部分 | 保留逐項結果及完成事件，跨程序恢復未證。 |
 | F24 工作交接 | 部分 | 區分記錄、實際恢復及正確使用。 |
 | F25 事件通知 | 延後 | #280 先核實 #279 後續三代理第二輪、獨立驗證及結案，再請 Owner 裁決。 |
-| F26 批次交付 | 候選 | [全域准入與收尾](docs/agent-run-and-quiet-watch.md#o300-wip)。重建相同檔案樹後仍逐件核對當前 base。 |
+| F26 批次交付 | 已啟用 | #518 的[全域准入與收尾](docs/agent-run-and-quiet-watch.md#o300-wip)已合併；重建相同檔案樹後仍逐件核對當前 base。 |
 | F27 執行約束 | 延後 | #426 REL-00/01，區分強制與提示。#255、#254、#248、#247 是否納入仍待 Owner 決定。 |
 | F28 可信記憶 | 延後 | #426 REL-02–04，保留來源、完整性、鮮度與實際使用。 |
 | F29 成果回饋 | 延後 | #426 REL-05–07，沿用 F07/F09。 |
@@ -139,7 +139,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 
 ## Pending Work - Ordered
 
-保留原優先序與未結責任，不納入本輪。各項連結含原限制，執行前核對當前授權。
+既有 Issue 候選依序 #401/F16、#404、#334 成本／歸因、#327；不構成開工授權。#426 依原前置、#376 H5 凍結、#499 延後，#494、#503、#280、#363、#342 仍依原延後或解凍條件辦理。以下未結責任及原限制繼續適用。
 
 ### P1 - Owner 與交付待辦
 - [ ] [M1738](docs/status/plan-history-2026-12-14-841ae2db.md#L2158-L2177) 兩位工程師的 E2 回溯證據。
