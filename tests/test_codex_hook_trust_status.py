@@ -135,6 +135,42 @@ def test_file_definitions_not_returned_by_codex_are_not_loaded(tmp_path, fake_se
     assert all(h["state"] == "installed_not_loaded" and not h["adopted"] for h in report["hooks"])
 
 
+def test_linked_worktree_reports_main_root_and_missing_hook_reason(tmp_path, fake_server, capsys):
+    main = tmp_path / "main"
+    linked = tmp_path / "linked"
+    subprocess.run(["git", "init", str(main)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(main), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "commit", "--allow-empty", "-m", "initial"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-b", "linked-test", str(linked)],
+                   check=True, capture_output=True)
+    _write_hooks(linked)
+    fake_server[0](hooks=[])
+    assert trust.main(["--repo", str(linked), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["linked_worktree"] is True
+    assert report["common_repo_root"] == str(main.resolve())
+    assert report["state"] == "installed_not_loaded"
+    assert all("linked git worktree" in h["reason"] and "independent git clone" in h["reason"]
+               for h in report["hooks"])
+    assert trust.main(["--repo", str(linked)]) == 0
+    output = capsys.readouterr().out
+    assert "linked_worktree: True" in output and str(main.resolve()) in output
+    assert "linked git worktree" in output
+
+
+def test_standalone_and_non_git_are_not_linked(tmp_path, fake_server):
+    repo = tmp_path / "standalone"
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    for root in (repo, tmp_path / "non-git"):
+        root.mkdir(exist_ok=True)
+        _write_hooks(root)
+        fake_server[0](hooks=[])
+        report = trust.inspect_codex_hook_trust(root)
+        assert report["linked_worktree"] is False
+        assert "common_repo_root" not in report
+        assert all("linked git worktree" not in h["reason"] for h in report["hooks"])
+
+
 def test_extra_configured_hook_is_not_silently_counted_as_trusted(tmp_path, fake_server):
     path = _write_hooks(tmp_path, extra=True)
     fake_server[0](hooks=_both(path))
@@ -295,3 +331,47 @@ def test_cli_reports_untrusted_without_blocking(tmp_path, fake_server, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["state"] == "installed_untrusted" and not report["adopted"]
     assert "R1/R2" in report["claim_boundary"]
+
+
+def test_linked_worktree_warns_even_before_hooks_installed(tmp_path, capsys):
+    import subprocess
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=main_repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=main_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=main_repo, check=True)
+    (main_repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=main_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=main_repo, check=True)
+    linked = tmp_path / "linked-wt"
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "wt-branch", str(linked)], cwd=main_repo, check=True)
+    report = trust.inspect_codex_hook_trust(linked, query_server=False)
+    assert report["linked_worktree"] is True
+    assert Path(report["common_repo_root"]).resolve() == main_repo.resolve()
+    assert report["state"] == "not_installed"
+    assert report["linked_worktree_warning"] == trust.LINKED_WORKTREE_WARNING
+    assert trust.main(["--repo", str(linked)]) == 0
+    out = capsys.readouterr().out
+    assert "warning:" in out and "linked git worktree" in out
+
+
+def test_linked_worktree_resolves_main_root_with_separate_git_dir(tmp_path):
+    import subprocess
+    main_repo = tmp_path / "main-sep"
+    ext_git = tmp_path / "external-gitdir"
+    main_repo.mkdir()
+    subprocess.run(["git", "init", "-q", "--separate-git-dir", str(ext_git)], cwd=main_repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=main_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=main_repo, check=True)
+    (main_repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=main_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=main_repo, check=True)
+    linked = tmp_path / "linked-sep"
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "wt-sep", str(linked)], cwd=main_repo, check=True)
+    info = trust.linked_worktree_info(linked)
+    assert info["linked_worktree"] is True
+    assert info["common_repo_root"] is None
+    subprocess.run(["git", "config", "--file", str(ext_git / "config"), "core.worktree", str(main_repo)], check=True)
+    info_with_cfg = trust.linked_worktree_info(linked)
+    assert info_with_cfg["linked_worktree"] is True
+    assert Path(info_with_cfg["common_repo_root"]).resolve() == main_repo.resolve()

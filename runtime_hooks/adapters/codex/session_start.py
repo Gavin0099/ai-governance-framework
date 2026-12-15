@@ -118,6 +118,13 @@ def install(project_root: Path) -> dict:
     root = project_root.resolve()
     if _root(str(root)) != root:
         raise ValueError("Install at the Git project root")
+    try:
+        from governance_tools.codex_hook_trust_status import LINKED_WORKTREE_WARNING, linked_worktree_info
+    except ImportError:
+        warning = {}
+    else:
+        worktree = linked_worktree_info(root)
+        warning = {**worktree, "warning": LINKED_WORKTREE_WARNING} if worktree["linked_worktree"] else {}
     path = root / ".codex/hooks.json"
     if not path.resolve().is_relative_to(root):
         raise ValueError("Hook configuration escapes project root")
@@ -139,12 +146,12 @@ def install(project_root: Path) -> dict:
                 owned.append(group)
     if owned:
         if len(owned) == 1 and owned[0] in accepted:
-            return {"status": "already_installed", "path": str(path)}
+            return {"status": "already_installed", "path": str(path), **warning}
         raise ValueError("Existing SessionStart binding differs; review before replacing")
     groups.append(expected)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    result = {"status": "installed", "path": str(path), "portable": portable is not None}
+    result = {"status": "installed", "path": str(path), "portable": portable is not None, **warning}
     if portable is None:
         result["note"] = ("absolute paths: the framework checkout is outside the consumer or its path "
                           "needs shell quoting, so this hook is not portable to another machine or clone")
@@ -194,6 +201,8 @@ def main() -> int:
         print(json.dumps({"systemMessage": f"Governance SessionStart failed: {exc}"}))
         return 1
     output = {}
+    if args.install and result.get("linked_worktree"):
+        output = {key: result[key] for key in ("linked_worktree", "common_repo_root", "warning")}
     if not args.install and (args.enable_memory_delivery
                              or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"
                              or has_memory_delivery_opt_in(Path(result["project_root"]), "codex")):
