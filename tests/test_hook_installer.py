@@ -1251,6 +1251,25 @@ class TestAgentContractSurfaces:
         assert "Never touch vendor/." in text
         assert any(Path(b).name.startswith("AGENTS.md.bak.") for b in result.backups)
 
+    def test_caller_backup_replaces_the_installer_copy(self, tmp_path):
+        """F-7 backs AGENTS.md up before its first write; a copy here would be later.
+
+        A second copy taken after the instruction refresh would not hold the
+        original text, and in the same second it would overwrite the caller's.
+        """
+        repo = self._consumer(tmp_path, "# AGENTS\n\n## House rules\n\nNever touch vendor/.\n")
+        _write(repo / "CLAUDE.md", "# CLAUDE\n\nHouse rules.\n")
+
+        result = install_governance_hooks(repo, Path("."), backed_up_by_caller={"AGENTS.md"})
+
+        assert result.ok is True, result.errors
+        assert "Never touch vendor/." in (repo / "AGENTS.md").read_text(encoding="utf-8")
+        assert "checkpoint-projection BEGIN" in (repo / "AGENTS.md").read_text(encoding="utf-8")
+        assert list(repo.glob("AGENTS.md.bak.*")) == []
+        assert not any(Path(b).name.startswith("AGENTS.md.bak.") for b in result.backups)
+        # Only the named file is affected; other surfaces keep their own backup.
+        assert any(Path(b).name.startswith("CLAUDE.md.bak.") for b in result.backups)
+
     def test_missing_surfaces_are_created(self, tmp_path):
         repo = self._consumer(tmp_path, "# AGENTS\n")
 

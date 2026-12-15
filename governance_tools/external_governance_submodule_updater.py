@@ -1011,6 +1011,75 @@ def _find_agents_update_end(text: str, start: int) -> int | None:
     return start + custom_risk_heading.start()
 
 
+# The `##` sections the framework writes between the update-intent heading and the
+# risk-levels heading: these two in every released baseline, plus whatever the
+# source section names. The refresh replaces only these. Any other `##` section a
+# consumer keeps in that range is its own; replacing the whole range deleted one
+# (`## Product State Authority Rule`, lecroy-vse-toolkit, 2026-11-16) under a
+# successful status.
+FRAMEWORK_UPDATE_RANGE_HEADINGS = frozenset(
+    {"AI Governance Update Intent Rule", "AI Governance Memory Workflow Router"}
+)
+# One prefix for kept-section notes; F-7 forwards warnings carrying it.
+AGENTS_CONSUMER_SECTION_WARNING_PREFIX = "agents-consumer-section:"
+_LEVEL2_HEADING = re.compile(r"##[ \t]+(?P<title>.*?)(?:[ \t]+#+)?[ \t]*$")
+_GOVERNANCE_KEY = re.compile(r"<!--\s*governance:key=(?P<key>[^\s>]+)\s*-->")
+
+
+def _level2_headings(text: str) -> list[tuple[int, str]]:
+    """Offset and title of each `## ` heading outside fenced code blocks.
+
+    A fenced example inside the framework section may begin a line with `## `;
+    counting it as a heading would split that section and keep a fragment of it.
+    """
+    headings: list[tuple[int, str]] = []
+    fence: str | None = None
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        stripped = body.lstrip(" ")
+        if len(body) - len(stripped) <= 3 and stripped[:3] in ("```", "~~~"):
+            if fence is None:
+                fence = stripped[:3]
+            elif stripped.startswith(fence):
+                fence = None
+        elif fence is None:
+            match = _LEVEL2_HEADING.match(body)
+            if match:
+                headings.append((offset, match.group("title")))
+        offset += len(line)
+    return headings
+
+
+def _split_agents_update_range(
+    block: str, framework_titles: frozenset[str]
+) -> list[tuple[int, str | None, str, bool]]:
+    """Split the refreshed range into (offset, title, text, framework_owned) sections.
+
+    Text before the first `##` heading belongs to the heading the range starts at,
+    so it counts as framework text.
+    """
+    headings = _level2_headings(block)
+    bounds = [offset for offset, _title in headings] + [len(block)]
+    sections: list[tuple[int, str | None, str, bool]] = []
+    if bounds[0] > 0:
+        sections.append((0, None, block[: bounds[0]], True))
+    for (offset, title), next_offset in zip(headings, bounds[1:]):
+        sections.append((offset, title, block[offset:next_offset], title in framework_titles))
+    return sections
+
+
+def _consumer_section_note(line: int, title: str, text: str) -> str:
+    key = _GOVERNANCE_KEY.search(text)
+    label = f"`## {title}`" + (f" (governance:key={key.group('key')})" if key else "")
+    return (
+        f"{AGENTS_CONSUMER_SECTION_WARNING_PREFIX} AGENTS.md line {line} {label} sits in the "
+        "framework-refreshed range (Update Intent -> Risk Levels) but is not a framework "
+        "section; the refresh kept it, after the framework sections. Moving it below the "
+        "Risk Levels heading takes it out of that range."
+    )
+
+
 MEMORY_WORKFLOW_MARKER = "<!-- governance:key=memory_workflow -->"
 _ROUTER_HEADING = "## AI Governance Memory Workflow Router"
 
@@ -1046,9 +1115,10 @@ def replace_legacy_memory_writer_router_line(text: str) -> str:
 
     Only a whole line equal to the legacy text (trailing spaces/tabs allowed) is
     replaced, so a consumer that reworded the line keeps its wording, and its line
-    ending is preserved. Exception: the updater refresh replaces the framework-managed
-    section (Update Intent -> Risk Levels) wholesale, so an edited line inside that
-    section is overwritten; that refresh reports it (report-only) instead of keeping it.
+    ending is preserved. Exception: the updater refresh replaces the framework's own
+    `##` sections between Update Intent and Risk Levels wholesale, so an edited line
+    inside one of them is overwritten; that refresh reports it (report-only) instead of
+    keeping it. Consumer `##` sections in that range are kept, lines and all.
     Idempotent: the current line never matches the legacy pattern.
     """
     return _LEGACY_MEMORY_WRITER_LINE_PATTERN.sub(lambda _m: MEMORY_WRITER_ROUTER_LINE, text)
@@ -1233,13 +1303,28 @@ def _refresh_repo_local_instructions(
             start = current.find(start_marker)
             end = _find_agents_update_end(current, start) if start != -1 else None
             if start != -1 and end is not None and end > start:
-                # Report-only: the wholesale replacement drops an edited router line inside it.
-                section_warnings = memory_writer_router_line_diagnostics(
-                    current[start:end],
-                    first_line=current.count("\n", 0, start) + 1,
-                    overwritten=True,
-                )
-                updated = current[:start] + section + "\n" + current[end:]
+                block = current[start:end]
+                first_line = current.count("\n", 0, start) + 1
+                framework_titles = FRAMEWORK_UPDATE_RANGE_HEADINGS | {
+                    title for _offset, title in _level2_headings(section)
+                }
+                kept: list[str] = []
+                for offset, title, text, owned in _split_agents_update_range(
+                    block, framework_titles
+                ):
+                    line = first_line + block.count("\n", 0, offset)
+                    if owned:
+                        # Report-only: the replacement drops an edited router line inside it.
+                        section_warnings.extend(
+                            memory_writer_router_line_diagnostics(
+                                text, first_line=line, overwritten=True
+                            )
+                        )
+                    else:
+                        # Kept whole, in order, after the framework sections.
+                        kept.append(text.rstrip("\n") + "\n\n")
+                        section_warnings.append(_consumer_section_note(line, str(title), text))
+                updated = current[:start] + section + "\n" + "".join(kept) + current[end:]
             elif section.strip() in current:
                 updated = current
             elif start != -1:

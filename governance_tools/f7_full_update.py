@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
@@ -25,6 +26,7 @@ if __package__ in (None, ""):
 
 from governance_tools.agents_calibration_maturity import assess_agents_calibration_maturity
 from governance_tools.external_governance_submodule_updater import (
+    AGENTS_CONSUMER_SECTION_WARNING_PREFIX,
     MEMORY_WORKFLOW_ROUTER_WARNING_PREFIX,
     MEMORY_WRITER_ROUTER_LINE,
     SubmoduleUpdateError,
@@ -774,8 +776,12 @@ def _status_from_external_readiness(readiness: Any, repo_root: Path, framework_r
     return COMPLETED if _external_f7_completed(readiness, repo_root, framework_root) else PARTIALLY_UPDATED
 
 
-def _install_f7_hooks(repo_root: Path, framework_root: Path, codex_lifecycle: bool):
-    options = {"codex_lifecycle": True} if codex_lifecycle else {}
+def _install_f7_hooks(
+    repo_root: Path, framework_root: Path, codex_lifecycle: bool, *, backed_up_by_caller=frozenset(),
+):
+    options: dict[str, Any] = {"codex_lifecycle": True} if codex_lifecycle else {}
+    if backed_up_by_caller:
+        options["backed_up_by_caller"] = backed_up_by_caller
     return install_governance_hooks(repo_root, framework_root, **options)
 
 
@@ -928,6 +934,51 @@ def _run_external_contract_backend(
     )
 
 
+def _backup_agents_before_apply(repo_root: Path) -> Path | None:
+    """Copy AGENTS.md aside before the submodule apply writes anything.
+
+    The updater rewrites AGENTS.md before the hook installer runs, so the
+    installer's own backup only ever held the refreshed file, never the text
+    the refresh replaced. Never overwrites an earlier backup.
+    """
+    agents = repo_root / "AGENTS.md"
+    if not agents.is_file():
+        return None
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup = agents.with_name(f"AGENTS.md.bak.{stamp}")
+    counter = 1
+    while backup.exists():
+        backup = agents.with_name(f"AGENTS.md.bak.{stamp}-{counter}")
+        counter += 1
+    shutil.copy2(agents, backup)
+    return backup
+
+
+def _settle_agents_backup(repo_root: Path, backup: Path | None) -> tuple[str | None, list[str]]:
+    """Keep the pre-apply backup only when the apply changed AGENTS.md.
+
+    An unchanged file needs no recovery copy; leaving one behind on every run
+    would make each no-op apply dirty the consumer tree.
+    """
+    if backup is None:
+        return None, []
+    agents = repo_root / "AGENTS.md"
+    try:
+        unchanged = agents.is_file() and agents.read_bytes() == backup.read_bytes()
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        return str(backup), []
+    try:
+        backup.unlink()
+    except OSError as exc:
+        return str(backup), [
+            f"f7-diagnostic: AGENTS.md did not change, but its unused backup {backup} "
+            f"could not be removed ({type(exc).__name__}: {exc})"
+        ]
+    return None, []
+
+
 def _run_f7_full_update(
     *,
     repo_root: Path,
@@ -1008,6 +1059,32 @@ def _run_f7_full_update(
             warnings=apply_warnings,
         )
     if role == "submodule_consumer":
+        agents_backup: Path | None = None
+        if apply:
+            try:
+                agents_backup = _backup_agents_before_apply(repo_root)
+            except OSError as exc:
+                # No recovery copy, no rewrite: refuse before the first write.
+                return F7Result(
+                    ok=False,
+                    mode="apply",
+                    repo_root=str(repo_root),
+                    repo_role=role,
+                    f7_final_status=BLOCKED,
+                    stages={
+                        "governance_maturity_summary": _governance_maturity_stage(
+                            repo_root, framework_root
+                        )
+                    },
+                    errors=[
+                        "could not back up AGENTS.md before apply "
+                        f"({type(exc).__name__}: {exc}); nothing was changed"
+                    ],
+                    warnings=apply_warnings,
+                    update_receipt=skipped_update_receipt(
+                        "AGENTS.md backup failed before any writes"
+                    ),
+                )
         result = update_governance_submodule(
             repo=repo_root,
             submodule_path=submodule_path,
@@ -1037,7 +1114,10 @@ def _run_f7_full_update(
             # reports `blocked` after having already changed files on disk.
             stages["hook_validator_enforcement"] = BLOCKED
         elif apply:
-            hook_result = _install_f7_hooks(repo_root, repo_root / submodule_path, codex_lifecycle)
+            hook_result = _install_f7_hooks(
+                repo_root, repo_root / submodule_path, codex_lifecycle,
+                backed_up_by_caller=frozenset({"AGENTS.md"}) if agents_backup else frozenset(),
+            )
             # Install success is not hook safety: the installer that ran may be
             # older than the target, so the target's validator has the last word.
             post_install_errors = (
@@ -1104,21 +1184,34 @@ def _run_f7_full_update(
         changed_files.extend(protected_sync.get("changed_files") or [])
         if update_receipt.get("status") == "written":
             changed_files.append(str(update_receipt.get("path", RECEIPT_RELATIVE_PATH)))
-        warnings = [
+        # Last writer is done; keep the pre-apply copy only if AGENTS.md changed.
+        agents_backup_kept, agents_backup_warnings = _settle_agents_backup(repo_root, agents_backup)
+        warnings = []
+        if agents_backup_kept:
+            warnings.append(
+                "f7-diagnostic: AGENTS.md changed during this apply; F-7 kept a backup at "
+                f"{agents_backup_kept}, taken before its first write; review it before "
+                "discarding — repository-specific instructions may live there"
+            )
+        warnings.extend(agents_backup_warnings)
+        warnings.extend(
             f"f7-diagnostic: install replaced existing content and kept a backup at {backup}; "
             "review it before discarding — repository-specific instructions may live there"
             for backup in surface_backups
-        ]
+        )
         warnings.extend(apply_warnings)
-        # Report-only: the updater's router-line diagnostics would otherwise stay
-        # buried in the stage report details; status and ok are already decided.
+        # Report-only: the updater's router-line diagnostics and kept consumer
+        # sections would otherwise stay buried in the stage report details;
+        # status and ok are already decided.
         repo_local_report = (
             (result.full_update_stage_report.get("details") or {}).get("repo_local_instruction") or {}
         )
         surface_warnings.extend(
             warning
             for warning in repo_local_report.get("warnings", [])
-            if warning.startswith(MEMORY_WORKFLOW_ROUTER_WARNING_PREFIX)
+            if warning.startswith(
+                (MEMORY_WORKFLOW_ROUTER_WARNING_PREFIX, AGENTS_CONSUMER_SECTION_WARNING_PREFIX)
+            )
         )
         warnings.extend(f"f7-diagnostic: {warning}" for warning in surface_warnings)
         warnings.extend(
@@ -1134,7 +1227,10 @@ def _run_f7_full_update(
             changed_files=sorted(set(changed_files)),
             errors=result.errors,
             warnings=warnings,
-            details={"submodule_backend": asdict(result)},
+            details={
+                "submodule_backend": asdict(result),
+                **({"agents_pre_apply_backup": agents_backup_kept} if agents_backup_kept else {}),
+            },
             update_receipt=update_receipt,
         )
     if role == "external_contract_repo":

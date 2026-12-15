@@ -840,6 +840,107 @@ def test_refresh_repo_local_instructions_blocks_without_risk_heading(tmp_path: P
     assert agents.read_text(encoding="utf-8") == original
 
 
+# An older framework update section: verbose text, a `###` subsection and a fenced
+# example whose first line looks like a `##` heading. All of it is framework text.
+_STALE_UPDATE_INTENT = (
+    "## AI Governance Update Intent Rule\n\n"
+    "STALE_UPDATE_INTENT_TEXT\n\n"
+    "### F-7 Full Update Semantics\n\n"
+    "STALE_FRAMEWORK_SUBSECTION\n\n"
+    "```text\n"
+    "## STALE_FENCED_EXAMPLE\n"
+    "```\n\n"
+)
+_STALE_ROUTER = (
+    "## AI Governance Memory Workflow Router\n"
+    "<!-- governance:key=memory_workflow -->\n"
+    "- STALE_ROUTER_TEXT\n\n"
+)
+_CONSUMER_KEYED_SECTION = (
+    "## Product State Authority Rule\n"
+    "<!-- governance:key=product_state_authority -->\n\n"
+    "- Resolve product state from PLAN.md before handoff memory.\n"
+    "- Memory alone must not reopen a verified PASS milestone.\n"
+)
+_CONSUMER_UNKEYED_SECTION = "## Bench Lab Rules\n\n- Never flash the shared bench board.\n"
+
+
+@pytest.mark.parametrize(
+    ("layout", "kept"),
+    [
+        # The field shape (lecroy-vse-toolkit, 2026-11-16): consumer rule after the router.
+        ("after_router", [_CONSUMER_KEYED_SECTION]),
+        ("before_router", [_CONSUMER_KEYED_SECTION]),
+        ("two_sections", [_CONSUMER_KEYED_SECTION, _CONSUMER_UNKEYED_SECTION]),
+    ],
+)
+def test_refresh_keeps_consumer_sections_inside_the_update_range(
+    tmp_path: Path, layout: str, kept: list[str]
+) -> None:
+    """The refresh owns two `##` sections, not everything up to Risk Levels.
+
+    It used to replace the whole range, so a consumer rule placed between the
+    update-intent heading and the risk-levels heading was deleted with
+    `status: updated`, no error and no warning.
+    """
+    consumer, framework, _old_head, _new_head = _make_fixture(tmp_path)
+    agents = consumer / "AGENTS.md"
+    middle = {
+        "after_router": _STALE_ROUTER + _CONSUMER_KEYED_SECTION + "\n",
+        "before_router": _CONSUMER_KEYED_SECTION + "\n" + _STALE_ROUTER,
+        "two_sections": (
+            _CONSUMER_KEYED_SECTION + "\n" + _STALE_ROUTER + _CONSUMER_UNKEYED_SECTION + "\n"
+        ),
+    }[layout]
+    original = (
+        "# Consumer\n\n"
+        + _STALE_UPDATE_INTENT
+        + middle
+        + "## Repo-Specific Risk Levels\n\n- L1: docs only\n"
+    )
+    agents.write_text(original, encoding="utf-8")
+    _commit_all(consumer, "consumer instructions")
+
+    first = _refresh_repo_local_instructions(consumer, framework)
+    after_first = agents.read_text(encoding="utf-8")
+    _commit_all(consumer, "commit first refresh")
+    second = _refresh_repo_local_instructions(consumer, framework)
+
+    assert first["status"] == "updated", first["errors"]
+    # Every consumer section survives whole, once, in its original order.
+    for text in kept:
+        assert after_first.count(text) == 1, text
+    positions = [after_first.index(text) for text in kept]
+    assert positions == sorted(positions)
+    assert after_first.index("## Repo-Specific Risk Levels") > positions[-1]
+    # The framework sections were refreshed, not skipped.
+    assert "Read governance/F7_FULL_UPDATE.md." in after_first
+    for stale in (
+        "STALE_UPDATE_INTENT_TEXT",
+        "STALE_FRAMEWORK_SUBSECTION",
+        "STALE_FENCED_EXAMPLE",
+        "STALE_ROUTER_TEXT",
+    ):
+        assert stale not in after_first, stale
+    assert after_first.count("## AI Governance Memory Workflow Router") == 1
+    # Each kept section is reported by line; the fenced `##` line is not a section.
+    notes = [
+        warning
+        for warning in first["warnings"]
+        if warning.startswith(updater_module.AGENTS_CONSUMER_SECTION_WARNING_PREFIX)
+    ]
+    assert len(notes) == len(kept), notes
+    lines = original.splitlines()
+    for note, text in zip(notes, kept):
+        heading = text.splitlines()[0]
+        assert f"line {lines.index(heading) + 1} " in note, note
+        assert heading in note
+    assert "governance:key=product_state_authority" in notes[0]
+    # Keeping them is stable: a second refresh changes nothing.
+    assert second["status"] == "already_current", second["errors"]
+    assert agents.read_text(encoding="utf-8") == after_first
+
+
 def test_dry_run_local_tracking_fallback_cannot_claim_already_current(
     tmp_path: Path,
 ) -> None:
