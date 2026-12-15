@@ -135,6 +135,42 @@ def test_file_definitions_not_returned_by_codex_are_not_loaded(tmp_path, fake_se
     assert all(h["state"] == "installed_not_loaded" and not h["adopted"] for h in report["hooks"])
 
 
+def test_linked_worktree_reports_main_root_and_missing_hook_reason(tmp_path, fake_server, capsys):
+    main = tmp_path / "main"
+    linked = tmp_path / "linked"
+    subprocess.run(["git", "init", str(main)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(main), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "commit", "--allow-empty", "-m", "initial"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-b", "linked-test", str(linked)],
+                   check=True, capture_output=True)
+    _write_hooks(linked)
+    fake_server[0](hooks=[])
+    assert trust.main(["--repo", str(linked), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["linked_worktree"] is True
+    assert report["common_repo_root"] == str(main.resolve())
+    assert report["state"] == "installed_not_loaded"
+    assert all("linked git worktree" in h["reason"] and "independent git clone" in h["reason"]
+               for h in report["hooks"])
+    assert trust.main(["--repo", str(linked)]) == 0
+    output = capsys.readouterr().out
+    assert "linked_worktree: True" in output and str(main.resolve()) in output
+    assert "linked git worktree" in output
+
+
+def test_standalone_and_non_git_are_not_linked(tmp_path, fake_server):
+    repo = tmp_path / "standalone"
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    for root in (repo, tmp_path / "non-git"):
+        root.mkdir(exist_ok=True)
+        _write_hooks(root)
+        fake_server[0](hooks=[])
+        report = trust.inspect_codex_hook_trust(root)
+        assert report["linked_worktree"] is False
+        assert "common_repo_root" not in report
+        assert all("linked git worktree" not in h["reason"] for h in report["hooks"])
+
+
 def test_extra_configured_hook_is_not_silently_counted_as_trusted(tmp_path, fake_server):
     path = _write_hooks(tmp_path, extra=True)
     fake_server[0](hooks=_both(path))

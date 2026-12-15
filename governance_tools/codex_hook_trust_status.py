@@ -47,6 +47,31 @@ class _ProbeError(Exception):
     pass
 
 
+LINKED_WORKTREE_WARNING = (
+    "This directory is a linked git worktree: Codex resolves .codex/hooks.json "
+    "from the main repo root and ignores the linked worktree configuration. "
+    "Use an independent git clone or install in the main repo."
+)
+
+
+def linked_worktree_info(repo_root: str | Path) -> dict:
+    """Identify a linked worktree without modifying either repository."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+            cwd=repo_root, capture_output=True, text=True, encoding="utf-8", check=True, timeout=5,
+        )
+        paths = result.stdout.splitlines()
+        if len(paths) != 2:
+            return {"linked_worktree": False}
+        git_dir, common_dir = (Path(p).resolve() for p in paths)
+        if git_dir != common_dir:
+            return {"linked_worktree": True, "common_repo_root": str(common_dir.parent)}
+    except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
+        pass
+    return {"linked_worktree": False}
+
+
 def diagnostic_command(repo_root: str | Path) -> str:
     repo = str(repo_root)
     quoted = "'" + repo.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(repo)
@@ -264,11 +289,16 @@ def inspect_codex_hook_trust(
                         if row["state"] != "not_installed":
                             row.update(state="trust_unknown", enabled=None, trust_status=None,
                                        current_hash=None, adopted=False, reason=reason)
+    worktree = linked_worktree_info(repo)
+    if worktree["linked_worktree"]:
+        for row in rows:
+            if row["state"] == "installed_not_loaded":
+                row["reason"] += " " + LINKED_WORKTREE_WARNING
     states = {row["state"] for row in rows}
     priority = ("trust_unknown", "installed_modified", "installed_untrusted",
                 "installed_not_loaded", "not_installed", "installed_trusted")
     return {
-        "report_only": True, "probe_attempted": attempted,
+        **worktree, "report_only": True, "probe_attempted": attempted,
         "state": next(state for state in priority if state in states),
         "adopted": all(row["adopted"] for row in rows), "hooks": rows,
         "diagnostic_command": diagnostic_command(repo), "claim_boundary": CLAIM_BOUNDARY,
@@ -288,6 +318,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
+        print(f"linked_worktree: {report['linked_worktree']}")
+        if report["linked_worktree"]:
+            print(f"common_repo_root: {report['common_repo_root']}")
         for row in report["hooks"]:
             identity = row["event"]
             if row["group_index"] is not None:

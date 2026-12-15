@@ -35,6 +35,34 @@ def event(repo, source="startup", sid="known-session"):
             "session_id": sid, "cwd": str(repo)}
 
 
+def test_install_linked_worktree_warns_without_changing_main_hooks(repo, tmp_path):
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "commit", "--allow-empty", "-m", "initial"], check=True, capture_output=True)
+    linked = tmp_path / "linked"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", "linked-test", str(linked)],
+                   check=True, capture_output=True)
+    main_hooks = repo / ".codex" / "hooks.json"
+    main_hooks.parent.mkdir()
+    main_hooks.write_text('{"hooks": {}}', encoding="utf-8")
+    before = main_hooks.read_bytes()
+    args = [sys.executable, str(Path(session_start.__file__)), "--project-root", str(linked), "--install"]
+    for _ in range(2):
+        result = subprocess.run(args, text=True, capture_output=True, check=True)
+        output = json.loads(result.stdout)
+        assert output["linked_worktree"] is True
+        assert output["common_repo_root"] == str(repo)
+        assert "linked git worktree" in output["warning"] and "independent git clone" in output["warning"]
+        assert main_hooks.read_bytes() == before
+    assert (linked / ".codex" / "hooks.json").is_file()
+
+
+def test_install_standalone_has_no_worktree_warning(repo):
+    result = subprocess.run([sys.executable, str(Path(session_start.__file__)), "--project-root", str(repo),
+                             "--install"], text=True, capture_output=True, check=True)
+    assert json.loads(result.stdout) == {}
+    assert "warning" not in json.loads(result.stderr)
+
+
 def test_identity_survives_all_sources_and_keeps_candidate_bound(repo):
     first = run(event(repo), repo)
     envelope_path = Path(first["session_envelope_path"])
