@@ -161,6 +161,7 @@ class TestCheckFreshnessStatus:
         p = _write_plan(tmp_path, _make_plan("2026-02-26"))
         result = check_freshness(p, today=TODAY)
         assert result.status == STATUS_STALE
+        assert any("不需追加歷史" in warning for warning in result.warnings)
 
     def test_at_double_threshold_is_stale(self, tmp_path):
         # threshold=7, days=14 → STALE (≤ 14)
