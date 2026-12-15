@@ -15,7 +15,6 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from runtime_hooks.core._bound_session_start import establish_bound_session, git_toplevel, has_memory_delivery_opt_in
-from governance_tools.codex_hook_trust_status import LINKED_WORKTREE_WARNING, linked_worktree_info
 
 
 _root = git_toplevel
@@ -119,8 +118,13 @@ def install(project_root: Path) -> dict:
     root = project_root.resolve()
     if _root(str(root)) != root:
         raise ValueError("Install at the Git project root")
-    worktree = linked_worktree_info(root)
-    warning = {**worktree, "warning": LINKED_WORKTREE_WARNING} if worktree["linked_worktree"] else {}
+    try:
+        from governance_tools.codex_hook_trust_status import LINKED_WORKTREE_WARNING, linked_worktree_info
+    except ImportError:
+        warning = {}
+    else:
+        worktree = linked_worktree_info(root)
+        warning = {**worktree, "warning": LINKED_WORKTREE_WARNING} if worktree["linked_worktree"] else {}
     path = root / ".codex/hooks.json"
     if not path.resolve().is_relative_to(root):
         raise ValueError("Hook configuration escapes project root")

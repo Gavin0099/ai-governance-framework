@@ -54,6 +54,23 @@ LINKED_WORKTREE_WARNING = (
 )
 
 
+def _main_worktree_root(repo_root: str | Path, common_dir: Path) -> str | None:
+    try:
+        cfg = subprocess.run(
+            ["git", "config", "--file", str(common_dir / "config"), "--get", "core.worktree"],
+            cwd=repo_root, capture_output=True, text=True, encoding="utf-8", check=True, timeout=5,
+        )
+        wt = cfg.stdout.strip()
+        if wt:
+            wt_path = Path(wt)
+            return str((wt_path if wt_path.is_absolute() else (common_dir / wt_path)).resolve())
+    except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
+        pass
+    if common_dir.name == ".git":
+        return str(common_dir.parent)
+    return None
+
+
 def linked_worktree_info(repo_root: str | Path) -> dict:
     """Identify a linked worktree without modifying either repository."""
     try:
@@ -66,7 +83,10 @@ def linked_worktree_info(repo_root: str | Path) -> dict:
             return {"linked_worktree": False}
         git_dir, common_dir = (Path(p).resolve() for p in paths)
         if git_dir != common_dir:
-            return {"linked_worktree": True, "common_repo_root": str(common_dir.parent)}
+            return {
+                "linked_worktree": True,
+                "common_repo_root": _main_worktree_root(repo_root, common_dir),
+            }
     except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
         pass
     return {"linked_worktree": False}
@@ -290,7 +310,9 @@ def inspect_codex_hook_trust(
                             row.update(state="trust_unknown", enabled=None, trust_status=None,
                                        current_hash=None, adopted=False, reason=reason)
     worktree = linked_worktree_info(repo)
+    extra = {}
     if worktree["linked_worktree"]:
+        extra["linked_worktree_warning"] = LINKED_WORKTREE_WARNING
         for row in rows:
             if row["state"] == "installed_not_loaded":
                 row["reason"] += " " + LINKED_WORKTREE_WARNING
@@ -298,7 +320,7 @@ def inspect_codex_hook_trust(
     priority = ("trust_unknown", "installed_modified", "installed_untrusted",
                 "installed_not_loaded", "not_installed", "installed_trusted")
     return {
-        **worktree, "report_only": True, "probe_attempted": attempted,
+        **worktree, **extra, "report_only": True, "probe_attempted": attempted,
         "state": next(state for state in priority if state in states),
         "adopted": all(row["adopted"] for row in rows), "hooks": rows,
         "diagnostic_command": diagnostic_command(repo), "claim_boundary": CLAIM_BOUNDARY,
@@ -321,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"linked_worktree: {report['linked_worktree']}")
         if report["linked_worktree"]:
             print(f"common_repo_root: {report['common_repo_root']}")
+            print(f"warning: {report['linked_worktree_warning']}")
         for row in report["hooks"]:
             identity = row["event"]
             if row["group_index"] is not None:
