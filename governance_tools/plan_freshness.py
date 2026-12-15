@@ -193,7 +193,7 @@ def check_freshness(
         status = STATUS_STALE
         warnings.append(
             f"PLAN.md 已 {days_since} 天未更新（閾值: {threshold_days}d）"
-            f" — 請更新本週聚焦或變更歷史"
+            f" — 請核對並改寫現況欄位（本週聚焦／下一步），不需追加歷史"
         )
     else:
         status = STATUS_CRITICAL

@@ -602,6 +602,33 @@ def test_external_hook_root_is_reported_as_signal_conflict_not_blocker(tmp_path:
     assert summary.signal_conflicts[0].field == "hooks"
     assert summary.signal_conflicts[0].action == "manual_review_required"
     assert "Some governance signals conflict" in " ".join(summary.user_facing_status.reasons)
+    rendered = format_human(summary)
+    assert "| 本機 commit/push 檢查（Git hooks） | 外部設定（安裝／執行未驗證） |" in rendered
+    assert "| 本機 commit/push 檢查（Git hooks） | 未導入 |" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("root", "expected"),
+    [("inside_repo", "已可用"), ("external", "外部設定（安裝／執行未驗證）"), ("absent", "未導入")],
+)
+def test_human_adoption_summary_hook_root_status(root: str, expected: str) -> None:
+    value = governance_maturity_summary.SummaryValue("unknown", "test")
+    lines = governance_maturity_summary._derive_human_readable_adoption_summary(
+        user_facing_status=value,
+        framework_topology=value,
+        static_self_contained=value,
+        runtime_capable=value,
+        hook_config_framework_root=governance_maturity_summary.SummaryValue(root, "test"),
+        framework_pin_freshness=value,
+        lock_consistency=value,
+        repo_specific_rules_present=value,
+        domain_contract_present=value,
+        validator_surface_present=value,
+        memory_workflow_surface=value,
+        missing_surfaces=[],
+        cannot_claim=[],
+    )
+    assert any(f"| 本機 commit/push 檢查（Git hooks） | {expected} |" in line for line in lines)
 
 
 @pytest.mark.parametrize(
