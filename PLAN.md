@@ -1,7 +1,7 @@
 # PLAN.md - AI Governance Framework
 
 ## Canonical Planning Surface
-> **最後更新**: 2026-12-14
+> **最後更新**: 2026-12-15
 > **Owner**: GavinWu
 > **Freshness**: Sprint (7d)
 > **Created**: 2026-04-10
@@ -13,7 +13,7 @@
 | Current State | 依據與行動 |
 |---|---|
 | 北極星 | M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。 |
-| 優先序 | 既有候選依序為 #401/F16、#404、#334 成本／歸因、#327；各項仍須符合授權與准入。 |
+| 優先序 | #334 成本／Context（S1 已取證：鮮度檢查非追加主因，S3 待授權）、#327 導入診斷語意、#401 Model Select 日常採用；各項仍須符合授權與准入。 |
 | 模式 | F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。 |
 | 工作來源 | 用 `python -m governance_tools.plan_current_state` 核對 PLAN 與 GitHub，按需附 Task Packet 與 Run State。查詢過期、缺漏或失敗保留 UNKNOWN。 |
 | 下一步 | 核對 Framework 候選並去重；未知時不放行新工作。 |
