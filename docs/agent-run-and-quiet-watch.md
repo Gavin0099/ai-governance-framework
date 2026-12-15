@@ -145,6 +145,20 @@ follow the reviewer role's poll limit and read comments for the exact head.
 For CI, bind to one workflow run and its full head SHA. A passing run covers
 that workflow only. Each independent required check still needs its own result.
 
+Before waiting for a push run, decide per workflow whether this push can start
+it. Take each active workflow (`gh workflow list --all` shows disabled ones)
+and compare the pushed branch and files (`git diff --name-only <before>..<after>`)
+with its `on.push` `branches`, `paths` and `paths-ignore` filters. Record
+`NOT_TRIGGERED` and start no watch only when no active workflow can match.
+For example, `governance.yml` lists push paths without `docs/**`, so a
+docs-only merge to main starts no Governance Check push run; the PR run on the
+exact head is the evidence for that workflow only. Record `UNKNOWN` when a
+filter cannot be evaluated: a workflow without path filters, reusable or chained
+workflows, a missing workflow file, or a push GitHub may run regardless of
+paths (more than 1,000 commits, or a diff GitHub cannot generate). Look for a
+run bound to the full SHA a bounded number of times instead of waiting
+open-ended. Never report `NOT_TRIGGERED` or `UNKNOWN` as CI passed.
+
 Run the existing T0 command once as a supervised task from the Framework root
 and let the harness deliver its exit.
 
