@@ -795,7 +795,7 @@ def _derive_human_readable_adoption_summary(
             ),
             _capability_row(
                 "本機 commit/push 檢查（Git hooks）",
-                _capability_status(
+                "外部設定（安裝／執行未驗證）" if hook_config_framework_root.value == "external" else _capability_status(
                     hook_config_framework_root.value,
                     present_values={"inside_repo"},
                 ),
