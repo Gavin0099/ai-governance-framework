@@ -43,6 +43,24 @@ https://github.com/Gavin0099/ai-governance-framework.git
 
 ## 4. submodule 導入
 
+### Windows：checkout 前先確認路徑長度
+
+framework 有深層的歷史 artifacts，最長路徑為 225 字元。以本指南的 `additional\ai-governance-framework` 佈局，最深的檔案在任何根目錄下都會超過 260，Windows 上請直接用長路徑設定；短根目錄只能減少超限檔案數。在 consumer root 測量前綴，前綴長度 + 225 ≥ 260 就需要長路徑設定：
+
+```powershell
+("$PWD\additional\ai-governance-framework\").Length
+```
+
+checkout 時啟用長路徑（新導入用 `submodule add`，已宣告的 submodule 用 `submodule update`），並在完成後為該 submodule 的後續命令啟用：
+
+```powershell
+git -c core.longpaths=true submodule add https://github.com/Gavin0099/ai-governance-framework.git additional/ai-governance-framework
+git -c core.longpaths=true submodule update --init --recursive
+git -C additional/ai-governance-framework config core.longpaths true
+```
+
+第二個命令只寫入該 submodule 的本地設定，不會變更全域 Git 設定。Git for Windows 的 `core.longpaths` 不需要改 Windows 登錄；但檔案總管或其他工具開啟這些深層 artifacts 仍可能失敗（目前查無 runtime 或 verifier 讀取它們）。少了這個本地設定，submodule 內的 `git status` 會把深層檔案誤報為變動。完成後確認 `git -C additional/ai-governance-framework status --short` 輸出為空，且 `git submodule status` 沒有以 `-` 或 `+` 開頭的項目。checkout 失敗時先檢查本地變更，不要用 force、刪除資料夾或 reset 復原。
+
 ```powershell
 git submodule add https://github.com/Gavin0099/ai-governance-framework.git additional/ai-governance-framework
 git submodule update --init --recursive
@@ -174,6 +192,15 @@ adopt 後，至少應讓 `documents:` 指向像這些檔案：
 
 ## 11. 常見錯誤
 
+### SSH submodule URL 連不上
+
+TCP timeout（`Connection timed out`、`Test-NetConnection` 的 `TcpTestSucceeded False`）是網路、防火牆或連接埠問題，並非 SSH 金鑰或 repository 權限問題。若組織允許 HTTPS，先設定只供此 consumer 使用的本地 URL override，再執行 `git submodule update`，不必修改受追蹤的 `.gitmodules`：
+
+```powershell
+git config submodule.additional/ai-governance-framework.url <HTTPS URL>
+```
+不要停用 host verification 或 TLS；若沒有允許且可用的傳輸方式，請停止並向管理員升級處理。
+
 ### 只有 submodule，沒有 adopt
 
 這種情況通常會缺：
@@ -194,7 +221,7 @@ adopt 後，至少應讓 `documents:` 指向像這些檔案：
 ## 12. 最小導入順序
 
 1. 確認 source
-2. 加入 submodule 或 clone
+2. 加入 submodule 或 clone（Windows 先做 §4 路徑長度檢查）
 3. 執行 adopt
 4. 確認 baseline / memory / governance pack 存在
 5. 跑 drift / readiness / smoke
