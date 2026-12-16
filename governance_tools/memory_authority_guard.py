@@ -36,11 +36,15 @@ See: governance/MEMORY_AUTHORITY_CONTRACT.md
 from __future__ import annotations
 
 import argparse
+import copy
 import json
+import os
 import re
 import subprocess
 import sys
 from collections.abc import Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -506,6 +510,45 @@ def _git_path_is_ignored(project_root: Path, path: Path) -> bool:
     return completed.returncode == 0
 
 
+def _git_paths_ignored(project_root: Path, paths: Sequence[Path]) -> dict[str, bool]:
+    results: dict[str, bool] = {}
+    relatives: dict[bytes, list[str]] = {}
+    for path in paths:
+        key = str(path.resolve())
+        results[key] = False
+        try:
+            relative = path.resolve().relative_to(project_root.resolve()).as_posix()
+        except (ValueError, OSError):
+            continue
+        if relative.startswith("-"):
+            # The per-path command has no `--`, so git parses such a path as an
+            # option. Keep that exact verdict; batching must not change results.
+            results[key] = _git_path_is_ignored(project_root, path)
+            continue
+        relatives.setdefault(os.fsencode(relative), []).append(key)
+    if not relatives:
+        return results
+    completed = subprocess.run(
+        ["git", "-C", str(project_root), "check-ignore", "--stdin", "-z", "--"],
+        input=b"\0".join(relatives) + b"\0",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if completed.returncode not in (0, 1):
+        # A git error aborts the whole batch (e.g. a path inside a submodule
+        # gives rc 128). Fall back to the per-path query so one bad path
+        # cannot hide another path's verdict, exactly as before batching.
+        for path in paths:
+            results[str(path.resolve())] = _git_path_is_ignored(project_root, path)
+        return results
+    if completed.returncode == 0:
+        for relative in completed.stdout.split(b"\0"):
+            for key in relatives.get(relative, ()):
+                results[key] = True
+    return results
+
+
 def _artifact_is_valid_evidence_receipt(path: Path) -> bool:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -904,6 +947,16 @@ def check_daily_memory(
         if has_git_worktree:
             commit_exists_cache = _git_commits_exist(project_root, commit_hashes)
     ignored_path_cache: dict[str, bool] = {}
+    if project_root is not None and has_git_worktree:
+        candidates: list[Path] = []
+        for fpath, entries in file_entries:
+            if fpath.name < f"{_EVIDENCE_RECEIPT_ADVISORY_FROM}.md":
+                continue
+            for block in entries:
+                match = _TEST_EVIDENCE.search(block)
+                if match and _TEST_EVIDENCE_SUCCESS.search(match.group(1).strip()):
+                    candidates.extend(_existing_evidence_paths(match.group(1).strip(), project_root, policy))
+        ignored_path_cache = _git_paths_ignored(project_root, candidates)
 
     for fpath, entries in file_entries:
         for block in entries:
@@ -1317,6 +1370,28 @@ def filter_active_non_canonical_writer_violations(
 
 # ── aggregate ─────────────────────────────────────────────────────────────────
 
+_scan_cache: ContextVar[dict | None] = ContextVar("memory_authority_scan_cache", default=None)
+
+
+@contextmanager
+def shared_authority_scans():
+    """Share independent scans only inside one caller-controlled observation pair."""
+    token = _scan_cache.set({})
+    try:
+        yield
+    finally:
+        _scan_cache.reset(token)
+
+
+def _scan_once(key, scan):
+    cache = _scan_cache.get()
+    if cache is None:
+        return scan()
+    if key not in cache:
+        cache[key] = copy.deepcopy(scan())
+    return copy.deepcopy(cache[key])
+
+
 def run_guard(
     memory_root: Path,
     project_root: Path,
@@ -1347,8 +1422,10 @@ def run_guard(
     violations: list[dict[str, Any]] = []
 
     evidence_policy = load_evidence_root_policy(project_root)
-    daily_violations, daily_coverage = check_daily_memory(
-        memory_root, project_root, evidence_policy=evidence_policy
+    scan_key = (memory_root.resolve(), project_root.resolve(), evidence_policy)
+    daily_violations, daily_coverage = _scan_once(
+        (*scan_key, 'daily'),
+        lambda: check_daily_memory(memory_root, project_root, evidence_policy=evidence_policy),
     )
     violations.extend(daily_violations)
     if changed_files:
@@ -1359,10 +1436,14 @@ def run_guard(
         check_non_daily_session_shaped_memory_files(memory_root, changed_files)
     )
 
-    structural_violations, structural_coverage = check_structural_memory(memory_root)
+    structural_violations, structural_coverage = _scan_once(
+        (*scan_key, 'structural'), lambda: check_structural_memory(memory_root)
+    )
     violations.extend(structural_violations)
 
-    violations.extend(check_private_memory_cited(project_root))
+    violations.extend(_scan_once(
+        (*scan_key, 'private'), lambda: check_private_memory_cited(project_root)
+    ))
     if not skip_git:
         violations.extend(check_missing_canonical_memory(memory_root, project_root))
 
