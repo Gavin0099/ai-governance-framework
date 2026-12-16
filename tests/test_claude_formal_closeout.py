@@ -144,6 +144,18 @@ def test_self_hosted_consume_and_retry_recheck_live_code(prepared_self):
     assert not (r2._closeout_request_slot(root, SID).parent / "attempts").exists()
 
 
+def test_self_hosted_binding_covers_non_python_runtime_bytes(prepared_self):
+    root, source = prepared_self
+    before = owner(root)
+    sql = root / "codeburn/phase1/schema.sql"
+    sql.parent.mkdir(parents=True, exist_ok=True)
+    sql.write_bytes(b"-- drift after prepare\n")
+    with pytest.raises(ValueError, match="FRAMEWORK_DRIFT"):
+        cli.close_out(root, SID, REQUEST, source)
+    assert owner(root) == before
+    assert not r2._closeout_request_slot(root, SID).exists()
+
+
 def test_self_hosted_missing_binding_cannot_create_orphan_ref(self_hosted, tmp_path, monkeypatch):
     root = self_hosted
     monkeypatch.setattr(h, "FRAMEWORK", root)

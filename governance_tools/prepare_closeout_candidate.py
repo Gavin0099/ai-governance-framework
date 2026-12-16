@@ -143,7 +143,9 @@ def _self_hosted_digest(root: Path) -> str:
     # the index and exact live implementation/control bytes independently of it.
     controls = {".gitmodules", "governance/framework.lock.json", "schemas/closeout_receipt.schema.json",
                 "governance/runtime/runtime_phase_policy.yaml"}
-    sources = ("governance_tools/*.py", "runtime_hooks/*.py", "codeburn/*.py", "memory_pipeline/*.py",
+    # Whole directories, not only *.py: closeout also executes non-Python
+    # bytes such as codeburn/phase1/schema.sql. Ignored files stay excluded.
+    sources = ("governance_tools", "runtime_hooks", "codeburn", "memory_pipeline", "schemas",
                "governance/governance_decision_model.*.json")
     paths = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *sources)
     index = _git(root, "ls-files", "-z", "--stage", "--", *sources, *sorted(controls))
