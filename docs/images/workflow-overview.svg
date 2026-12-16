@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="252" viewBox="0 0 1000 252" role="img" aria-labelledby="title desc">
+<title id="title">四步治理流程</title><desc id="desc">事件觸發，任務檢查與派工，工程實作與留證，驗證與決策。僅已接線且具阻擋能力的閘門能阻擋。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#94a3b8"/></marker></defs>
+<g font-family="'Noto Sans TC','Microsoft JhengHei','PingFang TC','Noto Sans CJK TC',system-ui,sans-serif">
+<rect x="0" y="0" width="1000" height="252" rx="14" fill="#0b1220" stroke="none"/>
+<text x="30" y="33" text-anchor="start" font-size="22" fill="#f1f5f9" font-weight="700">四步治理流程</text>
+<text x="30" y="54" text-anchor="start" font-size="14" fill="#94a3b8" font-weight="400">Governed agent workflow</text>
+<rect x="30" y="70" width="220" height="118" rx="10" fill="#142942" stroke="#2563a6"/>
+<text x="43" y="91" text-anchor="start" font-size="13" fill="#a9cef5" font-weight="700">01</text>
+<text x="140" y="116" text-anchor="middle" font-size="19" fill="#dbeafe" font-weight="700">事件觸發</text>
+<text x="140" y="138" text-anchor="middle" font-size="13" fill="#a9cef5" font-weight="500">Hook</text>
+<text x="140" y="166" text-anchor="middle" font-size="12" fill="#a9cef5" font-weight="400">工作階段・專案身分</text>
+<path d="M252 129 H268" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round" fill="none" marker-end="url(#arrow)"/>
+<rect x="270" y="70" width="220" height="118" rx="10" fill="#102e32" stroke="#348c80"/>
+<text x="283" y="91" text-anchor="start" font-size="13" fill="#a7e3d6" font-weight="700">02</text>
+<text x="380" y="116" text-anchor="middle" font-size="19" fill="#d1fae5" font-weight="700">任務檢查與派工</text>
+<text x="380" y="138" text-anchor="middle" font-size="13" fill="#a7e3d6" font-weight="500">Check &amp; Route</text>
+<text x="380" y="166" text-anchor="middle" font-size="12" fill="#a7e3d6" font-weight="400">規則・記憶・模型與工具</text>
+<path d="M492 129 H508" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round" fill="none" marker-end="url(#arrow)"/>
+<rect x="510" y="70" width="220" height="118" rx="10" fill="#30251a" stroke="#b3843e"/>
+<text x="523" y="91" text-anchor="start" font-size="13" fill="#f4cf8a" font-weight="700">03</text>
+<text x="620" y="116" text-anchor="middle" font-size="19" fill="#fef3c7" font-weight="700">工程實作與留證</text>
+<text x="620" y="138" text-anchor="middle" font-size="13" fill="#f4cf8a" font-weight="500">Execute &amp; Evidence</text>
+<text x="620" y="166" text-anchor="middle" font-size="12" fill="#f4cf8a" font-weight="400">程式差異・測試・結果</text>
+<path d="M732 129 H748" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round" fill="none" marker-end="url(#arrow)"/>
+<rect x="750" y="70" width="220" height="118" rx="10" fill="#281e40" stroke="#8765bb"/>
+<text x="763" y="91" text-anchor="start" font-size="13" fill="#d4c6f9" font-weight="700">04</text>
+<text x="860" y="116" text-anchor="middle" font-size="19" fill="#ede9fe" font-weight="700">驗證與決策</text>
+<text x="860" y="138" text-anchor="middle" font-size="13" fill="#d4c6f9" font-weight="500">Verify &amp; Decide</text>
+<text x="860" y="166" text-anchor="middle" font-size="12" fill="#d4c6f9" font-weight="400">放行或暫停・適用交接</text>
+<text x="30" y="214" text-anchor="start" font-size="13" fill="#bdccdf" font-weight="400">只在已接線且具阻擋能力的範圍內執行 gate；正式交付仍須符合授權。</text>
+<text x="30" y="235" text-anchor="start" font-size="13" fill="#94a3b8" font-weight="400">工作階段收尾可另行發生，依平台與狀態處理；記憶不自動增加權限。</text>
+</g>
+</svg>
