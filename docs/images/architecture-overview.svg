@@ -1,0 +1,183 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1748" viewBox="0 0 1000 1748" role="img" aria-labelledby="diagram-title diagram-desc">
+<title id="diagram-title">AI Governance Framework 整體架構</title>
+<desc id="diagram-desc">中文主標、英文副標。工作前治理、工程實作、證據與決策、任務交付與工作階段收尾、長期記憶；虛線表示條件事件、觀測或回饋。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8.7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#93a5bf"/></marker></defs>
+<g font-family="'Noto Sans TC','Microsoft JhengHei','PingFang TC','Noto Sans CJK TC',system-ui,sans-serif">
+<rect x="0" y="0" width="1000" height="1748" rx="18" fill="#0b1220" stroke="none" stroke-width="1.3"/>
+<text x="76" y="42" font-size="30" fill="#f1f5f9" font-weight="750" text-anchor="start">AI Governance Framework</text>
+<text x="76" y="68" font-size="18" fill="#b4c3d9" font-weight="500" text-anchor="start">整體系統架構  /  System architecture</text>
+<rect x="76" y="88" width="848" height="62" rx="8" fill="#24344a" stroke="#50647f" stroke-width="1"/>
+<text x="500" y="109" font-size="20" fill="#f1f5f9" font-weight="700" text-anchor="middle">使用者與專案負責人</text>
+<text x="500" y="126" font-size="13" fill="#bdccdf" font-weight="400" text-anchor="middle">User / Owner</text>
+<text x="500" y="143" font-size="13" fill="#bdccdf" font-weight="400" text-anchor="middle">需求・授權・預算・驗收條件</text>
+<rect x="76" y="169" width="848" height="66" rx="8" fill="#24344a" stroke="#50647f" stroke-width="1"/>
+<text x="500" y="192" font-size="20" fill="#f1f5f9" font-weight="700" text-anchor="middle">原生平台轉接層</text>
+<text x="500" y="209" font-size="13" fill="#bdccdf" font-weight="400" text-anchor="middle">Native platform adapters</text>
+<text x="500" y="226" font-size="13" fill="#bdccdf" font-weight="400" text-anchor="middle">Codex・Claude Code・Copilot・Antigravity・Gemini CLI</text>
+<path d="M500 150 V169" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+
+<rect x="76" y="254" width="848" height="321" rx="14" fill="#10243b" stroke="#3f7ab2" stroke-width="1.3"/>
+<rect x="92" y="267" width="42" height="27" rx="6" fill="#1b3858" stroke="#3f7ab2" stroke-width="0.8"/>
+<text x="113" y="286" font-size="15" fill="#a9cef5" font-weight="700" text-anchor="middle">01</text>
+<text x="145" y="286" font-size="21" fill="#dbeafe" font-weight="700" text-anchor="start">工作前治理</text>
+<text x="906" y="285" font-size="13" fill="#a9cef5" font-weight="400" text-anchor="end">Pre-task governance / Pre Hook</text>
+<path d="M500 344 V352 H295 V360" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M500 352 H705 V360" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M295 420 V427 H500 V438" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M705 420 V427 H500" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M500 494 V508" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="98" y="290" width="804" height="54" rx="8" fill="#1b3858" stroke="#3f7ab2" stroke-width="1"/>
+<text x="500" y="315" font-size="20" fill="#dbeafe" font-weight="700" text-anchor="middle">工作階段啟動與提示事件</text>
+<text x="500" y="332" font-size="13" fill="#a9cef5" font-weight="400" text-anchor="middle">SessionStart / Prompt</text>
+<rect x="98" y="360" width="394" height="60" rx="8" fill="#1b3858" stroke="#3f7ab2" stroke-width="1"/>
+<text x="295" y="380" font-size="19" fill="#dbeafe" font-weight="700" text-anchor="middle">權威規則與領域契約</text>
+<text x="295" y="397" font-size="13" fill="#a9cef5" font-weight="400" text-anchor="middle">Authority / Domain Contract</text>
+<text x="295" y="414" font-size="13" fill="#a9cef5" font-weight="400" text-anchor="middle">來源・規則包・授權</text>
+<rect x="508" y="360" width="394" height="60" rx="8" fill="#1b3858" stroke="#3f7ab2" stroke-width="1"/>
+<text x="705" y="380" font-size="20" fill="#dbeafe" font-weight="700" text-anchor="middle">可信記憶投遞</text>
+<text x="705" y="397" font-size="13" fill="#a9cef5" font-weight="400" text-anchor="middle">Memory Delivery</text>
+<text x="705" y="414" font-size="13" fill="#a9cef5" font-weight="400" text-anchor="middle">身分・鮮度・上下文預算</text>
+<rect x="98" y="438" width="804" height="56" rx="8" fill="#1b3858" stroke="#3f7ab2" stroke-width="1"/>
+<text x="500" y="464" font-size="20" fill="#dbeafe" font-weight="700" text-anchor="middle">任務契約與前置檢查</text>
+<text x="500" y="481" font-size="13" fill="#a9cef5" font-weight="400" text-anchor="middle">Task Contract / Pre-task Check</text>
+<rect x="98" y="508" width="804" height="55" rx="8" fill="#1b3858" stroke="#3f7ab2" stroke-width="1"/>
+<text x="500" y="533.5" font-size="20" fill="#dbeafe" font-weight="700" text-anchor="middle">模型選擇與能力路由</text>
+<text x="500" y="550.5" font-size="13" fill="#a9cef5" font-weight="400" text-anchor="middle">Model Select · T0–T3 / Profile / Effort</text>
+
+<rect x="76" y="595" width="848" height="223" rx="14" fill="#102c30" stroke="#398f80" stroke-width="1.3"/>
+<rect x="92" y="608" width="42" height="27" rx="6" fill="#194740" stroke="#398f80" stroke-width="0.8"/>
+<text x="113" y="627" font-size="15" fill="#a7e3d6" font-weight="700" text-anchor="middle">02</text>
+<text x="145" y="627" font-size="21" fill="#d1fae5" font-weight="700" text-anchor="start">工程實作</text>
+<text x="906" y="626" font-size="13" fill="#a7e3d6" font-weight="400" text-anchor="end">Agent execution</text>
+<path d="M500 687 V701 H227 V722" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M500 701 V722" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M629 757 H644" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<rect x="98" y="634" width="804" height="53" rx="8" fill="#194740" stroke="#398f80" stroke-width="1"/>
+<text x="500" y="658.5" font-size="20" fill="#d1fae5" font-weight="700" text-anchor="middle">主控編排與代理派工</text>
+<text x="500" y="675.5" font-size="13" fill="#a7e3d6" font-weight="400" text-anchor="middle">Orchestrator / Agent Host</text>
+<rect x="98" y="722" width="258" height="70" rx="8" fill="#194740" stroke="#398f80" stroke-width="1"/>
+<text x="227" y="747" font-size="19" fill="#d1fae5" font-weight="700" text-anchor="middle">確定性工具</text>
+<text x="227" y="764" font-size="13" fill="#a7e3d6" font-weight="400" text-anchor="middle">T0 Deterministic Tools</text>
+<text x="227" y="781" font-size="13" fill="#a7e3d6" font-weight="400" text-anchor="middle">Git・CI・測試・解析</text>
+<rect x="371" y="722" width="258" height="70" rx="8" fill="#194740" stroke="#398f80" stroke-width="1"/>
+<text x="500" y="747" font-size="19" fill="#d1fae5" font-weight="700" text-anchor="middle">AI 代理與子代理</text>
+<text x="500" y="764" font-size="13" fill="#a7e3d6" font-weight="400" text-anchor="middle">AI Agent / Subagents</text>
+<text x="500" y="781" font-size="13" fill="#a7e3d6" font-weight="400" text-anchor="middle">分析・設計・實作・除錯</text>
+<rect x="644" y="722" width="258" height="70" rx="8" fill="#194740" stroke="#398f80" stroke-width="1"/>
+<text x="773" y="747" font-size="18" fill="#d1fae5" font-weight="700" text-anchor="middle">工具與子代理事件</text>
+<text x="773" y="764" font-size="13" fill="#a7e3d6" font-weight="400" text-anchor="middle">Tool / Subagent Hooks</text>
+<text x="773" y="781" font-size="13" fill="#a7e3d6" font-weight="400" text-anchor="middle">適用檢查與事件觀測</text>
+<path d="M227 792 V804 H500 V818" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M500 792 V804" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M773 792 V804 H500" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<rect x="76" y="840" width="848" height="309" rx="14" fill="#302419" stroke="#ba853e" stroke-width="1.3"/>
+<rect x="92" y="853" width="42" height="27" rx="6" fill="#4c371f" stroke="#ba853e" stroke-width="0.8"/>
+<text x="113" y="872" font-size="15" fill="#f4cf8a" font-weight="700" text-anchor="middle">03</text>
+<text x="145" y="872" font-size="21" fill="#fef3c7" font-weight="700" text-anchor="start">證據與決策</text>
+<text x="906" y="871" font-size="13" fill="#f4cf8a" font-weight="400" text-anchor="end">Post-task governance / Post Hook</text>
+<path d="M500 942 V951 H295 V960" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M500 951 H705 V960" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M295 1020 V1028 H500 V1039" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M705 1020 V1028 H500" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M500 1095 V1101 H295 V1107" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M500 1101 H705 V1107" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="98" y="884" width="804" height="58" rx="8" fill="#4c371f" stroke="#ba853e" stroke-width="1"/>
+<text x="500" y="903" font-size="20" fill="#fef3c7" font-weight="700" text-anchor="middle">工程成果與原始證據</text>
+<text x="500" y="920" font-size="13" fill="#f4cf8a" font-weight="400" text-anchor="middle">Artifact Evidence</text>
+<text x="500" y="937" font-size="13" fill="#f4cf8a" font-weight="400" text-anchor="middle">差異・測試・工具收據・原生遙測</text>
+<rect x="98" y="960" width="394" height="60" rx="8" fill="#4c371f" stroke="#ba853e" stroke-width="1"/>
+<text x="295" y="980" font-size="19" fill="#fef3c7" font-weight="700" text-anchor="middle">後置檢查與驗證器</text>
+<text x="295" y="997" font-size="13" fill="#f4cf8a" font-weight="400" text-anchor="middle">Post-task Check / Validators</text>
+<text x="295" y="1014" font-size="13" fill="#f4cf8a" font-weight="400" text-anchor="middle">契約・範圍・證據・領域規則</text>
+<rect x="508" y="960" width="394" height="60" rx="8" fill="#4c371f" stroke="#ba853e" stroke-width="1"/>
+<text x="705" y="980" font-size="20" fill="#fef3c7" font-weight="700" text-anchor="middle">獨立技術審查</text>
+<text x="705" y="997" font-size="13" fill="#f4cf8a" font-weight="400" text-anchor="middle">Independent Review</text>
+<text x="705" y="1014" font-size="13" fill="#f4cf8a" font-weight="400" text-anchor="middle">精確候選版本・獨立技術判斷</text>
+<rect x="98" y="1039" width="804" height="56" rx="8" fill="#4c371f" stroke="#ba853e" stroke-width="1"/>
+<text x="500" y="1065" font-size="20" fill="#fef3c7" font-weight="700" text-anchor="middle">決策閘門與宣稱上限</text>
+<text x="500" y="1082" font-size="13" fill="#f4cf8a" font-weight="400" text-anchor="middle">Decision Gate / Claim Ceiling</text>
+<rect x="98" y="1107" width="394" height="31" rx="8" fill="#194740" stroke="#398f80" stroke-width="1"/>
+<text x="295" y="1120.5" font-size="15" fill="#d1fae5" font-weight="700" text-anchor="middle">符合交付條件</text>
+<text x="295" y="1137.5" font-size="10" fill="#a7e3d6" font-weight="400" text-anchor="middle">Eligible for task delivery</text>
+<rect x="508" y="1107" width="394" height="31" rx="8" fill="#542e3d" stroke="#b66a7c" stroke-width="1"/>
+<text x="705" y="1120.5" font-size="15" fill="#ffe4e6" font-weight="700" text-anchor="middle">證據或授權不足：暫停</text>
+<text x="705" y="1137.5" font-size="10" fill="#ffc2cb" font-weight="400" text-anchor="middle">HOLD / BLOCKED</text>
+<path d="M902 1067 H944 V660 H902" fill="none" stroke="#ba853e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="956" y="1010" transform="rotate(-90 956 1010)" fill="#f4cf8a" font-size="13">可修正且已授權：回到實作</text>
+
+<rect x="76" y="1176" width="410" height="223" rx="14" fill="#281f40" stroke="#8464bd" stroke-width="1.3"/>
+<rect x="92" y="1189" width="42" height="27" rx="6" fill="#3e305d" stroke="#8464bd" stroke-width="0.8"/>
+<text x="113" y="1208" font-size="15" fill="#d4c6f9" font-weight="700" text-anchor="middle">04A</text>
+<text x="145" y="1208" font-size="21" fill="#ede9fe" font-weight="700" text-anchor="start">任務交付</text>
+<text x="468" y="1207" font-size="13" fill="#d4c6f9" font-weight="400" text-anchor="end">Task delivery</text>
+<rect x="506" y="1176" width="418" height="223" rx="14" fill="#281f40" stroke="#8464bd" stroke-width="1.3"/>
+<rect x="522" y="1189" width="42" height="27" rx="6" fill="#3e305d" stroke="#8464bd" stroke-width="0.8"/>
+<text x="543" y="1208" font-size="15" fill="#d4c6f9" font-weight="700" text-anchor="middle">04B</text>
+<text x="575" y="1208" font-size="21" fill="#ede9fe" font-weight="700" text-anchor="start">工作階段收尾</text>
+<text x="906" y="1207" font-size="13" fill="#d4c6f9" font-weight="400" text-anchor="end">Session closeout</text>
+<rect x="96" y="1223" width="370" height="43" rx="8" fill="#3e305d" stroke="#8464bd" stroke-width="1"/>
+<text x="281" y="1242.5" font-size="17" fill="#ede9fe" font-weight="700" text-anchor="middle">提交與 PR 候選</text>
+<text x="281" y="1259.5" font-size="12" fill="#d4c6f9" font-weight="400" text-anchor="middle">Commit / PR Candidate</text>
+<path d="M281 1266 V1278" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="96" y="1278" width="370" height="50" rx="8" fill="#3e305d" stroke="#8464bd" stroke-width="1"/>
+<text x="281" y="1301" font-size="18" fill="#ede9fe" font-weight="700" text-anchor="middle">負責人合併閘門</text>
+<text x="281" y="1318" font-size="13" fill="#d4c6f9" font-weight="400" text-anchor="middle">Owner Merge Gate · 五項條件</text>
+<path d="M281 1328 V1339" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="96" y="1339" width="370" height="46" rx="8" fill="#3e305d" stroke="#8464bd" stroke-width="1"/>
+<text x="281" y="1360" font-size="17" fill="#ede9fe" font-weight="700" text-anchor="middle">正式合併與交付證據</text>
+<text x="281" y="1377" font-size="12" fill="#d4c6f9" font-weight="400" text-anchor="middle">Authorized merge / delivery evidence</text>
+<rect x="526" y="1223" width="378" height="50" rx="8" fill="#3e305d" stroke="#8464bd" stroke-width="1"/>
+<text x="715" y="1246" font-size="18" fill="#ede9fe" font-weight="700" text-anchor="middle">適用的停止／結束事件</text>
+<text x="715" y="1263" font-size="13" fill="#d4c6f9" font-weight="400" text-anchor="middle">Native Stop / SessionEnd</text>
+
+
+<path d="M715 1273 V1286 H584 V1295" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M715 1286 V1295" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M715 1286 H846 V1295" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="526" y="1295" width="116" height="75" rx="8" fill="#24344a" stroke="#50647f" stroke-width="1"/>
+<text x="584" y="1322.5" font-size="16" fill="#f1f5f9" font-weight="700" text-anchor="middle">不結案</text>
+<text x="584" y="1339.5" font-size="11" fill="#bdccdf" font-weight="400" text-anchor="middle">No-op</text>
+<text x="584" y="1356.5" font-size="12" fill="#bdccdf" font-weight="400" text-anchor="middle">一般回合</text>
+<rect x="657" y="1295" width="116" height="75" rx="8" fill="#3e305d" stroke="#8464bd" stroke-width="1"/>
+<text x="715" y="1322.5" font-size="16" fill="#ede9fe" font-weight="700" text-anchor="middle">可信交接</text>
+<text x="715" y="1339.5" font-size="11" fill="#d4c6f9" font-weight="400" text-anchor="middle">Checkpoint</text>
+<text x="715" y="1356.5" font-size="12" fill="#d4c6f9" font-weight="400" text-anchor="middle">適用事件</text>
+<rect x="788" y="1295" width="116" height="75" rx="8" fill="#3e305d" stroke="#8464bd" stroke-width="1"/>
+<text x="846" y="1322.5" font-size="16" fill="#ede9fe" font-weight="700" text-anchor="middle">正式結案</text>
+<text x="846" y="1339.5" font-size="11" fill="#d4c6f9" font-weight="400" text-anchor="middle">Receipt</text>
+<text x="846" y="1356.5" font-size="11" fill="#d4c6f9" font-weight="400" text-anchor="middle">已準備且合格</text>
+<text x="281" y="1319" font-size="10" fill="#f1f5f9" font-weight="400" text-anchor="start"></text>
+<text x="281" y="1393" font-size="12" fill="#d4c6f9" font-weight="400" text-anchor="middle">不符任一條件即 HOLD</text>
+<text x="715" y="1387" font-size="12" fill="#d4c6f9" font-weight="400" text-anchor="middle">依平台與狀態選擇；不等於每次 Stop</text>
+<rect x="76" y="1424" width="848" height="153" rx="14" fill="#152133" stroke="#50647f" stroke-width="1.3"/>
+<rect x="92" y="1437" width="42" height="27" rx="6" fill="#24344a" stroke="#50647f" stroke-width="0.8"/>
+<text x="113" y="1456" font-size="15" fill="#bdccdf" font-weight="700" text-anchor="middle">05</text>
+<text x="145" y="1456" font-size="21" fill="#f1f5f9" font-weight="700" text-anchor="start">長期記憶閉環</text>
+<text x="906" y="1455" font-size="13" fill="#bdccdf" font-weight="400" text-anchor="end">Durable memory</text>
+<path d="M281 1385 V1409 H295 V1471" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<path d="M715 1370 V1409 H295" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<path d="M846 1370 V1409 H715" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<rect x="98" y="1471" width="394" height="73" rx="8" fill="#24344a" stroke="#50647f" stroke-width="1"/>
+<text x="295" y="1497.5" font-size="19" fill="#f1f5f9" font-weight="700" text-anchor="middle">正式記憶紀錄</text>
+<text x="295" y="1514.5" font-size="13" fill="#bdccdf" font-weight="400" text-anchor="middle">Canonical Memory Record</text>
+<text x="295" y="1531.5" font-size="13" fill="#bdccdf" font-weight="400" text-anchor="middle">Daily・Active Task・Review</text>
+<rect x="508" y="1471" width="394" height="73" rx="8" fill="#24344a" stroke="#50647f" stroke-width="1"/>
+<text x="705" y="1497.5" font-size="19" fill="#f1f5f9" font-weight="700" text-anchor="middle">審查後的長期知識</text>
+<text x="705" y="1514.5" font-size="13" fill="#bdccdf" font-weight="400" text-anchor="middle">Eligibility / Promotion Review</text>
+<text x="705" y="1531.5" font-size="13" fill="#bdccdf" font-weight="400" text-anchor="middle">候選知識須符合資格並審查</text>
+<path d="M492 1507 H508" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M76 1507 H43 V390 H76" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="29" y="1190" transform="rotate(-90 29 1190)" fill="#b4c3d9" font-size="14">下次工作：驗證來源後按需載入，不增加權限</text>
+<rect x="76" y="1597" width="848" height="68" rx="10" fill="#152133" stroke="#50647f" stroke-width="1.3"/>
+<text x="500" y="1621" font-size="19" fill="#f1f5f9" font-weight="700" text-anchor="middle">橫向服務：診斷、用量與多庫導入</text>
+<text x="500" y="1644" font-size="14" fill="#b4c3d9" font-weight="400" text-anchor="middle">CodeBurn · Metrics · Diagnostics · Adoption / Fleet</text>
+<path d="M92 1690 H146" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="158" y="1695" font-size="14" fill="#b4c3d9" font-weight="400" text-anchor="start">主要責任／條件流程</text>
+<path d="M392 1690 H446" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="458" y="1695" font-size="14" fill="#b4c3d9" font-weight="400" text-anchor="start">適用事件、觀測或回饋</text>
+<text x="76" y="1723" font-size="14" fill="#b4c3d9" font-weight="400" text-anchor="start">各平台實際接線、阻擋能力及成本改善須分別驗證；本圖不表示每一步均已自動化。</text>
+<path d="M500 235 V290 M500 575 V634 M500 818 V884" fill="none" stroke="#93a5bf" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M295 1138 V1161 H281 V1223" fill="none" stroke="#93a5bf" stroke-width="1.8" marker-end="url(#arrow)"/>
+<path d="M902 646 H975 V1248 H904" fill="none" stroke="#8464bd" stroke-width="1.8" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+</g>
+</svg>

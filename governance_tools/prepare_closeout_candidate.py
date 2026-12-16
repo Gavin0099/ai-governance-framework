@@ -138,7 +138,32 @@ def preflight_r2_consumer_capability(consumer_root: Path, framework_root: Path) 
         return {"status": "R2_PREFLIGHT_ERROR", "reason": f"{type(exc).__name__}: {exc}"}
 
 
+def _self_hosted_digest(root: Path) -> str:
+    # The project can have ongoing work (including closeout artifacts). Bind
+    # the index and exact live implementation/control bytes independently of it.
+    controls = {".gitmodules", "governance/framework.lock.json", "schemas/closeout_receipt.schema.json",
+                "governance/runtime/runtime_phase_policy.yaml"}
+    # Whole directories, not only *.py: closeout also executes non-Python
+    # bytes such as codeburn/phase1/schema.sql. Ignored files stay excluded.
+    # governance/runtime holds policy read at closeout, including the stdlib
+    # JSON twin of runtime_phase_policy used when PyYAML is absent.
+    sources = ("governance_tools", "runtime_hooks", "codeburn", "memory_pipeline", "schemas",
+               "governance/runtime", "governance/governance_decision_model.*.json")
+    paths = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *sources)
+    index = _git(root, "ls-files", "-z", "--stage", "--", *sources, *sorted(controls))
+    digests = {}
+    for relative in sorted(controls.union(filter(None, paths.split("\0")))):
+        path = ownership._path(root, relative)
+        digests[relative] = ownership._digest(path) if path.exists() else None
+    data = json.dumps([index, digests], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
 def _validated_binding_fields(consumer: Path, framework: Path) -> dict[str, str]:
+    if consumer == framework:
+        return {"layout": "self_hosted", "relative_path": ".",
+                "checkout_head": _git(framework, "rev-parse", "--verify", "HEAD"),
+                "controls_sha256": _self_hosted_digest(framework)}
     relative = framework.relative_to(consumer).as_posix()
     return {
         "relative_path": relative,
@@ -151,7 +176,7 @@ def _validated_binding_fields(consumer: Path, framework: Path) -> dict[str, str]
 
 
 def framework_binding_identity(consumer_root: Path, framework_root: Path) -> dict[str, str]:
-    """Return the canonical three-way framework binding identity for a submodule consumer.
+    """Return the self-hosted identity or the consumer's three-way submodule binding.
 
     Cooperative correctness boundary (not tamper protection against hostile local writers).
     """
@@ -234,7 +259,7 @@ def prepare(consumer_root: Path, framework_root: Path, session_id: str,
     root, framework = validate_framework_binding(consumer_root, framework_root)
     binding = (
         _validated_binding_fields(root, framework)
-        if framework != root and framework.is_relative_to(root)
+        if framework.is_relative_to(root)
         else None
     )
     policy_binding = gate_policy_binding_identity(root)
@@ -267,8 +292,7 @@ def prepare(consumer_root: Path, framework_root: Path, session_id: str,
         locked_root, locked_framework = validate_framework_binding(root, framework)
         if binding is not None:
             _require(
-                locked_framework != locked_root
-                and locked_framework.is_relative_to(locked_root)
+                locked_framework.is_relative_to(locked_root)
                 and _validated_binding_fields(locked_root, locked_framework) == binding,
                 "framework binding drifted before candidate reservation",
             )

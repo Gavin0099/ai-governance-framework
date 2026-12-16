@@ -41,93 +41,7 @@ AI Agent 可以快速修改程式，但長時間、多階段或跨 Agent 的任�
 
 下圖呈現框架的**邏輯責任與資料流**，不是每個平台的逐事件 call graph，也不是所有路徑已全面自動化的宣告。實際接線以平台 Adapter、Consumer 配置與驗收證據為準。
 
-```mermaid
-flowchart TD
-    U["User / Owner<br/>需求、授權、預算與完成條件"] --> H["Agent Platform / Native Adapters<br/>Codex · Claude Code · Copilot · Antigravity · Gemini CLI"]
-    subgraph PRE["01 · PRE HOOK / 工作前治理"]
-        direction TB
-        S["SessionStart / Prompt<br/>身分、Repo、Worktree、事件正規化"]
-        A["Authority & Rule Loading<br/>Canonical 文件、Domain Contract、Rule Packs"]
-        M["Memory Delivery<br/>驗證來源、鮮度與 Context 預算"]
-        C["Pre-task Check / Task Contract<br/>Allowed Scope、Evidence、Done Definition"]
-        R["Model Select<br/>T0–T3 路由、Profile、Effort、Fallback"]
-        S --> A
-        S --> M
-        A --> C
-        M --> C
-        C --> R
-    end
-    H --> S
-    subgraph EXEC["02 · AGENT EXECUTION / 工程實作"]
-        direction TB
-        O["Orchestrator / Agent Host<br/>Task Packet、Run State、角色與依賴"]
-        T["T0 Deterministic Tools<br/>Git、CI、測試、證據解析"]
-        W["AI Agent / Subagents<br/>分析、設計、實作、除錯"]
-        P["Tool / Subagent Hooks<br/>適用的操作檢查與事件觀測"]
-        O --> T
-        O --> W
-        W -.-> P
-    end
-    R --> O
-    subgraph POST["03 · POST TASK / 證據與決策"]
-        direction TB
-        E["Artifact Evidence<br/>Diff、測試結果、Tool Receipt、Native Telemetry"]
-        V["Post-task Check & Validators<br/>Contract、Scope、Evidence、Domain Rules"]
-        Q["Independent Review<br/>Exact candidate、獨立技術判斷"]
-        D{"Applicable Decision / Claim Ceiling"}
-        E --> V
-        E --> Q
-        V --> D
-        Q --> D
-    end
-    T --> E
-    W --> E
-    P -.-> E
-    D -->|"可修正且已授權"| O
-    D -->|"缺證據、權限或有衝突"| X["HOLD / BLOCKED<br/>保留原因與必要決策"]
-    subgraph DELIVERY["04A · TASK DELIVERY / 任務交付"]
-        direction TB
-        G["Commit / PR Candidate<br/>遵守既有 Git 授權"] --> I{"Owner Merge Gate<br/>五項條件均成立"}
-        I -->|"Eligible + 授權"| F["Merge / Delivery Evidence"]
-    end
-    D -->|"符合工作交付條件"| G
-    I -->|"不符合"| X
-    subgraph CLOSE["04B · SESSION CLOSEOUT / 工作階段收尾"]
-        direction TB
-        N{"Native Stop / SessionEnd<br/>依平台與 Session 狀態"}
-        N -->|"普通回合停止"| J["No-op / 保留工作狀態"]
-        N -->|"可信交接"| K["Checkpoint / Handoff"]
-        N -->|"已準備且符合正式結案條件"| L["Canonical Receipt / Completion<br/>適用的 ownership release"]
-    end
-    O -.-> N
-    F -.->|"如工作階段同時結束"| N
-    subgraph MEM["05 · DURABLE MEMORY / 記憶閉環"]
-        direction TB
-        B["Canonical Memory Record<br/>Daily、Active Task、Review、Knowledge Candidate"]
-        Y{"Eligibility / Promotion Review"}
-        Z["Reviewed Durable Knowledge"]
-        B --> Y
-        Y -->|"符合資格且已審查"| Z
-    end
-    K --> B
-    L --> B
-    F -.->|"適用的正式交付紀錄"| B
-    B -.->|"驗證後按需讀取"| M
-    Z -.->|"依任務需要載入"| A
-    E -.-> MET["Cross-cutting: Metrics / Diagnostics<br/>CodeBurn、Hook coverage、成本與鮮度"]
-    F -.-> MET
-    MET -.->|"提供改善依據，不自動改規則"| U
-    classDef pre fill:#dbeafe,stroke:#2563eb,color:#172554;
-    classDef exec fill:#ccfbf1,stroke:#0f766e,color:#134e4a;
-    classDef post fill:#fef3c7,stroke:#b45309,color:#78350f;
-    classDef delivery fill:#ede9fe,stroke:#7c3aed,color:#3b0764;
-    classDef memory fill:#e2e8f0,stroke:#64748b,color:#1e293b;
-    class S,A,M,C,R pre;
-    class O,T,W,P exec;
-    class E,V,Q,D,X post;
-    class G,I,F,N,J,K,L delivery;
-    class B,Y,Z,MET memory;
-```
+![AI Governance Framework 整體系統架構（中文主標、英文副標）](docs/images/architecture-overview.svg)
 
 實線表示邏輯上的主要流程或條件分支；虛線表示適用的事件、觀測或回饋關係，不代表所有平台均有自動接線。Validator 結果可作為獨立 Review 的證據，但不取代 Review。正式任務交付與 Session Closeout 可以發生在不同時點；普通 Stop 不等於 Task DONE，也不等於 Session End。
 
@@ -310,17 +224,7 @@ Commit、Push、Merge、Publish 與 Release 依既有授權，不由 Agent 的 r
 
 Closeout 的目的不是多產生一份漂亮摘要，而是確認本 Session 的工作狀態、證據與未完成事項，依適用契約完成正式紀錄、Checkpoint 或交接。
 
-```mermaid
-flowchart TD
-    P["Prepare session-bound candidate in advance"] -.-> V
-    E["Native Stop / SessionEnd or explicit entry"] --> S{"Platform and session state"}
-    S -->|"ordinary turn"| N["No-op"]
-    S -->|"checkpoint / handoff"| H["Verified working-state handoff"]
-    S -->|"formal closeout path"| V{"Prepared identity, authority, evidence and lifecycle valid?"}
-    V -->|"No / unknown"| B["HOLD / preserve ownership and state as applicable"]
-    V -->|"Yes; applicable event or authorized entry"| C["Canonical closeout, eligible memory writes and required artifacts"]
-    C --> R["Verify completion marker and applicable ownership release"]
-```
+![工作階段收尾與正式結案流程（中文主標、英文副標）](docs/images/session-closeout.svg)
 
 - Candidate 只是待驗證輸入，不能自己變成 canonical verdict。
 - 正式流程依 Session/Provider/Repo/Worktree 與適用版本、授權、證據核對；已準備不等於已完成。

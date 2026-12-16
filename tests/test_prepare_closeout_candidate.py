@@ -176,7 +176,10 @@ def test_self_hosted_preparation_uses_bound_session_and_existing_r2(self_hosted)
     assert report["state"] == owner(self_hosted)["state"] == "OWNED"
     candidate = json.loads((self_hosted / report["candidate_identity"]["relative_path"]).read_bytes())
     assert candidate["session_id"] == "session-A"
-    assert "framework_binding" not in candidate
+    binding = candidate["framework_binding"]
+    assert binding["layout"] == "self_hosted" and binding["relative_path"] == "."
+    assert binding["checkout_head"] == git(self_hosted, "rev-parse", "HEAD")
+    assert len(bytes.fromhex(binding["controls_sha256"])) == 32
     assert candidate["gate_policy_binding"]["relative_path"] == "governance/gate_policy.yaml"
     assert report["closeout_executed"] is False
 
@@ -187,6 +190,7 @@ def test_self_hosted_preparation_to_native_stop_releases(self_hosted, monkeypatc
     result = invoke_self(self_hosted, inputs={**INPUT, "tools_used": []})
     assert result.returncode == 0, result.stdout + result.stderr
     monkeypatch.setattr(entry, "_FRAMEWORK_ROOT", self_hosted)
+    monkeypatch.setattr(preparation, "__file__", str(self_hosted / ENTRY))
     monkeypatch.setattr(sys, "argv", ["closeout", "--project-root", str(self_hosted),
                                      "--agent-id", "codex", "--trigger-mode", "native_hook",
                                      "--session-id", "session-A", "--format", "json", "--no-ledger-write"])

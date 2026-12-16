@@ -10,18 +10,193 @@ Every refusal asserts side-effect absence as well as the error, because a
 rejection on its own is not evidence of safety.
 """
 import json
+import shutil
+import subprocess
+import sys
 
 import pytest
 
 from governance_tools import claude_formal_closeout as cli
 from governance_tools import closeout_attestation as attestation
 from governance_tools import closeout_handoff as h
+from governance_tools import native_closeout_publisher as native
+from governance_tools import prepare_closeout_candidate as preparation
 from governance_tools import shared_closeout_ownership as r2
+from tests.test_prepare_closeout_candidate import (  # noqa: F401 - fixtures
+    ENTRY, FRAMEWORK, INPUT, SUBMODULE, _isolate_inherited_git_env, environment, framework_source,
+    git, invoke_self, self_hosted, start_self)
 from tests.test_shared_closeout_ownership import prepare, owner
 from tests.test_claude_closeout_admission import (  # noqa: F401 - fixtures
     ENVELOPE, SID, ready, repo, start_claude, write_rows, claude_rows)
 
 REQUEST = "please close out this session"
+
+
+def test_self_hosted_formal_closeout_and_next_prepare(self_hosted, tmp_path):
+    root = self_hosted
+    # Run both entries from the disposable checkout, including the reader of
+    # A's immutable finalization that B's preparation invokes.
+    for package in ("governance_tools", "runtime_hooks", "memory_pipeline", "codeburn", "schemas"):
+        shutil.copytree(FRAMEWORK / package, root / package, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    for policy in ("governance/runtime/runtime_phase_policy.yaml",
+                   "governance/governance_decision_model.v2.6.json"):
+        (root / policy).parent.mkdir(exist_ok=True)
+        shutil.copyfile(FRAMEWORK / policy, root / policy)
+    start_claude(root)
+    prepared = invoke_self(root, inputs={**INPUT, "tools_used": []})
+    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
+    before = owner(root)
+    assert before["state"] == "OWNED"
+    source = write_rows(tmp_path / "claude.jsonl", claude_rows(root))
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "governance_tools.claude_formal_closeout",
+         "--project-root", str(root), "--session-id", SID, "--owner-request", REQUEST,
+         "--transcript-path", str(source)], cwd=root, env=environment(), capture_output=True,
+        text=True, encoding="utf-8", timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["status"] == "FINALIZED" and report["transcript_ingestion"] == "VERIFIED"
+    record = owner(root)
+    assert report["owner_state"] == record["state"] == "RELEASED"
+    receipt = json.loads((root / r2._receipt_relative(record)).read_bytes())
+    assert receipt["r2_binding"]["candidate_identity"] == before["candidate_identity"]
+    canonical = json.loads((root / f"artifacts/runtime/closeouts/{SID}.json").read_bytes())
+    assert canonical["closeout_status"] == "valid"
+    request = h._read(r2._closeout_request_slot(root, SID))
+    candidate = json.loads((root / before["candidate_identity"]["relative_path"]).read_bytes())
+    assert request["binding"]["framework"] == candidate["framework_binding"]
+    start_claude(root, "session-B")
+    second = invoke_self(root, sid="session-B")
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert owner(root)["state"] == "OWNED" and owner(root)["session_id"] == "session-B"
+    assert owner(root)["generation"] == before["generation"] + 1
+
+
+@pytest.fixture
+def prepared_self(self_hosted, tmp_path, monkeypatch):
+    root = self_hosted
+    start_claude(root)
+    result = invoke_self(root)
+    assert result.returncode == 0, result.stdout + result.stderr
+    monkeypatch.setattr(h, "FRAMEWORK", root)
+    monkeypatch.setattr(preparation, "__file__", str(root / ENTRY))
+    return root, write_rows(tmp_path / "claude.jsonl", claude_rows(root))
+
+
+@pytest.mark.parametrize("change, error", [
+    ("external", "FRAMEWORK_ROOT_MISMATCH"),
+    ("unregistered", "exactly one submodule registration"),
+    ("registered", "FRAMEWORK_DRIFT"),
+    ("head", "FRAMEWORK_DRIFT"),
+    ("control", "FRAMEWORK_DRIFT"),
+    ("tamper", "PAYLOAD_MISMATCH"),
+    ("override", "Git environment overrides unsupported: GIT_INDEX_FILE"),
+])
+def test_self_hosted_refuses_changed_binding(prepared_self, framework_source, monkeypatch, change, error):
+    root, source = prepared_self
+    before = owner(root)
+    if change == "external":
+        monkeypatch.setattr(h, "FRAMEWORK", framework_source)
+    elif change in {"registered", "unregistered"}:
+        git(root, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet",
+            str(framework_source), SUBMODULE)
+        if change == "unregistered":
+            git(root, "config", "--file", ".gitmodules", f"submodule.{SUBMODULE}.path", "elsewhere")
+        (root / "governance/framework.lock.json").write_text(json.dumps({
+            "adopted_commit": git(root / SUBMODULE, "rev-parse", "HEAD")}))
+        git(root, "add", ".gitmodules", "governance/framework.lock.json")
+        git(root, "commit", "-qm", "fixture switches to a consumer")
+        monkeypatch.setattr(h, "FRAMEWORK", root / SUBMODULE)
+        monkeypatch.setattr(preparation, "__file__", str(root / SUBMODULE / ENTRY))
+    elif change == "head":
+        git(root, "commit", "--allow-empty", "-qm", "fixture HEAD drift")
+    elif change == "control":
+        (root / "governance/framework.lock.json").write_bytes(b"{}")
+    elif change == "tamper":
+        path = root / before["candidate_identity"]["relative_path"]
+        candidate = json.loads(path.read_bytes())
+        candidate["framework_binding"]["controls_sha256"] = "0" * 64
+        path.write_bytes(h.canonical_bytes(candidate))
+    else:
+        monkeypatch.setenv("GIT_INDEX_FILE", str(root / ".git/index"))
+    with pytest.raises(ValueError, match=error):
+        cli.close_out(root, SID, REQUEST, source)
+    assert owner(root) == before
+    assert not r2._closeout_request_slot(root, SID).exists()
+    assert not (root / "artifacts/runtime/closeout-receipts").exists()
+
+
+def test_self_hosted_consume_and_retry_recheck_live_code(prepared_self):
+    root, source = prepared_self
+    payload = dict(hook_event_name="SessionEnd", session_id=SID, cwd=str(root),
+                   transcript_path=str(source), reason="owner_request")
+    attestation.record(root, SID, REQUEST)
+    result = cli.publisher.publish(root, payload, deadline_ms=30000)
+    with (root / ENTRY).open("ab") as stream:
+        stream.write(b"\n# drift\n")
+    with pytest.raises(h.HandoffError, match="FRAMEWORK_DRIFT"):
+        cli.publisher.publish(root, payload, deadline_ms=30000)
+    with pytest.raises(h.HandoffError, match="FRAMEWORK_DRIFT"):
+        h.consume_exact_request(root, result["request_id"], session_id=SID,
+                                provider=h.ClaudeTranscriptProvider(root))
+    assert owner(root)["state"] == "OWNED"
+    assert not (r2._closeout_request_slot(root, SID).parent / "attempts").exists()
+
+
+@pytest.mark.parametrize("relative", ["codeburn/phase1/schema.sql",
+                                      "governance/runtime/runtime_phase_policy.json"])
+def test_self_hosted_binding_covers_non_python_runtime_bytes(prepared_self, relative):
+    root, source = prepared_self
+    before = owner(root)
+    changed = root / relative
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.write_bytes(b"drift after prepare\n")
+    with pytest.raises(ValueError, match="FRAMEWORK_DRIFT"):
+        cli.close_out(root, SID, REQUEST, source)
+    assert owner(root) == before
+    assert not r2._closeout_request_slot(root, SID).exists()
+
+
+def test_self_hosted_missing_binding_cannot_create_orphan_ref(self_hosted, tmp_path, monkeypatch):
+    root = self_hosted
+    monkeypatch.setattr(h, "FRAMEWORK", root)
+    monkeypatch.setattr(preparation, "__file__", str(root / ENTRY))
+    prepare(root, session_start=start_claude)  # Legacy, correctly hashed but unbound candidate.
+    source = write_rows(tmp_path / "claude.jsonl", claude_rows(root))
+    with pytest.raises(h.HandoffError, match="FRAMEWORK_BINDING_MISSING"):
+        cli.close_out(root, SID, REQUEST, source)
+    assert not (root / h.NATIVE_AREA / SID).exists()
+    assert owner(root)["state"] == "OWNED"
+
+
+def test_self_hosted_drift_during_capture_prevents_publication(prepared_self, monkeypatch):
+    root, source = prepared_self
+    capture = native._capture
+
+    def change_control(*args, **kwargs):
+        ref = capture(*args, **kwargs)
+        (root / ".gitmodules").write_bytes(b"# drift\n")
+        return ref
+
+    monkeypatch.setattr(native, "_capture", change_control)
+    with pytest.raises(h.HandoffError, match="FRAMEWORK_CONTROL_DRIFT"):
+        cli.close_out(root, SID, REQUEST, source)
+    assert not r2._closeout_request_slot(root, SID).exists()
+    assert owner(root)["state"] == "OWNED"
+
+
+def test_self_hosted_native_publisher_still_refuses(self_hosted, tmp_path, monkeypatch):
+    root = self_hosted
+    monkeypatch.setattr(h, "FRAMEWORK", root)
+    start_self(root)
+    assert invoke_self(root).returncode == 0
+    source = tmp_path / "codex.jsonl"
+    payload = dict(hook_event_name="SessionEnd", session_id=SID, cwd=str(root),
+                   transcript_path=str(source), reason="other")
+    with pytest.raises(h.HandoffError, match="FRAMEWORK_ROOT_MISMATCH"):
+        native.publish(root, payload, deadline_ms=30000)
+    assert not r2._closeout_request_slot(root, SID).exists()
 
 
 def released(root):
