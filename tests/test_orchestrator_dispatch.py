@@ -146,6 +146,7 @@ def test_head_change_between_dependent_routes_holds_later_route(worktree, monkey
     repo, head = worktree
     packet, digest = _packet(repo, [_route("first"), _route("second", prerequisite="first")])
     finish_attempt = orchestrator_status._finish_attempt
+    advanced = []
 
     def finish_then_advance_head(state, attempt, outcome, packet_data):
         finish_attempt(state, attempt, outcome, packet_data)
@@ -153,6 +154,7 @@ def test_head_change_between_dependent_routes_holds_later_route(worktree, monkey
         if attempt["stage"] == "first" and outcome["status"] == "COMPLETED":
             _git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                  "commit", "--allow-empty", "-m", "Advance HEAD")
+            advanced.append(_git(repo, "rev-parse", "HEAD"))
 
     monkeypatch.setattr(orchestrator_status, "_finish_attempt", finish_then_advance_head)
     result = orchestrator_dispatch.advance_codex(
@@ -164,7 +166,8 @@ def test_head_change_between_dependent_routes_holds_later_route(worktree, monkey
     attempt = next(item for item in result["advance"]["attempts"] if item["stage"] == "second")
     receipt = json.loads((repo / attempt["evidence_ref"]).read_text(encoding="utf-8"))
     assert receipt["preflight"]["attempts"][0]["acceptance_reason"] == "worktree_head_mismatch"
-    assert result.get("status") != "COMPLETED"
+    assert receipt["expected_head"] == head
+    assert len(advanced) == 1 and advanced[0] != head
 
 
 def test_head_change_after_preflight_before_model_read_holds(worktree, monkeypatch):
