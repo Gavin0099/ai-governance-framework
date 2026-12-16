@@ -688,11 +688,15 @@ def _run_protected_closeout_with_lease(
     trigger_mode="wrapper", entrypoint="governance_tools.session_closeout_entry",
     ledger_write_allowed=None, after_begin=None, after_run=None, before_receipt_material=None,
     generation: int | None = None, closeout_mode: str | None = None,
+    begin_receipt_identity: str | None = None, resume_receipt_identity: str | None = None,
 ) -> dict:
     """Run under the caller's uninterrupted R2 lease; never acquire another lock.
 
     The after-begin callback durably binds a handoff attempt to the reservation.
-    Failure leaves HOLD intact and must not replay the core.
+    Failure leaves HOLD intact. Only the same verified handoff interrupted
+    after reservation but before binding may resume its last unbound claim,
+    and only when its recorded begin intent matches that reservation.
+    Once bound, the core must never be replayed.
     """
     project_root = ownership._lease(lease)
     ownership._require(trigger_mode in ALLOWED_TRIGGER_MODES
@@ -709,7 +713,16 @@ def _run_protected_closeout_with_lease(
     candidate = _verify_direct_closeout_framework_binding(lease, session_id)
     if agent_id.strip().lower() == "codex" and trigger_mode == "native_hook":
         _verify_codex_stop_tool_claims(lease, session_id, candidate)
-    reserved = ownership.begin_closeout(lease, session_id, generation)
+    if resume_receipt_identity is None:
+        reserved = ownership.begin_closeout(lease, session_id, generation, receipt_identity=begin_receipt_identity)
+    else:
+        ownership._require(
+            begin_receipt_identity is None and lease.verified_handoff is not None
+            and lease.verified_handoff["session_id"] == session_id
+            and after_begin is not None and trigger_mode == "wrapper" and closeout_mode is None,
+            "RELEASE_PROOF_INVALID", "resume requires a verified handoff and attempt binding",
+        )
+        reserved = ownership.resume_begun_closeout(lease, session_id, generation, resume_receipt_identity)
     if after_begin is not None:
         after_begin(reserved)
     hook_options = {}

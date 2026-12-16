@@ -7,7 +7,7 @@ identity is a correctness boundary, not protection from hostile local writers.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
@@ -1053,6 +1053,17 @@ def _claim(lease, request):
     return path, a
 
 
+def _begin_intent_path(root, request, attempt):
+    return r2._path(root, _base(root, request["binding"]["session_id"])
+                    + "/begin-intent/" + attempt["attempt_id"] + ".json")
+
+
+def _begin_intent_record(request, attempt, receipt_identity):
+    return {"schema_version": "1.0", "request_id": request["request_id"],
+            "request_sha256": _sha(canonical_bytes(request)), "attempt_id": attempt["attempt_id"],
+            "generation": request["binding"]["generation"], "receipt_identity": receipt_identity}
+
+
 def _bind_attempt(lease, path, attempt, owner):
     _require(attempt["receipt_identity"] in (None, owner["receipt_identity"]), "RECEIPT_RESERVATION_CONFLICT")
     attempt = {**attempt, "receipt_identity": owner["receipt_identity"]}
@@ -1075,9 +1086,13 @@ def _ingestion_record(request, attempt):
             "transcript": request["binding"]["transcript"], "state": "VERIFIED"}
 
 
-def _ingestion_proof(root, request, attempt):
-    path = r2._path(root, _base(root, request["binding"]["session_id"])
+def _ingestion_path(root, request, attempt):
+    return r2._path(root, _base(root, request["binding"]["session_id"])
                     + "/ingestion/" + attempt["attempt_id"] + ".json")
+
+
+def _ingestion_proof(root, request, attempt):
+    path = _ingestion_path(root, request, attempt)
     _require(path.is_file() and canonical_bytes(_read(path)) == canonical_bytes(_ingestion_record(request, attempt)),
              "TRANSCRIPT_INGESTION_UNCONFIRMED")
     return path
@@ -1283,6 +1298,41 @@ def _finalize(lease, request):
             "execution_origin": ORIGIN, "fixture_only": request["schema_version"] == "1.0"}
 
 
+def _can_resume_from_begin(root, request, owner, attempts):
+    """Check for this handoff's reservation before its first core invocation."""
+    b = request["binding"]
+    if (owner["state"] != "HOLD" or owner["hold_reason"] != "closeout_pending"
+            or owner["receipt_identity"] is None or owner["session_id"] != b["session_id"]
+            or owner["generation"] != b["generation"] or not attempts
+            or any(a["receipt_identity"] is not None for _, a in attempts)):
+        return False
+    attempt = attempts[-1][1]
+    try:
+        # Other entries mint their own identity. An exact match ties this
+        # reservation to our begin, and the unbound claim means after_begin
+        # never finished the mandatory binding that precedes the core.
+        intent = _begin_intent_path(root, request, attempt)
+        expected = _begin_intent_record(request, attempt, owner["receipt_identity"])
+        if not intent.is_file() or intent.read_bytes() != canonical_bytes(expected):
+            return False
+        if (r2._path(root, r2._receipt_relative(owner)).exists()
+                or _receipt_material_path(root, request, attempt).exists()
+                or _ingestion_path(root, request, attempt).exists()
+                or _release_path(root, b).exists() or _finalized_path(root, b).exists()
+                or r2._completion(root, b["session_id"])):
+            return False
+        db = r2._path(root, "artifacts/codeburn_closeout_ingest.db")
+        try:
+            db.stat()
+        except FileNotFoundError:
+            return True
+        transcript = r2._path(root, b["transcript"]["immutable_locator"])
+        return _ingestion_count(db, b["session_id"], transcript, b["native_event"]["provider"]) == 0
+    except (OSError, r2.OwnershipError, sqlite3.Error):
+        # An unreadable marker or database cannot establish absence.
+        return False
+
+
 def _validate_recovery_owner(lease, request, owner):
     """Read-only proof chain shared by status and recovery; never binds attempts."""
     root, b = r2._lease(lease), request["binding"]
@@ -1296,10 +1346,13 @@ def _validate_recovery_owner(lease, request, owner):
         return {"status": "UNKNOWN", "reason": "NO_RECOVERY_PENDING"}
     if owner["hold_reason"] not in {"closeout_pending", "failed", r2._CANONICAL_CLOSEOUT_MISMATCH}:
         return {"status": "UNKNOWN", "reason": "PREPARATION_HOLD"}
-    linked = [(p, a) for p, a in _attempts(root, request) if a["receipt_identity"] is not None]
+    attempts = _attempts(root, request)
+    linked = [(p, a) for p, a in attempts if a["receipt_identity"] is not None]
     receipt_path = r2._path(root, r2._receipt_relative(owner))
     if not linked:
         _require(not receipt_path.exists(), "MISSING_RESERVED_ATTEMPT")
+        if _can_resume_from_begin(root, request, owner, attempts):
+            return {"status": "RECOVERABLE", "recovery_kind": "resume_from_begin"}
         return {"status": "EARLY_HOLD_UNKNOWN", "reason": "NO_BOUND_ATTEMPT"}
     _require(len(linked) == 1 and linked[0][1]["receipt_identity"] == owner["receipt_identity"],
              "RECEIPT_RESERVATION_CONFLICT")
@@ -1340,6 +1393,13 @@ def validate_recovery_readiness(lease, request, provider):
     return _validate_recovery_owner(lease, request, owner)
 
 
+def _ingestion_count(db, sid, transcript, provider_name):
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        return conn.execute("SELECT COUNT(*) FROM step_ingestion_provenance p JOIN steps s ON p.step_id=s.step_id "
+                            "WHERE s.session_id=? AND p.provider=? AND p.source_artifact_path=?",
+                            (sid, provider_name, str(transcript))).fetchone()[0]
+
+
 def _verify_ingestion(root, sid, transcript, provider_name):
     """Verify actual persisted ingestor rows, not the fail-silent bridge return.
 
@@ -1350,11 +1410,7 @@ def _verify_ingestion(root, sid, transcript, provider_name):
     _require(provider_name in {p for _, p in _VERSIONS.values()}, "TRANSCRIPT_INGESTION_UNCONFIRMED")
     db = r2._path(root, "artifacts/codeburn_closeout_ingest.db")
     _require(db.is_file(), "TRANSCRIPT_INGESTION_UNCONFIRMED")
-    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
-        count = conn.execute("SELECT COUNT(*) FROM step_ingestion_provenance p JOIN steps s ON p.step_id=s.step_id "
-                             "WHERE s.session_id=? AND p.provider=? AND p.source_artifact_path=?",
-                             (sid, provider_name, str(transcript))).fetchone()[0]
-    _require(count > 0, "TRANSCRIPT_INGESTION_UNCONFIRMED")
+    _require(_ingestion_count(db, sid, transcript, provider_name) > 0, "TRANSCRIPT_INGESTION_UNCONFIRMED")
 
 
 def consume_exact_request(consumer_root: Path, request_id: str, *, session_id: str,
@@ -1381,26 +1437,38 @@ def consume_exact_request(consumer_root: Path, request_id: str, *, session_id: s
                      and owner["receipt_identity"] is not None, "FAILED_HOLD")
             if reserved:
                 _require(reserved[0][1]["receipt_identity"] == owner["receipt_identity"], "RECEIPT_RESERVATION_CONFLICT")
-            else:
-                _require(owner["hold_reason"] != r2._CANONICAL_CLOSEOUT_MISMATCH, "MISSING_RESERVED_ATTEMPT")
-                _require(bool(attempts), "MISSING_CLAIM")
-                # Only one unreserved claim can be the interrupted last claim.
-                p, a = attempts[-1]
-                _bind_attempt(lease, p.relative_to(root).as_posix(), a, owner)
-            linked = [(p, a) for p, a in _attempts(root, request) if a["receipt_identity"] is not None]
-            _require(len(linked) == 1, "MISSING_RESERVED_ATTEMPT")
-            _ingestion_proof(root, request, linked[0][1])
-            readiness = _validate_recovery_owner(lease, request, owner)
-            _require(readiness["status"] == "RECOVERABLE", "FAILED_HOLD: no receipt; core replay forbidden")
-            receipt = r2._path(root, r2._receipt_relative(owner))
-            material_path = _receipt_material_path(root, request, linked[0][1])
-            if not receipt.is_file() or material_path.exists():
-                _recover_receipt_material(lease, request, linked[0][1], receipt)
-            r2.finalize_release(lease, receipt)
-            return _finalize(lease, request)
-        _require(owner["state"] == "OWNED" and not reserved
-                 and not r2._completion(root, session_id), "FAILED_HOLD: cannot replay")
-        path, attempt = _claim(lease, request)
+                linked = [a for _, a in _attempts(root, request) if a["receipt_identity"] is not None]
+                _require(len(linked) == 1, "MISSING_RESERVED_ATTEMPT")
+                attempt = linked[0]
+                _ingestion_proof(root, request, attempt)
+                readiness = _validate_recovery_owner(lease, request, owner)
+                _require(readiness["status"] == "RECOVERABLE", "FAILED_HOLD: no receipt; core replay forbidden")
+                receipt = r2._path(root, r2._receipt_relative(owner))
+                material_path = _receipt_material_path(root, request, attempt)
+                if not receipt.is_file() or material_path.exists():
+                    _recover_receipt_material(lease, request, attempt, receipt)
+                r2.finalize_release(lease, receipt)
+                return _finalize(lease, request)
+            _require(owner["hold_reason"] != r2._CANONICAL_CLOSEOUT_MISMATCH, "MISSING_RESERVED_ATTEMPT")
+            _require(bool(attempts), "MISSING_CLAIM")
+            # Only the last claim could have reached begin. Bind it in after_begin,
+            # never during inspection or before rechecking the reservation.
+            claim_path, attempt = attempts[-1]
+            if not _can_resume_from_begin(root, request, owner, attempts):
+                proof = _ingestion_path(root, request, attempt)
+                if proof.is_file():
+                    _read(proof)  # Preserve malformed proof errors without binding the claim.
+                raise HandoffError("TRANSCRIPT_INGESTION_UNCONFIRMED")
+            path = claim_path.relative_to(root).as_posix()
+            begin_options = dict(generation=b["generation"], resume_receipt_identity=owner["receipt_identity"])
+        else:
+            _require(owner["state"] == "OWNED" and not reserved
+                     and not r2._completion(root, session_id), "FAILED_HOLD: cannot replay")
+            path, attempt = _claim(lease, request)
+            identity = r2.mint_receipt_identity()
+            intent = _begin_intent_path(root, request, attempt)
+            _publish(lease, intent.relative_to(root).as_posix(), _begin_intent_record(request, attempt, identity))
+            begin_options = dict(begin_receipt_identity=identity)
         r2.bind_verified_handoff(
             lease, session_id=session_id,
             provider=request["binding"]["native_event"]["provider"],
@@ -1423,6 +1491,7 @@ def consume_exact_request(consumer_root: Path, request_id: str, *, session_id: s
             trigger_mode="wrapper", entrypoint=ENTRYPOINT, ledger_write_allowed=False,
             after_begin=lambda o: _bind_attempt(lease, path, attempt, o),
             after_run=verify_before_receipt,
-            before_receipt_material=lambda receipt: _checkpoint_receipt_material(lease, request, receipt))
+            before_receipt_material=lambda receipt: _checkpoint_receipt_material(lease, request, receipt),
+            **begin_options)
         final = _finalize(lease, request)
         return {**final, "transcript_ingestion": "VERIFIED", "closeout_result": result}
