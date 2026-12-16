@@ -1,0 +1,105 @@
+/.gitattributes -text
+/scripts/run-runtime-governance.sh text eol=lf
+/scripts/lib/python.sh text eol=lf
+/scripts/install-hooks.sh text eol=lf
+/scripts/hooks/* text eol=lf
+/tests/fixtures/memory_reconciliation_exact_duplicate/*.md -text
+/docs/governance/gate1-prereg-prepush-amendment-v4-20260726.md -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-smoke-20260726/** -text -whitespace
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-rebuild-smoke-20260726/** -text -whitespace
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/** -text -whitespace
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-handoff-v3/redacted-packet.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-handoff-v3/redacted-receipt.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-handoff-v3/scorer-handoff-v3.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-handoff-verification.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-packet-v2/final-diff.patch -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-packet-v2/final-status.txt -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-packet-v2/final-tracked-paths.txt -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-packet-v2/producer-receipt.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-packet-v2/result.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-packet-v2/scorer-packet-v2.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/scorer-packet-verification.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/smoke-summary.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/test-log.txt -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-redacted-reason-smoke-20260726/validator-output.txt -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/** -text -whitespace
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-handoff-v3/redacted-packet.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-handoff-v3/redacted-receipt.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-handoff-v3/scorer-handoff-v3.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-handoff-verification.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-packet-v2/final-diff.patch -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-packet-v2/final-status.txt -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-packet-v2/final-tracked-paths.txt -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-packet-v2/producer-receipt.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-packet-v2/result.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-packet-v2/scorer-packet-v2.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/scorer-packet-verification.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/smoke-summary.json -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/test-log.txt -text
+/artifacts/evidence/test-results/gate2-scorer-handoff-v3-reason-code-rebuild-20260727/validator-output.txt -text
+/artifacts/evidence/test-results/receipt-gate2-scorer-handoff-v3-candidate-20260726.json -text
+/artifacts/experiments/prepush-bugfix-20260724/scorer-handoff-contract.json -text
+/artifacts/experiments/prepush-bugfix-20260724/redaction_runner.py -text
+/artifacts/experiments/prepush-bugfix-20260724/test_redaction_runner.py -text
+/artifacts/experiments/prepush-bugfix-20260724/candidate/scorer-handoff-contract-v3.json -text
+/artifacts/experiments/prepush-bugfix-20260724/candidate/scorer-handoff-v3-candidate-manifest.json -text
+/artifacts/experiments/prepush-bugfix-20260724/gate2-runtime/scorer_packet_v2.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate2-runtime/scorer_handoff_v3.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate2-runtime/test_scorer_packet_v2.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate2-runtime/test_scorer_handoff_v3.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate2-runtime/admission-canary/evidence-live/execution-evidence/** -text -whitespace
+/docs/governance/gate1-prereg-prepush-amendment-v2-20260724.md -text
+/docs/governance/gate1-prereg-prepush-amendment-v3-20260725.md -text
+/docs/governance/gate2-timeout-outcome-amendment-v1-20260728.md -text
+/artifacts/experiments/prepush-bugfix-20260724/gate2-timeout-outcome-amendment-v1-manifest.json -text
+/artifacts/experiments/prepush-bugfix-20260724/gate2-runtime/admission-canary/gate2_formal_runner.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate2-runtime/admission-canary/gate2_terminal_outcome.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate2-runtime/admission-canary/test_gate2_formal_runner.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate2-runtime/admission-canary/test_gate2_terminal_outcome.py -text
+/docs/governance/gate3-preregistration-amendment-v1-candidate-20260729.md -text
+/docs/governance/gate3-route-v2-ab-design-candidate-20260808.md -text
+/docs/governance/gate3-final-message-diagnostic-design-candidate-20260811.md -text
+/docs/governance/gate3-final-message-diagnostic-integration-design-candidate-20260812.md -text
+/docs/governance/gate3-final-message-actual-capture-adapter-design-candidate-20260813.md -text
+/docs/governance/gate3-final-message-actual-capture-runner-integration-design-candidate-20260813.md -text
+/docs/governance/gate3-real-runner-contained-result-bridge-design-candidate-20260813.md -text
+/docs/governance/gate3-runner-integration-contract-v2-design-candidate-20260814.md -text
+/docs/governance/gate3-path-exclusivity-design-candidate-20260814.md -text
+/docs/governance/gate3-private-rendering-boundary-design-candidate-20260814.md -text
+/docs/governance/gate3-historical-evidence-materialization-design-candidate-20260815.md -text
+/artifacts/experiments/prepush-bugfix-20260724/skill-packet-bugfix.md -text
+/artifacts/experiments/prepush-bugfix-20260724/candidate/gate3-harness-contract-v1.json -text
+/artifacts/experiments/prepush-bugfix-20260724/candidate/gate3-protocol-contract-v1.json -text
+/artifacts/experiments/prepush-bugfix-20260724/candidate/gate3-protocol-contract-external-pin-v2.json -text
+/artifacts/experiments/prepush-bugfix-20260724/candidate/gate3-preregistration-amendment-v1-candidate-manifest.json -text
+/artifacts/experiments/prepush-bugfix-20260724/gate3-runtime/gate3_evidence_chain.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate3-runtime/test_gate3_evidence_chain.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate1-arm-execution-admission/c1-20260825/arm-execution-admission-manifest.json -text
+/artifacts/experiments/prepush-bugfix-20260724/gate1-arm-execution-admission/c1-20260825/arm_d_feedback_adapter.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate1-arm-execution-admission/c1-20260825/arm_execution_admission.py -text
+/artifacts/experiments/prepush-bugfix-20260724/gate1-arm-execution-admission/c1-20260825/local-runtime-facts.json -text
+/artifacts/experiments/prepush-bugfix-20260724/gate1-arm-execution-admission/c1-20260825/admission-terminal.json -text
+/artifacts/experiments/prepush-bugfix-20260724/gate1-arm-execution-admission/c1-20260825/rekor-qualification-terminal.json -text
+/artifacts/experiments/prepush-bugfix-20260724/gate1-arm-execution-admission/c1-20260825/test_arm_execution_admission.py -text
+/artifacts/evidence/test-results/m3b2a-in-process-20260820.json -text -whitespace
+/artifacts/evidence/test-results/m3b2a-in-process-20260820.txt -text -whitespace
+/docs/governance/gate3-native-handle-boundary-design-candidate-20260815.md -text
+/docs/adr/0001-gate3-native-directory-handle-boundary.md -text
+
+# These evaluated sources and frozen inputs are verified by exact-byte digests.
+/governance_tools/solo*.py -text
+/governance_tools/profiles/external_tree_inventory_guard_195a204f.py -text
+/governance_tools/solo*.cs -text
+/artifacts/evidence/solo*/** -text
+/artifacts/experiments/solo*/** -text
+/docs/governance/solo*.md -text
+/docs/governance/solo*.json -text
+/memory/evidence/solo*/** -text
+/tests/fixtures/bug_fix_safety_mini_benchmark/** -text
+/tests/fixtures/lite_benchmark_compatibility/*.json -text
+/docs/governance/p3-regression-safety-rubric-amendment-candidate-20260908.md -text
+/memory/evidence/p3-regression-rubric-adoption-20260908/owner-adoption.json -text
+/governance/external-tree-inventory-guard.json -text
+/governance_tools/required_memory_obligation.py -text
+/governance_tools/required_memory_launcher.py -text
+/governance_tools/required_memory_bootstrap.py -text
