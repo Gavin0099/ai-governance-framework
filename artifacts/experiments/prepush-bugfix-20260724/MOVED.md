@@ -14,8 +14,17 @@ of 60–90 characters, checkout exceeds the Windows 260-character limit.
 the same Git blob ids as `main` at `a5649435a1d6729daa9be06e499202432e6e0242`. The archive also carries the
 `.gitattributes` of that commit so byte handling stays reproducible.
 
-`MOVED-manifest.tsv` lists every moved path with its Git blob id, SHA-256 and
-size, so any copy can be checked against the archive.
+`MOVED-manifest.tsv` lists every moved path with its Git blob id, and the
+SHA-256 and size of the **stored blob bytes**, i.e. what
+`git show <commit>:<path>` prints. A working-tree checkout can differ for text
+files because of line-ending conversion (with `core.autocrlf=true` on Windows,
+71 of the 483 files are checked out with CRLF), so verify against blob bytes,
+not against checked-out files:
+
+```
+git show <archive commit>:<path> | sha256sum     # equals the manifest SHA-256
+git rev-parse <archive commit>:<path>            # equals the manifest blob id
+```
 
 To read a file without checking out the archive:
 
