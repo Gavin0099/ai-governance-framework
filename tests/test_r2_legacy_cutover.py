@@ -11,6 +11,27 @@ from governance_tools import shared_closeout_ownership as own
 from runtime_hooks.adapters.codex.session_start import run as start
 
 
+def test_fresh_framework_checkout_does_not_ship_legacy_shared_closeout_text():
+    root = Path(__file__).resolve().parents[1]
+    worktree = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=root, capture_output=True, text=True,
+    )
+    if worktree.returncode != 0 or worktree.stdout.strip() != "true":
+        pytest.skip("framework root is not a Git work tree")
+    path = "artifacts/session-closeout.txt"
+    tracked = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", "--", path],
+        cwd=root, capture_output=True,
+    )
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", "--", path],
+        cwd=root, capture_output=True,
+    )
+    assert tracked.returncode == 1
+    assert ignored.returncode == 1
+
+
 @pytest.fixture
 def repo(tmp_path):
     root = (tmp_path / "consumer").resolve()
