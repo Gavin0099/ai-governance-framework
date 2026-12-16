@@ -39,6 +39,8 @@ AI Agent 可以快速修改程式，但長時間、多階段或跨 Agent 的任�
 | 框架導入了，但不知道哪些功能生效 | Hook Diagnostic、Adoption Status、F-7、Fleet evidence |
 | 治理本身耗費過多時間與費用 | 按需執行、量測完整交付成本、重用有效證據，不追求治理步驟數量 |
 
+<a name="full-architecture"></a>
+
 ## 完整系統架構
 
 下圖呈現框架的**邏輯責任與資料流**，不是每個平台的逐事件 call graph，也不是所有路徑已全面自動化的宣告。實際接線以平台 Adapter、Consumer 配置與驗收證據為準。
@@ -134,6 +136,8 @@ L0–L2 是**工作治理風險**；T0–T3 是**執行能力需求**。L2 工�
 
 #### 6. Orchestrator / Agent Host — 工作控制與派工
 
+**狀態：實驗中。** 已有部分工具與驗證路徑；完整原生派工、恢復及實際產品交付仍依 [PLAN — Current Capability](../PLAN.md#current-capability) 的證據與缺口判讀。
+
 Controller 按工作風險選擇 `lite_loop` 或 `full_loop`，依 Task Packet、原授權、依賴與 Run State 協調 planner、implementer、tester、reviewer 等角色。
 
 - `lite_loop`：低風險、有界工作可由主 Agent 實作，再依適用規則審查。
@@ -203,6 +207,8 @@ Decision Gate 依實際接線的政策決定是否允許下一步；不明授權
 Claim Ceiling 限制「證據可以支持多強的結論」：單元測試通過不代表 production safety；Receipt 存在不代表 framework correctness；歷史成功不代表目前狀態仍正確。
 
 **參考**：[Reviewer Entrypoint](REVIEWER_ENTRYPOINT.md)、[REVIEW_CRITERIA.md](../governance/REVIEW_CRITERIA.md)、[RESPONSE_ENVELOPE_CONTRACT.md](../governance/RESPONSE_ENVELOPE_CONTRACT.md)。
+
+<a name="delivery-closeout"></a>
 
 ### 04 · Task Delivery & Session Closeout — 正式交付與收尾
 
@@ -357,6 +363,8 @@ Copy-based consumer 以 audit / reporting 為主，不宣稱自動完整更新�
 - Git
 - 部分 Hook advisory 或外部 Contract 可能需要 PyYAML 或領域工具；依適用環境安裝
 
+<a name="framework-smoke"></a>
+
 ### 路徑 A｜驗證 Framework 本身
 
 ```bash
@@ -379,6 +387,8 @@ Smoke 成功欄位為 `ok=True`；drift checker 成功欄位為 `severity = ok`�
 bash scripts/run-runtime-governance.sh --mode enforce
 ```
 
+<a name="consumer-adoption"></a>
+
 ### 路徑 B｜導入到既有 Repo
 
 先依 [ADOPTION_MODEL.md](ADOPTION_MODEL.md) 分類 Consumer，決定 automation ceiling 與 evidence duty。最小起步包：[examples/starter-pack/](../examples/starter-pack/)。
@@ -393,6 +403,10 @@ python governance_tools/adopt_governance.py --target /path/to/your/repo
 `--dry-run` 不寫入檔案，並預覽 `.governance-payload-config.yaml` 的建立或覆寫。正式執行預設保留既有 `AGENTS.md`、governance 規則／文件包、drift workflow 與 `memory/` 檔案，但會刷新 `AGENTS.base.md`、重寫 `.governance/baseline.yaml` 和 `.governance-payload-config.yaml`，並在既有 `contract.yaml` 缺必要引用時寫回修補。
 
 導入**不會自動安裝 Git hooks**。如需安裝，使用 [hook_installer.py](../governance_tools/hook_installer.py) 或 [install-hooks.sh](../scripts/install-hooks.sh)。兩入口共用覆寫保護：備份未納管 Hook、升級可核對的標準／已宣告 composed Hook，拒絕不符預期的含框架標記自訂 pre-commit / pre-push。拒絕前不寫入 identity config、Hooks 或 Copilot 檔案；Shell `--dry-run` 不寫入檔案。
+
+<a name="hook-python"></a>
+
+#### Git Hook 的 Python 相依設定
 
 在執行 Git 的環境中，將 `AI_GOVERNANCE_PYTHON` 指向已安裝 PyYAML 的虛擬環境。例如 Bash / zsh：
 
@@ -413,6 +427,8 @@ python -m governance_tools.manage_agent_closeout \
 ```
 
 Verify 僅核對適用設定，不證明原生 Session 已觸發或結案。先參考 [Hook Coverage Model](hook-coverage-model.md)，再依實際平台及授權安裝或修復。各平台的 hook trust、載入及實際 session artifact 必須另外確認。
+
+<a name="f7-update"></a>
 
 ### 路徑 D｜更新與查看已導入 Repo 的狀態
 

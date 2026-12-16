@@ -7,30 +7,31 @@
 
 **版本**：1.3.0 candidate · Python 3.9+ · Git · [快速上手](#快速上手) · [完整架構與使用指南](docs/architecture-guide.zh-TW.md) · [English summary](#english-summary)
 
-### 有沒有 Governance 的差別？
+### 真實案例：英文單字計數
 
-以「修正一個 bug，並準備提交 PR」為例（示意情境，不是效能測試）：
+在 `english-vocab-trainer` [Issue #375 的 2026-11-23 實測](docs/status/g4-consumer-sample-001-english-vocab-trainer-issue375-2026-11-23.md)，Agent 修正了 `red-hat` 應算 1 個單字、而非 2 個的問題。
 
-| 未接入治理流程 | 接入適用治理流程後 |
+| 只看程式結果 | 治理紀錄額外揭露的事實 |
 |---|---|
-| Agent 自行判斷可修改範圍 | 依 Task Contract 界定範圍與驗收條件 |
-| Agent 回報「測試通過、已完成」 | 保留 diff、測試與收據，由適用 Validator 和獨立審查核對 |
-| 下一次 Session 重新找進度 | 依適用 Memory Delivery 提供經驗證的工作狀態 |
+| 程式已修正、31 項測試通過 | 有本機 commit、測試結果及獨立審查證據；當時尚未正式合併 |
+| Agent 已留下工作紀錄 | 原生 Hook 未執行、缺 Session 身分，Agent 拒絕補造結案；正式結案仍未完成 |
+
+這次產品工作沒有通過完整交付驗收。後續在獨立 clone、人工確認 Hook 信任後，[另一筆原生生命週期測試](docs/status/codex-native-ab-lifecycle-verification-english-vocab-trainer-2026-11-23.md)才驗證結案與下一個 Session 交接。兩筆證據分開，不是有／無治理的對照效能實驗。
 
 ## 運作方式
 
 ![四步治理流程：Hook 觸發、任務與規則檢查、工程實作與留證、驗證與決策](docs/images/workflow-overview.svg)
 
 1. **Hook 觸發**：從已接線的平台事件取得工作階段與專案身分。
-2. **檢查與派工**：載入適用規則和可信記憶，界定任務範圍，選擇模型或 T0 工具。
+2. **檢查與派工**：載入規則和經驗證的記憶，界定任務範圍，選擇模型或 T0 工具。
 3. **實作與留證**：Agent 處理工程工作，程式保留差異、測試與工具結果。
-4. **驗證與決策**：適用 Validator 與獨立審查核對證據；有阻擋能力的 gate 決定放行或暫停。正式交付仍須符合授權條件；適用事件可另行結案或交接。
+4. **驗證與決策**：Validator 與獨立審查核對證據；已接線且具阻擋能力的 gate 可放行或暫停。正式交付仍須符合授權條件；工作階段可另行結案或交接。
 
-進一步了解 [完整五層架構圖、16 個模組與 Session Closeout 流程](docs/architecture-guide.zh-TW.md)。
+進一步了解 [完整五層架構圖、16 個模組與 Session Closeout 流程](docs/architecture-guide.zh-TW.md#full-architecture)。
 
 ## 快速上手
 
-準備 Python 3.9+、Git 和可寫入的測試 repo。核心以標準函式庫為主；部分 Hook 檢查與外部 Contract 需要 PyYAML 或領域工具（[相依與 Python 設定](docs/architecture-guide.zh-TW.md)）。請先閱讀 [導入模式](docs/ADOPTION_MODEL.md)，確認屬於可修改且有意接入 runtime 的自有 repo；copy-based consumer 屬 audit-only。
+準備 Python 3.9+、Git 和有初始 commit、已設定正確 origin 的可寫入測試 repo。以下以獨立 clone 為例，先不要使用 linked worktree。核心以標準函式庫為主；部分 Hook 檢查與外部 Contract 需要 PyYAML 或領域工具（[相依與 Python 設定](docs/architecture-guide.zh-TW.md#hook-python)）。請先閱讀 [導入模式](docs/ADOPTION_MODEL.md)，確認屬於可修改且有意接入 runtime 的自有 repo；copy-based consumer 屬 audit-only。
 
 ### 1. 導入 Framework
 
@@ -49,7 +50,7 @@ python additional/ai-governance-framework/governance_tools/adopt_governance.py -
 python additional/ai-governance-framework/governance_tools/adopt_governance.py --target . --framework-root additional/ai-governance-framework
 ```
 
-正式導入會建立治理骨架並更新部分 baseline、payload config 與 contract；不會自動安裝 Git hooks。請先看[覆寫保護與導入細節](docs/architecture-guide.zh-TW.md)，並檢查 diff。
+正式導入會建立治理骨架並更新部分 baseline、payload config 與 contract；不會自動安裝 Git hooks。請先看[覆寫保護與導入細節](docs/architecture-guide.zh-TW.md#consumer-adoption)，並檢查 diff。
 
 ### 2. 安裝 Hook
 
@@ -76,32 +77,47 @@ python -m governance_tools.manage_agent_closeout --project-root ../.. --format j
 
 ```bash
 python -m governance_tools.manage_agent_closeout --project-root ../.. --format json install --agent codex
+python -m governance_tools.manage_agent_closeout --project-root ../.. --format json verify --agent codex
 ```
 
-平台信任由使用者在原生介面確認（例如適用 Codex CLI 的 `/hooks`），安裝器不代替信任決策。Claude Code、Copilot、Gemini CLI、Antigravity 等入口與限制請見 [Hook Coverage Model](docs/hook-coverage-model.md)。
+平台信任由使用者在原生介面確認（例如支援 `/hooks` 的 Codex CLI），安裝器不代替信任決策。Claude Code、Copilot、Gemini CLI、Antigravity 等入口與限制請見 [Hook Coverage Model](docs/hook-coverage-model.md)。
 
 ### 3. 確認真的有跑
 
-回到目標 repo，啟動新的可信原生 Session，執行一個有界、非破壞性的測試任務，再核對該 Session 的實際產物：
+從上一步的 framework 目錄回到目標 repo，記下根目錄與 HEAD：
 
-- **配置**：上述 `verify` 確認正確接線；有設定不代表已載入或觸發。
-- **事件**：以 Codex 為例，確認 `artifacts/runtime/sessions/<session_id>/session-envelope.json` 是本次原生 Session 建立，且 Session ID、repo/worktree 與實際事件一致。
-- **結果**：若有適用驗證或正式結案，核對實際測試、同 Session 收據與完成標記；普通 Stop 不等於正式結案。
+```bash
+cd ../..
+git rev-parse --show-toplevel
+git rev-parse HEAD
+```
 
-可參考 [Codex 原生 A→B 驗收紀錄](docs/status/codex-native-ab-lifecycle-verification-english-vocab-trainer-2026-11-23.md)（僅該環境的基礎建設實測）。沒有原生證據，就保留未驗證狀態。
+在這個 repo 開啟 Codex，確認專案與 Hook 信任，再開一個全新 Session，輸入 **「只回覆 OK，不要修改專案檔案或呼叫工具。」**（Hook 本身仍可能自動寫入治理紀錄）。
 
-只想先試 Framework、不導入產品 repo？走[獨立 clone 的 smoke test](docs/architecture-guide.zh-TW.md)。已有導入？走[受治理的 F-7 更新與狀態查詢](docs/architecture-guide.zh-TW.md)。
+回到同一個 repo 的終端機，將下方 `ACTUAL_SESSION_ID` 替換成本次 Codex 原生事件或 transcript 的 Session ID，不要只取舊 marker 的值：
+
+```bash
+python -m json.tool "artifacts/runtime/sessions/ACTUAL_SESSION_ID/session-envelope.json"
+```
+
+確認 `session_id` 對應本次原生 Session、`provider` 為 `codex`、`repo_binding.consumer_root` 對應上方 repo 根目錄、`repo_head_before` 與 `started_at` 對應本次啟動。缺檔、身分不符或缺少實際事件證據，都不能宣稱 Hook 已執行。這個 OK 測試只用於驗證 SessionStart，不是正式結案測試。
+
+> **Linked worktree 注意：** 在 `codex-cli 0.171.0-alpha.13` 的[歷史實測（P4/P6）](docs/status/g4-consumer-sample-001-english-vocab-trainer-issue375-2026-11-23.md)中，Codex 從主 checkout 讀取 Hook 設定；不要把主 checkout 的紀錄當作目前 worktree 生效的證據。首次驗收建議使用獨立 clone。
+
+參考 [Codex 原生 A→B 驗收紀錄](docs/status/codex-native-ab-lifecycle-verification-english-vocab-trainer-2026-11-23.md)（獨立 clone 的基礎建設實測，不代表目前所有版本均已驗收）。
+
+只想先試 Framework、不導入產品 repo？走[獨立 clone 的 smoke test](docs/architecture-guide.zh-TW.md#framework-smoke)。已有導入？走[受治理的 F-7 更新與狀態查詢](docs/architecture-guide.zh-TW.md#f7-update)。
 
 ## 核心功能
 
-- **Hooks / Adapters**：將適用治理程序接入 Agent 原生事件。[Runtime Hooks](runtime_hooks/README.md)
+- **Hooks / Adapters**：將治理程序接入 Agent 原生事件（依平台接線）。[Runtime Hooks](runtime_hooks/README.md)
 - **Authority / Domain Contract**：選擇規則、授權來源與領域驗證條件。[治理入口](GOVERNANCE_ENTRY.md)
 - **Task Contract / Task Packet**：明確定義工作範圍、分工與完成條件。[Task Packet](.agent/templates/task_packet.md)
 - **Memory Delivery / Memory Pipeline**：提供有界可信上下文，保存交接及審查後的知識。[Memory Pipeline](memory_pipeline/README.md)
 - **Model Select / T0**：依工作能力需求路由模型或確定性工具。[Model Routing](.agent/model-routing.md)
-- **Orchestrator / Agent Host**：協調任務、子代理、依賴與工作狀態。[Orchestrator](.agent/roles/orchestrator.md)
+- **Orchestrator / Agent Host（實驗中）**：協調任務、子代理與依賴；部分路徑已有工具，完整原生派工尚未驗收。[Orchestrator](.agent/roles/orchestrator.md) · [能力索引](PLAN.md#current-capability)
 - **Evidence / Validator / Review**：核對實際產物與完成宣稱，區分提示與阻擋。[Reviewer Entrypoint](docs/REVIEWER_ENTRYPOINT.md)
-- **Owner Gate / Closeout**：保留版本綁定授權、交付證據、結案或可信交接。[完整架構指南](docs/architecture-guide.zh-TW.md)
+- **Owner Gate / Closeout**：保留版本綁定授權、交付證據、結案或可信交接。[交付與結案](docs/architecture-guide.zh-TW.md#delivery-closeout)
 - **CodeBurn / Metrics**：觀測用量、成本與實際執行證據。[CodeBurn](codeburn/)
 - **Adoption / F-7 / Fleet**：依 repo 類別管理導入、版本核對與多庫證據。[導入模式](docs/ADOPTION_MODEL.md)
 
