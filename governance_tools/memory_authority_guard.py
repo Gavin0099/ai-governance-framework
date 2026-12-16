@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -506,6 +507,33 @@ def _git_path_is_ignored(project_root: Path, path: Path) -> bool:
     return completed.returncode == 0
 
 
+def _git_paths_ignored(project_root: Path, paths: Sequence[Path]) -> dict[str, bool]:
+    results: dict[str, bool] = {}
+    relatives: dict[bytes, list[str]] = {}
+    for path in paths:
+        key = str(path.resolve())
+        results[key] = False
+        try:
+            relative = path.resolve().relative_to(project_root.resolve()).as_posix()
+        except (ValueError, OSError):
+            continue
+        relatives.setdefault(os.fsencode(relative), []).append(key)
+    if not relatives:
+        return results
+    completed = subprocess.run(
+        ["git", "-C", str(project_root), "check-ignore", "--stdin", "-z", "--"],
+        input=b"\0".join(relatives) + b"\0",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if completed.returncode == 0:
+        for relative in completed.stdout.split(b"\0"):
+            for key in relatives.get(relative, ()):
+                results[key] = True
+    return results
+
+
 def _artifact_is_valid_evidence_receipt(path: Path) -> bool:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -904,6 +932,16 @@ def check_daily_memory(
         if has_git_worktree:
             commit_exists_cache = _git_commits_exist(project_root, commit_hashes)
     ignored_path_cache: dict[str, bool] = {}
+    if project_root is not None and has_git_worktree:
+        candidates: list[Path] = []
+        for fpath, entries in file_entries:
+            if fpath.name < f"{_EVIDENCE_RECEIPT_ADVISORY_FROM}.md":
+                continue
+            for block in entries:
+                match = _TEST_EVIDENCE.search(block)
+                if match and _TEST_EVIDENCE_SUCCESS.search(match.group(1).strip()):
+                    candidates.extend(_existing_evidence_paths(match.group(1).strip(), project_root, policy))
+        ignored_path_cache = _git_paths_ignored(project_root, candidates)
 
     for fpath, entries in file_entries:
         for block in entries:

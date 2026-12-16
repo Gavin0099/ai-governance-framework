@@ -19,10 +19,71 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from governance_tools.memory_authority_guard import (
+    _git_path_is_ignored,
+    _git_paths_ignored,
+    _EVIDENCE_RECEIPT_ADVISORY_FROM,
     check_daily_memory,
     filter_active_non_canonical_writer_violations,
     run_guard,
 )
+
+
+def test_batch_ignore_matches_single_path(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("*.json\n", encoding="utf-8")
+    tracked = repo / "tracked.json"
+    tracked.write_text("{}", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", "tracked.json"], check=True)
+    paths = [repo / "ignored.json", repo / "plain.txt", tracked, tmp_path / "outside.json"]
+    for path in paths:
+        if not path.exists():
+            path.write_text("{}", encoding="utf-8")
+    expected = {str(p.resolve()): _git_path_is_ignored(repo, p) for p in paths}
+    assert list(expected.values()) == [True, False, False, False]
+    assert _git_paths_ignored(repo, paths) == expected
+
+
+def test_batch_ignore_git_error_is_not_ignored(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 128, b"ignored\0"))
+    path = tmp_path / "ignored"
+    assert _git_paths_ignored(tmp_path, [path]) == {str(path.resolve()): False}
+    assert not _git_path_is_ignored(tmp_path, path)
+
+
+def test_guard_batches_receipt_ignore_checks(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("artifacts/\n", encoding="utf-8")
+    memory = repo / "memory"
+    memory.mkdir()
+    receipts = repo / "artifacts" / "runtime" / "test-results"
+    receipts.mkdir(parents=True)
+    payload = {"receipt_schema": "test_evidence_receipt.v0.1", "status": "report_only", "command": "pytest", "exit_code": 0, "started_at": "2026-07-05T10:00:00Z", "finished_at": "2026-07-05T10:00:12Z", "runner": "pytest", "linked_commit": "22e3ff0", "output_artifacts": ["artifacts/runtime/test-results/out.txt"], "cannot_claim": ["correctness"]}
+    entries = []
+    for i in range(8):
+        (receipts / f"{i}.json").write_text(json.dumps(payload), encoding="utf-8")
+        entries.append(f"- what_changed: receipt {i}\n  test_evidence: PASS: artifacts/runtime/test-results/{i}.json\n")
+    (memory / f"{_EVIDENCE_RECEIPT_ADVISORY_FROM}.md").write_text("\n".join(entries), encoding="utf-8")
+    real_run = subprocess.run
+    calls = []
+
+    def counting_run(args, *a, **kw):
+        if "check-ignore" in args:
+            calls.append(args)
+        return real_run(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", counting_run)
+    result = run_guard(memory, repo, skip_git=True)
+    assert len(calls) == 1
+    assert result["violation_counts_by_code"]["test_evidence_artifact_not_durable"] == 8
+    import governance_tools.memory_authority_guard as guard
+    monkeypatch.setattr(guard, "_git_paths_ignored", lambda root, paths: {
+        str(path.resolve()): _git_path_is_ignored(root, path) for path in paths
+    })
+    assert run_guard(memory, repo, skip_git=True) == result
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
