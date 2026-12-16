@@ -145,8 +145,10 @@ def _self_hosted_digest(root: Path) -> str:
                 "governance/runtime/runtime_phase_policy.yaml"}
     # Whole directories, not only *.py: closeout also executes non-Python
     # bytes such as codeburn/phase1/schema.sql. Ignored files stay excluded.
+    # governance/runtime holds policy read at closeout, including the stdlib
+    # JSON twin of runtime_phase_policy used when PyYAML is absent.
     sources = ("governance_tools", "runtime_hooks", "codeburn", "memory_pipeline", "schemas",
-               "governance/governance_decision_model.*.json")
+               "governance/runtime", "governance/governance_decision_model.*.json")
     paths = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *sources)
     index = _git(root, "ls-files", "-z", "--stage", "--", *sources, *sorted(controls))
     digests = {}
