@@ -46,5 +46,10 @@ def publish(consumer_root, payload, *, deadline_ms=None, budget=None):
 
     Requires a root-bound session envelope whose provider is claude.
     """
-    return n.publish(consumer_root, payload, deadline_ms=deadline_ms, budget=budget,
-                     profile=CLAUDE)
+    root = Path(consumer_root).resolve(strict=True)
+    token = h._CLAUDE_PUBLICATION_ROOT.set(root)
+    try:
+        return n.publish(root, payload, deadline_ms=deadline_ms, budget=budget,
+                         profile=CLAUDE)
+    finally:
+        h._CLAUDE_PUBLICATION_ROOT.reset(token)
