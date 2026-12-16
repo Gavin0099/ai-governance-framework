@@ -28,6 +28,7 @@ AREA = "artifacts/runtime/shared-closeout"
 TEXT = "artifacts/session-closeout.txt"
 VSCODE_RECOVERY_MODE = "protected_recovery_after_session_end_timeout"
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
+_RECEIPT_TIMESTAMP = "%Y%m%dT%H%M%S%fZ"
 _RECEIPT_ID = re.compile(r"[0-9]{8}T[0-9]{12}Z_r2_[0-9a-f]{32}\Z")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 _CANONICAL_CLOSEOUT_MISMATCH = "canonical_closeout_digest_mismatch"
@@ -450,7 +451,12 @@ def _require_gemini_handoff_request(lease, owner: dict) -> None:
     )
 
 
-def begin_closeout(lease: Lease, session_id: str, generation: int | None = None) -> dict:
+def mint_receipt_identity() -> str:
+    return datetime.now(timezone.utc).strftime(_RECEIPT_TIMESTAMP) + "_r2_" + uuid.uuid4().hex
+
+
+def begin_closeout(lease: Lease, session_id: str, generation: int | None = None, *,
+                   receipt_identity: str | None = None) -> dict:
     o = _matching(lease, session_id, generation)
     _require(not _completion(lease.root, session_id), "CONSUMED_SESSION")
     _require(o["state"] == "OWNED", "INVALID_OWNER", "prepared owner required")
@@ -463,8 +469,30 @@ def begin_closeout(lease: Lease, session_id: str, generation: int | None = None)
     _require_closeout_attested(lease, o)
     _require_gemini_handoff_request(lease, o)
     _payloads(lease, o)
-    o.update(state="HOLD", hold_reason="closeout_pending", receipt_identity=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "_r2_" + uuid.uuid4().hex)
+    if receipt_identity is None:
+        receipt_identity = mint_receipt_identity()
+    else:
+        _require(isinstance(receipt_identity, str) and _RECEIPT_ID.fullmatch(receipt_identity),
+                 "INVALID_OWNER", "invalid receipt identity")
+        try:
+            datetime.strptime(receipt_identity.partition("_r2_")[0], _RECEIPT_TIMESTAMP)
+        except ValueError as exc:
+            raise OwnershipError("INVALID_OWNER", "invalid receipt timestamp") from exc
+    o.update(state="HOLD", hold_reason="closeout_pending", receipt_identity=receipt_identity)
     _publish(lease, AREA + "/owner.json", o, replace=True)
+    return o
+
+
+def resume_begun_closeout(lease: Lease, session_id: str, generation: int, receipt_identity: str) -> dict:
+    """Recheck an existing reservation without publishing. The handoff proves the claim is unbound."""
+    _require(generation is not None, "GENERATION_MISMATCH")
+    o = _matching(lease, session_id, generation)
+    _require(not _completion(lease.root, session_id), "CONSUMED_SESSION")
+    _require(o["state"] == "HOLD" and o["hold_reason"] == "closeout_pending"
+             and o["receipt_identity"] == receipt_identity, "INVALID_OWNER", "pending reservation required")
+    _require_closeout_attested(lease, o)
+    _require_gemini_handoff_request(lease, o)
+    _payloads(lease, o)
     return o
 
 
