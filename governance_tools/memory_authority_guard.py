@@ -520,6 +520,11 @@ def _git_paths_ignored(project_root: Path, paths: Sequence[Path]) -> dict[str, b
             relative = path.resolve().relative_to(project_root.resolve()).as_posix()
         except (ValueError, OSError):
             continue
+        if relative.startswith("-"):
+            # The per-path command has no `--`, so git parses such a path as an
+            # option. Keep that exact verdict; batching must not change results.
+            results[key] = _git_path_is_ignored(project_root, path)
+            continue
         relatives.setdefault(os.fsencode(relative), []).append(key)
     if not relatives:
         return results

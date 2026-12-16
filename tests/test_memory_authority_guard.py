@@ -78,6 +78,21 @@ def test_batch_ignore_git_error_falls_back_per_path(tmp_path):
     assert _git_paths_ignored(repo, paths) == expected
 
 
+def test_batch_ignore_keeps_single_path_verdict_for_dash_paths(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("-evidence/\n", encoding="utf-8")
+    (repo / "-evidence").mkdir()
+    dash = repo / "-evidence" / "r.json"
+    dash.write_text("{}", encoding="utf-8")
+    plain = repo / "plain.json"
+    plain.write_text("{}", encoding="utf-8")
+    paths = [dash, plain]
+    expected = {str(p.resolve()): _git_path_is_ignored(repo, p) for p in paths}
+    assert _git_paths_ignored(repo, paths) == expected
+
+
 def test_guard_batches_receipt_ignore_checks(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
