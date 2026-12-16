@@ -530,6 +530,13 @@ def _git_paths_ignored(project_root: Path, paths: Sequence[Path]) -> dict[str, b
         stderr=subprocess.DEVNULL,
         check=False,
     )
+    if completed.returncode not in (0, 1):
+        # A git error aborts the whole batch (e.g. a path inside a submodule
+        # gives rc 128). Fall back to the per-path query so one bad path
+        # cannot hide another path's verdict, exactly as before batching.
+        for path in paths:
+            results[str(path.resolve())] = _git_path_is_ignored(project_root, path)
+        return results
     if completed.returncode == 0:
         for relative in completed.stdout.split(b"\0"):
             for key in relatives.get(relative, ()):

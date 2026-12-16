@@ -52,6 +52,32 @@ def test_batch_ignore_git_error_is_not_ignored(tmp_path, monkeypatch):
     assert not _git_path_is_ignored(tmp_path, path)
 
 
+def test_batch_ignore_git_error_falls_back_per_path(tmp_path):
+    # A path inside a submodule makes `git check-ignore` exit 128 for the
+    # whole batch; another path's ignored verdict must still be found.
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    subprocess.run(["git", "init", "-q", str(sub)], check=True)
+    subprocess.run(["git", "-C", str(sub), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "commit", "-q", "--allow-empty", "-m", "s"], check=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("ign/\n", encoding="utf-8")
+    (repo / "ign").mkdir()
+    ignored = repo / "ign" / "r.json"
+    ignored.write_text("{}", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "-c", "protocol.file.allow=always",
+                    "submodule", "add", "-q", str(sub), "sub"], check=True,
+                   capture_output=True)
+    inside = repo / "sub" / "e.json"
+    inside.write_text("{}", encoding="utf-8")
+    paths = [ignored, inside]
+    expected = {str(p.resolve()): _git_path_is_ignored(repo, p) for p in paths}
+    assert list(expected.values()) == [True, False]
+    assert _git_paths_ignored(repo, paths) == expected
+
+
 def test_guard_batches_receipt_ignore_checks(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
