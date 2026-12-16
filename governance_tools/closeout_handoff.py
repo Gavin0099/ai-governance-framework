@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
 import json
@@ -28,6 +29,10 @@ from runtime_hooks.core._bound_session_start import git_toplevel
 ENTRYPOINT = "governance_tools.closeout_handoff"
 ORIGIN = "deferred_handoff"
 FRAMEWORK = Path(__file__).resolve().parents[1]
+# The shared native publisher does not pass a provider to preflight. Only
+# Claude opts in for the duration of its call. Request validation separately
+# pins the provider during consumption and replay.
+_CLAUDE_PUBLICATION_ROOT = ContextVar("claude_publication_root", default=None)
 AREA = "artifacts/runtime/closeout-requests"
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
@@ -381,6 +386,8 @@ def _registered_framework_root(root):
     """
     try:
         identity = _framework_identity(root)
+        if identity.get("layout") == "self_hosted":
+            return None
         return (Path(root) / identity["relative_path"]).resolve(strict=True)
     except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
         return None
@@ -762,6 +769,9 @@ def _framework_preflight(root):
     """Structural rejection only; registration authority is established in-lease."""
     _require(not inherited_git_overrides(), "GIT_OVERRIDE")
     framework = FRAMEWORK.resolve(strict=True)
+    if framework == root and _CLAUDE_PUBLICATION_ROOT.get() == root:
+        _require((root / ".git").exists(), "FRAMEWORK_METADATA_MISSING")
+        return
     _require(framework != root and framework.is_relative_to(root), "FRAMEWORK_ROOT_MISMATCH")
     _require(r2._path(root, framework.relative_to(root).as_posix()) == framework,
              "FRAMEWORK_ROOT_MISMATCH")
@@ -792,9 +802,18 @@ _QUALIFIED = {}
 def _qualified_framework(lease):
     root = r2._lease(lease)
     _framework_preflight(root)
-    before = _control_hashes(root)
+    self_hosted = FRAMEWORK.resolve(strict=True) == root
+    before = () if self_hosted else _control_hashes(root)
     identity = _framework_identity(root)  # The sole full native qualification.
-    _require(_control_hashes(root) == before, "FRAMEWORK_CONTROL_DRIFT")
+    if self_hosted:
+        # Reject pre-binding candidates before capturing an orphan transcript.
+        owner = r2._owner(lease)
+        _require(owner is not None and owner["state"] == "OWNED", "PREPARED_OWNER_REQUIRED")
+        candidate = r2._json(r2._path(root, owner["candidate_identity"]["relative_path"]))
+        _require("framework_binding" in candidate, "FRAMEWORK_BINDING_MISSING")
+        _require("gate_policy_binding" in candidate, "GATE_POLICY_BINDING_MISSING")
+    else:
+        _require(_control_hashes(root) == before, "FRAMEWORK_CONTROL_DRIFT")
     framework = r2._path(root, identity["relative_path"])
     _require(framework == FRAMEWORK.resolve(strict=True), "FRAMEWORK_ROOT_MISMATCH")
     context = _QualifiedFrameworkContext(lease, root, framework, canonical_bytes(identity), before)
@@ -820,6 +839,11 @@ def _check_framework_drift(lease, context, check=lambda: None):
     _framework_preflight(root)
     _require(root.resolve(strict=True) == root and FRAMEWORK.resolve(strict=True) == context.framework,
              "FRAMEWORK_ROOT_DRIFT")
+    if context.framework == root:
+        _require(canonical_bytes(_framework_identity(root)) == context.identity_bytes,
+                 "FRAMEWORK_CONTROL_DRIFT")
+        check()
+        return
     actual_top = Path(_git(context.framework, "rev-parse", "--show-toplevel")).resolve(strict=True)
     _require(actual_top == context.framework, "FRAMEWORK_WORKTREE_BINDING_DRIFT")
     check()
@@ -863,11 +887,17 @@ def _validate_request(request, root):
     _hash(b["text_digest"])
     r2._candidate(root, sid, b["candidate_identity"])
     f = b["framework"]
-    _keys(f, {"relative_path", "gitlink_oid", "checkout_head", "adopted_commit", "registration_blob", "lock_blob"})
-    _relative(f["relative_path"])
-    for key in set(f) - {"relative_path"}:
-        _require(type(f[key]) is str and bool(_OID.fullmatch(f[key])), "INVALID_FRAMEWORK_IDENTITY")
-    _require(f["gitlink_oid"] == f["checkout_head"] == f["adopted_commit"], "FRAMEWORK_MISMATCH")
+    if version == "1.2" and type(f) is dict and f.get("layout") == "self_hosted":
+        _keys(f, {"layout", "relative_path", "checkout_head", "controls_sha256"})
+        _require(f["relative_path"] == "." and type(f["checkout_head"]) is str
+                 and bool(_OID.fullmatch(f["checkout_head"])), "INVALID_FRAMEWORK_IDENTITY")
+        _hash(f["controls_sha256"])
+    else:
+        _keys(f, {"relative_path", "gitlink_oid", "checkout_head", "adopted_commit", "registration_blob", "lock_blob"})
+        _relative(f["relative_path"])
+        for key in set(f) - {"relative_path"}:
+            _require(type(f[key]) is str and bool(_OID.fullmatch(f[key])), "INVALID_FRAMEWORK_IDENTITY")
+        _require(f["gitlink_oid"] == f["checkout_head"] == f["adopted_commit"], "FRAMEWORK_MISMATCH")
     e = b["native_event"]
     _keys(e, {"provider", "event", "reason"})
     _require(e["provider"] == event_provider and e["event"] == "SessionEnd", "INVALID_EVENT")
@@ -925,14 +955,16 @@ def _live(lease, request, provider, *, qualified_context=None):
     _check_owner(owner, b)
     r2._payloads(lease, owner)
     cand = r2._json(r2._path(root, owner["candidate_identity"]["relative_path"]))
+    binding_required = (identity.get("layout") == "self_hosted" or
+                        (FRAMEWORK != root and FRAMEWORK.is_relative_to(root) and owner["state"] == "OWNED"))
     if "framework_binding" in cand:
         _require(cand["framework_binding"] == b["framework"], "FRAMEWORK_DRIFT")
-    elif FRAMEWORK != root and FRAMEWORK.is_relative_to(root) and owner["state"] == "OWNED":
+    elif binding_required:
         _require(False, "FRAMEWORK_BINDING_MISSING")
     if "gate_policy_binding" in cand:
         _require(isinstance(cand["gate_policy_binding"], dict), "GATE_POLICY_BINDING_INVALID")
         _require(cand["gate_policy_binding"] == gate_policy_binding_identity(root), "GATE_POLICY_DRIFT")
-    elif FRAMEWORK != root and FRAMEWORK.is_relative_to(root) and owner["state"] == "OWNED":
+    elif binding_required:
         _require(False, "GATE_POLICY_BINDING_MISSING")
     return owner, transcript
 
