@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import subprocess
 
@@ -171,7 +172,7 @@ def test_schema_invalid_closeout_writes_fail_closed_daily_record(
     tmp_path: Path,
 ) -> None:
     _init_git_repo(tmp_path)
-    write_session_envelope(
+    envelope = write_session_envelope(
         "invalid-closeout-memory-truth",
         tmp_path,
         provider="test",
@@ -183,6 +184,12 @@ def test_schema_invalid_closeout_writes_fail_closed_daily_record(
         "TASK_INTENT: incomplete closeout for memory truth replay\n",
         encoding="utf-8",
     )
+    # Writing both files back to back can land in the same filesystem tick,
+    # which session_end correctly rejects as closeout_same_tick_unbound. Place
+    # the closeout one second after the envelope, as the closeout bridge
+    # tests do, so this test exercises the schema_invalid path every time.
+    stamp = Path(envelope["artifact_path"]).stat().st_mtime_ns + 1_000_000_000
+    os.utime(closeout_path, ns=(stamp, stamp))
 
     result = run_session_end_hook(
         tmp_path,
