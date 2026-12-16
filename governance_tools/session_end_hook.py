@@ -65,6 +65,7 @@ from governance_tools.taxonomy_expansion_log import append_pending_entry
 from governance_tools.memory_significance import write_candidate_and_advisory
 from governance_tools.codeburn_token_summary import compute_codeburn_token_summary
 from governance_tools.memory_authority_guard import run_guard as _run_memory_guard
+from governance_tools.memory_authority_guard import shared_authority_scans
 from governance_tools.memory_authority_baseline import (
     BASELINEABLE_CODES as _BASELINEABLE_CODES,
     compare as _baseline_compare,
@@ -2598,8 +2599,9 @@ def run_session_end_hook(
     # Memory authority observation surface — Phase 1 (non-blocking, repo-scoped).
     # Converts console-only warning output into a persistent artifact field so
     # downstream tooling (matrix, closeout summary) can consume and aggregate it.
-    memory_authority = _collect_memory_authority_surface(project_root)
-    memory_workflow = _collect_memory_workflow_surface(project_root)
+    with shared_authority_scans():
+        memory_authority = _collect_memory_authority_surface(project_root)
+        memory_workflow = _collect_memory_workflow_surface(project_root)
 
     return {
         "ok": base_ok,

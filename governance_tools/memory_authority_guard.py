@@ -36,12 +36,15 @@ See: governance/MEMORY_AUTHORITY_CONTRACT.md
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
 import subprocess
 import sys
 from collections.abc import Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -1355,6 +1358,28 @@ def filter_active_non_canonical_writer_violations(
 
 # ── aggregate ─────────────────────────────────────────────────────────────────
 
+_scan_cache: ContextVar[dict | None] = ContextVar("memory_authority_scan_cache", default=None)
+
+
+@contextmanager
+def shared_authority_scans():
+    """Share independent scans only inside one caller-controlled observation pair."""
+    token = _scan_cache.set({})
+    try:
+        yield
+    finally:
+        _scan_cache.reset(token)
+
+
+def _scan_once(key, scan):
+    cache = _scan_cache.get()
+    if cache is None:
+        return scan()
+    if key not in cache:
+        cache[key] = copy.deepcopy(scan())
+    return copy.deepcopy(cache[key])
+
+
 def run_guard(
     memory_root: Path,
     project_root: Path,
@@ -1385,8 +1410,10 @@ def run_guard(
     violations: list[dict[str, Any]] = []
 
     evidence_policy = load_evidence_root_policy(project_root)
-    daily_violations, daily_coverage = check_daily_memory(
-        memory_root, project_root, evidence_policy=evidence_policy
+    scan_key = (memory_root.resolve(), project_root.resolve(), evidence_policy)
+    daily_violations, daily_coverage = _scan_once(
+        (*scan_key, 'daily'),
+        lambda: check_daily_memory(memory_root, project_root, evidence_policy=evidence_policy),
     )
     violations.extend(daily_violations)
     if changed_files:
@@ -1397,10 +1424,14 @@ def run_guard(
         check_non_daily_session_shaped_memory_files(memory_root, changed_files)
     )
 
-    structural_violations, structural_coverage = check_structural_memory(memory_root)
+    structural_violations, structural_coverage = _scan_once(
+        (*scan_key, 'structural'), lambda: check_structural_memory(memory_root)
+    )
     violations.extend(structural_violations)
 
-    violations.extend(check_private_memory_cited(project_root))
+    violations.extend(_scan_once(
+        (*scan_key, 'private'), lambda: check_private_memory_cited(project_root)
+    ))
     if not skip_git:
         violations.extend(check_missing_canonical_memory(memory_root, project_root))
 
