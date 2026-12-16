@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from governance_tools import model_select_dispatch, orchestrator_dispatch
+from governance_tools import model_select_dispatch, orchestrator_dispatch, orchestrator_status
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -140,6 +140,67 @@ def test_native_model_lookup_requires_authority_and_acceptance(worktree, monkeyp
         assert route["effective_effort"] == "low"
         assert cwd == str(repo)
 
+
+
+def test_head_change_between_dependent_routes_holds_later_route(worktree, monkeypatch):
+    repo, head = worktree
+    packet, digest = _packet(repo, [_route("first"), _route("second", prerequisite="first")])
+    finish_attempt = orchestrator_status._finish_attempt
+
+    def finish_then_advance_head(state, attempt, outcome, packet_data):
+        finish_attempt(state, attempt, outcome, packet_data)
+        # The dependent route cannot start until this completed attempt is recorded.
+        if attempt["stage"] == "first" and outcome["status"] == "COMPLETED":
+            _git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "--allow-empty", "-m", "Advance HEAD")
+
+    monkeypatch.setattr(orchestrator_status, "_finish_attempt", finish_then_advance_head)
+    result = orchestrator_dispatch.advance_codex(
+        packet, repo_root=repo, approved_packet_sha256=digest, expected_head=head,
+    )
+
+    routes = {entry["stage"]: entry["status"] for entry in result["advance"]["routes"]}
+    assert routes == {"first": "COMPLETED", "second": "HOLD"}
+    attempt = next(item for item in result["advance"]["attempts"] if item["stage"] == "second")
+    receipt = json.loads((repo / attempt["evidence_ref"]).read_text(encoding="utf-8"))
+    assert receipt["preflight"]["attempts"][0]["acceptance_reason"] == "worktree_head_mismatch"
+    assert result.get("status") != "COMPLETED"
+
+
+def test_head_change_after_preflight_before_model_read_holds(worktree, monkeypatch):
+    repo, head = worktree
+    packet, digest = _packet(repo, [
+        _route("lookup", "read_git_head", native=True), _route("next", prerequisite="lookup"),
+    ])
+
+    def native_sandbox(route, prompt, *, cwd, deterministic_cmd, **kwargs):
+        # This executor starts only after both dispatch preflights have succeeded.
+        _git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "commit", "--allow-empty", "-m", "Advance HEAD")
+        new_head = _git(repo, "rev-parse", "HEAD")
+        assert new_head != head
+        records = [
+            {"type": "item.completed", "item": {"type": "command_execution",
+             "command": "git rev-parse --verify HEAD", "exit_code": 0, "aggregated_output": new_head}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": new_head}},
+        ]
+        return {"rc": 0, "stdout": "\n".join(map(json.dumps, records)), "effective_model": "gpt-6-luna"}
+
+    monkeypatch.setattr(model_select_dispatch, "_live_executor", native_sandbox)
+    monkeypatch.setattr(orchestrator_dispatch, "_codex_sandbox_command",
+                        lambda repo_root, git: [git, "rev-parse", "--verify", "HEAD"])
+    result = orchestrator_dispatch.advance_codex(
+        packet, repo_root=repo, approved_packet_sha256=digest, expected_head=head,
+        approved_profiles=("gpt-6-luna",),
+    )
+
+    routes = {entry["stage"]: entry["status"] for entry in result["advance"]["routes"]}
+    assert routes == {"lookup": "HOLD", "next": "BLOCKED"}
+    attempt = next(item for item in result["advance"]["attempts"] if item["stage"] == "lookup")
+    receipt = json.loads((repo / attempt["evidence_ref"]).read_text(encoding="utf-8"))
+    assert receipt["preflight"]["status"] == "COMPLETED"
+    assert receipt["codex_sandbox_preflight"]["status"] == "COMPLETED"
+    assert receipt["dispatch"]["attempts"][0]["acceptance_reason"] == "native_git_read_unverified"
 
 
 def test_previously_completed_run_holds_after_worktree_head_changes(worktree):
