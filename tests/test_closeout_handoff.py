@@ -432,9 +432,13 @@ def test_can_resume_from_begin_rejects_any_bound_claim(queued):
     b = request['binding']
     pending = dict(state='HOLD', hold_reason='closeout_pending', receipt_identity='20261216T000000000000Z_r2_' + '0' * 32,
                    session_id=b['session_id'], generation=b['generation'])
-    unbound = dict(attempt_id=f'{1:032d}', receipt_identity=None)
-    bound = dict(attempt_id=f'{2:032d}', receipt_identity=pending['receipt_identity'])
-    assert h._can_resume_from_begin(root, request, pending, [(None, unbound), (None, bound)]) is False
+    bound = dict(attempt_id=f'{1:032d}', receipt_identity=pending['receipt_identity'])
+    unbound = dict(attempt_id=f'{2:032d}', receipt_identity=None)
+    # Give the last (unbound) claim a valid intent, so only the bound sibling can refuse.
+    intent = h._begin_intent_path(root, request, unbound)
+    intent.parent.mkdir(parents=True, exist_ok=True)
+    intent.write_bytes(h.canonical_bytes(h._begin_intent_record(request, unbound, pending['receipt_identity'])))
+    assert h._can_resume_from_begin(root, request, pending, [(None, unbound)]) is True
     assert h._can_resume_from_begin(root, request, pending, [(None, bound), (None, unbound)]) is False
 
 
