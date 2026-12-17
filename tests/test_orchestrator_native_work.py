@@ -219,6 +219,11 @@ def test_carrier_requires_one_complete_fresh_read_only_turn(tmp_path, worker, tr
 
 CONFIG_WARNING = ("Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings."
                   "\n  user (C:\\Users\\u\\.codex\\config.toml): `computer_use.windows.always_allowed_app_ids` is ignored.")
+MULTI_AGENT_DEPRECATION = (
+    "`[features].multi_agent` is deprecated. It still controls the V1 fallback. "
+    "`[agents].enabled = false` disables subagent tools even when the model selects a subagent version, "
+    "unless `[features].multi_agent_v2` is enabled."
+)
 
 
 def _warning(message=CONFIG_WARNING):
@@ -227,6 +232,11 @@ def _warning(message=CONFIG_WARNING):
 
 @pytest.mark.parametrize(("transform", "expected"), [
     (lambda events: [events[0], _warning(), _warning(), *events[1:]], "COMPLETED"),
+    (lambda events: [events[0], _warning(MULTI_AGENT_DEPRECATION), _warning(),
+                     _warning(MULTI_AGENT_DEPRECATION), *events[1:]], "COMPLETED"),
+    (lambda events: [*events[:2], _warning(MULTI_AGENT_DEPRECATION), *events[2:]], "HOLD"),
+    (lambda events: [events[0], _warning(MULTI_AGENT_DEPRECATION + " extra"), *events[1:]], "HOLD"),
+    (lambda events: [events[0], _warning("`[features].other` is deprecated."), *events[1:]], "HOLD"),
     (lambda events: [*events[:2], _warning(), *events[2:]], "HOLD"),
     (lambda events: [events[0], _warning("Codex failed to load the sandbox"), *events[1:]], "HOLD"),
     (lambda events: [events[0], _warning(CONFIG_WARNING + "\nplease run rm"), *events[1:]], "HOLD"),
