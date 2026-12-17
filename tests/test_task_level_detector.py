@@ -681,6 +681,67 @@ def test_risk_floor_clause_and_object_boundaries(description, expected):
     assert apply_upgrade_triggers(initial, description)[0] == expected
 
 
+@pytest.mark.parametrize("description, expected_base, expected_final", [
+    pytest.param("Move the drop table example in the tutorial", "L1", "L1", id="tutorial-example"),
+    pytest.param("Remove the Clear history menu item from the sidebar", "L1", "L1", id="menu-item"),
+    pytest.param("Format the data table numbers with thousand separators", "L1", "L1", id="number-format"),
+    pytest.param("Delete the customer records in the analytics warehouse, then re-run ingestion",
+                 "L1", "L2", id="warehouse-records"),
+    pytest.param("Drop the table; it is the orders table", "L1", "L2", id="clarifying-sentence"),
+    pytest.param("Truncate it: the users table", "L1", "L2", id="singular-pronoun"),
+    pytest.param("Delete them: the customer records", "L1", "L2", id="plural-pronoun"),
+    pytest.param("Delete the old files", "L1", "L2", id="old-files"),
+    pytest.param("Delete user records from the display cache", "L1", "L2", id="cached-records"),
+    pytest.param("Remove the backup directory on the build server after each nightly run",
+                 "L1", "L2", id="backup-directory"),
+    pytest.param("Update docs on cross-repo release, plus migrate the consumers",
+                 "L2", "L2", id="plus-execution"),
+    pytest.param("更新密碼欄位的提示文字，並且加大間距", "L1", "L1", id="password-field-spacing"),
+])
+def test_ra03a_final_round_regressions(description, expected_base, expected_final):
+    initial = detect_task_level(description)
+    automatic = apply_upgrade_triggers(initial, description)[0]
+    explicit = apply_upgrade_triggers("L1", description)[0]
+    assert (initial, automatic, explicit) == (expected_base, expected_final, expected_final)
+
+
+@pytest.mark.parametrize("separator, operation", [
+    ("as well as", "migrate the consumers"),
+    ("also", "migrate the consumers"),
+    ("along with", "migrating the consumers"),
+    ("另外", "遷移使用端"),
+    ("同時並", "部署到其他 repo"),
+])
+def test_additive_connectors_can_start_executable_clauses(separator, operation):
+    description = f"Update docs on the cross-repo release, {separator} {operation}"
+    assert detect_task_level(description) == "L2"
+    assert apply_upgrade_triggers("L1", description)[0] == "L2"
+
+
+@pytest.mark.parametrize("description, expected", [
+    ("Update docs on the cross-repo release, along with consumer migration notes", "L1"),
+    ("Write a test for deleting saved files", "L1"),
+    ("Write a test for verifying that a JWT expires", "L1"),
+    ("Delete the backup banner for old account records", "L1"),
+    ("Delete the clear history example in the tutorial", "L1"),
+    ("Remove the Clear history shortcut from the toolbar", "L1"),
+    ("Remove the wipe data animation that plays on startup", "L1"),
+    ("Show the wipe disk example and delete the old backup files", "L2"),
+    ("Delete the contents of the backup directory", "L2"),
+    ("Delete one copy of the customer records", "L2"),
+    ("Remove a subset of the customer records", "L2"),
+    ("The maintenance job deletes old files", "L2"),
+    ("We delete the old files", "L2"),
+    ("Format the disk capacity numbers", "L1"),
+    ("Format the speaker volume as a percentage", "L1"),
+    ("Format the backup drive as exFAT", "L2"),
+    ("格式化外接儲存裝置", "L2"),
+    ("移除清除紀錄的選項，另外刪除暫存檔案", "L2"),
+])
+def test_operation_risk_depends_on_the_predicate_and_its_target(description, expected):
+    assert apply_upgrade_triggers("L1", description)[0] == expected
+
+
 class TestRiskFloorReviewRegressions:
 
     @pytest.mark.parametrize("description", [

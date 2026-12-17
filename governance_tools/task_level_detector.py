@@ -227,7 +227,16 @@ def destructive_data_veto(task_description: str) -> list[str]:
         return acting
 
     verbs = [kw for kw in AMBIGUOUS_REMOVAL_KEYWORDS
-             if _contains_keyword(desc_lower, kw)]
+             if kw not in ("format", "格式化") and _contains_keyword(desc_lower, kw)]
+    if _FORMAT_ACTION.search(desc_lower):
+        for clause in _CLAUSE_BREAK.split(desc_lower):
+            operation = _destructive_operation(clause)
+            if operation and _FORMAT_ACTION.fullmatch(operation[0]):
+                for target in _direct_targets(operation[1]):
+                    storage = _STORAGE_HEAD.search(target)
+                    if storage:
+                        verb = "format" if operation[0].isascii() else "格式化"
+                        return [verb, storage[0], *verbs, *objects]
     if not verbs or not objects:
         return []
     return verbs + objects
@@ -237,14 +246,15 @@ _EN_EDIT_ACTION = (
     r"fix|correct|edit|revise|update|change|adjust|add|translate|rename|reword|rewrite|clarify|"
     r"restyle|recolor|resize|hide|move|make|format|show|display|document"
 )
-_ZH_EDIT_ACTION = r"修改|修正|修復|更正|調整|更新|翻譯|新增|隱藏|移動|顯示|改"
+_ZH_EDIT_ACTION = r"修改|修正|修復|更正|調整|更新|翻譯|新增|隱藏|移動|顯示|加大|增加|縮小|減少|放大|改"
 _EN_ACTION = (
     _EN_EDIT_ACTION + "|"
     r"run|rerun|execute|invoke|apply|implement|deploy|migrate|ship|release|publish|"
     r"sync|enable|propagate|install|upgrade|replace|remove|delete|drop|truncate|wipe|purge|clear|"
     r"erase|reset|destroy|discard|verify|validate|skip|bypass|disable|enforce|grant|revoke|rotate|"
     r"invalidate|renew|generate|regenerate|program|flash|reflash|write|save|overwrite|prevent|"
-    r"do|set|test|close|check|read|inspect|review|push|launch|perform|activate"
+    r"do|set|test|close|check|read|inspect|review|push|launch|perform|activate|create|"
+    r"shred|unlink|rm|rmdir|rmtree|mkfs"
 )
 
 
@@ -257,22 +267,26 @@ def _gerunds(actions: str) -> str:
 
 _PREDICATE = (
     rf"(?:{_EN_ACTION}|roll(?:\s+(?:it|this|that))?\s+out|"
-    r"audit(?=\s+(?:it|them|the|those|these|all|each|an?)\b))\b|"
+    rf"audit(?=\s+(?:it|them|the|those|these|all|each|an?)\b)){_ASCII_RIGHT}|"
     rf"(?:{_ZH_EDIT_ACTION}|執行|運行|跑|套用|應用|實作|實施|部署|上線|遷移|發佈|發布|同步|推送|"
     r"安裝|升級|替換|更換|刪除|刪掉|移除|清空|清除|抹除|銷毀|重設|驗證|檢查|停用|略過|"
-    r"跳過|繞過|輪替|撤銷|授予|寫入|覆寫|儲存|燒錄|刷寫|防止|關閉)"
+    r"跳過|繞過|輪替|撤銷|授予|寫入|覆寫|儲存|燒錄|刷寫|防止|關閉|格式化|砍掉|刪光|清掉)"
 )
-_PREDICATE_PREFIX = (
+_COMMAND_PREFIX = (
     r"\s*(?:(?:also|please|only)\s+|[請只僅也]\s*)*"
-    r"(?:(?:we|you|they)\s+(?:will|should|must|can)\s+|[將把](?!來)[^,，、;；。!?！？\n]{0,24}?)?"
+    r"(?:(?:can|could|would)\s+you\s+|"
+    r"(?:i|we|you|they|it)\s+(?:(?:will|should|must|can)\s+|(?:need|needs|have|has)\s+to\s+)?)?"
+    r"(?:(?:[a-z]+ly\s+)|(?:先|再|立即|定期|全部)\s*)*"
 )
+_PREDICATE_PREFIX = rf"{_COMMAND_PREFIX}(?:[將把](?!來)[^,，、;；。!?！？\n]{{0,24}}?)?"
+_ACTION_START = rf"(?:{_PREDICATE}|(?:{_gerunds(_EN_ACTION)}|rolling\s+out){_ASCII_RIGHT})"
 _CLAUSE_BREAK = re.compile(
     r"[;；。!?！？\n]|\.(?=\s)|"
     r"(?:[,，、]\s*)?\b(?:before|after|while)\b"
-    rf"(?={_PREDICATE_PREFIX}(?:{_PREDICATE}|(?:{_gerunds(_EN_ACTION)}|rolling\s+out)\b))|"
-    r"(?:[,，、]\s*)?(?:\b(?:and\s+then|and|then|but)\b|"
-    r"並(?![行發])且?|以及|然後|接著|再|後(?!台|端)|但(?:是)?|[,，、]|\s[+&]\s)"
-    rf"(?={_PREDICATE_PREFIX}(?:{_PREDICATE}|no\s|不(?:改|變更|修改)))"
+    rf"(?={_PREDICATE_PREFIX}{_ACTION_START})|"
+    r"(?:[,，、]\s*)?(?:\b(?:and\s+then|and|then|but|plus|as\s+well\s+as|along\s+with|also)\b|"
+    r"(?:同時)?並(?![行發])且?|以及|另外|然後|接著|再|後(?!台|端)|但(?:是)?|[,，、]|\s[+&]\s)"
+    rf"(?={_PREDICATE_PREFIX}(?:{_ACTION_START}|no\s|不(?:改|變更|修改)))"
 )
 _EDIT_VERB = re.compile(
     r"(?:(?:also|please|only)\s+)*(?:(?:we|you|they)\s+(?:will|should|must|can)\s+)?"
@@ -455,9 +469,10 @@ _RISK_CONTEXT_BREAK = re.compile(
 _PRESENTATION_HEAD = re.compile(
     r"(?:(?<![a-z0-9])(?:"
     + "|".join(noun for noun in UI_ELEMENT_NOUNS if noun.isascii())
-    + r"|field|input|color|colour|style|padding|spacing|layout|size|opacity|alignment|mockup|preview(?: image)?|"
+    + r"|menu\s+item|option|animation|shortcut|field|input|color|colour|style|padding|spacing|layout|size|"
+    r"opacity|alignment|mockup|preview(?: image)?|"
     r"message|display|count|heading|warning|zone|wording)s?(?![a-z0-9])"
-    r"|按鈕|標籤|文字|選單|對話框|排版|圖示|文案|顏色|說明圖|標題|警告|提示|錯字|拼字|錯誤訊息)"
+    r"|按鈕|標籤|文字|選單|選項|動畫|對話框|間距|排版|圖示|文案|顏色|說明圖|標題|警告|提示|錯字|拼字|錯誤訊息)"
     r"(?=(?:\s+copy\b)?\s*(?:[.!?]?$|(?:改成|變成|換成|調成|設為|設成|縮小|放大|隱藏|移到)|"
     r"\b(?:(?:[a-z]+ly|much|a little|\d+(?:\s*(?:px|pixels?|%))?)\s+)?"
     r"(?:smaller|larger|bigger|wider|narrower|shorter|taller|lighter|darker|"
@@ -488,16 +503,103 @@ def _risk_pattern(terms: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile("|".join(_keyword_pattern(term) for term in terms))
 
 
+_DESTRUCTIVE_ACTION = _risk_pattern((
+    *DESTRUCTIVE_OPERATION_KEYWORDS, *AMBIGUOUS_REMOVAL_KEYWORDS, "刪光", "清掉",
+))
+_EN_FINITE_VERBS = "|".join(
+    form for verb in _EN_ACTION.split("|") for form in _inflections(verb)
+    if form != verb and form.endswith("s")
+)
+_SUBJECT_PREDICATE = re.compile(
+    r"(?:the|a|an|our|this|that|each|every)\s+(?:[a-z][a-z0-9]*\s+)+?"
+    rf"(?P<verb>{_EN_FINITE_VERBS}){_ASCII_RIGHT}"
+)
+_DATA_TARGET = _risk_pattern((
+    *(term for term in DATA_OBJECT_KEYWORDS if term != "save"),
+    "saves", "saved game", "database", "db", "game progress", "遊戲進度",
+))
+_SCHEMA_TARGET = _risk_pattern(("table", "row", "schema", "column"))
+_SCHEMA_DESTRUCTION = _risk_pattern((
+    *DESTRUCTIVE_OPERATION_KEYWORDS, "drop", "truncate", "delete", "clear", "清空", "刪除",
+))
+_FORMAT_ACTION = _risk_pattern(("format", "格式化"))
+_STORAGE_HEAD = re.compile(
+    rf"{_ASCII_LEFT}(?:disk|drive|partition|device|(?:boot|logical|disk|storage)\s+volume|ssd|hdd)s?"
+    r"(?:\s+(?:[a-z]|\d+))?[.!]?$|\bstorage(?:\s+(?:medium|media))?[.!]?$|"
+    r"(?:磁碟|硬碟|分割區|裝置|儲存體)[.!]?$"
+)
+_FRONTED_TARGET = re.compile(r"[把將](?!來)\s*")
+_DESTRUCTIVE_COMPLEMENT = re.compile(
+    r"(?:add|create|fix|implement|enable)\b.+?\b(?:to|that)\s+(?:(?:will|can|should)\s+)?"
+    r"|(?:新增|實作|實施|修正)(?:.+?(?:以|用來))?\s*"
+)
+_TARGET_LEAD = re.compile(
+    r"^\s*(?:(?:it|them|this|that|these|those)\s*[:：]\s*|"
+    r"(?:(?:all|any|both|each|most|one|some)|"
+    r"(?:(?:the|an?|one|\d+)\s+)?(?:copies|copy|contents|subset|batch|portion))\s+of\s+)"
+)
+_TARGET_CONTEXT_BREAK = re.compile(_RISK_CONTEXT_BREAK.pattern + r"|\b(?:as|every)\b")
+_TARGET_SEPARATOR = re.compile(r"\s*[,、]\s*|" + _COORDINATED_TARGET.pattern)
+_EXAMPLE_HEAD = re.compile(r"\b(?:examples?|snippets?)[.!]?$|(?:範例|示例)[.!]?$")
+_TEST_AUTHORING = re.compile(
+    _COMMAND_PREFIX + r"(?:write|add|create|update|fix)\s+(?:(?:an?|the|some)\s+)?"
+    r"(?:(?:new|existing|unit|integration|regression|automated|smoke|acceptance)\s+)*tests?\b"
+    r"|[請只僅]*(?:撰寫|編寫|新增|修改)(?:單元|回歸|整合)?測試"
+)
+
+
+def _destructive_operation(clause: str) -> tuple[str, str] | None:
+    """Find a destructive predicate and its target, including explicit purpose clauses."""
+    command = clause[re.match(_COMMAND_PREFIX, clause).end():]
+    action = _DESTRUCTIVE_ACTION.match(command)
+    if action:
+        return action[0], command[action.end():]
+
+    statement = _SUBJECT_PREDICATE.match(command)
+    if statement and _DESTRUCTIVE_ACTION.fullmatch(statement["verb"]):
+        return statement["verb"], command[statement.end():]
+
+    # 把/將 moves the target before the verb. Elsewhere the verb must begin
+    # the command or an explicit implementation/purpose clause.
+    fronted = _FRONTED_TARGET.match(command)
+    if fronted:
+        action = _DESTRUCTIVE_ACTION.search(command, fronted.end())
+        if action:
+            return action[0], command[fronted.end():action.start()]
+
+    complement = _DESTRUCTIVE_COMPLEMENT.match(command)
+    if complement:
+        action = _DESTRUCTIVE_ACTION.match(command, complement.end())
+        if action:
+            return action[0], command[action.end():]
+    return None
+
+
+def _direct_targets(text: str) -> list[str]:
+    return [_TARGET_CONTEXT_BREAK.split(_TARGET_LEAD.sub("", member, count=1), maxsplit=1)[0].strip()
+            for member in _TARGET_SEPARATOR.split(text)]
+
+
+def _destroys_data(clause: str) -> bool:
+    operation = _destructive_operation(clause)
+    if not operation:
+        return False
+    action, text = operation
+    for target in _direct_targets(text):
+        if (_PRESENTATION_HEAD.search(target) or _TEST_TARGET.search(target)
+                or _EXAMPLE_HEAD.search(target)):
+            continue
+        if _FORMAT_ACTION.fullmatch(action):
+            if _STORAGE_HEAD.search(target):
+                return True
+        elif _DATA_TARGET.search(target) or (
+            _SCHEMA_DESTRUCTION.fullmatch(action) and _SCHEMA_TARGET.search(target)
+        ):
+            return True
+    return False
+
+
 _L2_RISK_PAIRS = (
-    (
-        (*(term for term in DATA_OBJECT_KEYWORDS if term != "save"),
-         "saves", "saved game", "database", "db", "game progress", "遊戲進度"),
-        (*DESTRUCTIVE_OPERATION_KEYWORDS, *AMBIGUOUS_REMOVAL_KEYWORDS, "刪光", "清掉"),
-    ),
-    (
-        ("table", "row", "schema", "column"),
-        (*DESTRUCTIVE_OPERATION_KEYWORDS, "drop", "truncate", "delete", "clear", "清空", "刪除"),
-    ),
     (
         (*_CREDENTIALS, *_ACCESS_CONTROLS),
         ("verify", "verification", "validate", "validation", "logic", "bypass", "skip", "disable",
@@ -534,6 +636,7 @@ _CREDENTIAL_EDIT = _risk_pattern((
     "replace", "update", "change", "reset", "generate",
     "替換", "更換", "更新", "重設", "產生",
 ))
+_CREDENTIAL_PREDICATE = re.compile(_COMMAND_PREFIX + rf"(?:{_CREDENTIAL_EDIT.pattern})")
 
 
 def _operation_matches(
@@ -565,12 +668,14 @@ def _has_risk_pair(clause: str, objects: re.Pattern[str], actions: re.Pattern[st
 
 def _edits_credential(clause: str) -> bool:
     # 一般編輯動詞須直接指向憑證，不把同句提到的憑證當成它的受詞。
-    for action in _operation_matches(clause, _CREDENTIAL_EDIT, action=True):
-        for obj in _operation_matches(clause, _CREDENTIAL_OBJECT):
-            if action.end() > obj.start():
+    action = _CREDENTIAL_PREDICATE.match(clause)
+    if action:
+        for target in _direct_targets(clause[action.end():]):
+            if (_PRESENTATION_HEAD.search(target) or _TEST_TARGET.search(target)
+                    or target.rstrip(".!").endswith("欄位")):
                 continue
-            gap = clause[action.end():obj.start()]
-            if len(gap) <= 24 and len(gap.split()) <= 3 and not _RISK_CONTEXT_BREAK.search(gap):
+            obj = _CREDENTIAL_OBJECT.search(target)
+            if obj and obj.start() <= 24 and len(target[:obj.start()].split()) <= 3:
                 return True
     return False
 
@@ -583,7 +688,9 @@ def _risk_floor(text: str) -> str:
         return "L2"
     for clause in clauses:
         clause = _UI_CACHE.sub("", re.sub(r"[-_]", " ", clause))
-        if _edits_credential(clause) or any(
+        if _TEST_AUTHORING.match(clause):
+            continue
+        if _destroys_data(clause) or _edits_credential(clause) or any(
             _has_risk_pair(clause, objects, actions) for objects, actions in _RISK_PATTERNS
         ):
             return "L2"
