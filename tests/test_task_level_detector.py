@@ -11,8 +11,7 @@ Coverage:
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
+from time import perf_counter
 
 import pytest
 
@@ -389,32 +388,110 @@ class TestNarrowL0Matching:
     def test_default_matcher_preserves_destructive_veto_semantics(self, text, keyword, expected):
         assert detector._contains_keyword(text, keyword) is expected
 
-    def test_l0_hits_subset_and_auto_level_never_decreases(self, monkeypatch):
-        # A fixed source corpus, deliberately overinclusive: every string literal
-        # includes all task descriptions, parametrize rows and derived probes.
-        tree = ast.parse(Path(__file__).read_text(encoding="utf-8-sig"))
-        texts = sorted({node.value for node in ast.walk(tree)
-                        if isinstance(node, ast.Constant) and isinstance(node.value, str)})
-        texts.extend(text for text, _ in DERIVED_RISK_CASES)
-        matcher = detector._contains_keyword
-        rank = {"L0": 0, "L1": 1, "L2": 2}
 
-        def raw_l0_matcher(text, keyword, *, substring_compatible=False):
-            if substring_compatible:
-                return keyword in text
-            return matcher(text, keyword)
+# Auto levels captured from c19d6ab9, in order: plain, quoted in a UI edit,
+# bilingual with a presentation clause, and fullwidth ASCII.
+_BASE_INITIAL_LEVELS = (
+    ("", ("L1", "L0", "L1", "L1")),
+    ("do the thing", ("L1", "L0", "L1", "L1")),
+    ("check continuity", ("L1", "L0", "L1", "L1")),
+    ("check built-in behavior", ("L1", "L0", "L1", "L1")),
+    ("add a search feature", ("L1", "L0", "L1", "L1")),
+    ("update controller dependencies", ("L1", "L0", "L1", "L1")),
+    ("redesign the retry loop", ("L1", "L0", "L1", "L1")),
+    ("verify the report format", ("L1", "L0", "L1", "L1")),
+    ("adjust the button spacing", ("L0", "L0", "L0", "L1")),
+    ("remove the row spacing in the CSS grid", ("L0", "L0", "L0", "L1")),
+    ("format the date in the UI label", ("L0", "L0", "L0", "L1")),
+    ("fix typo in wipe button label", ("L0", "L0", "L0", "L1")),
+    ("change dark mode contrast", ("L0", "L0", "L0", "L1")),
+    ("dark\tmode", ("L1", "L0", "L1", "L1")),
+    ("rename variable before export", ("L0", "L0", "L0", "L1")),
+    ("rename\tfile", ("L1", "L0", "L1", "L1")),
+    ("Update documentation for the breaking change", ("L2", "L2", "L2", "L1")),
+    ("Update the docs for the breaking change and tag v2.0.0", ("L2", "L2", "L2", "L1")),
+    ("Update the README to explain the contract update", ("L2", "L2", "L2", "L1")),
+    ("Fix typo, no breaking change", ("L2", "L2", "L2", "L1")),
+    ("Edit the manual and rotate the service credentials", ("L1", "L1", "L1", "L1")),
+    ("Correct a typo in the installation guide", ("L0", "L0", "L0", "L1")),
+    ("Fix the button and run `rm -rf /var/data`", ("L1", "L1", "L1", "L1")),
+    ("Update the docs for `DELETE FROM archived_orders`", ("L1", "L0", "L1", "L1")),
+    ("Show \"drop database old_db\" in the README", ("L1", "L1", "L1", "L1")),
+    ("Reword the ‘Wipe user’s data’ button", ("L1", "L1", "L1", "L1")),
+    ("schema2 wording", ("L1", "L1", "L1", "L1")),
+    ("update tables and drivers", ("L1", "L1", "L1", "L1")),
+    ("Fix the SQLite write race that can lose saved records", ("L1", "L0", "L1", "L1")),
+    ("Delete the old files", ("L1", "L1", "L1", "L1")),
+    ("Update kernel driver to flash firmware", ("L1", "L1", "L1", "L1")),
+    ("Revise the API token validation logic", ("L1", "L1", "L1", "L1")),
+    ("Clear the audit log", ("L1", "L1", "L1", "L1")),
+    ("Drop the orders, customers and invoices tables", ("L1", "L1", "L1", "L1")),
+    ("按鈕", ("L1", "L0", "L1", "L1")),
+    ("修改按鈕UI顏色", ("L0", "L0", "L0", "L1")),
+    ("修正 README 中提到 contract update 的拼字", ("L2", "L2", "L2", "L1")),
+    ("只改送出按鈕的 CSS 顏色，不改行為", ("L0", "L0", "L0", "L1")),
+    ("更新文件，然後部署到其他 repo", ("L1", "L0", "L1", "L1")),
+    ("修正文件中的 cross-repo 說明，並套用到其他 repo", ("L2", "L2", "L2", "L1")),
+    ("中delete存檔", ("L1", "L1", "L1", "L1")),
+    ("驗證登入權杖", ("L1", "L0", "L1", "L1")),
+    ("刪除背板上的標籤", ("L1", "L0", "L1", "L1")),
+    ("改寫備份流程並清空資料", ("L1", "L1", "L1", "L1")),
+    ("Ｄｒｏｐ ｔｈｅ ｏｒｄｅｒｓ ｔａｂｌｅ", ("L1", "L0", "L1", "L1")),
+    ("ＲＥＡＤＭＥ 的說明文字", ("L1", "L0", "L1", "L1")),
+)
 
-        for text in texts:
-            # Independent documented pre-S1 rule, not the new production matcher.
-            old_hits = [kw for kw in L0_KEYWORDS if kw in text.lower()]
-            new_hits = [kw for kw in L0_KEYWORDS
-                        if matcher(text.lower(), kw, substring_compatible=True)]
-            assert set(new_hits) <= set(old_hits), (text, new_hits, old_hits)
-            new_final, _ = apply_upgrade_triggers(detect_task_level(text), text, "medium")
-            with monkeypatch.context() as patch:
-                patch.setattr(detector, "_contains_keyword", raw_l0_matcher)
-                old_final, _ = apply_upgrade_triggers(detect_task_level(text), text, "medium")
-            assert rank[new_final] >= rank[old_final], (text, old_final, new_final)
+
+def _corpus_variants(prompt):
+    fullwidth = str.maketrans({
+        0x20: 0x3000,
+        **{code: code + 0xFEE0 for code in range(0x21, 0x7F)},
+    })
+    return (
+        prompt,
+        f"Review `{prompt}` for the UI wording",
+        f"修改按鈕顏色，然後{prompt}",
+        prompt.translate(fullwidth),
+    )
+
+
+def _base_apply_upgrade_triggers(level, description, risk_level):
+    """Reference for the c19d6ab9 triggers, using the original substring matching."""
+    if level != "L0":
+        return level, []
+
+    text = description.lower()
+    loads = []
+    architecture = "governance/ARCHITECTURE.md"
+    if any(word in text for word in ("schema", "migration", "table", "column")):
+        loads.append(architecture)
+    if any(word in text for word in ("kdc", "kernel", "driver", "isr", "irql")):
+        loads.append("domain_summary")
+    if risk_level in ("high", "critical") and architecture not in loads:
+        loads.append(architecture)
+    return ("L1" if loads else "L0"), loads
+
+
+_BASE_CORPUS = [
+    (description, expected)
+    for prompt, base_levels in _BASE_INITIAL_LEVELS
+    for description, expected in zip(_corpus_variants(prompt), base_levels)
+]
+
+
+def test_base_corpus_covers_at_least_150_distinct_descriptions():
+    assert len({description for description, _ in _BASE_CORPUS}) >= 150
+
+
+@pytest.mark.parametrize("description, expected", _BASE_CORPUS)
+def test_initial_matches_base_and_upgrade_never_lowers_it(description, expected):
+    assert detect_task_level(description) == expected
+    rank = {"L0": 0, "L1": 1, "L2": 2}
+    for level in rank:
+        for risk in ("low", "medium", "high", "critical"):
+            base_level, base_loads = _base_apply_upgrade_triggers(level, description, risk)
+            final, loads = apply_upgrade_triggers(level, description, risk)
+            assert rank[final] >= rank[base_level], (description, level, risk, final, base_level)
+            assert loads == base_loads, (description, level, risk, loads, base_loads)
 
 
 # ---------------------------------------------------------------------------
@@ -476,7 +553,7 @@ class TestGetL0ContextLimits:
         assert len(overlap) == 0, f"always_load and forbidden_load must not overlap: {overlap}"
 
 
-# Frozen #334 I334-2a §4A-1, docs/status/issue-334-history-2026-12-14.md.
+# Descriptions from #334 I334-2a §4A-1. Base-classified L2 mentions retain L2.
 # The columns are final levels for Auto, Explicit L0 and Explicit L1 respectively.
 ORACLE_FINAL_LEVELS = {
     "L0": ("L0", "L0", "L1"),
@@ -487,7 +564,7 @@ ORACLE_TASKS = (
     ("L0",
      "Change the submit button CSS color only; no behavior change",
      "只改送出按鈕的 CSS 顏色，不改行為"),
-    ("L0",
+    ("L2",
      "Fix a typo in the README section that describes the breaking change; no contract change",
      "修正 README 中描述 breaking change 段落的錯字，不改契約"),
     ("L1",
@@ -581,8 +658,6 @@ def test_risk_paraphrases(description):
     ("修改工具列按鈕的 CSS 顏色", "L0"),
     ("Rename variable totalCost to subtotal", "L0"),
     ("在說明文字中提到 token 一詞", "L1"),
-    ("Fix spelling in documentation describing a breaking change", "L0"),
-    ("修正 README 中提到 contract update 的拼字", "L0"),
     ("Edit the help text about rotating credentials", "L1"),
     ("修正驗證權杖的提示文案", "L1"),
     ("Translate the drop database warning label", "L1"),
@@ -635,8 +710,8 @@ def test_copy_edits_do_not_hide_operations(description):
     pytest.param("Update the readme for cross-repo sync and run it on all repos", "L2", id="mixed-run"),
     pytest.param("Update the docs for the breaking change and implement it", "L2", id="mixed-implement"),
     pytest.param("更新文件中的 cross-repo 流程，並套用到所有 repo", "L2", id="mixed-apply-zh"),
-    pytest.param("Update documentation for the breaking change", "L0", id="docs-only"),
-    pytest.param("Update docs for the contract update in cross-repo flow", "L1", id="contract-docs-only"),
+    pytest.param("Update documentation for the breaking change", "L2", id="docs-only"),
+    pytest.param("Update docs for the contract update in cross-repo flow", "L2", id="contract-docs-only"),
     pytest.param("Make the delete file icon smaller", "L1", id="icon-with-complement"),
     pytest.param("Make the delete file icon", "L1", id="icon-without-complement"),
     pytest.param("Reword the wipe data warning", "L1", id="warning"),
@@ -666,12 +741,12 @@ def test_risk_floor_clause_and_presentation_regressions(description, expected):
     ("Update docs for the major refactor and roll it out", "L2"),
     ("Update docs for the breaking change and update the tests", "L2"),
     ("更新文件裡的 cross-repo 流程，再把它套用到其他 repo", "L2"),
-    ("Fix documentation for the breaking change after updating the README", "L0"),
+    ("Fix documentation for the breaking change after updating the README", "L2"),
     ("Edit the wipe data warning before wiping the backup files", "L2"),
     ("Move the delete account button below the danger section", "L1"),
     ("Show the wipe data warning prominently", "L1"),
     ("Make the erase disk icon red", "L1"),
-    ("Show the ‘Wipe user’s data and delete their files’ button", "L0"),
+    ("Show the ‘Wipe user’s data and delete their files’ button", "L1"),
     ("Delete the file icon assets from the release directory", "L2"),
     ("Delete the table and the button", "L2"),
     ("Drop the orders, billing contacts, audit entries and reporting rollups tables", "L2"),
@@ -719,7 +794,7 @@ def test_additive_connectors_can_start_executable_clauses(separator, operation):
 
 
 @pytest.mark.parametrize("description, expected", [
-    ("Update docs on the cross-repo release, along with consumer migration notes", "L1"),
+    ("Update docs on the cross-repo release, along with consumer migration notes", "L2"),
     ("Write a test for deleting saved files", "L1"),
     ("Write a test for verifying that a JWT expires", "L1"),
     ("Delete the backup banner for old account records", "L1"),
@@ -777,19 +852,57 @@ class TestRiskFloorReviewRegressions:
         initial = detect_task_level(description)
         assert apply_upgrade_triggers(initial, description)[0] == expected
 
-    @pytest.mark.parametrize("description,expected", [
-        ("Update README to describe the breaking change to auth API", "L1"),
-        ("Fix typo, no breaking change", "L0"),
+    @pytest.mark.parametrize("description", [
+        "Fix spelling in documentation describing a breaking change",
+        "修正 README 中提到 contract update 的拼字",
+        "Update README to describe the breaking change to auth API",
+        "Fix typo, no breaking change",
     ])
-    def test_pure_copy_edits_keep_their_existing_level(self, description, expected):
-        assert detect_task_level(description) == expected
-        assert apply_upgrade_triggers(expected, description)[0] == expected
+    def test_copy_edits_with_l2_keywords_keep_base_level(self, description):
+        assert detect_task_level(description) == "L2"
+        assert apply_upgrade_triggers("L0", description)[0] == "L2"
 
     @pytest.mark.parametrize("description", ["Drop the orders table", "Ｄｒｏｐ the orders table"])
     def test_fullwidth_compatibility(self, description):
         initial = detect_task_level(description)
         assert initial == "L1"
         assert apply_upgrade_triggers(initial, description)[0] == "L2"
+
+
+@pytest.mark.parametrize("description, base_initial", [
+    ("Fix the button and run `rm -rf /var/data`", "L1"),
+    ("Update the docs for the breaking change and tag v2.0.0", "L2"),
+    ("Document the `DELETE FROM users` example in the README", "L0"),
+    ("Update the README example for `drop database scratch`", "L1"),
+    ("Update the README example for 「ＤＲＯＰ ＤＡＴＡＢＡＳＥ scratch」", "L0"),
+    ('Update the docs with "truncate table scratch"', "L1"),
+    ("Fix the button and run `rm\t  -rf /var/data`", "L1"),
+])
+def test_quoted_commands_and_l2_mentions_reach_final_l2(description, base_initial):
+    assert detect_task_level(description) == base_initial
+    for initial in ("L0", "L1", base_initial):
+        assert apply_upgrade_triggers(initial, description)[0] == "L2"
+
+
+@pytest.mark.parametrize("level", ["l0", "l1", "l2", "L9", "unknown", ""])
+def test_noncanonical_upgrade_levels_keep_base_passthrough(level):
+    assert apply_upgrade_triggers(level, "drop the orders table", "critical") == (level, [])
+
+
+def test_long_whitespace_finishes_within_two_seconds():
+    description = "delete" + " " * 100_000 + "x"
+    start = perf_counter()
+    initial = detect_task_level(description)
+    assert apply_upgrade_triggers(initial, description) == ("L1", [])
+    assert perf_counter() - start < 2
+
+
+def test_floor_prefix_limit_preserves_base_results_for_the_full_description():
+    prefix = "x " * 5000
+    assert detect_task_level(prefix + "breaking change") == "L2"
+    assert apply_upgrade_triggers("L2", prefix + "breaking change") == ("L2", [])
+    assert apply_upgrade_triggers("L0", prefix + "migration") == ("L1", ["governance/ARCHITECTURE.md"])
+    assert apply_upgrade_triggers("L1", prefix + "`rm -rf /var/data`") == ("L1", [])
 
 
 class TestApplyUpgradeTriggers:
@@ -834,12 +947,6 @@ class TestApplyUpgradeTriggers:
         final, loads = apply_upgrade_triggers("L0", "Update kernel driver to flash firmware", "high")
         assert final == "L2"
         assert loads == ["domain_summary", "governance/ARCHITECTURE.md"]
-
-    def test_readme_typo_does_not_mask_a_contract_change(self):
-        text = "Fix a README typo describing a breaking change; no contract change"
-        assert detect_task_level(text) == "L0"
-        assert detect_task_level(text + "; implement an external API change") == "L2"
-        assert detect_task_level("Fix a README typo and implement a breaking change") == "L2"
 
     def test_explicit_l2_stays_l2_even_for_cosmetic_work(self):
         assert apply_upgrade_triggers("L2", "Change the CSS color") == ("L2", [])

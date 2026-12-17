@@ -5,13 +5,12 @@ task_level_detector.py
 L0/L1/L2 自動偵測邏輯。
 當 CLI 未明確傳入 --task-level 時，依 task_description 關鍵字推斷。
 
-初始分類優先序：
+使用優先序：
     1. 明確傳入（--task-level CLI arg）→ 直接使用，不推斷
     2. 自動偵測（task_description keyword matching）
     3. 預設 L1（保守策略）
 
-明確指定的是初始等級。apply_upgrade_triggers 另依操作風險決定下限，
-最終等級取兩者中較高者，不把資訊不足時的預設 L1 當成已知風險。
+apply_upgrade_triggers 以既有升級結果為基準，再套用操作風險底線。
 
 Step 5: L0 Payload Short-Circuit
 """
@@ -113,7 +112,7 @@ L2_KEYWORDS: list[str] = [
     "external api change",
 ]
 
-_LEVEL_ORDER = {"L0": 0, "L1": 1, "L2": 2}
+_VALID_LEVELS = frozenset({"L0", "L1", "L2"})
 
 
 _VOWELS = "aeiou"
@@ -123,15 +122,6 @@ _VOWELS = "aeiou"
 # ASCII 英數的左右界，就能同時擋掉 form 裡的 rm 和放行中英相接。
 _ASCII_LEFT = r"(?<![a-z0-9])"
 _ASCII_RIGHT = r"(?![a-z0-9])"
-_QUOTED_TEXT = re.compile(
-    rf'''"(?:\\.|[^"\\])*"|{_ASCII_LEFT}'(?:\\.|(?<=[a-z])'(?=[a-z])|[^'\\])*'{_ASCII_RIGHT}|'''
-    r"“[^”]*”|‘(?:(?<=[a-z])’(?=[a-z])|[^’])*’|「[^」]*」|『[^』]*』|`[^`]*`"
-)
-
-
-def _operation_text(description: str) -> str:
-    # A label occupies a position in the phrase, even though its contents are opaque.
-    return _QUOTED_TEXT.sub("@", normalize("NFKC", description).lower())
 
 
 def _inflections(word: str) -> list[str]:
@@ -155,7 +145,9 @@ def _inflections(word: str) -> list[str]:
     return sorted(forms, key=len, reverse=True)
 
 
-def _keyword_pattern(keyword: str, *, substring_compatible: bool = False) -> str:
+def _contains_keyword(
+    desc_lower: str, keyword: str, *, substring_compatible: bool = False,
+) -> bool:
     """英文走詞界比對，CJK 走子字串。
 
     ASCII 英數詞界排除 form 裡的 rm、continuity 裡的 ui 等嵌入字串。
@@ -163,7 +155,7 @@ def _keyword_pattern(keyword: str, *, substring_compatible: bool = False) -> str
     呼叫預設保留全部既有詞形。CJK 沒有詞界也沒有字尾變化，子字串就夠。
     """
     if not keyword.isascii():
-        return re.escape(keyword)
+        return keyword in desc_lower
     words = keyword.split()
     separator = " " if substring_compatible else r"\s+"
     head = separator.join(re.escape(w) for w in words[:-1])
@@ -171,14 +163,8 @@ def _keyword_pattern(keyword: str, *, substring_compatible: bool = False) -> str
     if substring_compatible:
         forms = [form for form in forms if form.startswith(words[-1])]
     tail = "|".join(re.escape(form) for form in forms)
-    return (_ASCII_LEFT + (head + separator if head else "")
-            + "(?:" + tail + ")" + _ASCII_RIGHT)
-
-
-def _contains_keyword(
-    desc_lower: str, keyword: str, *, substring_compatible: bool = False,
-) -> bool:
-    pattern = _keyword_pattern(keyword, substring_compatible=substring_compatible)
+    pattern = (_ASCII_LEFT + (head + separator if head else "")
+               + "(?:" + tail + ")" + _ASCII_RIGHT)
     return re.search(pattern, desc_lower) is not None
 
 
@@ -211,7 +197,7 @@ def destructive_data_veto(task_description: str) -> list[str]:
     這裡的設計目標是判得更準，不是判得更重：破壞性動詞必須指向資料，
     或至少不是在指某個 UI 元件的名字。
     """
-    desc_lower = _operation_text(task_description)
+    desc_lower = task_description.lower()
 
     objects = [kw for kw in DATA_OBJECT_KEYWORDS
                if _contains_keyword(desc_lower, kw)]
@@ -227,19 +213,100 @@ def destructive_data_veto(task_description: str) -> list[str]:
         return acting
 
     verbs = [kw for kw in AMBIGUOUS_REMOVAL_KEYWORDS
-             if kw not in ("format", "格式化") and _contains_keyword(desc_lower, kw)]
-    if _FORMAT_ACTION.search(desc_lower):
-        for clause in _CLAUSE_BREAK.split(desc_lower):
-            operation = _destructive_operation(clause)
-            if operation and _FORMAT_ACTION.fullmatch(operation[0]):
-                for target in _direct_targets(operation[1]):
-                    storage = _STORAGE_HEAD.search(target)
-                    if storage:
-                        verb = "format" if operation[0].isascii() else "格式化"
-                        return [verb, storage[0], *verbs, *objects]
+             if _contains_keyword(desc_lower, kw)]
     if not verbs or not objects:
         return []
     return verbs + objects
+
+
+def detect_task_level(
+    task_description: str,
+    explicit_level: str | None = None,
+) -> str:
+    """
+    偵測任務的 level。
+
+    Args:
+        task_description: 任務描述文字
+        explicit_level:   CLI 或 caller 明確傳入的 level（優先）
+
+    Returns:
+        "L0" | "L1" | "L2"
+    """
+    # 明確傳入優先
+    if explicit_level and explicit_level.upper() in _VALID_LEVELS:
+        return explicit_level.upper()
+
+    desc_lower = task_description.lower()
+
+    # L2 檢查（最優先否決）
+    if any(kw in desc_lower for kw in L2_KEYWORDS):
+        return "L2"
+
+    # 資料破壞檢查（否決 L0 降級）
+    # 與 L0_VETO_KEYWORDS 分開處理，因為這一類的比對規則不同，見
+    # _contains_keyword。
+    if destructive_data_veto(task_description):
+        return "L1"
+
+    # Veto 檢查（否決 L0 降級）
+    if any(kw in desc_lower for kw in L0_VETO_KEYWORDS):
+        return "L1"
+
+    # L0 關鍵字檢查
+    if any(_contains_keyword(desc_lower, kw, substring_compatible=True)
+           for kw in L0_KEYWORDS):
+        return "L0"
+
+    # 預設 L1（保守策略）
+    return "L1"
+
+
+def get_l0_context_limits() -> dict:
+    """
+    回傳 L0 任務的 context 限制規格。
+    session_start.py 讀取此規格決定哪些文件可以/不可以載入。
+
+    Returns:
+        {
+            "always_load": [...],      # 永遠載入（不可省略）
+            "forbidden_load": [...],   # 永遠不載入
+            "upgrade_triggers": [...]  # 這些條件命中時升級為 L1
+        }
+    """
+    return {
+        "always_load": [
+            "governance/SYSTEM_PROMPT.md",
+            "governance/AGENT.md",
+            "PLAN.md",
+        ],
+        "forbidden_load": [
+            "governance/ARCHITECTURE.md",
+            "governance/REVIEW_CRITERIA.md",
+            "governance/HUMAN-OVERSIGHT.md",
+            "governance/NATIVE-INTEROP.md",
+        ],
+        "upgrade_triggers": [
+            {
+                "condition": "task touches schema or migration",
+                "keywords": ["schema", "migration", "table", "column"],
+                "escalate_to": "L1",
+                "load_addition": ["governance/ARCHITECTURE.md"],
+            },
+            {
+                "condition": "task touches external domain contract",
+                "keywords": ["kdc", "kernel", "driver", "isr", "irql"],
+                "escalate_to": "L1",
+                "load_addition": ["domain_summary"],
+            },
+            {
+                "condition": "risk_level is high or critical",
+                "risk_threshold": "high",
+                "escalate_to": "L1",
+                "load_addition": ["governance/ARCHITECTURE.md"],
+            },
+        ],
+    }
 
 
 _EN_EDIT_ACTION = (
@@ -311,7 +378,6 @@ _TEXT_PURPOSE = re.compile(
     r"describing|documenting|explaining|mentioning|summarizing|reflecting|clarifying)\b"
     r"|\s*(?:描述|說明|記載)"
 )
-_UNCHANGED = re.compile(r"no (?:[\w-]+ ){1,3}changes?|不(?:改|變更|修改)\s*[^,，、;；]+")
 
 
 def _is_presentation_edit(clause: str) -> bool:
@@ -338,112 +404,6 @@ def _is_presentation_edit(clause: str) -> bool:
     if edit.group("english") in ("document", "documenting"):
         return True
     return not purpose and _has_presentation_head(target, coordinated=True)
-
-
-def _risk_clauses(description: str) -> list[tuple[str, bool]]:
-    parts: list[tuple[str, bool]] = []
-    for part in _CLAUSE_BREAK.split(_operation_text(description)):
-        clause = part.strip()
-        if not clause:
-            continue
-        if parts and parts[-1][1] and _UNCHANGED.fullmatch(clause.rstrip(".")):
-            continue
-        parts.append((clause, _is_presentation_edit(clause)))
-    return parts
-
-
-def detect_task_level(
-    task_description: str,
-    explicit_level: str | None = None,
-) -> str:
-    """
-    偵測任務的 level。
-
-    Args:
-        task_description: 任務描述文字
-        explicit_level:   CLI 或 caller 明確傳入的 level（優先）
-
-    Returns:
-        "L0" | "L1" | "L2"
-    """
-    # 明確傳入優先
-    if explicit_level and explicit_level.upper() in _LEVEL_ORDER:
-        return explicit_level.upper()
-
-    clauses = _risk_clauses(task_description)
-    desc_lower = "; ".join(clause for clause, _ in clauses)
-
-    # 混合任務保留全部 L2 字詞，因為後續操作可能承接文件子句的主題。
-    if all(is_edit for _, is_edit in clauses):
-        for phrase in L2_KEYWORDS:
-            desc_lower = desc_lower.replace(phrase, "")
-    elif any(kw in desc_lower for kw in L2_KEYWORDS):
-        return "L2"
-
-    # 資料破壞檢查（否決 L0 降級）
-    # 與 L0_VETO_KEYWORDS 分開處理，因為這一類的比對規則不同，見
-    # _contains_keyword。
-    if destructive_data_veto(task_description):
-        return "L1"
-
-    # Veto 檢查（否決 L0 降級）
-    if any(kw in desc_lower for kw in L0_VETO_KEYWORDS):
-        return "L1"
-
-    # L0 關鍵字檢查
-    if any(_contains_keyword(desc_lower, kw, substring_compatible=True)
-           for kw in L0_KEYWORDS):
-        return "L0"
-
-    # 預設 L1（保守策略）
-    return "L1"
-
-
-def get_l0_context_limits() -> dict:
-    """
-    回傳 L0 任務的 context 限制規格。
-    session_start.py 讀取此規格決定哪些文件可以/不可以載入。
-
-    Returns:
-        {
-            "always_load": [...],      # 永遠載入（不可省略）
-            "forbidden_load": [...],   # 永遠不載入
-            "upgrade_triggers": [...]  # 這些條件命中時升級為 L1
-        }
-    """
-    return {
-        "always_load": [
-            "governance/SYSTEM_PROMPT.md",
-            "governance/AGENT.md",
-            "PLAN.md",
-        ],
-        "forbidden_load": [
-            "governance/ARCHITECTURE.md",
-            "governance/REVIEW_CRITERIA.md",
-            "governance/HUMAN-OVERSIGHT.md",
-            "governance/NATIVE-INTEROP.md",
-        ],
-        "upgrade_triggers": [
-            {
-                "condition": "task touches schema or migration",
-                "keywords": ["schema", "migration", "table", "column"],
-                "escalate_to": "L1",
-                "load_addition": ["governance/ARCHITECTURE.md"],
-            },
-            {
-                "condition": "task touches external domain contract",
-                "keywords": ["kdc", "kernel", "driver", "isr", "irql"],
-                "escalate_to": "L1",
-                "load_addition": ["domain_summary"],
-            },
-            {
-                "condition": "risk_level is high or critical",
-                "risk_threshold": "high",
-                "escalate_to": "L1",
-                "load_addition": ["governance/ARCHITECTURE.md"],
-            },
-        ],
-    }
 
 
 # 每列為同一類風險的兩種角色。任一側可用英文或中文。
@@ -499,8 +459,17 @@ def _has_presentation_head(
     )
 
 
+def _risk_keyword_pattern(term: str) -> str:
+    if not term.isascii():
+        return re.escape(term)
+    *head, last = term.split()
+    tail = "|".join(re.escape(form) for form in _inflections(last))
+    phrase = r"\s+".join([*map(re.escape, head), f"(?:{tail})"])
+    return _ASCII_LEFT + phrase + _ASCII_RIGHT
+
+
 def _risk_pattern(terms: tuple[str, ...]) -> re.Pattern[str]:
-    return re.compile("|".join(_keyword_pattern(term) for term in terms))
+    return re.compile("|".join(_risk_keyword_pattern(term) for term in terms))
 
 
 _DESTRUCTIVE_ACTION = _risk_pattern((
@@ -680,60 +649,60 @@ def _edits_credential(clause: str) -> bool:
     return False
 
 
+_LEVEL_ORDER = {"L0": 0, "L1": 1, "L2": 2}
+_RISK_TEXT_LIMIT = 4096
+_DESTRUCTIVE_COMMAND = re.compile(
+    rf"{_ASCII_LEFT}(?:rm\s+(?:-[a-z]*[rf][a-z]*|--recursive|--force)|delete\s+from){_ASCII_RIGHT}"
+    rf"""|[`"'“‘「『]\s*(?:drop\s+(?:database|schema|table)|truncate\s+table){_ASCII_RIGHT}"""
+)
+
+
 def _risk_floor(text: str) -> str:
-    """只依已知訊號設定下限，與 explicit 或 Auto 的初始分類無關。"""
-    classified = _risk_clauses(text)
-    clauses = [clause for clause, is_edit in classified if not is_edit]
-    if clauses and any(kw in clause for clause, _ in classified for kw in L2_KEYWORDS):
+    """只對有界的描述前段計算底線，保留引號內容及換行的子句邊界。"""
+    prefix = normalize("NFKC", text[:_RISK_TEXT_LIMIT]).lower()[:_RISK_TEXT_LIMIT]
+    text = re.sub(
+        r"\s+", lambda match: "\n" if any(char in match[0] for char in "\r\n") else " ", prefix,
+    )
+    # 字面 L2 訊號即使出現在文件範例或引號內，也能提高底線。
+    if any(kw in text for kw in L2_KEYWORDS) or _DESTRUCTIVE_COMMAND.search(text):
         return "L2"
-    for clause in clauses:
-        clause = _UI_CACHE.sub("", re.sub(r"[-_]", " ", clause))
+
+    actions: list[str] = []
+    for part in _CLAUSE_BREAK.split(text):
+        clause = part.strip()
+        if not clause or _is_presentation_edit(clause):
+            continue
+        clause = re.sub(r"[ _-]+", " ", clause)
+        actions.append(clause)
+        clause = _UI_CACHE.sub("", clause)
         if _TEST_AUTHORING.match(clause):
             continue
         if _destroys_data(clause) or _edits_credential(clause) or any(
-            _has_risk_pair(clause, objects, actions) for objects, actions in _RISK_PATTERNS
+            _has_risk_pair(clause, objects, predicates) for objects, predicates in _RISK_PATTERNS
         ):
             return "L2"
 
-    # UI 事件、排序與資料庫索引涉及行為。刪除帳號的提示文案仍保留 L1。
-    actions = re.sub(r"[-_]", " ", "; ".join(clauses))
     if destructive_data_veto(text) or any(
-        _contains_keyword(actions, term)
+        _contains_keyword(clause, term)
+        for clause in actions
         for term in ("handler", "sort order", "index", "點擊事件", "排序", "索引")
     ):
         return "L1"
     return "L0"
 
 
-def apply_upgrade_triggers(
+def _base_upgrade_result(
     task_level: str,
     task_description: str,
-    risk_level: str = "low",
+    risk_level: str,
 ) -> tuple[str, list[str]]:
-    """
-    檢查 upgrade triggers，決定最終 task_level 和需要額外載入的文件。
-
-    Args:
-        task_level:       當前 task_level（可能已是 L0）
-        task_description: 任務描述
-        risk_level:       risk 評估值 (low/medium/high/critical)
-
-    Returns:
-        (final_level, additional_loads)
-        - final_level:      初始等級、操作風險下限與既有升級條件的最高等級
-        - additional_loads: 需要額外載入的文件/資源清單（已去重）
-    """
-    if task_level not in ("L0", "L1"):
+    if task_level != "L0":
         return task_level, []
 
-    # L0 < L1 < L2。即使下限為 L2，仍須保留原始 L0 觸發的載入清單。
-    final_level = max(task_level, _risk_floor(task_description), key=_LEVEL_ORDER.__getitem__)
-    if task_level == "L1":
-        return final_level, []
-
     limits = get_l0_context_limits()
-    desc_lower = normalize("NFKC", task_description).lower()
+    desc_lower = task_description.lower()
     additional_loads: list[str] = []
+    escalated = False
 
     _risk_order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
@@ -750,7 +719,24 @@ def apply_upgrade_triggers(
                 triggered = True
 
         if triggered:
-            final_level = max(final_level, trigger.get("escalate_to", "L1"), key=_LEVEL_ORDER.__getitem__)
+            escalate_to = trigger.get("escalate_to", "L1")
+            if escalate_to == "L1":
+                escalated = True
             additional_loads.extend(trigger.get("load_addition", []))
 
+    final_level = "L1" if escalated else "L0"
     return final_level, list(dict.fromkeys(additional_loads))  # deduplicate preserving order
+
+
+def apply_upgrade_triggers(
+    task_level: str,
+    task_description: str,
+    risk_level: str = "low",
+) -> tuple[str, list[str]]:
+    """套用既有升級條件和風險底線，保留既有條件要求載入的文件。"""
+    base_level, additional_loads = _base_upgrade_result(task_level, task_description, risk_level)
+    if base_level not in ("L0", "L1"):
+        return base_level, additional_loads
+
+    final_level = max(base_level, _risk_floor(task_description), key=_LEVEL_ORDER.__getitem__)
+    return final_level, additional_loads
