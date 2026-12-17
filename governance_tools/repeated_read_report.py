@@ -214,6 +214,9 @@ def _bash_events(command):
 
 
 _USAGE_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+# ci_wait is a static heuristic over the command text for cost reporting.
+# It does not model runtime shell state (functions, aliases, variable
+# contents) and must not be used as a safety or authorization signal.
 _CI_WAIT_PATTERNS = (
     re.compile(r"gh\s+run\s+(?:watch|view|list)(?:\s+.*)?"),
     re.compile(r"gh\s+pr\s+(?:checks|view)(?:\s+.*)?"),
@@ -364,7 +367,7 @@ def _ci_wait(command):
                 has_work = True
             continue
         text = " ".join(cleaned)
-        if any(pattern.fullmatch(text) for pattern in _CI_WAIT_PATTERNS):
+        if "--web" not in cleaned and any(pattern.fullmatch(text) for pattern in _CI_WAIT_PATTERNS):
             has_wait = True
         elif re.fullmatch(r"sleep\s+\d+(?:\.\d+)?", text):
             has_sleep = True
@@ -407,7 +410,8 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
                                                       "output_tokens": 0, "uncached_input_tokens": 0}},
         "unattributed": ["dollar cost (prices are not in transcripts)",
                          "Codex runs not passed with --codex-rollout",
-                         "subagent transcripts stored in separate files unless passed"],
+                         "subagent transcripts stored in separate files unless passed",
+                         "ci_wait reads command text only; runtime shell state is not modelled"],
     }
     totals = result["totals"]
     seen = set()

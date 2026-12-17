@@ -587,3 +587,10 @@ def test_ci_wait_process_substitution_is_unparsed():
     assert _ci_wait("gh pr checks 1; echo <(git push)") == "unparsed"
     assert _ci_wait('gh pr checks 1; echo "x" >(git push)') == "unparsed"
     assert _ci_wait("gh pr checks 1; echo '<(not run)'") == "pure"
+
+
+def test_ci_wait_web_view_is_not_a_wait():
+    from governance_tools.repeated_read_report import _ci_wait
+
+    assert _ci_wait("gh pr view 1 --web") is None
+    assert _ci_wait("gh pr view 1 --json state") == "pure"
