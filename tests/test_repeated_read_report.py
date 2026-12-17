@@ -579,3 +579,11 @@ def test_ci_wait_unquoted_heredoc_substitution_is_unparsed():
     # (`cat` itself is work, so these are mixed rather than unparsed.)
     assert _ci_wait("gh pr checks 1; cat <<'EOF'\n$(git push)\nEOF") == "mixed"
     assert _ci_wait("gh pr checks 1; cat <<EOF\nplain text\nEOF") == "mixed"
+
+
+def test_ci_wait_process_substitution_is_unparsed():
+    from governance_tools.repeated_read_report import _ci_wait
+
+    assert _ci_wait("gh pr checks 1; echo <(git push)") == "unparsed"
+    assert _ci_wait('gh pr checks 1; echo "x" >(git push)') == "unparsed"
+    assert _ci_wait("gh pr checks 1; echo '<(not run)'") == "pure"

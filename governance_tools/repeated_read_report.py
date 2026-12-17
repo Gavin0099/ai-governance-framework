@@ -312,8 +312,22 @@ def _heredoc_substitutes(command):
     return False
 
 
+def _process_substitution(command):
+    """True when `<(` or `>(` occurs outside single quotes (Bash runs it)."""
+    quote = None
+    for index, char in enumerate(command):
+        if quote:
+            if char == quote and (quote == "'" or command[index - 1] != "\\"):
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char in "<>" and command[index + 1:index + 2] == "(":
+            return True
+    return False
+
+
 def _ci_wait(command):
-    if _heredoc_substitutes(command):
+    if _heredoc_substitutes(command) or _process_substitution("\n".join(_shell_lines(command))):
         return "unparsed" if _CI_WAIT_HINT.search("\n".join(_shell_lines(command))) else None
     command = "\n".join(_shell_lines(command))
     has_wait = has_sleep = has_work = False
