@@ -362,8 +362,9 @@ def closeout_execution_readiness(project_root: Path, framework_root: Path, *,
     ``self_hosted_supported`` is for agents whose pipeline accepts the
     framework's own checkout as the project (Claude publication, #532). Only
     then is the same path ready, and only for the framework source checkout
-    that carries the declared entry; every other agent still needs a
-    registered submodule.
+    that carries the declared entry and its Git metadata (the publication
+    preflight requires `.git`); every other agent still needs a registered
+    submodule.
 
     Only those stable preconditions are checked. A dirty framework checkout
     or a moved gitlink is transient and stays with the pipeline's own
@@ -402,7 +403,7 @@ def closeout_execution_readiness(project_root: Path, framework_root: Path, *,
     from governance_tools.hook_install_validator import is_self_hosted_framework
 
     if (self_hosted_supported and framework == consumer and is_self_hosted_framework(consumer)
-            and (framework / _PREPARE_ENTRY).is_file()):
+            and (framework / _PREPARE_ENTRY).is_file() and (framework / ".git").exists()):
         pass
     elif framework == consumer or not framework.is_relative_to(consumer):
         unmet.append("FRAMEWORK_NOT_INSIDE_PROJECT: the declared command requires the "

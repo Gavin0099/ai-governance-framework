@@ -545,6 +545,7 @@ def test_readiness_accepts_self_hosted_framework(tmp_path):
     root = tmp_path / "framework"
     (root / "governance_tools").mkdir(parents=True)
     (root / "governance").mkdir()
+    (root / ".git").mkdir()
     (root / "AGENTS.md").write_text("fixture\n", encoding="utf-8")
     (root / "governance" / "framework.lock.json").write_text(
         json.dumps({"_self_reference_note": "framework checkout"}), encoding="utf-8")
@@ -558,6 +559,10 @@ def test_readiness_accepts_self_hosted_framework(tmp_path):
     # _framework_preflight); other agents still need a registered submodule.
     assert [reason.split(":")[0] for reason in
             manage.closeout_execution_readiness(root, root)["unmet"]] == ["FRAMEWORK_NOT_INSIDE_PROJECT"]
+    # The Claude publication preflight requires the checkout's Git metadata.
+    (root / ".git").rmdir()
+    assert manage.closeout_execution_readiness(root, root, self_hosted_supported=True)["ready"] is False
+    (root / ".git").mkdir()
     # A consumer that copied the lock and detector files but not the entry is not the framework.
     (root / "governance_tools" / "prepare_closeout_candidate.py").unlink()
     assert manage.closeout_execution_readiness(root, root, self_hosted_supported=True)["ready"] is False
@@ -570,6 +575,7 @@ def test_readiness_rejects_same_path_without_self_hosted_identity(tmp_path):
     (tmp_path / "governance").mkdir()
     (tmp_path / "governance_tools").mkdir()
     (tmp_path / "governance_tools" / "prepare_closeout_candidate.py").touch()
+    (tmp_path / ".git").mkdir()
     readiness = manage.closeout_execution_readiness(tmp_path, tmp_path, self_hosted_supported=True)
     assert [reason.split(":")[0] for reason in readiness["unmet"]] == [
         "FRAMEWORK_NOT_INSIDE_PROJECT"]
@@ -699,6 +705,7 @@ def test_only_the_claude_adapter_reports_the_self_hosted_checkout_ready(tmp_path
     root = tmp_path / "framework"
     (root / "governance_tools").mkdir(parents=True)
     (root / "governance").mkdir()
+    (root / ".git").mkdir()
     (root / "AGENTS.md").write_text("fixture\n", encoding="utf-8")
     (root / "governance" / "framework.lock.json").write_text(
         json.dumps({"_self_reference_note": "framework checkout"}), encoding="utf-8")
