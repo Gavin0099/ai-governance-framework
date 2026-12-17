@@ -502,6 +502,18 @@ def test_ci_wait_echo_output_is_work_but_wait_output_is_not(tmp_path):
     assert counts["pure_tool_calls"] == 1
 
 
+def test_ci_wait_neutral_filter_redirect_is_work(tmp_path):
+    counts = _run(tmp_path, [_bash("gh pr checks 1; head -1 source > important.txt")])["ci_wait"]
+    assert counts["mixed_tool_calls"] == 1 and counts["pure_tool_calls"] == 0
+
+
+@pytest.mark.parametrize("command", ["gh pr checks 1; echo `git push`",
+                                     'gh pr checks 1; echo "`git push`"'])
+def test_ci_wait_backtick_substitution_is_unparsed(tmp_path, command):
+    counts = _run(tmp_path, [_bash(command)])["ci_wait"]
+    assert counts["unparsed_tool_calls"] == 1 and counts["pure_tool_calls"] == 0
+
+
 def test_ci_wait_deep_substitution_is_unparsed(tmp_path):
     command = "gh pr view 1; " + "$(" * 1100 + "echo x" + ")" * 1100
     counts = _run(tmp_path, [_bash(command)])["ci_wait"]

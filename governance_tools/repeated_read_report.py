@@ -230,6 +230,8 @@ def _ci_segments(command):
     i = 0
     while i < len(command):
         char = command[i]
+        if char == "`" and quote != "'":
+            return ["__unparsed_shell__"]
         if char == "\\" and quote != "'" and i + 1 < len(command):
             current.extend(command[i:i + 2])
             i += 2
@@ -319,13 +321,15 @@ def _ci_wait(command):
         if len(cleaned) >= 3 and cleaned[0] == "timeout" and re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", cleaned[1]):
             cleaned = cleaned[2:]
         if not cleaned:
+            if any(path != "/dev/null" for path in output_files):
+                has_work = True
             continue
         text = " ".join(cleaned)
         if any(pattern.fullmatch(text) for pattern in _CI_WAIT_PATTERNS):
             has_wait = True
         elif re.fullmatch(r"sleep\s+\d+(?:\.\d+)?", text):
             has_sleep = True
-        elif cleaned[0] in ("echo", "printf") and any(path != "/dev/null" for path in output_files):
+        elif any(path != "/dev/null" for path in output_files):
             has_work = True
         elif cleaned[0] in ("cd", "echo", "printf", "[", "test", "break", "head", "tail", "grep", "cut", "jq", "seq", "for", "while", "do", "done"):
             continue
