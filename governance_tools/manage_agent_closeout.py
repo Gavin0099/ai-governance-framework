@@ -353,7 +353,7 @@ def closeout_execution_readiness(project_root: Path, framework_root: Path) -> di
     """Report whether the save-progress command an install declares could run.
 
     `install` writes a hook whose command is rejected outright when the
-    framework is not a registered submodule of the project, or when the
+    framework is neither self-hosted nor a registered submodule, or when the
     project root is missing its governance markers. Both are stable
     properties of the layout and are cheap to check here, so reporting
     `installed` without checking them overclaims (#257).
@@ -392,7 +392,11 @@ def closeout_execution_readiness(project_root: Path, framework_root: Path) -> di
         except RootBindingError as exc:
             unmet.append(f"ROOT_BINDING_WOULD_FAIL: {exc}")
 
-    if framework == consumer or not framework.is_relative_to(consumer):
+    from governance_tools.hook_install_validator import is_self_hosted_framework
+
+    if framework == consumer and is_self_hosted_framework(consumer):
+        pass
+    elif framework == consumer or not framework.is_relative_to(consumer):
         unmet.append("FRAMEWORK_NOT_INSIDE_PROJECT: the declared command requires the "
                      "framework to be a registered submodule of the project root")
     else:

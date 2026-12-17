@@ -539,6 +539,33 @@ def test_a_ready_layout_is_reported_without_a_caveat(adapter, tmp_path):
         "Configuration binding only; native execution is not verified.")
 
 
+def test_readiness_accepts_self_hosted_framework(tmp_path):
+    from governance_tools import manage_agent_closeout as manage
+
+    root = tmp_path / "framework"
+    (root / "governance_tools").mkdir(parents=True)
+    (root / "governance").mkdir()
+    (root / "AGENTS.md").write_text("fixture\n", encoding="utf-8")
+    (root / "governance" / "framework.lock.json").write_text(
+        json.dumps({"_self_reference_note": "framework checkout"}), encoding="utf-8")
+    for name in ("adoption_doctor.py", "hook_install_validator.py"):
+        (root / "governance_tools" / name).touch()
+
+    readiness = manage.closeout_execution_readiness(root, root)
+    assert readiness["ready"] is True, readiness
+    assert readiness["unmet"] == [] and readiness["undetermined"] == []
+
+
+def test_readiness_rejects_same_path_without_self_hosted_identity(tmp_path):
+    from governance_tools import manage_agent_closeout as manage
+
+    (tmp_path / "AGENTS.md").write_text("fixture\n", encoding="utf-8")
+    (tmp_path / "governance").mkdir()
+    readiness = manage.closeout_execution_readiness(tmp_path, tmp_path)
+    assert [reason.split(":")[0] for reason in readiness["unmet"]] == [
+        "FRAMEWORK_NOT_INSIDE_PROJECT"]
+
+
 def test_framework_outside_the_project_is_reported_not_merely_installed(adapter, tmp_path):
     """The external-absolute-path install: status installed, no success path (#257)."""
     consumer, _ = consumer_layout(tmp_path)
