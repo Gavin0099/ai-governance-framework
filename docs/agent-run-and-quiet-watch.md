@@ -77,10 +77,11 @@ start. Only the trusted controller that owns the Run State reconciles it.
    worktree. Integration may have changed it before the stop. Delivery
    refuses to continue while that attempt is reserved.
 4. Leave the reservation and the receipt in place. Do not change the status,
-   add an evidence reference or delete the attempt. The tool cannot tell a
-   hand edit from a recorded outcome: a hand-written `COMPLETED` with any
-   evidence reference releases the dependents, and a deleted reservation
-   silently replays the route.
+   add an evidence reference or delete the attempt. Advance cannot tell a
+   hand edit from a recorded outcome. It accepts a hand-written `COMPLETED`
+   with any evidence reference and releases the dependents. Delivery also
+   checks the receipt of a completed attempt. In both modes a deleted
+   reservation silently replays the route.
 5. To run the route again, create a new Run State from the template with a
    new main invocation, and prepare a Task Packet whose `run_state` names it.
    The changed bytes need a new approved digest under the applicable Owner
