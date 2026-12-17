@@ -123,6 +123,15 @@ _VOWELS = "aeiou"
 # ASCII 英數的左右界，就能同時擋掉 form 裡的 rm 和放行中英相接。
 _ASCII_LEFT = r"(?<![a-z0-9])"
 _ASCII_RIGHT = r"(?![a-z0-9])"
+_QUOTED_TEXT = re.compile(
+    rf'''"(?:\\.|[^"\\])*"|{_ASCII_LEFT}'(?:\\.|(?<=[a-z])'(?=[a-z])|[^'\\])*'{_ASCII_RIGHT}|'''
+    r"“[^”]*”|‘(?:(?<=[a-z])’(?=[a-z])|[^’])*’|「[^」]*」|『[^』]*』|`[^`]*`"
+)
+
+
+def _operation_text(description: str) -> str:
+    # A label occupies a position in the phrase, even though its contents are opaque.
+    return _QUOTED_TEXT.sub("@", normalize("NFKC", description).lower())
 
 
 def _inflections(word: str) -> list[str]:
@@ -202,7 +211,7 @@ def destructive_data_veto(task_description: str) -> list[str]:
     這裡的設計目標是判得更準，不是判得更重：破壞性動詞必須指向資料，
     或至少不是在指某個 UI 元件的名字。
     """
-    desc_lower = normalize("NFKC", task_description).lower()
+    desc_lower = _operation_text(task_description)
 
     objects = [kw for kw in DATA_OBJECT_KEYWORDS
                if _contains_keyword(desc_lower, kw)]
@@ -224,23 +233,63 @@ def destructive_data_veto(task_description: str) -> list[str]:
     return verbs + objects
 
 
+_EN_EDIT_ACTION = (
+    r"fix|correct|edit|revise|update|change|adjust|add|translate|rename|reword|rewrite|clarify|"
+    r"restyle|recolor|resize|hide|move|make|format|show|display|document"
+)
+_ZH_EDIT_ACTION = r"修改|修正|修復|更正|調整|更新|翻譯|新增|隱藏|移動|顯示|改"
+_EN_ACTION = (
+    _EN_EDIT_ACTION + "|"
+    r"run|rerun|execute|invoke|apply|implement|deploy|migrate|ship|release|publish|"
+    r"sync|enable|propagate|install|upgrade|replace|remove|delete|drop|truncate|wipe|purge|clear|"
+    r"erase|reset|destroy|discard|verify|validate|skip|bypass|disable|enforce|grant|revoke|rotate|"
+    r"invalidate|renew|generate|regenerate|program|flash|reflash|write|save|overwrite|prevent|"
+    r"do|set|test|close|check|read|inspect|review|push|launch|perform|activate"
+)
+
+
+def _gerunds(actions: str) -> str:
+    return "|".join(
+        form for action in actions.split("|") for form in _inflections(action)
+        if form.endswith("ing")
+    )
+
+
+_PREDICATE = (
+    rf"(?:{_EN_ACTION}|roll(?:\s+(?:it|this|that))?\s+out|"
+    r"audit(?=\s+(?:it|them|the|those|these|all|each|an?)\b))\b|"
+    rf"(?:{_ZH_EDIT_ACTION}|執行|運行|跑|套用|應用|實作|實施|部署|上線|遷移|發佈|發布|同步|推送|"
+    r"安裝|升級|替換|更換|刪除|刪掉|移除|清空|清除|抹除|銷毀|重設|驗證|檢查|停用|略過|"
+    r"跳過|繞過|輪替|撤銷|授予|寫入|覆寫|儲存|燒錄|刷寫|防止|關閉)"
+)
+_PREDICATE_PREFIX = (
+    r"\s*(?:(?:also|please|only)\s+|[請只僅也]\s*)*"
+    r"(?:(?:we|you|they)\s+(?:will|should|must|can)\s+|[將把](?!來)[^,，、;；。!?！？\n]{0,24}?)?"
+)
 _CLAUSE_BREAK = re.compile(
-    r"[,;，；。、!?！？\n]|\.(?=\s)|\s[+&]\s|\b(?:and|then|but|before|after|while)\b|"
-    r"並(?![行發])且?|以及|然後|接著|再|後(?!台|端)"
+    r"[;；。!?！？\n]|\.(?=\s)|"
+    r"(?:[,，、]\s*)?\b(?:before|after|while)\b"
+    rf"(?={_PREDICATE_PREFIX}(?:{_PREDICATE}|(?:{_gerunds(_EN_ACTION)}|rolling\s+out)\b))|"
+    r"(?:[,，、]\s*)?(?:\b(?:and\s+then|and|then|but)\b|"
+    r"並(?![行發])且?|以及|然後|接著|再|後(?!台|端)|但(?:是)?|[,，、]|\s[+&]\s)"
+    rf"(?={_PREDICATE_PREFIX}(?:{_PREDICATE}|no\s|不(?:改|變更|修改)))"
 )
 _EDIT_VERB = re.compile(
-    r"(?:(?:please|only)\s+)*(?:fix|correct|edit|revise|update|change|adjust|add|translate|"
-    r"rename|reword|rewrite|clarify)\s+(?:(?:an?|the)\s+)?|"
-    r"[請只僅]*(?:修改|修正|修復|更正|調整|更新|翻譯|新增|改)\s*"
+    r"(?:(?:also|please|only)\s+)*(?:(?:we|you|they)\s+(?:will|should|must|can)\s+)?"
+    rf"(?P<english>{_EN_EDIT_ACTION}|{_gerunds(_EN_EDIT_ACTION)})"
+    r"\s+(?:(?:an?|the)\s+)?|"
+    rf"[請只僅]*(?:{_ZH_EDIT_ACTION})\s*"
 )
 _TEXT_NOUN = (
     r"(?:typos?|spelling|grammar|punctuation|documentation|docs?|readme(?:\.md)?|help text|wording)"
     r"(?![a-z0-9])|錯字|拼字|標點|文案|說明文字|文件"
 )
-_TEXT_SUBJECT = re.compile(rf"(?:{_TEXT_NOUN})(?:\s*(?:{_TEXT_NOUN}))*")
+_TEXT_SUBJECT = re.compile(
+    rf"(?:{_TEXT_NOUN})(?:\s*(?:(?:[,、]|\band\b|與|及)\s*)?(?:{_TEXT_NOUN}))*"
+)
 _TEXT_DETAIL = re.compile(
     r"$|[.!?:：](?:\s|$)|\s+(?:about|in|on|for|of|with|regarding|"
-    r"describing|explaining|mentioning)\b|\s*(?:中(?:的|描述|提到)|的)"
+    r"describing|explaining|mentioning)\b|\s*(?:[中內裡](?:的|描述|提到)|的)"
 )
 _PURPOSE = re.compile(r"\b(?:to|by|via|using)\b|以|用來")
 _TEXT_PURPOSE = re.compile(
@@ -248,18 +297,11 @@ _TEXT_PURPOSE = re.compile(
     r"describing|documenting|explaining|mentioning|summarizing|reflecting|clarifying)\b"
     r"|\s*(?:描述|說明|記載)"
 )
-_COPY_SUFFIX = re.compile(
-    r"(?:\b(?:tooltip|label|wording|title|error message|help text)(?: copy)?|"
-    r"\b(?:button|label|icon) (?:style|color|text|layout)|文案|文字|標籤|錯誤訊息|錯字|拼字)"
-    r"(?:\s+only)?[.!?]?$"
-)
-_UNCHANGED = re.compile(r"no (?:[\w-]+ ){1,3}changes?|不(?:改|變更|修改)\s*[a-z]+")
+_UNCHANGED = re.compile(r"no (?:[\w-]+ ){1,3}changes?|不(?:改|變更|修改)\s*[^,，、;；]+")
 
 
 def _is_presentation_edit(clause: str) -> bool:
     """文件須為編輯對象。修補文件中提報的漏洞，或先驗證再改文案，仍有操作風險。"""
-    if re.match(r"(?:restyle|recolor|resize)\b", clause):
-        return any(_contains_keyword(clause, noun) for noun in UI_ELEMENT_NOUNS)
     edit = _EDIT_VERB.match(clause)
     if not edit:
         return False
@@ -267,33 +309,32 @@ def _is_presentation_edit(clause: str) -> bool:
     purpose = _PURPOSE.search(target)
     if purpose:
         if not _TEXT_PURPOSE.match(target, purpose.end()):
-            return False
+            # A presentation target can take a value or location as complement.
+            # An infinitive describing an operation still needs risk matching.
+            return (
+                not re.match(rf"{_PREDICATE_PREFIX}(?:{_PREDICATE})", target[purpose.end():])
+                and _has_presentation_head(target[:purpose.start()], coordinated=True)
+            )
         target = target[:purpose.start()].rstrip()
 
     subject = _TEXT_SUBJECT.match(target)
     if subject:
         return bool(_TEXT_DETAIL.match(target, subject.end()))
 
-    return not purpose and bool(_COPY_SUFFIX.search(target))
+    if edit.group("english") in ("document", "documenting"):
+        return True
+    return not purpose and _has_presentation_head(target, coordinated=True)
 
 
-def _risk_clauses(description: str, *, operations_only: bool = False) -> list[str]:
-    """初判保留文案中的 L0 否決訊號，計算操作下限時只配對實際操作。"""
-    parts = []
-    previous_edit = False
-    for part in _CLAUSE_BREAK.split(normalize("NFKC", description).lower()):
+def _risk_clauses(description: str) -> list[tuple[str, bool]]:
+    parts: list[tuple[str, bool]] = []
+    for part in _CLAUSE_BREAK.split(_operation_text(description)):
         clause = part.strip()
         if not clause:
             continue
-        if previous_edit and _UNCHANGED.fullmatch(clause.rstrip(".")):
+        if parts and parts[-1][1] and _UNCHANGED.fullmatch(clause.rstrip(".")):
             continue
-        previous_edit = _is_presentation_edit(clause)
-        if previous_edit:
-            if operations_only:
-                continue
-            for phrase in L2_KEYWORDS:
-                clause = clause.replace(phrase, "")
-        parts.append(clause)
+        parts.append((clause, _is_presentation_edit(clause)))
     return parts
 
 
@@ -315,10 +356,14 @@ def detect_task_level(
     if explicit_level and explicit_level.upper() in _LEVEL_ORDER:
         return explicit_level.upper()
 
-    desc_lower = "; ".join(_risk_clauses(task_description))
+    clauses = _risk_clauses(task_description)
+    desc_lower = "; ".join(clause for clause, _ in clauses)
 
-    # L2 檢查（最優先否決）
-    if any(kw in desc_lower for kw in L2_KEYWORDS):
+    # 混合任務保留全部 L2 字詞，因為後續操作可能承接文件子句的主題。
+    if all(is_edit for _, is_edit in clauses):
+        for phrase in L2_KEYWORDS:
+            desc_lower = desc_lower.replace(phrase, "")
+    elif any(kw in desc_lower for kw in L2_KEYWORDS):
         return "L2"
 
     # 資料破壞檢查（否決 L0 降級）
@@ -402,17 +447,41 @@ _FIRMWARE = (
     "韌體", "開機程式", "引導程式", "開機映像",
 )
 _RISK_CONTEXT_BREAK = re.compile(
-    r"\b(?:to|by|via|using|from|for|in|on|during|with|that|which|against|about|of|regarding|matches|equals)\b"
+    r"\b(?:to|by|via|using|from|for|in|on|during|with|that|which|against|about|of|regarding|"
+    r"matches|equals|before|after|when|while|if|unless|until|so\s+that|at|into|onto|above|below|"
+    r"under|beside|behind|near|next\s+to|inside|outside|between|without)\b"
     r"|[:：]|以|用來|造成"
 )
 _PRESENTATION_HEAD = re.compile(
     r"(?:(?<![a-z0-9])(?:"
     + "|".join(noun for noun in UI_ELEMENT_NOUNS if noun.isascii())
-    + r"|field|input|color|colour|style|padding|spacing|layout|mockup|preview(?: image)?|"
-    r"message|display|count|tests?)s?(?![a-z0-9])"
-    r"|按鈕|標籤|文字|選單|對話框|排版|圖示|文案|顏色|說明圖)$"
+    + r"|field|input|color|colour|style|padding|spacing|layout|size|opacity|alignment|mockup|preview(?: image)?|"
+    r"message|display|count|heading|warning|zone|wording)s?(?![a-z0-9])"
+    r"|按鈕|標籤|文字|選單|對話框|排版|圖示|文案|顏色|說明圖|標題|警告|提示|錯字|拼字|錯誤訊息)"
+    r"(?=(?:\s+copy\b)?\s*(?:[.!?]?$|(?:改成|變成|換成|調成|設為|設成|縮小|放大|隱藏|移到)|"
+    r"\b(?:(?:[a-z]+ly|much|a little|\d+(?:\s*(?:px|pixels?|%))?)\s+)?"
+    r"(?:smaller|larger|bigger|wider|narrower|shorter|taller|lighter|darker|"
+    r"grey|gray|red|blue|green|white|black|yellow|hidden|visible|bold)\b|"
+    r"\b(?:[a-z]+ly|only)\s*[.!?]?$))"
 )
 _UI_CACHE = re.compile(r"\bcached data\s+from\s+[\w\s-]{0,48}\b(?:component|dropdown) state\b")
+_COORDINATED_TARGET = re.compile(r"\s+\b(?:and|or)\s+(?=(?:the|an?|this|these|those|another)\b)")
+_LIST_SEPARATOR = re.compile(r"\s*[,、]\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+")
+_LIST_ITEM = re.compile(r"[\w.]+(?:\s+[\w.]+){0,5}")
+_TEST_TARGET = re.compile(r"\btests?[.!?]?$")
+
+
+def _has_presentation_head(
+    text: str, *, coordinated: bool = False, include_test_targets: bool = False,
+) -> bool:
+    target = _RISK_CONTEXT_BREAK.split(text, maxsplit=1)[0].rstrip()
+    members = _COORDINATED_TARGET.split(target)
+    if not coordinated:
+        members = members[:1]
+    return all(
+        _PRESENTATION_HEAD.search(member) or (include_test_targets and _TEST_TARGET.search(member))
+        for member in members
+    )
 
 
 def _risk_pattern(terms: tuple[str, ...]) -> re.Pattern[str]:
@@ -467,18 +536,18 @@ _CREDENTIAL_EDIT = _risk_pattern((
 ))
 
 
-def _operation_matches(clause: str, pattern: re.Pattern[str]) -> list[re.Match[str]]:
-    matches = []
-    for match in pattern.finditer(clause):
-        tail = _RISK_CONTEXT_BREAK.split(clause[match.end():], maxsplit=1)[0]
-        if not _PRESENTATION_HEAD.search(tail.rstrip(" .!?")):
-            matches.append(match)
-    return matches
+def _operation_matches(
+    clause: str, pattern: re.Pattern[str], *, action: bool = False,
+) -> list[re.Match[str]]:
+    return [match for match in pattern.finditer(clause)
+            if not _has_presentation_head(
+                clause[match.end():], coordinated=action, include_test_targets=True,
+            )]
 
 
 def _has_risk_pair(clause: str, objects: re.Pattern[str], actions: re.Pattern[str]) -> bool:
     object_matches = _operation_matches(clause, objects)
-    for action in _operation_matches(clause, actions):
+    for action in _operation_matches(clause, actions, action=True):
         for obj in object_matches:
             first, second = sorted((action, obj), key=lambda match: match.start())
             if first.end() > second.start():
@@ -486,12 +555,17 @@ def _has_risk_pair(clause: str, objects: re.Pattern[str], actions: re.Pattern[st
             gap = clause[first.end():second.start()]
             if len(gap) <= 40 and len(gap.split()) <= 6:
                 return True
+            if first is action and not _RISK_CONTEXT_BREAK.search(gap):
+                # A shared noun after a coordinated list is still the action's object.
+                members = _LIST_SEPARATOR.split(gap.strip())
+                if len(members) > 1 and all(_LIST_ITEM.fullmatch(member) for member in members):
+                    return True
     return False
 
 
 def _edits_credential(clause: str) -> bool:
     # 一般編輯動詞須直接指向憑證，不把同句提到的憑證當成它的受詞。
-    for action in _operation_matches(clause, _CREDENTIAL_EDIT):
+    for action in _operation_matches(clause, _CREDENTIAL_EDIT, action=True):
         for obj in _operation_matches(clause, _CREDENTIAL_OBJECT):
             if action.end() > obj.start():
                 continue
@@ -503,10 +577,11 @@ def _edits_credential(clause: str) -> bool:
 
 def _risk_floor(text: str) -> str:
     """只依已知訊號設定下限，與 explicit 或 Auto 的初始分類無關。"""
-    clauses = _risk_clauses(text, operations_only=True)
+    classified = _risk_clauses(text)
+    clauses = [clause for clause, is_edit in classified if not is_edit]
+    if clauses and any(kw in clause for clause, _ in classified for kw in L2_KEYWORDS):
+        return "L2"
     for clause in clauses:
-        if any(kw in clause for kw in L2_KEYWORDS):
-            return "L2"
         clause = _UI_CACHE.sub("", re.sub(r"[-_]", " ", clause))
         if _edits_credential(clause) or any(
             _has_risk_pair(clause, objects, actions) for objects, actions in _RISK_PATTERNS

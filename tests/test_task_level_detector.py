@@ -631,6 +631,56 @@ def test_copy_edits_do_not_hide_operations(description):
 # apply_upgrade_triggers
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("description, expected", [
+    pytest.param("Update the readme for cross-repo sync and run it on all repos", "L2", id="mixed-run"),
+    pytest.param("Update the docs for the breaking change and implement it", "L2", id="mixed-implement"),
+    pytest.param("更新文件中的 cross-repo 流程，並套用到所有 repo", "L2", id="mixed-apply-zh"),
+    pytest.param("Update documentation for the breaking change", "L0", id="docs-only"),
+    pytest.param("Update docs for the contract update in cross-repo flow", "L1", id="contract-docs-only"),
+    pytest.param("Make the delete file icon smaller", "L1", id="icon-with-complement"),
+    pytest.param("Make the delete file icon", "L1", id="icon-without-complement"),
+    pytest.param("Reword the wipe data warning", "L1", id="warning"),
+    pytest.param("刪除帳號頁面的按鈕改成灰色", "L1", id="ui-topic-zh"),
+    pytest.param('Rename the drop zone heading to "Upload files here"', "L1", id="heading-with-quote"),
+    pytest.param('Reword the "Delete repository" heading', "L1", id="quoted-heading"),
+    pytest.param("Drop the orders, customers and invoices tables", "L2", id="object-list"),
+    pytest.param("Drop the orders table", "L2", id="drop-table"),
+    pytest.param("Skip JWT verification", "L2", id="skip-verification"),
+    pytest.param("刪除訂單資料表", "L2", id="drop-table-zh"),
+    pytest.param("Truncate the audit log table", "L2", id="truncate-audit-log"),
+    pytest.param("Make login bypass MFA for admins", "L2", id="make-bypass-mfa"),
+    pytest.param("Ｄｒｏｐ ｔｈｅ ｏｒｄｅｒｓ ｔａｂｌｅ", "L2", id="fullwidth-drop-table"),
+])
+def test_risk_floor_clause_and_presentation_regressions(description, expected):
+    initial = detect_task_level(description)
+    assert apply_upgrade_triggers(initial, description)[0] == expected
+    for explicit in ("L0", "L1"):
+        final, _ = apply_upgrade_triggers(explicit, description)
+        if expected == "L2":
+            assert final == "L2"
+        else:
+            assert final != "L2"
+
+
+@pytest.mark.parametrize("description, expected", [
+    ("Update docs for the major refactor and roll it out", "L2"),
+    ("Update docs for the breaking change and update the tests", "L2"),
+    ("更新文件裡的 cross-repo 流程，再把它套用到其他 repo", "L2"),
+    ("Fix documentation for the breaking change after updating the README", "L0"),
+    ("Edit the wipe data warning before wiping the backup files", "L2"),
+    ("Move the delete account button below the danger section", "L1"),
+    ("Show the wipe data warning prominently", "L1"),
+    ("Make the erase disk icon red", "L1"),
+    ("Show the ‘Wipe user’s data and delete their files’ button", "L0"),
+    ("Delete the file icon assets from the release directory", "L2"),
+    ("Delete the table and the button", "L2"),
+    ("Drop the orders, billing contacts, audit entries and reporting rollups tables", "L2"),
+])
+def test_risk_floor_clause_and_object_boundaries(description, expected):
+    initial = detect_task_level(description)
+    assert apply_upgrade_triggers(initial, description)[0] == expected
+
+
 class TestRiskFloorReviewRegressions:
 
     @pytest.mark.parametrize("description", [
