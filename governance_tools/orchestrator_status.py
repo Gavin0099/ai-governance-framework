@@ -691,6 +691,69 @@ def _advance_summary(evaluated, outputs, attempts, dependencies):
     return {**evaluated, "advance": {"routes": list(outputs.values()), "attempts": list(attempts.values())}}
 
 
+def _downstream(routes, key):
+    """Stages, in packet order, that directly or transitively depend on ``key``."""
+    blocked = {key}
+    changed = True
+    while changed:
+        changed = False
+        for route in routes:
+            if _route_key(route) not in blocked and any(_route_key(dep) in blocked for dep in route.get("depends_on", [])):
+                blocked.add(_route_key(route))
+                changed = True
+    return [route["stage"] for route in routes if _route_key(route) in blocked - {key}]
+
+
+def reconcile_report(task_packet):
+    """Inspect held reservations without changing the packet, state, or receipts."""
+    packet_path = Path(task_packet).resolve(strict=True)
+    payload = packet_path.read_bytes()
+    task_id, packet = _packet(payload.decode("utf-8"))
+    state_path = packet_path.parent.joinpath(*_relative_parts(packet["run_state"]))
+    if state_path == packet_path or state_path.resolve(strict=True) != state_path:
+        raise ValueError("invalid linked Run State path")
+    state = _json_block(_section_match(state_path.read_bytes().decode("utf-8"), "routing observations")[1])
+    ledger = state.get("advance")
+    routes = {_route_key(route): route for route in packet["routes"]}
+    reserved = []
+    for attempt in ledger.get("attempts", []) if ledger is not None else []:
+        if attempt["status"] != "RESERVED":
+            continue
+        attempt_id = attempt.get("attempt_id")
+        key = (attempt.get("stage"), attempt.get("role"))
+        if not isinstance(attempt_id, str) or not re.fullmatch(r"[a-f0-9]{32}", attempt_id) or key not in routes:
+            raise ValueError("malformed Run State advance reservation")
+        route = routes[key]
+        receipt_path = packet_path.parent / f"dispatch-{attempt_id}.json"
+        receipt = {"path": receipt_path.name, "state": "absent"}
+        if receipt_path.is_symlink() or receipt_path.exists():
+            receipt["state"] = "unreadable"
+            try:
+                if not receipt_path.is_symlink() and receipt_path.is_file():
+                    receipt_bytes = receipt_path.read_bytes()
+                    data = json.loads(receipt_bytes.decode("utf-8"))
+                    if isinstance(data, dict) and data.get("attempt_id") == attempt_id:
+                        receipt.update(state="present", sha256=hashlib.sha256(receipt_bytes).hexdigest(),
+                                       status=data.get("status") if isinstance(data.get("status"), str) else None)
+            except (OSError, UnicodeError, ValueError, RecursionError):
+                pass
+        operation = route.get("operation")
+        requires = ["confirm_no_live_advance", "owner_approved_new_task_packet"]
+        if operation == "test_candidate":
+            requires.append("worktree_without_candidate_changes")
+        reserved.append({**{field: attempt[field] for field in ("stage", "role", "attempt_id", "profile", "reserved_at")},
+                         "operation": operation, "receipt": receipt,
+                         "dependents_blocked": _downstream(packet["routes"], key),
+                         "next_step": "inspect_worktree" if operation == "test_candidate" else "relaunch_with_new_run_state",
+                         "requires": requires})
+    return {"task_id": task_id,
+            "packet_matches_ledger": None if ledger is None else hashlib.sha256(payload).hexdigest() == ledger["packet_sha256"],
+            "liveness": "UNKNOWN",
+            "liveness_note": "adapters run outside the Run State lock; confirm no advance invocation is still running",
+            "reserved_count": len(reserved), "capacity_blocked": len(reserved) >= ADVANCE_PARALLELISM,
+            "reserved": reserved}
+
+
 def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authority_binding: dict | None = None, o300=None):
     """Advance an approved packet in the foreground, with two workers per Run State.
 
@@ -906,7 +969,18 @@ def main(argv=None):
     parser.add_argument("--native-events", type=Path, help="Optional, separately collected native event candidates")
     parser.add_argument("--approved-native-sha256", help="Exact digest checked by the controller")
     parser.add_argument("--approved-native-provenance", help="Original native capture independently checked by the controller")
+    parser.add_argument("--reconcile", action="store_true")
     args = parser.parse_args(argv)
+    if args.reconcile:
+        if args.unit or len(args.task_packet) != 1 or any(value is not None for value in (
+                args.native_events, args.approved_native_sha256, args.approved_native_provenance)):
+            parser.error("--reconcile requires one task packet and no native event options")
+        try:
+            report = reconcile_report(args.task_packet[0])
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError) as error:
+            parser.exit(2, f"orchestrator status: {type(error).__name__}: {error}\n")
+        print(json.dumps(report, indent=2))
+        return 0
     if args.unit or len(args.task_packet) > 1:
         if any(value is not None for value in (
                 args.native_events, args.approved_native_sha256, args.approved_native_provenance)):

@@ -73,6 +73,10 @@ start. Only the trusted controller that owns the Run State reconciles it.
    stopped before that point leaves none, so its absence does not mean
    nothing ran. One stopped while writing can leave a partial file. Its
    presence is adapter evidence, not a recorded outcome.
+   `python -m governance_tools.orchestrator_status --task-packet <packet.md> --reconcile`
+   lists held reservations with receipt state, the routes they block directly
+   or transitively, and the next step.
+   It writes nothing and cannot tell whether an invocation is still running.
 3. For a `--delivery-worktree` `test_candidate`, inspect the candidate
    worktree. Integration may have changed it before the stop. Delivery
    refuses to continue while that attempt is reserved.

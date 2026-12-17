@@ -10,7 +10,7 @@ from threading import Event
 
 import pytest
 
-from governance_tools.orchestrator_status import advance, repair_trigger
+from governance_tools.orchestrator_status import advance, main, reconcile_report, repair_trigger
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -713,3 +713,119 @@ def test_advance_rejects_malformed_saved_test_failure_before_dispatch(advance_fl
     state_path.write_bytes(state_path.read_bytes().replace(receipt_digest.encode(), b"malformed"))
     with pytest.raises(ValueError, match="unqualified product test failure"):
         execute(lambda *_: pytest.fail("malformed receipt reached the adapter"), approved)
+
+
+def interrupted_reservation(advance_flow, routes, receipt=None):
+    create, execute, state_path = advance_flow
+    digest = create(routes)
+
+    def interrupted(_task, _route, _profile, attempt_id):
+        if receipt is not None:
+            (state_path.parent / f"dispatch-{attempt_id}.json").write_bytes(receipt(attempt_id))
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        execute(interrupted, digest)
+    return state_path.parent / "task.md"
+
+
+def test_reconcile_interrupted_read_only_and_packet_change(advance_flow):
+    packet = interrupted_reservation(advance_flow, [advance_route("first"), advance_route("after", "first")])
+    for sidecar in packet.parent.glob("*.advance.lock"):
+        sidecar.unlink()
+    snapshot = lambda: {p.relative_to(packet.parent): p.read_bytes() for p in packet.parent.rglob("*") if p.is_file()}
+    before = snapshot()
+    report = reconcile_report(packet)
+    assert snapshot() == before
+    assert report["packet_matches_ledger"] is True
+    assert report["reserved_count"] == 1 and report["capacity_blocked"] is False
+    item = report["reserved"][0]
+    assert item["receipt"] == {"path": f"dispatch-{item['attempt_id']}.json", "state": "absent"}
+    assert item["dependents_blocked"] == ["after"]
+    assert item["next_step"] == "relaunch_with_new_run_state"
+    packet.write_bytes(packet.read_bytes() + b"\n")
+    assert reconcile_report(packet)["packet_matches_ledger"] is False
+
+
+def test_reconcile_receipt_states(advance_flow):
+    packet = interrupted_reservation(advance_flow, [advance_route("first")],
+        lambda aid: json.dumps({"attempt_id": aid, "status": "COMPLETED"}).encode())
+    item = reconcile_report(packet)["reserved"][0]
+    receipt = packet.parent / item["receipt"]["path"]
+    assert item["receipt"] == {"path": receipt.name, "state": "present",
+                               "sha256": hashlib.sha256(receipt.read_bytes()).hexdigest(), "status": "COMPLETED"}
+    for content in (b"{", b'{"attempt_id":"different"}'):
+        receipt.write_bytes(content)
+        assert reconcile_report(packet)["reserved"][0]["receipt"]["state"] == "unreadable"
+
+
+def test_reconcile_capacity_and_test_candidate(advance_flow):
+    packet = interrupted_reservation(advance_flow, [advance_route("first"), advance_route("second"), advance_route("third")])
+    report = reconcile_report(packet)
+    assert report["reserved_count"] == 2 and report["capacity_blocked"] is True
+    data = packet.read_bytes().replace(b'"stage": "first"', b'"operation": "test_candidate", "stage": "first"', 1)
+    packet.write_bytes(data)
+    item = reconcile_report(packet)["reserved"][0]
+    assert item["next_step"] == "inspect_worktree"
+    assert item["requires"] == ["confirm_no_live_advance", "owner_approved_new_task_packet", "worktree_without_candidate_changes"]
+
+
+def test_reconcile_empty_and_cli(advance_flow, capsys):
+    create, _, state_path = advance_flow
+    create([advance_route("first")])
+    packet = state_path.parent / "task.md"
+    report = reconcile_report(packet)
+    assert report["reserved"] == [] and report["reserved_count"] == 0
+    assert report["packet_matches_ledger"] is None and report["capacity_blocked"] is False
+    assert main(["--task-packet", str(packet), "--reconcile"]) == 0
+    assert json.loads(capsys.readouterr().out) == report
+    for args in (["--task-packet", str(packet), "--task-packet", str(packet)], ["--unit", "task"],
+                 ["--task-packet", str(packet), "--native-events", "events.json"]):
+        with pytest.raises(SystemExit) as exc:
+            main([*args, "--reconcile"])
+        assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("change", [(b'"stage": "first"', b'"stage": "gone"'),
+                                    (b'"attempt_id": "', b'"attempt_id": "X')])
+def test_reconcile_rejects_malformed_reservation(advance_flow, change):
+    packet = interrupted_reservation(advance_flow, [advance_route("first")])
+    state = packet.parent / "run-state.md"
+    data = state.read_bytes()
+    assert data.count(change[0]) == 1
+    state.write_bytes(data.replace(*change))
+    with pytest.raises(ValueError, match="malformed Run State advance reservation"):
+        reconcile_report(packet)
+
+
+def test_reconcile_lists_only_held_reservations(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first"), advance_route("after", "first")])
+
+    def first_completes(_task, route, _profile, _attempt_id):
+        if route["stage"] == "first":
+            return {"status": "COMPLETED", "evidence_ref": "fixture:done"}
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        execute(first_completes, approved)
+    report = reconcile_report(state_path.parent / "task.md")
+    assert [item["stage"] for item in report["reserved"]] == ["after"]
+    assert report["reserved"][0]["dependents_blocked"] == []
+
+
+def test_reconcile_lists_transitive_dependents_and_survives_deep_json(advance_flow, capsys):
+    packet = interrupted_reservation(advance_flow, [advance_route("a"), advance_route("b", "a"),
+                                                    advance_route("c", "b"), advance_route("d")])
+    report = reconcile_report(packet)
+    item = next(entry for entry in report["reserved"] if entry["stage"] == "a")
+    assert item["dependents_blocked"] == ["b", "c"]
+    receipt = packet.parent / item["receipt"]["path"]
+    receipt.write_bytes(b"[" * 100000 + b"]" * 100000)
+    assert next(entry for entry in reconcile_report(packet)["reserved"] if entry["stage"] == "a")["receipt"]["state"] == "unreadable"
+    state = packet.parent / "run-state.md"
+    state.write_bytes(state.read_bytes().replace(b'"dispatches": []', b'"dispatches": [], "deep": ' + b"[" * 100000 + b"]" * 100000, 1))
+    with pytest.raises(SystemExit) as exc:
+        main(["--task-packet", str(packet), "--reconcile"])
+    assert exc.value.code == 2
+    assert "RecursionError" in capsys.readouterr().err
