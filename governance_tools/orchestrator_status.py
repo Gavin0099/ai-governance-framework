@@ -739,14 +739,17 @@ def reconcile_report(task_packet):
             continue
         attempt_id = attempt.get("attempt_id")
         key = (attempt.get("stage"), attempt.get("role"))
-        if not isinstance(attempt_id, str) or not re.fullmatch(r"[a-f0-9]{32}", attempt_id) or key not in routes:
+        if not isinstance(attempt_id, str) or not re.fullmatch(r"[a-f0-9]{32}", attempt_id):
             raise ValueError("malformed Run State advance reservation")
         receipt = _reconcile_receipt(packet_path, attempt_id)
         if attempt["status"] == "HOLD":
+            # A held attempt needs no route data; keep reporting it after a packet change.
             fields = ("stage", "role", "attempt_id", "profile", "reserved_at",
                       "finished_at", "reason", "evidence_ref")
             held.append({**{field: attempt[field] for field in fields if field in attempt}, "receipt": receipt})
             continue
+        if key not in routes:
+            raise ValueError("malformed Run State advance reservation")
         route = routes[key]
         operation = route.get("operation")
         requires = ["confirm_no_live_advance", "owner_approved_new_task_packet"]

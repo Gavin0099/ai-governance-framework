@@ -814,6 +814,17 @@ def test_reconcile_reports_recorded_hold_and_cli(advance_flow, capsys):
     assert json.loads(capsys.readouterr().out) == report
 
 
+def test_reconcile_keeps_reporting_a_recorded_hold_after_the_packet_changes(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first")])
+    execute(lambda *_: {"status": "HOLD", "reason": "adapter needs input"}, approved)
+    packet = state_path.parent / "task.md"
+    packet.write_bytes(packet.read_bytes().replace(b'"stage": "first"', b'"stage": "renamed"'))
+    report = reconcile_report(packet)
+    assert report["packet_matches_ledger"] is False
+    assert [(item["stage"], item["reason"]) for item in report["held"]] == [("first", "adapter needs input")]
+
+
 def test_reconcile_lists_only_held_reservations(advance_flow):
     create, execute, state_path = advance_flow
     approved = create([advance_route("first"), advance_route("after", "first")])
