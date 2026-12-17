@@ -747,6 +747,28 @@ def _findings(report: AdoptionDoctorReport) -> list[Finding]:
     return findings
 
 
+def _gitlink_mismatch_finding(repo_root: Path, submodule_path: str) -> Finding | None:
+    submodule_root = repo_root / submodule_path
+    if not _is_git_worktree_root(repo_root) or not _is_git_worktree_root(submodule_root):
+        return None
+    entry = _git_stdout(["ls-files", "--stage", "-z", "--", f":(literal){submodule_path}"], repo_root)
+    if not entry:
+        return None
+    metadata, separator, path = entry.rstrip("\0").partition("\t")
+    fields = metadata.split()
+    if not separator or path != submodule_path or len(fields) != 3 or fields[0] != "160000" or fields[2] != "0":
+        return None
+    head = _git_stdout(["rev-parse", "--verify", "HEAD"], submodule_root)
+    if not head or head == fields[1]:
+        return None
+    return Finding(
+        "warning",
+        "checkout_differs_from_gitlink",
+        "The checked-out framework commit differs from the commit the consumer records; "
+        "runtime hooks use the checked-out commit. This is evidence, not a blocker.",
+    )
+
+
 def inspect_adoption(repo_root: Path, framework_root: Path | None = None) -> AdoptionDoctorReport:
     repo_root = _resolve(repo_root)
     explicit_framework_root = _resolve(framework_root) if framework_root is not None else None
@@ -796,6 +818,10 @@ def inspect_adoption(repo_root: Path, framework_root: Path | None = None) -> Ado
         hook_config_framework_root=_classify_hook_config_framework_root(repo_root),
     )
     report.findings = _findings(report)
+    if submodule_resolution.path and submodule.value == "initialized":
+        mismatch = _gitlink_mismatch_finding(repo_root, submodule_resolution.path)
+        if mismatch is not None:
+            report.findings.append(mismatch)
     if (explicit_framework_root is not None and selected_framework_root is None
             and submodule_resolution.status != "ambiguous"):
         report.findings.append(Finding(
