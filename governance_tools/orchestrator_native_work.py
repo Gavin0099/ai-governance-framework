@@ -28,6 +28,11 @@ _CONFIG_WARNING = re.compile(
     r"Codex is ignoring \d+ unrecognized configuration settings?\. Check for typos or deprecated settings\."
     r"(?:\n  [^\n]+: `[^`\n]+` is ignored\.)+"
 )
+_MULTI_AGENT_DEPRECATION = (
+    "`[features].multi_agent` is deprecated. It still controls the V1 fallback. "
+    "`[agents].enabled = false` disables subagent tools even when the model selects a subagent version, "
+    "unless `[features].multi_agent_v2` is enabled."
+)
 _MAX_EVIDENCE_BYTES = 16 * 1024
 _MAX_SCOPE_PATHS = 48
 _MAX_FINDINGS = 32
@@ -175,7 +180,8 @@ def _native_result(
         if not isinstance(item, dict):
             continue
         if (item.get("type") == "error" and event.get("type") == "item.completed" and not turns_before(index)
-                and isinstance(item.get("message"), str) and _CONFIG_WARNING.fullmatch(item["message"])):
+                and isinstance(item.get("message"), str)
+                and (_CONFIG_WARNING.fullmatch(item["message"]) or item["message"] == _MULTI_AGENT_DEPRECATION)):
             continue
         if item.get("type") in ("file_change", "error"):
             raise ValueError("native Codex reported a file change or error in a read-only task")
