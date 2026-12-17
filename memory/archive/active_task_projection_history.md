@@ -160,3 +160,7 @@ projection superseded them. History only; not current state.
 - Issue 404: fifth review finding addressed in ba699a6c; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:cd7eab6c4310294b6047423e824f51516ff42d550ed7be8e6d5809eb9a403f55 -->
 
 - Issue 404: sixth review finding addressed in 2c0a781c; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:83c31f716bbc3b40d812c1d5104b5c8f1005b1456a684c700506ca74481e3af2 -->
+
+- Issue 404: seventh review finding addressed in e6010113; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:2dd41fdc32b041c12fb946598c0a1215215b33829c5b129942b559d9bc571e97 -->
+
+- PR 545 (#334 R1 PLAN project calendar): independent review APPROVE; Owner-authorized merge 46908f45. <!-- memory_record_projection:active-task-summary:2601850844f7d87d0118214cd6c064ccc24a2f596f8a1c8fe2ec797bfa842b33 -->

@@ -6130,3 +6130,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: memory/evidence/issue-404-review7-pytest.json memory/evidence/issue-404-review7-pytest.txt.gz -> exit_code=0
 - Next action: Push updated candidate and obtain independent final-head review and CI.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2601850844f7d87d0118214cd6c064ccc24a2f596f8a1c8fe2ec797bfa842b33 -->
+### Canonical memory checkpoint — cli-20261218-pr545
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2601850844f7d87d0118214cd6c064ccc24a2f596f8a1c8fe2ec797bfa842b33`
+- Commit binding: `2179877c` (bound)
+- Record: PR 545 (#334 R1): PLAN freshness and future-date checks used the UTC date; a PLAN updated in Taipei 00:00-07:59 was rejected as future. Fix uses a fixed .governance/plan-utc-offset (+08:00 here, UTC when absent). Independent review of 7fd8612f: APPROVE, no blocking; non-blocking: consumers without the offset file move from host-local to UTC dates (up to 8h lenient on a Taipei host), offset file is read beside PLAN.md not repo root, BOM error message omits the file name, today= silently wins over now=. Owner authorized merge on CI pass; merged reviewed head 2179877c (tree a97f3b8e equals reviewed merge-tree) as 46908f45.
+- Validation boundary: PASS: reviewer 115 passed (plan_current_state/plan_freshness/o300_wip), 191 caller tests, 372 with Taipei-midnight monkeypatch, 289 on merged tree a97f3b8e; CI Governance Check 11 pass on 2179877c
+- Next action: Optional follow-up: name the offset file in parse errors and document .governance/plan-utc-offset for consumers.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:27850fed5abece082e72d1f5b858e104d5d3ce298f0cb32f8ef9f23c0dcbde80 -->
+### Canonical memory checkpoint — cli-20261218-pr546
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `27850fed5abece082e72d1f5b858e104d5d3ce298f0cb32f8ef9f23c0dcbde80`
+- Commit binding: `779c7098` (bound)
+- Record: PR 546 (#334 RA-03A): independent reviews of e0a88f90, 89ff3f0d and 8a5f14e4 each found new downgrade paths because the initial classifier was also adjusted (doc-led targets stripped L2 keywords, execute-the-change clauses, quoted commands such as backticked rm -rf reaching L0). Owner chose on 2026-12-18 to narrow to upgrade-only: detect_task_level restored to base c19d6ab9 (zero diff); the floor lives only in apply_upgrade_triggers with an explicit L0<L1<L2 order. Review of 8ef3013e confirmed never-below-base (6005 fuzz inputs x 7 levels x 8 risks) but found cubic _has_risk_pair (4050 chars 212.8s); 185db7c1 fixed it with indexed pairing, results identical; review APPROVE. Known limitation: ordinary cleanup and docs quoting destructive commands can be raised to L2. Implemented by Codex gpt-6.2-sol. Merged reviewed content at 779c7098 as e88734cd.
+- Validation boundary: PASS: 917 passed 2 skipped on 185db7c1 (3 detector/session_start/codex test files); Controller held-out 334 descriptions x 9 combos below base 0; 3272 descriptions 8ef3013e vs 185db7c1 diff 0; adversarial inputs <=0.04s; CI Governance Check 11 pass on 779c7098
+- Next action: Measure session-start cost of L2 over-classification on natural tasks before widening the floor.
+- PLAN reconciliation: `not_applicable`
