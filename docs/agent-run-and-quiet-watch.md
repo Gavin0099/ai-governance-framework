@@ -55,6 +55,35 @@ without a packet, check its existing authorization and normal entry point. An em
 only describes the supplied packets. Account for the remaining acceptance
 items before reporting that the Mission has no work it can run.
 
+### Reconcile a held reservation
+
+An advance attempt is recorded as `RESERVED` before its adapter starts. If
+the controller stops before it records the outcome, the attempt stays
+`RESERVED`. The route then reports HOLD with "existing reservation requires
+reconciliation", its dependents are blocked, and it is never replayed. Two
+such attempts fill the Run State's two worker slots and hold every route.
+Only the trusted controller that owns the Run State reconciles it.
+
+1. Confirm that no advance invocation for this Run State is still running.
+   Adapters run outside the Run State lock, so a live run can still record
+   the outcome.
+2. Read the attempt's `attempt_id`, `profile` and `reserved_at` from the
+   ledger. Look for `dispatch-<attempt_id>.json` next to the Task Packet.
+   Both dispatch adapters write it when the attempt ends. It is adapter
+   evidence, not a recorded outcome. Its absence does not mean nothing ran.
+3. For a `--delivery-worktree` `test_candidate`, inspect the candidate
+   worktree. Integration may have changed it before the stop. Delivery
+   refuses to continue while that attempt is reserved.
+4. Leave the reservation and the receipt in place. Do not change the status,
+   add an evidence reference or delete the attempt. The tool cannot tell a
+   hand edit from a recorded outcome: a hand-written `COMPLETED` releases the
+   dependents, and a deleted reservation silently replays the route.
+5. To run the route again, prepare a Task Packet whose `run_state` names a
+   new Run State. The changed bytes need a new approved digest under the
+   applicable Owner decision. The new Run State starts without attempts, so
+   every route in the new packet runs. Keep the old Run State and receipts
+   as the record of the interrupted attempt. The O300 rules below still apply.
+
 ### O300 WIP
 
 Apply after explicit Owner activation and merge. Use the approved Mission

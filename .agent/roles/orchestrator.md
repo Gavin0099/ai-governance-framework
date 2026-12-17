@@ -60,7 +60,8 @@ and evidence requirements in each handoff.
 For an approved Packet supported by the foreground dispatcher below, invoke
 it once. It checks route eligibility, waits for work started by that
 invocation, and advances ready dependencies; an existing reservation requires
-reconciliation before relaunch. Use its returned outcome and linked Run State
+reconciliation before relaunch (see
+[Reconcile a held reservation](../../docs/agent-run-and-quiet-watch.md#reconcile-a-held-reservation)). Use its returned outcome and linked Run State
 to read the final route, attempt, and review status, including any HOLD or
 blocker.
 
