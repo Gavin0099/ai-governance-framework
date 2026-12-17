@@ -631,6 +631,56 @@ def test_copy_edits_do_not_hide_operations(description):
 # apply_upgrade_triggers
 # ---------------------------------------------------------------------------
 
+class TestRiskFloorReviewRegressions:
+
+    @pytest.mark.parametrize("description", [
+        "Update documentation generator to apply the major refactor",
+        "Edit readme generator: breaking change",
+        "Fix docs build script for the cross-repo breaking change",
+        "Add docs endpoint with breaking change to external API",
+        "Fix docs generator breaking change across multi-repo",
+    ])
+    def test_documentation_tooling_keeps_l2(self, description):
+        assert detect_task_level(description) == "L2"
+        assert apply_upgrade_triggers("L1", description)[0] == "L2"
+
+    @pytest.mark.parametrize("description,expected", [
+        ("Delete the unused Save button from the toolbar", "L1"),
+        ("Update the password field placeholder text", "L1"),
+        ("同時更新兩個元件的 padding", "L0"),
+        ("Replace the certificate icon in the settings page", "L0"),
+        ("Generate signature preview image in the email footer", "L1"),
+        ("Write tests for concurrent rendering of the chart component", "L0"),
+        ("Fix layout check and update token count display", "L1"),
+        ("Change the reset password link color", "L1"),
+        ("Remove the cached data from the dropdown component state", "L1"),
+        ("Add validation message for the password input", "L1"),
+        ("Verify the token count matches the expected value in tests", "L1"),
+        ("Update firmware version text in the about dialog", "L1"),
+        ("Generate an API key settings page mockup", "L1"),
+        ("檢查登入頁面的排版", "L1"),
+        ("更新憑證頁面的說明圖示", "L1"),
+        ("Delete token; check layout", "L1"),
+    ])
+    def test_ordinary_work_keeps_base_level(self, description, expected):
+        initial = detect_task_level(description)
+        assert apply_upgrade_triggers(initial, description)[0] == expected
+
+    @pytest.mark.parametrize("description,expected", [
+        ("Update README to describe the breaking change to auth API", "L1"),
+        ("Fix typo, no breaking change", "L0"),
+    ])
+    def test_pure_copy_edits_keep_their_existing_level(self, description, expected):
+        assert detect_task_level(description) == expected
+        assert apply_upgrade_triggers(expected, description)[0] == expected
+
+    @pytest.mark.parametrize("description", ["Drop the orders table", "Ｄｒｏｐ the orders table"])
+    def test_fullwidth_compatibility(self, description):
+        initial = detect_task_level(description)
+        assert initial == "L1"
+        assert apply_upgrade_triggers(initial, description)[0] == "L2"
+
+
 class TestApplyUpgradeTriggers:
 
     @pytest.mark.parametrize("description", [

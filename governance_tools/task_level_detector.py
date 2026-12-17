@@ -19,6 +19,7 @@ Step 5: L0 Payload Short-Circuit
 from __future__ import annotations
 
 import re
+from unicodedata import normalize
 
 
 # ── L0 關鍵字（任何一個命中 → 候選 L0）
@@ -112,7 +113,7 @@ L2_KEYWORDS: list[str] = [
     "external api change",
 ]
 
-_VALID_LEVELS = frozenset({"L0", "L1", "L2"})
+_LEVEL_ORDER = {"L0": 0, "L1": 1, "L2": 2}
 
 
 _VOWELS = "aeiou"
@@ -145,9 +146,7 @@ def _inflections(word: str) -> list[str]:
     return sorted(forms, key=len, reverse=True)
 
 
-def _contains_keyword(
-    desc_lower: str, keyword: str, *, substring_compatible: bool = False,
-) -> bool:
+def _keyword_pattern(keyword: str, *, substring_compatible: bool = False) -> str:
     """英文走詞界比對，CJK 走子字串。
 
     ASCII 英數詞界排除 form 裡的 rm、continuity 裡的 ui 等嵌入字串。
@@ -155,7 +154,7 @@ def _contains_keyword(
     呼叫預設保留全部既有詞形。CJK 沒有詞界也沒有字尾變化，子字串就夠。
     """
     if not keyword.isascii():
-        return keyword in desc_lower
+        return re.escape(keyword)
     words = keyword.split()
     separator = " " if substring_compatible else r"\s+"
     head = separator.join(re.escape(w) for w in words[:-1])
@@ -163,8 +162,14 @@ def _contains_keyword(
     if substring_compatible:
         forms = [form for form in forms if form.startswith(words[-1])]
     tail = "|".join(re.escape(form) for form in forms)
-    pattern = (_ASCII_LEFT + (head + separator if head else "")
-               + "(?:" + tail + ")" + _ASCII_RIGHT)
+    return (_ASCII_LEFT + (head + separator if head else "")
+            + "(?:" + tail + ")" + _ASCII_RIGHT)
+
+
+def _contains_keyword(
+    desc_lower: str, keyword: str, *, substring_compatible: bool = False,
+) -> bool:
+    pattern = _keyword_pattern(keyword, substring_compatible=substring_compatible)
     return re.search(pattern, desc_lower) is not None
 
 
@@ -197,7 +202,7 @@ def destructive_data_veto(task_description: str) -> list[str]:
     這裡的設計目標是判得更準，不是判得更重：破壞性動詞必須指向資料，
     或至少不是在指某個 UI 元件的名字。
     """
-    desc_lower = task_description.lower()
+    desc_lower = normalize("NFKC", task_description).lower()
 
     objects = [kw for kw in DATA_OBJECT_KEYWORDS
                if _contains_keyword(desc_lower, kw)]
@@ -220,7 +225,7 @@ def destructive_data_veto(task_description: str) -> list[str]:
 
 
 _CLAUSE_BREAK = re.compile(
-    r"[,;，；。、\n]|\.(?=\s)|\s[+&]\s|\b(?:and|then|but|before|after|while)\b|"
+    r"[,;，；。、!?！？\n]|\.(?=\s)|\s[+&]\s|\b(?:and|then|but|before|after|while)\b|"
     r"並(?![行發])且?|以及|然後|接著|再|後(?!台|端)"
 )
 _EDIT_VERB = re.compile(
@@ -228,9 +233,20 @@ _EDIT_VERB = re.compile(
     r"rename|reword|rewrite|clarify)\s+(?:(?:an?|the)\s+)?|"
     r"[請只僅]*(?:修改|修正|修復|更正|調整|更新|翻譯|新增|改)\s*"
 )
-_TEXT_SUBJECT = re.compile(
-    r"(?:typos?|spelling|grammar|punctuation|documentation|docs?|readme|help text|wording)"
+_TEXT_NOUN = (
+    r"(?:typos?|spelling|grammar|punctuation|documentation|docs?|readme(?:\.md)?|help text|wording)"
     r"(?![a-z0-9])|錯字|拼字|標點|文案|說明文字|文件"
+)
+_TEXT_SUBJECT = re.compile(rf"(?:{_TEXT_NOUN})(?:\s*(?:{_TEXT_NOUN}))*")
+_TEXT_DETAIL = re.compile(
+    r"$|[.!?:：](?:\s|$)|\s+(?:about|in|on|for|of|with|regarding|"
+    r"describing|explaining|mentioning)\b|\s*(?:中(?:的|描述|提到)|的)"
+)
+_PURPOSE = re.compile(r"\b(?:to|by|via|using)\b|以|用來")
+_TEXT_PURPOSE = re.compile(
+    r"\s+(?:describe|document|explain|mention|summarize|reflect|clarify|"
+    r"describing|documenting|explaining|mentioning|summarizing|reflecting|clarifying)\b"
+    r"|\s*(?:描述|說明|記載)"
 )
 _COPY_SUFFIX = re.compile(
     r"(?:\b(?:tooltip|label|wording|title|error message|help text)(?: copy)?|"
@@ -248,19 +264,24 @@ def _is_presentation_edit(clause: str) -> bool:
     if not edit:
         return False
     target = clause[edit.end():]
-    if _TEXT_SUBJECT.match(target):
-        return True
-    # 「改驗證流程以顯示錯誤訊息」的受詞是流程，句尾只是目的。
-    if re.search(r"\b(?:to|by|via|using)\b|以|用來", target):
-        return False
-    return bool(_COPY_SUFFIX.search(target))
+    purpose = _PURPOSE.search(target)
+    if purpose:
+        if not _TEXT_PURPOSE.match(target, purpose.end()):
+            return False
+        target = target[:purpose.start()].rstrip()
+
+    subject = _TEXT_SUBJECT.match(target)
+    if subject:
+        return bool(_TEXT_DETAIL.match(target, subject.end()))
+
+    return not purpose and bool(_COPY_SUFFIX.search(target))
 
 
-def _risk_text(description: str, *, operations_only: bool = False) -> str:
+def _risk_clauses(description: str, *, operations_only: bool = False) -> list[str]:
     """初判保留文案中的 L0 否決訊號，計算操作下限時只配對實際操作。"""
     parts = []
     previous_edit = False
-    for part in _CLAUSE_BREAK.split(description.lower()):
+    for part in _CLAUSE_BREAK.split(normalize("NFKC", description).lower()):
         clause = part.strip()
         if not clause:
             continue
@@ -273,7 +294,7 @@ def _risk_text(description: str, *, operations_only: bool = False) -> str:
             for phrase in L2_KEYWORDS:
                 clause = clause.replace(phrase, "")
         parts.append(clause)
-    return "; ".join(parts)
+    return parts
 
 
 def detect_task_level(
@@ -291,10 +312,10 @@ def detect_task_level(
         "L0" | "L1" | "L2"
     """
     # 明確傳入優先
-    if explicit_level and explicit_level.upper() in _VALID_LEVELS:
+    if explicit_level and explicit_level.upper() in _LEVEL_ORDER:
         return explicit_level.upper()
 
-    desc_lower = _risk_text(task_description)
+    desc_lower = "; ".join(_risk_clauses(task_description))
 
     # L2 檢查（最優先否決）
     if any(kw in desc_lower for kw in L2_KEYWORDS):
@@ -366,42 +387,61 @@ def get_l0_context_limits() -> dict:
     }
 
 
-# 每列為同一類風險的兩種角色。任一側可用英文或中文，順序不限。
-# 沿用 _contains_keyword 的詞界與詞形，不把單獨的名詞當成操作。
+# 每列為同一類風險的兩種角色。任一側可用英文或中文。
 _CREDENTIALS = (
     "token", "jwt", "secret", "credential", "password", "api key", "signing key",
     "private key", "encryption key", "signature", "certificate",
     "權杖", "密碼", "憑證", "密鑰", "金鑰", "私鑰", "簽章", "簽名",
 )
+_ACCESS_CONTROLS = (
+    "auth", "authentication", "authorization", "permission", "access control",
+    "login", "session", "cookie", "oauth", "認證", "授權", "權限", "存取控制", "工作階段", "登入",
+)
 _FIRMWARE = (
     "firmware", "bootloader", "boot loader", "boot image", "eeprom", "bios",
     "韌體", "開機程式", "引導程式", "開機映像",
 )
+_RISK_CONTEXT_BREAK = re.compile(
+    r"\b(?:to|by|via|using|from|for|in|on|during|with|that|which|against|about|of|regarding|matches|equals)\b"
+    r"|[:：]|以|用來|造成"
+)
+_PRESENTATION_HEAD = re.compile(
+    r"(?:(?<![a-z0-9])(?:"
+    + "|".join(noun for noun in UI_ELEMENT_NOUNS if noun.isascii())
+    + r"|field|input|color|colour|style|padding|spacing|layout|mockup|preview(?: image)?|"
+    r"message|display|count|tests?)s?(?![a-z0-9])"
+    r"|按鈕|標籤|文字|選單|對話框|排版|圖示|文案|顏色|說明圖)$"
+)
+_UI_CACHE = re.compile(r"\bcached data\s+from\s+[\w\s-]{0,48}\b(?:component|dropdown) state\b")
+
+
+def _risk_pattern(terms: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile("|".join(_keyword_pattern(term) for term in terms))
+
+
 _L2_RISK_PAIRS = (
-    # 既有檔案與資料破壞。SQL 物件也會出現在排版任務，只搭配破壞性動作。
     (
-        (*DATA_OBJECT_KEYWORDS, "database", "db", "game progress", "遊戲進度"),
+        (*(term for term in DATA_OBJECT_KEYWORDS if term != "save"),
+         "saves", "saved game", "database", "db", "game progress", "遊戲進度"),
         (*DESTRUCTIVE_OPERATION_KEYWORDS, *AMBIGUOUS_REMOVAL_KEYWORDS, "刪光", "清掉"),
     ),
     (
         ("table", "row", "schema", "column"),
         (*DESTRUCTIVE_OPERATION_KEYWORDS, "drop", "truncate", "delete", "clear", "清空", "刪除"),
     ),
-    # 身分驗證、授權與簽章檢查。
     (
-        (*_CREDENTIALS, "auth", "authentication", "authorization", "permission", "access control",
-         "login", "session", "cookie", "oauth", "認證", "授權", "權限", "存取控制", "工作階段", "登入"),
-        ("verify", "verification", "validate", "validation", "check", "logic", "bypass", "skip",
-         "disable", "enforce", "grant", "revoke", "rotate", "invalidate", "驗證", "驗簽", "檢查",
+        (*_CREDENTIALS, *_ACCESS_CONTROLS),
+        ("verify", "verification", "validate", "validation", "logic", "bypass", "skip", "disable",
+         "enforce", "grant", "revoke", "rotate", "invalidate", "驗證", "驗簽",
          "邏輯", "略過", "跳過", "繞過", "停用", "關閉", "授予", "撤銷", "輪替", "輪換"),
     ),
-    # 憑證生命週期。
+    # 單獨的 check／檢查只用於明確的驗權或驗簽對象。
     (
-        _CREDENTIALS,
-        ("rotation", "replace", "update", "change", "reset", "renew", "generate", "regenerate",
-         "替換", "更換", "更新", "重設", "換發", "作廢", "產生"),
+        ("permission", "authorization", "access control", "signature",
+         "權限", "授權", "存取控制", "簽章", "簽名"),
+        ("check", "檢查"),
     ),
-    # 並行與寫入已構成風險，不必等到明示資料已遺失。
+    (_CREDENTIALS, ("rotation", "renew", "regenerate", "換發", "作廢")),
     (
         ("concurrent", "concurrency", "concurrently", "race", "parallel", "simultaneous",
          "simultaneously", "two workers", "two threads", "two clients", "two processes",
@@ -417,25 +457,68 @@ _L2_RISK_PAIRS = (
     ),
     ((*_FIRMWARE, "hardware", "硬體"), ("flash", "reflash", "program", "燒錄")),
 )
+_RISK_PATTERNS = tuple(
+    (_risk_pattern(objects), _risk_pattern(actions)) for objects, actions in _L2_RISK_PAIRS
+)
+_CREDENTIAL_OBJECT = _risk_pattern(_CREDENTIALS)
+_CREDENTIAL_EDIT = _risk_pattern((
+    "replace", "update", "change", "reset", "generate",
+    "替換", "更換", "更新", "重設", "產生",
+))
+
+
+def _operation_matches(clause: str, pattern: re.Pattern[str]) -> list[re.Match[str]]:
+    matches = []
+    for match in pattern.finditer(clause):
+        tail = _RISK_CONTEXT_BREAK.split(clause[match.end():], maxsplit=1)[0]
+        if not _PRESENTATION_HEAD.search(tail.rstrip(" .!?")):
+            matches.append(match)
+    return matches
+
+
+def _has_risk_pair(clause: str, objects: re.Pattern[str], actions: re.Pattern[str]) -> bool:
+    object_matches = _operation_matches(clause, objects)
+    for action in _operation_matches(clause, actions):
+        for obj in object_matches:
+            first, second = sorted((action, obj), key=lambda match: match.start())
+            if first.end() > second.start():
+                continue
+            gap = clause[first.end():second.start()]
+            if len(gap) <= 40 and len(gap.split()) <= 6:
+                return True
+    return False
+
+
+def _edits_credential(clause: str) -> bool:
+    # 一般編輯動詞須直接指向憑證，不把同句提到的憑證當成它的受詞。
+    for action in _operation_matches(clause, _CREDENTIAL_EDIT):
+        for obj in _operation_matches(clause, _CREDENTIAL_OBJECT):
+            if action.end() > obj.start():
+                continue
+            gap = clause[action.end():obj.start()]
+            if len(gap) <= 24 and len(gap.split()) <= 3 and not _RISK_CONTEXT_BREAK.search(gap):
+                return True
+    return False
 
 
 def _risk_floor(text: str) -> str:
     """只依已知訊號設定下限，與 explicit 或 Auto 的初始分類無關。"""
-    # 保留跨子句的角色（例如先交代並行條件，再說明覆寫），排除純文案。
-    actions = _risk_text(text, operations_only=True)
-    if any(kw in actions for kw in L2_KEYWORDS):
-        return "L2"
-
-    actions = re.sub(r"[-_]", " ", actions)
-
-    def has(terms: tuple[str, ...]) -> bool:
-        return any(_contains_keyword(actions, term) for term in terms)
-
-    if any(has(objects) and has(verbs) for objects, verbs in _L2_RISK_PAIRS):
-        return "L2"
+    clauses = _risk_clauses(text, operations_only=True)
+    for clause in clauses:
+        if any(kw in clause for kw in L2_KEYWORDS):
+            return "L2"
+        clause = _UI_CACHE.sub("", re.sub(r"[-_]", " ", clause))
+        if _edits_credential(clause) or any(
+            _has_risk_pair(clause, objects, actions) for objects, actions in _RISK_PATTERNS
+        ):
+            return "L2"
 
     # UI 事件、排序與資料庫索引涉及行為。刪除帳號的提示文案仍保留 L1。
-    if destructive_data_veto(text) or has(("handler", "sort order", "index", "點擊事件", "排序", "索引")):
+    actions = re.sub(r"[-_]", " ", "; ".join(clauses))
+    if destructive_data_veto(text) or any(
+        _contains_keyword(actions, term)
+        for term in ("handler", "sort order", "index", "點擊事件", "排序", "索引")
+    ):
         return "L1"
     return "L0"
 
@@ -462,12 +545,12 @@ def apply_upgrade_triggers(
         return task_level, []
 
     # L0 < L1 < L2。即使下限為 L2，仍須保留原始 L0 觸發的載入清單。
-    final_level = max(task_level, _risk_floor(task_description))
+    final_level = max(task_level, _risk_floor(task_description), key=_LEVEL_ORDER.__getitem__)
     if task_level == "L1":
         return final_level, []
 
     limits = get_l0_context_limits()
-    desc_lower = task_description.lower()
+    desc_lower = normalize("NFKC", task_description).lower()
     additional_loads: list[str] = []
 
     _risk_order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
@@ -485,7 +568,7 @@ def apply_upgrade_triggers(
                 triggered = True
 
         if triggered:
-            final_level = max(final_level, trigger.get("escalate_to", "L1"))
+            final_level = max(final_level, trigger.get("escalate_to", "L1"), key=_LEVEL_ORDER.__getitem__)
             additional_loads.extend(trigger.get("load_addition", []))
 
     return final_level, list(dict.fromkeys(additional_loads))  # deduplicate preserving order
