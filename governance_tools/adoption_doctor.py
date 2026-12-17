@@ -764,8 +764,8 @@ def _gitlink_mismatch_finding(repo_root: Path, submodule_path: str) -> Finding |
     return Finding(
         "warning",
         "checkout_differs_from_gitlink",
-        "The checked-out framework commit differs from the commit the consumer records; "
-        "runtime hooks use the checked-out commit. This is evidence, not a blocker.",
+        "The checked-out framework submodule commit differs from the commit the consumer records "
+        "for that path. Which commit any hook runs is not established here. This is evidence, not a blocker.",
     )
 
 

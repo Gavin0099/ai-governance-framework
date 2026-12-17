@@ -146,6 +146,9 @@ def test_submodule_gitlink_checkout_comparison(tmp_path: Path) -> None:
     assert len(mismatches(different)) == 1
     assert mismatches(different)[0].severity == "warning"
     assert different.submodule_pin.value == equal.submodule_pin.value == "behind_local_tracking"
+    assert different.adoption_class.value == equal.adoption_class.value
+    assert "checkout_differs_from_gitlink" in format_human(different)
+    assert "checkout_differs_from_gitlink" in adoption_doctor.format_json(different)
 
 
 def test_repo_owned_framework_has_no_gitlink_mismatch_finding(tmp_path: Path) -> None:
