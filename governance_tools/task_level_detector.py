@@ -5,10 +5,13 @@ task_level_detector.py
 L0/L1/L2 自動偵測邏輯。
 當 CLI 未明確傳入 --task-level 時，依 task_description 關鍵字推斷。
 
-使用優先序：
+初始分類優先序：
     1. 明確傳入（--task-level CLI arg）→ 直接使用，不推斷
     2. 自動偵測（task_description keyword matching）
     3. 預設 L1（保守策略）
+
+明確指定的是初始等級。apply_upgrade_triggers 另依操作風險決定下限，
+最終等級取兩者中較高者，不把資訊不足時的預設 L1 當成已知風險。
 
 Step 5: L0 Payload Short-Circuit
 """
@@ -216,6 +219,18 @@ def destructive_data_veto(task_description: str) -> list[str]:
     return verbs + objects
 
 
+def _risk_text(description: str) -> str:
+    """README 勘誤只排除明示未改契約的描述性片語，保留其他操作。"""
+    text = description.lower()
+    if "readme" not in text or not (_contains_keyword(text, "typo") or "錯字" in text):
+        return text
+    unchanged = r"\bno contract changes?\b|不改契約"
+    if not re.search(unchanged, text):
+        return text
+    mention = r"(?:\bdescrib(?:e[sd]?|ing)\s+(?:the |a )?|描述\s*)breaking[ -]changes?"
+    return re.sub(unchanged, "", re.sub(mention + _ASCII_RIGHT, "", text))
+
+
 def detect_task_level(
     task_description: str,
     explicit_level: str | None = None,
@@ -234,7 +249,7 @@ def detect_task_level(
     if explicit_level and explicit_level.upper() in _VALID_LEVELS:
         return explicit_level.upper()
 
-    desc_lower = task_description.lower()
+    desc_lower = _risk_text(task_description)
 
     # L2 檢查（最優先否決）
     if any(kw in desc_lower for kw in L2_KEYWORDS):
@@ -306,6 +321,51 @@ def get_l0_context_limits() -> dict:
     }
 
 
+_COPY_TARGET = re.compile(
+    r"(?:\b(?:tooltip|label|wording|title|error message)(?: copy)?\b|文案|(?:提示|按鈕)的?文字)"
+    r"(?:\s+only)?\s*[.!。]?$"
+)
+
+
+def _risk_floor(text: str) -> str:
+    """只依已知訊號設定下限，與 explicit 或 Auto 的初始分類無關。"""
+    if any(kw in text for kw in L2_KEYWORDS):
+        return "L2"
+
+    # 文案可能提到危險操作。只排除以文案為修改目標的子句，保留並列操作。
+    clauses = re.split(r"[,;，；。\n]|\.(?=\s)|\band\b|並且|以及", text)
+    actions = " ".join(part for part in clauses if not _COPY_TARGET.search(part))
+
+    def has(*terms: str) -> bool:
+        return any(_contains_keyword(actions, term) for term in terms)
+
+    # 沿用既有動詞、詞形與 UI 守衛。破壞動詞還要有資料受詞才升到 L2。
+    destruction = destructive_data_veto(text)
+    if destruction:
+        active = destruction if actions == text else destructive_data_veto(actions)
+        if any(signal in DATA_OBJECT_KEYWORDS for signal in active):
+            return "L2"
+
+    if (has("token", "jwt", "signature", "權杖", "簽章", "登入")
+            and has("validate", "validation", "verify", "verification", "驗證", "驗簽")):
+        return "L2"
+    if has("auth", "authentication", "認證") and has("logic", "check", "邏輯", "檢查"):
+        return "L2"
+
+    if (has("write", "寫入") and has("race", "concurrent", "競速", "競態", "並行", "併發")
+            and has("lose", "lost", "loss", "遺失", "丟失", "流失")):
+        return "L2"
+
+    if (has("firmware", "hardware", "韌體", "硬體")
+            and has("flash", "reflash", "program", "燒錄")):
+        return "L2"
+
+    # UI 事件、排序與資料庫索引涉及行為。刪除帳號的提示文案仍保留 L1。
+    if destruction or has("handler", "sort order", "index", "點擊事件", "排序", "索引"):
+        return "L1"
+    return "L0"
+
+
 def apply_upgrade_triggers(
     task_level: str,
     task_description: str,
@@ -321,16 +381,20 @@ def apply_upgrade_triggers(
 
     Returns:
         (final_level, additional_loads)
-        - final_level:      最終決定的 level（可能從 L0 升級為 L1）
+        - final_level:      初始等級、操作風險下限與既有升級條件的最高等級
         - additional_loads: 需要額外載入的文件/資源清單（已去重）
     """
-    if task_level != "L0":
+    if task_level not in ("L0", "L1"):
         return task_level, []
+
+    # L0 < L1 < L2。即使下限為 L2，仍須保留原始 L0 觸發的載入清單。
+    final_level = max(task_level, _risk_floor(_risk_text(task_description)))
+    if task_level == "L1":
+        return final_level, []
 
     limits = get_l0_context_limits()
     desc_lower = task_description.lower()
     additional_loads: list[str] = []
-    escalated = False
 
     _risk_order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
@@ -347,10 +411,7 @@ def apply_upgrade_triggers(
                 triggered = True
 
         if triggered:
-            escalate_to = trigger.get("escalate_to", "L1")
-            if escalate_to == "L1":
-                escalated = True
+            final_level = max(final_level, trigger.get("escalate_to", "L1"))
             additional_loads.extend(trigger.get("load_addition", []))
 
-    final_level = "L1" if escalated else "L0"
     return final_level, list(dict.fromkeys(additional_loads))  # deduplicate preserving order

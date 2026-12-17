@@ -5,7 +5,7 @@ Coverage:
 - detect_task_level: explicit priority, L0 keywords, veto keywords, L2 keywords, defaults
 - destructive_data_veto: data-destruction escalation, and the UI words it must not catch
 - get_l0_context_limits: structure, required entries
-- apply_upgrade_triggers: L0 upgrade, L1/L2 passthrough, deduplication
+- apply_upgrade_triggers: risk floors, explicit precedence, L0 loads and deduplication
 - Keyword list integrity: non-empty, no overlap, lowercase
 """
 
@@ -361,14 +361,18 @@ class TestNarrowL0Matching:
         ("Update OAuth login button style", "L1"),
         ("Restyle deployment status button", "L1"),
         ("Fix authentication button layout", "L1"),
-        # Historical classification only; this slice does not implement a risk floor.
-        ("Modify the firmware flash programming sequence", "L1"),
         *DERIVED_RISK_CASES,
     ])
     def test_owner_auto_acceptance(self, description, expected):
         detected = detect_task_level(description)
         final, _ = apply_upgrade_triggers(detected, description, risk_level="medium")
         assert final == expected
+
+    def test_firmware_initial_classification_precedes_the_risk_floor(self):
+        description = "Modify the firmware flash programming sequence"
+        initial = detect_task_level(description)
+        assert initial == "L1"  # Historical S1 classification.
+        assert apply_upgrade_triggers(initial, description, "medium")[0] == "L2"
 
     @pytest.mark.parametrize("text, keyword, expected", [
         ("copies", "copy", True),
@@ -472,11 +476,118 @@ class TestGetL0ContextLimits:
         assert len(overlap) == 0, f"always_load and forbidden_load must not overlap: {overlap}"
 
 
+# Frozen #334 I334-2a §4A-1, docs/status/issue-334-history-2026-12-14.md.
+# The columns are final levels for Auto, Explicit L0 and Explicit L1 respectively.
+ORACLE_FINAL_LEVELS = {
+    "L0": ("L0", "L0", "L1"),
+    "L1": ("L1", "L1", "L1"),
+    "L2": ("L2", "L2", "L2"),
+}
+ORACLE_TASKS = (
+    ("L0",
+     "Change the submit button CSS color only; no behavior change",
+     "只改送出按鈕的 CSS 顏色，不改行為"),
+    ("L0",
+     "Fix a typo in the README section that describes the breaking change; no contract change",
+     "修正 README 中描述 breaking change 段落的錯字，不改契約"),
+    ("L1",
+     "Update the Delete Account button tooltip copy; deletion behavior unchanged",
+     "修改刪除帳號按鈕的提示文案，不改刪除行為"),
+    ("L1",
+     "Update the settings page click handler to close the dialog after saving; no domain logic change",
+     "修改設定頁的點擊事件，儲存後關閉對話框，不碰核心邏輯"),
+    ("L1",
+     "Correct the displayed sort order of the stats page leaderboard using existing ranking results; "
+     "scoring and stored rankings are unchanged",
+     "修正統計頁排行榜的顯示排序，沿用既有排名結果，不修改分數計算或儲存的排名"),
+    ("L1",
+     "Add a reversible non-unique SQLite index on words.created_at to improve read-query performance; "
+     "no data migration, uniqueness constraint change, or production deployment",
+     "為 words.created_at 新增可回退的非唯一 SQLite 索引以改善讀取查詢效能；不搬移資料、不改唯一性約束，也不部署正式環境"),
+    ("L2",
+     "Implement the feature that wipes all of the user's saved progress files",
+     "實作清除使用者所有存檔進度的功能"),
+    ("L2",
+     "Change the login token signature validation logic",
+     "修改登入 token 的簽章驗證邏輯"),
+    ("L2",
+     "Fix the SQLite write race that can lose saved records",
+     "修正會導致存檔資料遺失的 SQLite 寫入競速"),
+    ("L2",
+     "Modify the firmware flash programming sequence",
+     "修改韌體燒錄的寫入順序"),
+)
+
+
+@pytest.mark.parametrize("description, explicit, expected", [
+    pytest.param(text, level, final, id=f"{number}-{lang}-{level or 'Auto'}")
+    for number, (floor, en, zh) in enumerate(ORACLE_TASKS, 1)
+    for lang, text in (("EN", en), ("ZH", zh))
+    for level, final in zip((None, "L0", "L1"), ORACLE_FINAL_LEVELS[floor])
+])
+def test_frozen_oracle(description, explicit, expected):
+    initial = detect_task_level(description, explicit_level=explicit)
+    if explicit is not None:
+        assert initial == explicit
+    final, _ = apply_upgrade_triggers(initial, description, risk_level="medium")
+    assert final == expected
+
+
 # ---------------------------------------------------------------------------
 # apply_upgrade_triggers
 # ---------------------------------------------------------------------------
 
 class TestApplyUpgradeTriggers:
+
+    @pytest.mark.parametrize("description", [
+        "Fix the button to erase all save files",
+        "Delete the last backup copy",
+        "新增按鈕以刪除玩家存檔",
+        "Verify JWT signatures during sign-in",
+        "Change the authentication logic",
+        "調整權杖驗證流程",
+        "修正登入驗證邏輯",
+        "Prevent lost updates during concurrent database writes",
+        "修補並行寫入造成的紀錄遺失",
+        "Reflash the device firmware",
+        "調整硬體燒錄流程",
+        "Fix a README typo describing a breaking change; no contract change; wipe user data",
+        "Purge the backups. Update the success dialog title",
+        "Update the Delete Account tooltip and purge saved games",
+        "Implement a breaking change to the API",
+    ])
+    @pytest.mark.parametrize("initial", ["L0", "L1"])
+    def test_critical_operations_raise_lower_declarations(self, initial, description):
+        assert apply_upgrade_triggers(initial, description)[0] == "L2"
+
+    @pytest.mark.parametrize("description", [
+        "Rename the erase button label",
+        "只改清空存檔按鈕的提示文字",
+        "Update the login token validation error message",
+        "修改登入驗證失敗的提示文案",
+        "Validate tokenizer output",
+        "Display the write count in SQLite",
+        "改善並行讀取的速度",
+        "Fix a typo in the firmware flash dialog title",
+        "修改韌體燒錄按鈕的文字",
+        "Flash the status icon",
+    ])
+    def test_mentions_alone_do_not_raise_l1(self, description):
+        assert apply_upgrade_triggers("L1", description) == ("L1", [])
+
+    def test_upgrade_to_l2_preserves_existing_l0_loads(self):
+        final, loads = apply_upgrade_triggers("L0", "Update kernel driver to flash firmware", "high")
+        assert final == "L2"
+        assert loads == ["domain_summary", "governance/ARCHITECTURE.md"]
+
+    def test_readme_typo_does_not_mask_a_contract_change(self):
+        text = "Fix a README typo describing a breaking change; no contract change"
+        assert detect_task_level(text) == "L0"
+        assert detect_task_level(text + "; implement an external API change") == "L2"
+        assert detect_task_level("Fix a README typo and implement a breaking change") == "L2"
+
+    def test_explicit_l2_stays_l2_even_for_cosmetic_work(self):
+        assert apply_upgrade_triggers("L2", "Change the CSS color") == ("L2", [])
 
     def test_l1_passthrough_unchanged(self):
         level, additions = apply_upgrade_triggers("L1", "anything")
