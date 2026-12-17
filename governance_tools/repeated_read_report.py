@@ -213,17 +213,154 @@ def _bash_events(command):
                 yield event
 
 
-def analyze_transcript(path, limit=15):
+_USAGE_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+_CI_WAIT_PATTERNS = (
+    re.compile(r"gh\s+run\s+(?:watch|view|list)(?:\s+.*)?"),
+    re.compile(r"gh\s+pr\s+(?:checks|view)(?:\s+.*)?"),
+    re.compile(r"python(?:3(?:\.\d+)?)?(?:\s+-[A-Za-z0-9]+(?:\s+\w+)?)*\s+-m\s+governance_tools\.t0_delivery_status\s+watch(?:\s+.*)?"),
+)
+_CI_WAIT_HINT = re.compile(r"\b(?:gh\s+(?:run\s+(?:watch|view|list)|pr\s+(?:checks|view))|"
+                           r"python(?:3(?:\.\d+)?)?\b[^\n]*\s-m\s+governance_tools\.t0_delivery_status\s+watch)\b")
+
+
+def _ci_segments(command):
+    """Split shell control operators and recursively inspect substitutions."""
+    segments, current = [], []
+    quote = None
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if char == "\\" and quote != "'" and i + 1 < len(command):
+            current.extend(command[i:i + 2])
+            i += 2
+            continue
+        if char in ("'", '"'):
+            if quote == char:
+                quote = None
+            elif quote is None:
+                quote = char
+            current.append(char)
+            i += 1
+            continue
+        if quote != "'" and command.startswith("$(", i):
+            start, depth, inner_quote = i + 2, 1, None
+            j = start
+            while j < len(command) and depth:
+                c = command[j]
+                if c == "\\" and inner_quote != "'":
+                    j += 2
+                    continue
+                if c in ("'", '"'):
+                    if inner_quote == c:
+                        inner_quote = None
+                    elif inner_quote is None:
+                        inner_quote = c
+                elif inner_quote is None:
+                    if c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth:
+                return ["__unparsed_shell__"]
+            segments.extend(_ci_segments(command[start:j - 1]))
+            current.append("SUBSTITUTION")
+            i = j
+            continue
+        if quote is None and char in ";|&\n":
+            # The ampersand in a file-descriptor redirect is not a separator.
+            if char == "&" and current and current[-1] in "><":
+                current.append(char)
+                i += 1
+                continue
+            segments.append("".join(current))
+            current = []
+            i += 1
+            if i < len(command) and command[i] == char and char in "|&":
+                i += 1
+            continue
+        current.append(char)
+        i += 1
+    if quote:
+        return ["__unparsed_shell__"]
+    segments.append("".join(current))
+    return segments
+
+
+def _ci_wait(command):
+    command = "\n".join(_shell_lines(command))
+    has_wait = has_sleep = has_work = False
+    for segment in _ci_segments(command):
+        tokens = _tokens(segment)
+        if segment == "__unparsed_shell__" or (segment.strip() and not tokens):
+            return "unparsed" if _CI_WAIT_HINT.search(command) else None
+        if not tokens:
+            continue
+        cleaned = []
+        i = 0
+        while i < len(tokens):
+            if _REDIRECT.match(tokens[i]):
+                i += 2
+            else:
+                cleaned.append(tokens[i])
+                i += 1
+        while cleaned and cleaned[0] in ("do", "done"):
+            cleaned.pop(0)
+        while cleaned and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", cleaned[0]):
+            cleaned.pop(0)
+        if len(cleaned) >= 3 and cleaned[0] == "timeout" and re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", cleaned[1]):
+            cleaned = cleaned[2:]
+        if not cleaned:
+            continue
+        text = " ".join(cleaned)
+        if any(pattern.fullmatch(text) for pattern in _CI_WAIT_PATTERNS):
+            has_wait = True
+        elif re.fullmatch(r"sleep\s+\d+(?:\.\d+)?", text):
+            has_sleep = True
+        elif cleaned[0] in ("cd", "echo", "[", "test", "break", "head", "tail", "grep", "cut", "jq", "seq", "for", "while", "do", "done"):
+            continue
+        else:
+            has_work = True
+    if has_wait:
+        return "mixed" if has_work else "pure"
+    return "pure" if has_sleep and not has_work else None
+
+
+def _empty_usage():
+    return dict(calls=0, **{field: 0 for field in _USAGE_FIELDS})
+
+
+def _add_usage(total, usage):
+    total["calls"] += 1
+    for field in _USAGE_FIELDS:
+        value = usage.get(field, 0)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            total[field] += value
+
+
+def analyze_transcript(path, limit=15, codex_rollouts=None):
     result = {
         "skipped_lines": 0,
         "totals": {"tool_calls": 0, "read_events": 0, "repeat_events": 0,
                    "git_show_events": 0, "by_tool": {}},
         "paths": {},
         "git_show": {},
+        "usage": {"overall": _empty_usage(), "controller": _empty_usage(),
+                  "worker": _empty_usage(), "by_model": {}, "by_day": {},
+                  "usage_without_message_id": 0},
+        "ci_wait": {"tool_calls": 0, "pure_tool_calls": 0, "mixed_tool_calls": 0, "unparsed_tool_calls": 0,
+                    "run_in_background": 0, "polling_turns": 0},
+        "codex_workers": {"files": [], "totals": {"input_tokens": 0, "cached_input_tokens": 0,
+                                                      "output_tokens": 0, "uncached_input_tokens": 0}},
+        "unattributed": ["dollar cost (prices are not in transcripts)",
+                         "Codex runs not passed with --codex-rollout",
+                         "subagent transcripts stored in separate files unless passed"],
     }
     totals = result["totals"]
     seen = set()
     writes = {}
+    usage_ids = set()
+    turns = {}
 
     def event(kind, value, line_no):
         if kind == "all":
@@ -265,17 +402,49 @@ def analyze_transcript(path, limit=15):
             if not isinstance(entry, dict) or entry.get("type") != "assistant":
                 continue
             message = entry.get("message")
-            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+            if not isinstance(message, dict):
                 continue
+            message_id = message.get("id")
+            message_id = message_id if isinstance(message_id, str) and message_id else None
+            usage = message.get("usage")
+            if isinstance(usage, dict) and (message_id is None or message_id not in usage_ids):
+                if message_id is None:
+                    result["usage"]["usage_without_message_id"] += 1
+                else:
+                    usage_ids.add(message_id)
+                summary = result["usage"]
+                model = message.get("model") or "UNKNOWN"
+                timestamp = entry.get("timestamp")
+                day = timestamp[:10] if isinstance(timestamp, str) and timestamp else "UNKNOWN"
+                for bucket in (summary["overall"], summary["worker" if entry.get("isSidechain") is True else "controller"],
+                               summary["by_model"].setdefault(model, _empty_usage()),
+                               summary["by_day"].setdefault(day, _empty_usage())):
+                    _add_usage(bucket, usage)
+            if not isinstance(message.get("content"), list):
+                continue
+            turn_key = message_id if message_id is not None else ("line", line_no)
             for item in message["content"]:
                 if not isinstance(item, dict) or item.get("type") != "tool_use":
                     continue
                 name = item.get("name")
+                inp = item.get("input")
+                classification = (_ci_wait(inp["command"]) if name == "Bash" and
+                                  isinstance(inp, dict) and isinstance(inp.get("command"), str) else None)
+                is_wait = classification == "pure"
+                turns.setdefault(turn_key, []).append(bool(is_wait))
+                if is_wait:
+                    result["ci_wait"]["tool_calls"] += 1
+                    result["ci_wait"]["pure_tool_calls"] += 1
+                    if inp.get("run_in_background") is True:
+                        result["ci_wait"]["run_in_background"] += 1
+                elif classification == "mixed":
+                    result["ci_wait"]["mixed_tool_calls"] += 1
+                elif classification == "unparsed":
+                    result["ci_wait"]["unparsed_tool_calls"] += 1
                 if not isinstance(name, str):
                     continue
                 totals["tool_calls"] += 1
                 totals["by_tool"][name] = totals["by_tool"].get(name, 0) + 1
-                inp = item.get("input")
                 if not isinstance(inp, dict):
                     continue
                 if name == "Read":
@@ -285,6 +454,28 @@ def analyze_transcript(path, limit=15):
                 elif name == "Bash" and isinstance(inp.get("command"), str):
                     for kind, value in _bash_events(inp["command"]):
                         event(kind, value, line_no)
+    result["ci_wait"]["polling_turns"] = sum(bool(items) and all(items) for items in turns.values())
+    for rollout_path in codex_rollouts or ():
+        last = None
+        with open(rollout_path, "rb") as rollout:
+            for raw in rollout:
+                try:
+                    row = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError, RecursionError):
+                    continue
+                payload = row.get("payload") if isinstance(row, dict) else None
+                info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
+                usage = info.get("total_token_usage") if isinstance(info, dict) else None
+                if isinstance(usage, dict):
+                    last = usage
+        if last is None:
+            result["codex_workers"]["files"].append({"path": str(rollout_path), "usage": "UNKNOWN"})
+            continue
+        values = {key: last.get(key, 0) for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
+        values["uncached_input_tokens"] = values["input_tokens"] - values["cached_input_tokens"]
+        for key, value in values.items():
+            result["codex_workers"]["totals"][key] += value
+        result["codex_workers"]["files"].append({"path": str(rollout_path), "usage": values})
     result["top"] = [
         dict(path=key, **counts)
         for key, counts in sorted(result["paths"].items(),
@@ -298,11 +489,23 @@ def main(argv=None):
     parser.add_argument("transcript")
     parser.add_argument("--limit", type=int, default=15)
     parser.add_argument("--format", choices=("json", "human"), default="json")
+    parser.add_argument("--codex-rollout", action="append", default=[])
     args = parser.parse_args(argv)
-    report = analyze_transcript(args.transcript, args.limit)
+    report = analyze_transcript(args.transcript, args.limit, args.codex_rollout)
     if args.format == "json":
         print(json.dumps(report, ensure_ascii=False))
     else:
+        usage = report["usage"]
+        overall = usage["overall"]
+        input_total = sum(overall[key] for key in _USAGE_FIELDS[:3])
+        share = 100 * overall["cache_read_input_tokens"] / input_total if input_total else 0
+        print("Cost hotspots")
+        for role in ("controller", "worker"):
+            bucket = usage[role]
+            print("{}: {} calls, {} input tokens, {} output tokens".format(
+                role, bucket["calls"], sum(bucket[key] for key in _USAGE_FIELDS[:3]), bucket["output_tokens"]))
+        print("cache read share: {:.1f}%".format(share))
+        print("ci_wait: {tool_calls} calls, {run_in_background} background, {polling_turns} polling turns".format(**report["ci_wait"]))
         for item in report["top"]:
             print("repeats={} reads={} {}".format(
                 item["repeats"], item["reads"], item["path"]))

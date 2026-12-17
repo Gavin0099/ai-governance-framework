@@ -421,3 +421,94 @@ def test_noclobber_redirect_is_a_write_not_a_read(tmp_path):
 def test_quoted_heredoc_marker_is_not_a_heredoc(tmp_path):
     res = _run(tmp_path, [_read("a.py"), _bash("echo '<<EOF'\ncat a.py")])
     assert _p(res, "a.py")["repeats"] == 1
+
+
+def test_cost_usage_and_polling_turns(tmp_path):
+    usage = {"input_tokens": 10, "cache_creation_input_tokens": 2,
+             "cache_read_input_tokens": 30, "output_tokens": 4}
+    def entry(mid, day, sidechain, *items):
+        return {"type": "assistant", "timestamp": day, "isSidechain": sidechain,
+                "message": {"id": mid, "model": "model-a", "usage": usage,
+                            "content": list(items)}}
+    wait = _use("Bash", command="gh run watch 123", run_in_background=True)
+    entries = [entry("a", "2026-12-01T00:00:00Z", False, wait),
+               entry("a", "2026-12-01T00:00:01Z", False, _use("Bash", command="sleep 5")),
+               entry("b", "2026-12-02T00:00:00Z", True, _use("Bash", command="gh pr checks 1"),
+                     _use("Bash", command="gh pr create")),
+               entry(None, "2026-12-02T00:00:00Z", False, _use("Bash", command="sleep 5; pytest")),
+               entry(None, "2026-12-02T00:00:00Z", False, _use("Bash", command="while true; do sleep 5; done"))]
+    result = _run(tmp_path, entries)
+    assert result["usage"]["overall"]["calls"] == 4
+    assert result["usage"]["overall"]["input_tokens"] == 40
+    assert result["usage"]["controller"]["calls"] == 3
+    assert result["usage"]["worker"]["calls"] == 1
+    assert result["usage"]["usage_without_message_id"] == 2
+    assert result["usage"]["by_model"]["model-a"]["calls"] == 4
+    assert result["usage"]["by_day"]["2026-12-01"]["calls"] == 1
+    assert result["usage"]["by_day"]["2026-12-02"]["calls"] == 3
+    assert result["ci_wait"] == {"tool_calls": 4, "pure_tool_calls": 4, "mixed_tool_calls": 0, "unparsed_tool_calls": 0,
+                                 "run_in_background": 1, "polling_turns": 2}
+    assert set(("skipped_lines", "totals", "paths", "git_show", "top")) <= result.keys()
+    assert result["unattributed"]
+
+
+@pytest.mark.parametrize("command", ["gh run view 10", "gh run list --limit 3", "gh pr view 2",
+                                     "python -m governance_tools.t0_delivery_status watch --pr 2"])
+def test_more_ci_wait_forms(tmp_path, command):
+    assert _run(tmp_path, [_bash(command)])["ci_wait"]["tool_calls"] == 1
+
+
+@pytest.mark.parametrize("command", [
+    "cd E:/x/agf-r327 && gh pr checks 524 --watch --interval 30 > E:/tmp/checks.txt 2>&1; echo done",
+    "cd E:/x && timeout 60 gh pr view 539 --json headRefOid,mergeStateStatus --jq '.headRefOid'",
+    '''cd E:/x && for i in $(seq 1 12); do R=$(timeout 30 gh run list --commit abc --json databaseId --jq '.[0].databaseId' 2>/dev/null | head -1); [ -n "$R" ] && break; sleep 10; done; echo run=$R''',
+    "cd ../agf-s3b && python -X utf8 -m governance_tools.t0_delivery_status watch owner/repo 123 abc E:/tmp/w.log 2>&1 | tail -2",
+])
+def test_real_ci_wait_commands_are_pure(tmp_path, command):
+    counts = _run(tmp_path, [_bash(command)])["ci_wait"]
+    assert counts["pure_tool_calls"] == counts["tool_calls"] == 1
+    assert counts["mixed_tool_calls"] == 0
+
+
+@pytest.mark.parametrize("command", ["git push && gh pr checks 1", "gh pr merge 1 && gh pr view 1"])
+def test_ci_wait_mixed_with_real_work(tmp_path, command):
+    counts = _run(tmp_path, [_bash(command)])["ci_wait"]
+    assert counts["mixed_tool_calls"] == 1
+    assert counts["tool_calls"] == counts["pure_tool_calls"] == counts["polling_turns"] == 0
+
+
+def test_ci_wait_ignores_heredoc_body(tmp_path):
+    command = "cat > f.md <<'EOF'\ngh pr view 5\nEOF"
+    counts = _run(tmp_path, [_bash(command)])["ci_wait"]
+    assert counts["mixed_tool_calls"] == counts["unparsed_tool_calls"] == counts["tool_calls"] == 0
+    command += "\ngh pr checks 5"
+    assert _run(tmp_path, [_bash(command)])["ci_wait"]["mixed_tool_calls"] == 1
+
+
+def test_ci_wait_quoted_operators_and_unparsed(tmp_path):
+    command = "gh pr view 522 --json a,b --jq '.a,(.comments|length)'; git for-each-ref --sort=-committerdate refs/heads"
+    assert _run(tmp_path, [_bash(command)])["ci_wait"]["mixed_tool_calls"] == 1
+    counts = _run(tmp_path, [_bash('gh pr view 522 --jq "unterminated')])["ci_wait"]
+    assert counts["unparsed_tool_calls"] == 1
+    assert counts["tool_calls"] == counts["mixed_tool_calls"] == counts["polling_turns"] == 0
+
+
+def test_codex_rollout_and_cli_formats(tmp_path):
+    transcript = _write_transcript(tmp_path, [_read("a"), _read("a")])
+    rollout = tmp_path / "rollout.jsonl"
+    empty = tmp_path / "empty.jsonl"
+    def row(amount):
+        return {"payload": {"type": "token_count", "info": {"total_token_usage": {
+            "input_tokens": amount, "cached_input_tokens": 3, "output_tokens": 2}}}}
+    rollout.write_text(json.dumps(row(5)) + "\n" + json.dumps(row(10)) + "\n", encoding="utf-8")
+    empty.write_text('{}\n', encoding="utf-8")
+    args = (str(transcript), "--codex-rollout", str(rollout), "--codex-rollout", str(empty))
+    proc = _cli(*args, "--format", "json")
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)["codex_workers"]
+    assert data["totals"] == {"input_tokens": 10, "cached_input_tokens": 3,
+                              "output_tokens": 2, "uncached_input_tokens": 7}
+    assert data["files"][1]["usage"] == "UNKNOWN"
+    human = _cli(*args, "--format", "human")
+    assert human.returncode == 0, human.stderr
+    assert "Cost hotspots" in human.stdout and "repeats=1 reads=2 a" in human.stdout
