@@ -289,7 +289,32 @@ def _ci_segments(command):
     return segments
 
 
+def _heredoc_substitutes(command):
+    """True when an unquoted-delimiter heredoc body contains a substitution.
+
+    Bash expands `$(...)` and backticks in such a body, so the command runs
+    work that the body-stripping in _shell_lines would otherwise hide.
+    """
+    pending = []
+    for line in command.splitlines():
+        if pending:
+            delimiter, strip_tabs, expands = pending[0]
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                pending.pop(0)
+            elif expands and ("$(" in line or "`" in line):
+                return True
+            continue
+        for start in _unquoted_heredoc_starts(line):
+            match = _HEREDOC.match(line, start)
+            if match:
+                pending.append((match.group(2) or match.group(3) or match.group(4),
+                                bool(match.group(1)), match.group(4) is not None))
+    return False
+
+
 def _ci_wait(command):
+    if _heredoc_substitutes(command):
+        return "unparsed" if _CI_WAIT_HINT.search("\n".join(_shell_lines(command))) else None
     command = "\n".join(_shell_lines(command))
     has_wait = has_sleep = has_work = False
     try:

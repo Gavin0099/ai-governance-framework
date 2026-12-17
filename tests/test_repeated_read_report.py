@@ -568,3 +568,14 @@ def test_codex_rollout_and_cli_formats(tmp_path):
     human = _cli(*args, "--format", "human")
     assert human.returncode == 0, human.stderr
     assert "Cost hotspots" in human.stdout and "repeats=1 reads=2 a" in human.stdout
+
+
+def test_ci_wait_unquoted_heredoc_substitution_is_unparsed():
+    from governance_tools.repeated_read_report import _ci_wait
+
+    assert _ci_wait("gh pr checks 1; cat <<EOF\n$(git push)\nEOF") == "unparsed"
+    assert _ci_wait("gh pr checks 1; cat <<EOF\n`git push`\nEOF") == "unparsed"
+    # A quoted delimiter does not expand, and a plain unquoted body is only text.
+    # (`cat` itself is work, so these are mixed rather than unparsed.)
+    assert _ci_wait("gh pr checks 1; cat <<'EOF'\n$(git push)\nEOF") == "mixed"
+    assert _ci_wait("gh pr checks 1; cat <<EOF\nplain text\nEOF") == "mixed"
