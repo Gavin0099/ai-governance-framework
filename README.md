@@ -110,7 +110,7 @@ python -m json.tool "artifacts/runtime/sessions/ACTUAL_SESSION_ID/session-envelo
 
 ## 核心功能
 
-- **Hooks / Adapters**：將治理程序接入 Agent 原生事件（依平台接線）。[Runtime Hooks](runtime_hooks/README.md)
+- **Hooks / Adapters**：將治理程序接入 Agent 原生事件（依平台接線）。[Runtime Hooks](runtime_hooks/README.md)；CI 與本機共用同一個 runtime 檢查入口 [`scripts/run-runtime-governance.sh`](scripts/run-runtime-governance.sh)。
 - **Authority / Domain Contract**：選擇規則、授權來源與領域驗證條件。[治理入口](GOVERNANCE_ENTRY.md)
 - **Task Contract / Task Packet**：明確定義工作範圍、分工與完成條件。[Task Packet](.agent/templates/task_packet.md)
 - **Memory Delivery / Memory Pipeline**：提供有界可信上下文，保存交接及審查後的知識。[Memory Pipeline](memory_pipeline/README.md)
