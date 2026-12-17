@@ -493,6 +493,50 @@ def test_ci_wait_quoted_operators_and_unparsed(tmp_path):
     assert counts["tool_calls"] == counts["mixed_tool_calls"] == counts["polling_turns"] == 0
 
 
+def test_ci_wait_echo_output_is_work_but_wait_output_is_not(tmp_path):
+    commands = ["gh pr checks 1; echo data > important.txt",
+                "gh pr checks 1; printf data > important.txt",
+                "gh pr checks 1 --watch > checks.txt 2>&1; echo done > /dev/null"]
+    counts = _run(tmp_path, [_bash(command) for command in commands])["ci_wait"]
+    assert counts["mixed_tool_calls"] == 2
+    assert counts["pure_tool_calls"] == 1
+
+
+def test_ci_wait_deep_substitution_is_unparsed(tmp_path):
+    command = "gh pr view 1; " + "$(" * 1100 + "echo x" + ")" * 1100
+    counts = _run(tmp_path, [_bash(command)])["ci_wait"]
+    assert counts["unparsed_tool_calls"] == 1
+    assert counts["tool_calls"] == 0
+
+
+@pytest.mark.parametrize("values", [
+    {"input_tokens": -1, "cached_input_tokens": 0, "output_tokens": 1},
+    {"input_tokens": 1, "cached_input_tokens": 2, "output_tokens": 1},
+    {"input_tokens": True, "cached_input_tokens": 0, "output_tokens": 1},
+    {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": "1"},
+    {"input_tokens": 1, "cached_input_tokens": 0},
+])
+def test_codex_invalid_last_usage_is_unknown(tmp_path, values):
+    transcript = _write_transcript(tmp_path, [])
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_text(json.dumps({"payload": {"type": "token_count", "info": {
+        "total_token_usage": values}}}), encoding="utf-8")
+    report = analyze_transcript(transcript, codex_rollouts=[rollout])["codex_workers"]
+    assert report["files"][0]["usage"] == "UNKNOWN"
+    assert report["files"][0]["reason"]
+    assert all(value == 0 for value in report["totals"].values())
+
+
+def test_conflicting_usage_counts_each_id_once_and_keeps_first(tmp_path):
+    def entry(mid, tokens):
+        return {"type": "assistant", "message": {"id": mid, "usage": {"input_tokens": tokens}, "content": []}}
+    usage = _run(tmp_path, [entry("a", 1), entry("a", 2), entry("a", 3),
+                            entry("b", 4), entry("b", 4)])["usage"]
+    assert usage["overall"]["input_tokens"] == 5
+    assert usage["overall"]["calls"] == 2
+    assert usage["usage_conflicting_message_ids"] == 1
+
+
 def test_codex_rollout_and_cli_formats(tmp_path):
     transcript = _write_transcript(tmp_path, [_read("a"), _read("a")])
     rollout = tmp_path / "rollout.jsonl"

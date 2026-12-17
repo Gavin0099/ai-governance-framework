@@ -290,16 +290,24 @@ def _ci_segments(command):
 def _ci_wait(command):
     command = "\n".join(_shell_lines(command))
     has_wait = has_sleep = has_work = False
-    for segment in _ci_segments(command):
+    try:
+        segments = _ci_segments(command)
+    except RecursionError:
+        return "unparsed" if _CI_WAIT_HINT.search(command) else None
+    for segment in segments:
         tokens = _tokens(segment)
         if segment == "__unparsed_shell__" or (segment.strip() and not tokens):
             return "unparsed" if _CI_WAIT_HINT.search(command) else None
         if not tokens:
             continue
         cleaned = []
+        output_files = []
         i = 0
         while i < len(tokens):
             if _REDIRECT.match(tokens[i]):
+                if (">" in tokens[i] and not tokens[i].endswith("&") and
+                        i + 1 < len(tokens)):
+                    output_files.append(tokens[i + 1])
                 i += 2
             else:
                 cleaned.append(tokens[i])
@@ -317,7 +325,9 @@ def _ci_wait(command):
             has_wait = True
         elif re.fullmatch(r"sleep\s+\d+(?:\.\d+)?", text):
             has_sleep = True
-        elif cleaned[0] in ("cd", "echo", "[", "test", "break", "head", "tail", "grep", "cut", "jq", "seq", "for", "while", "do", "done"):
+        elif cleaned[0] in ("echo", "printf") and any(path != "/dev/null" for path in output_files):
+            has_work = True
+        elif cleaned[0] in ("cd", "echo", "printf", "[", "test", "break", "head", "tail", "grep", "cut", "jq", "seq", "for", "while", "do", "done"):
             continue
         else:
             has_work = True
@@ -347,7 +357,7 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
         "git_show": {},
         "usage": {"overall": _empty_usage(), "controller": _empty_usage(),
                   "worker": _empty_usage(), "by_model": {}, "by_day": {},
-                  "usage_without_message_id": 0},
+                  "usage_without_message_id": 0, "usage_conflicting_message_ids": 0},
         "ci_wait": {"tool_calls": 0, "pure_tool_calls": 0, "mixed_tool_calls": 0, "unparsed_tool_calls": 0,
                     "run_in_background": 0, "polling_turns": 0},
         "codex_workers": {"files": [], "totals": {"input_tokens": 0, "cached_input_tokens": 0,
@@ -359,7 +369,8 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
     totals = result["totals"]
     seen = set()
     writes = {}
-    usage_ids = set()
+    usage_ids = {}
+    conflicting_usage_ids = set()
     turns = {}
 
     def event(kind, value, line_no):
@@ -411,7 +422,7 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
                 if message_id is None:
                     result["usage"]["usage_without_message_id"] += 1
                 else:
-                    usage_ids.add(message_id)
+                    usage_ids[message_id] = usage
                 summary = result["usage"]
                 model = message.get("model") or "UNKNOWN"
                 timestamp = entry.get("timestamp")
@@ -420,6 +431,8 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
                                summary["by_model"].setdefault(model, _empty_usage()),
                                summary["by_day"].setdefault(day, _empty_usage())):
                     _add_usage(bucket, usage)
+            elif isinstance(usage, dict) and message_id is not None and usage != usage_ids[message_id]:
+                conflicting_usage_ids.add(message_id)
             if not isinstance(message.get("content"), list):
                 continue
             turn_key = message_id if message_id is not None else ("line", line_no)
@@ -454,6 +467,7 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
                 elif name == "Bash" and isinstance(inp.get("command"), str):
                     for kind, value in _bash_events(inp["command"]):
                         event(kind, value, line_no)
+    result["usage"]["usage_conflicting_message_ids"] = len(conflicting_usage_ids)
     result["ci_wait"]["polling_turns"] = sum(bool(items) and all(items) for items in turns.values())
     for rollout_path in codex_rollouts or ():
         last = None
@@ -471,7 +485,12 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
         if last is None:
             result["codex_workers"]["files"].append({"path": str(rollout_path), "usage": "UNKNOWN"})
             continue
-        values = {key: last.get(key, 0) for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
+        values = {key: last.get(key) for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
+        if (any(type(value) is not int or value < 0 for value in values.values()) or
+                values["cached_input_tokens"] > values["input_tokens"]):
+            result["codex_workers"]["files"].append({"path": str(rollout_path), "usage": "UNKNOWN",
+                                                      "reason": "invalid cumulative token usage"})
+            continue
         values["uncached_input_tokens"] = values["input_tokens"] - values["cached_input_tokens"]
         for key, value in values.items():
             result["codex_workers"]["totals"][key] += value
