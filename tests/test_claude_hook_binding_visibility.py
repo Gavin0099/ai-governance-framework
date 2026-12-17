@@ -548,12 +548,19 @@ def test_readiness_accepts_self_hosted_framework(tmp_path):
     (root / "AGENTS.md").write_text("fixture\n", encoding="utf-8")
     (root / "governance" / "framework.lock.json").write_text(
         json.dumps({"_self_reference_note": "framework checkout"}), encoding="utf-8")
-    for name in ("adoption_doctor.py", "hook_install_validator.py"):
+    for name in ("adoption_doctor.py", "hook_install_validator.py", "prepare_closeout_candidate.py"):
         (root / "governance_tools" / name).touch()
 
-    readiness = manage.closeout_execution_readiness(root, root)
+    readiness = manage.closeout_execution_readiness(root, root, self_hosted_supported=True)
     assert readiness["ready"] is True, readiness
     assert readiness["unmet"] == [] and readiness["undetermined"] == []
+    # Only Claude publication accepts the framework's own root (closeout_handoff
+    # _framework_preflight); other agents still need a registered submodule.
+    assert [reason.split(":")[0] for reason in
+            manage.closeout_execution_readiness(root, root)["unmet"]] == ["FRAMEWORK_NOT_INSIDE_PROJECT"]
+    # A consumer that copied the lock and detector files but not the entry is not the framework.
+    (root / "governance_tools" / "prepare_closeout_candidate.py").unlink()
+    assert manage.closeout_execution_readiness(root, root, self_hosted_supported=True)["ready"] is False
 
 
 def test_readiness_rejects_same_path_without_self_hosted_identity(tmp_path):
@@ -561,7 +568,9 @@ def test_readiness_rejects_same_path_without_self_hosted_identity(tmp_path):
 
     (tmp_path / "AGENTS.md").write_text("fixture\n", encoding="utf-8")
     (tmp_path / "governance").mkdir()
-    readiness = manage.closeout_execution_readiness(tmp_path, tmp_path)
+    (tmp_path / "governance_tools").mkdir()
+    (tmp_path / "governance_tools" / "prepare_closeout_candidate.py").touch()
+    readiness = manage.closeout_execution_readiness(tmp_path, tmp_path, self_hosted_supported=True)
     assert [reason.split(":")[0] for reason in readiness["unmet"]] == [
         "FRAMEWORK_NOT_INSIDE_PROJECT"]
 
@@ -682,3 +691,20 @@ def test_installed_command_failure_is_visible_and_never_exit_2(tmp_path):
     assert "do not match" in result.stderr
     assert not result.stdout
     assert not (repo / "artifacts").exists() and not (other / "artifacts").exists()
+
+
+def test_only_the_claude_adapter_reports_the_self_hosted_checkout_ready(tmp_path):
+    from governance_tools import manage_agent_closeout as manage
+
+    root = tmp_path / "framework"
+    (root / "governance_tools").mkdir(parents=True)
+    (root / "governance").mkdir()
+    (root / "AGENTS.md").write_text("fixture\n", encoding="utf-8")
+    (root / "governance" / "framework.lock.json").write_text(
+        json.dumps({"_self_reference_note": "framework checkout"}), encoding="utf-8")
+    for name in ("adoption_doctor.py", "hook_install_validator.py", "prepare_closeout_candidate.py"):
+        (root / "governance_tools" / name).touch()
+
+    assert manage.ClaudeAdapter().verify(root, root)["closeout_readiness"]["ready"] is True
+    gemini = manage.GeminiAdapter().verify(root, root)
+    assert gemini["closeout_readiness"]["ready"] is False, gemini
