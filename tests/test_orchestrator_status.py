@@ -776,7 +776,7 @@ def test_reconcile_empty_and_cli(advance_flow, capsys):
     packet = state_path.parent / "task.md"
     report = reconcile_report(packet)
     assert report["reserved"] == [] and report["reserved_count"] == 0
-    assert report["packet_matches_ledger"] is True and report["capacity_blocked"] is False
+    assert report["packet_matches_ledger"] is None and report["capacity_blocked"] is False
     assert main(["--task-packet", str(packet), "--reconcile"]) == 0
     assert json.loads(capsys.readouterr().out) == report
     for args in (["--task-packet", str(packet), "--task-packet", str(packet)], ["--unit", "task"],
@@ -812,3 +812,20 @@ def test_reconcile_lists_only_held_reservations(advance_flow):
     report = reconcile_report(state_path.parent / "task.md")
     assert [item["stage"] for item in report["reserved"]] == ["after"]
     assert report["reserved"][0]["dependents_blocked"] == []
+
+
+def test_reconcile_lists_transitive_dependents_and_survives_deep_json(advance_flow, capsys):
+    packet = interrupted_reservation(advance_flow, [advance_route("a"), advance_route("b", "a"),
+                                                    advance_route("c", "b"), advance_route("d")])
+    report = reconcile_report(packet)
+    item = next(entry for entry in report["reserved"] if entry["stage"] == "a")
+    assert item["dependents_blocked"] == ["b", "c"]
+    receipt = packet.parent / item["receipt"]["path"]
+    receipt.write_bytes(b"[" * 100000 + b"]" * 100000)
+    assert next(entry for entry in reconcile_report(packet)["reserved"] if entry["stage"] == "a")["receipt"]["state"] == "unreadable"
+    state = packet.parent / "run-state.md"
+    state.write_bytes(state.read_bytes().replace(b'"dispatches": []', b'"dispatches": [], "deep": ' + b"[" * 100000 + b"]" * 100000, 1))
+    with pytest.raises(SystemExit) as exc:
+        main(["--task-packet", str(packet), "--reconcile"])
+    assert exc.value.code == 2
+    assert "RecursionError" in capsys.readouterr().err

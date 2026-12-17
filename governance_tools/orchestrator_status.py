@@ -691,6 +691,19 @@ def _advance_summary(evaluated, outputs, attempts, dependencies):
     return {**evaluated, "advance": {"routes": list(outputs.values()), "attempts": list(attempts.values())}}
 
 
+def _downstream(routes, key):
+    """Stages, in packet order, that directly or transitively depend on ``key``."""
+    blocked = {key}
+    changed = True
+    while changed:
+        changed = False
+        for route in routes:
+            if _route_key(route) not in blocked and any(_route_key(dep) in blocked for dep in route.get("depends_on", [])):
+                blocked.add(_route_key(route))
+                changed = True
+    return [route["stage"] for route in routes if _route_key(route) in blocked - {key}]
+
+
 def reconcile_report(task_packet):
     """Inspect held reservations without changing the packet, state, or receipts."""
     packet_path = Path(task_packet).resolve(strict=True)
@@ -722,7 +735,7 @@ def reconcile_report(task_packet):
                     if isinstance(data, dict) and data.get("attempt_id") == attempt_id:
                         receipt.update(state="present", sha256=hashlib.sha256(receipt_bytes).hexdigest(),
                                        status=data.get("status") if isinstance(data.get("status"), str) else None)
-            except (OSError, UnicodeError, ValueError):
+            except (OSError, UnicodeError, ValueError, RecursionError):
                 pass
         operation = route.get("operation")
         requires = ["confirm_no_live_advance", "owner_approved_new_task_packet"]
@@ -730,12 +743,11 @@ def reconcile_report(task_packet):
             requires.append("worktree_without_candidate_changes")
         reserved.append({**{field: attempt[field] for field in ("stage", "role", "attempt_id", "profile", "reserved_at")},
                          "operation": operation, "receipt": receipt,
-                         "dependents_blocked": [item["stage"] for item in packet["routes"]
-                                                if any(_route_key(dep) == key for dep in item.get("depends_on", []))],
+                         "dependents_blocked": _downstream(packet["routes"], key),
                          "next_step": "inspect_worktree" if operation == "test_candidate" else "relaunch_with_new_run_state",
                          "requires": requires})
     return {"task_id": task_id,
-            "packet_matches_ledger": ledger is None or hashlib.sha256(payload).hexdigest() == ledger["packet_sha256"],
+            "packet_matches_ledger": None if ledger is None else hashlib.sha256(payload).hexdigest() == ledger["packet_sha256"],
             "liveness": "UNKNOWN",
             "liveness_note": "adapters run outside the Run State lock; confirm no advance invocation is still running",
             "reserved_count": len(reserved), "capacity_blocked": len(reserved) >= ADVANCE_PARALLELISM,
@@ -965,8 +977,8 @@ def main(argv=None):
             parser.error("--reconcile requires one task packet and no native event options")
         try:
             report = reconcile_report(args.task_packet[0])
-        except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
-            parser.exit(2, f"orchestrator status: {error}\n")
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError) as error:
+            parser.exit(2, f"orchestrator status: {type(error).__name__}: {error}\n")
         print(json.dumps(report, indent=2))
         return 0
     if args.unit or len(args.task_packet) > 1:
