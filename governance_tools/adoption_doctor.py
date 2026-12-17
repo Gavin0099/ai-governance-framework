@@ -21,7 +21,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from governance_tools.hook_install_validator import (
     _normalize_framework_root, _resolve_hook_dir, is_self_hosted_framework,
@@ -751,12 +751,14 @@ def _gitlink_mismatch_finding(repo_root: Path, submodule_path: str) -> Finding |
     submodule_root = repo_root / submodule_path
     if not _is_git_worktree_root(repo_root) or not _is_git_worktree_root(submodule_root):
         return None
-    entry = _git_stdout(["ls-files", "--stage", "-z", "--", f":(literal){submodule_path}"], repo_root)
+    # Git index paths are normalized (no "./", forward slashes); .gitmodules may not be.
+    index_path = PurePosixPath(submodule_path.replace("\\", "/")).as_posix()
+    entry = _git_stdout(["ls-files", "--stage", "-z", "--", f":(literal){index_path}"], repo_root)
     if not entry:
         return None
     metadata, separator, path = entry.rstrip("\0").partition("\t")
     fields = metadata.split()
-    if not separator or path != submodule_path or len(fields) != 3 or fields[0] != "160000" or fields[2] != "0":
+    if not separator or path != index_path or len(fields) != 3 or fields[0] != "160000" or fields[2] != "0":
         return None
     head = _git_stdout(["rev-parse", "--verify", "HEAD"], submodule_root)
     if not head or head == fields[1]:

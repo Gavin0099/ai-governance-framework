@@ -151,6 +151,19 @@ def test_submodule_gitlink_checkout_comparison(tmp_path: Path) -> None:
     assert "checkout_differs_from_gitlink" in adoption_doctor.format_json(different)
 
 
+def test_dot_slash_gitmodules_path_still_compares_normalized_gitlink(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path / "consumer")
+    relpath = "additional/ai-governance-framework"
+    _write_gitmodules(repo, "./" + relpath)
+    framework, _head = _make_git_framework_with_remote(repo / relpath, tmp_path / "framework.git", behind=True)
+    other = _run_git(["rev-parse", "origin/main"], framework)
+    _run_git(["update-index", "--add", "--cacheinfo", f"160000,{other},{relpath}"], repo)
+
+    report = inspect_adoption(repo)
+
+    assert [f.code for f in report.findings].count("checkout_differs_from_gitlink") == 1
+
+
 def test_repo_owned_framework_has_no_gitlink_mismatch_finding(tmp_path: Path) -> None:
     repo = _make_repo(tmp_path / "consumer")
     framework, _ = _make_git_framework_with_remote(
