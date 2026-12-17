@@ -76,6 +76,9 @@ start. Only the trusted controller that owns the Run State reconciles it.
    `python -m governance_tools.orchestrator_status --task-packet <packet.md> --reconcile`
    lists held reservations with receipt state, the routes they block directly
    or transitively, and the next step.
+   It also lists attempts recorded as `HOLD` with their recorded reason and
+   receipt state. A held attempt is terminal for that Run State; it is not
+   reconciled by changing it.
    It writes nothing and cannot tell whether an invocation is still running.
 3. For a `--delivery-worktree` `test_candidate`, inspect the candidate
    worktree. Integration may have changed it before the stop. Delivery
