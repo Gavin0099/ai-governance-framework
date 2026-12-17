@@ -127,6 +127,53 @@ def test_submodule_consumer_with_initialized_framework_checkout(tmp_path: Path) 
     assert report.runtime_capable.value == "not_checked"
 
 
+def test_submodule_gitlink_checkout_comparison(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path / "consumer")
+    relpath = "additional/ai-governance-framework"
+    _write_gitmodules(repo, relpath)
+    framework, head = _make_git_framework_with_remote(repo / relpath, tmp_path / "framework.git", behind=True)
+    other = _run_git(["rev-parse", "origin/main"], framework)
+
+    def mismatches(report):
+        return [finding for finding in report.findings if finding.code == "checkout_differs_from_gitlink"]
+
+    assert not mismatches(inspect_adoption(repo))
+    _run_git(["update-index", "--add", "--cacheinfo", f"160000,{head},{relpath}"], repo)
+    equal = inspect_adoption(repo)
+    assert not mismatches(equal)
+    _run_git(["update-index", "--add", "--cacheinfo", f"160000,{other},{relpath}"], repo)
+    different = inspect_adoption(repo)
+    assert len(mismatches(different)) == 1
+    assert mismatches(different)[0].severity == "warning"
+    assert different.submodule_pin.value == equal.submodule_pin.value == "behind_local_tracking"
+    assert different.adoption_class.value == equal.adoption_class.value
+    assert "checkout_differs_from_gitlink" in format_human(different)
+    assert "checkout_differs_from_gitlink" in adoption_doctor.format_json(different)
+
+
+def test_dot_slash_gitmodules_path_still_compares_normalized_gitlink(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path / "consumer")
+    relpath = "additional/ai-governance-framework"
+    _write_gitmodules(repo, "./" + relpath)
+    framework, _head = _make_git_framework_with_remote(repo / relpath, tmp_path / "framework.git", behind=True)
+    other = _run_git(["rev-parse", "origin/main"], framework)
+    _run_git(["update-index", "--add", "--cacheinfo", f"160000,{other},{relpath}"], repo)
+
+    report = inspect_adoption(repo)
+
+    assert [f.code for f in report.findings].count("checkout_differs_from_gitlink") == 1
+
+
+def test_repo_owned_framework_has_no_gitlink_mismatch_finding(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path / "consumer")
+    framework, _ = _make_git_framework_with_remote(
+        repo / "additional" / "ai-governance-framework", tmp_path / "framework.git", behind=False
+    )
+    report = inspect_adoption(repo, framework_root=framework)
+    assert report.adoption_class.value == "repo_owned_framework_path"
+    assert not any(f.code == "checkout_differs_from_gitlink" for f in report.findings)
+
+
 def test_external_hook_config_is_reported_with_repo_owned_submodule(tmp_path: Path) -> None:
     repo = _make_repo(tmp_path / "external_hook")
     relpath = "additional/ai-governance-framework"
