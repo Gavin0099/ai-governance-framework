@@ -70,15 +70,17 @@ start. Only the trusted controller that owns the Run State reconciles it.
 2. Read the attempt's `attempt_id`, `profile` and `reserved_at` from the
    ledger. Look for `dispatch-<attempt_id>.json` next to the Task Packet.
    Both dispatch adapters write it before they return an outcome. An adapter
-   that was interrupted or killed leaves none, so its absence does not mean
-   nothing ran. It is adapter evidence, not a recorded outcome.
+   stopped before that point leaves none, so its absence does not mean
+   nothing ran. One stopped while writing can leave a partial file. Its
+   presence is adapter evidence, not a recorded outcome.
 3. For a `--delivery-worktree` `test_candidate`, inspect the candidate
    worktree. Integration may have changed it before the stop. Delivery
    refuses to continue while that attempt is reserved.
 4. Leave the reservation and the receipt in place. Do not change the status,
    add an evidence reference or delete the attempt. The tool cannot tell a
-   hand edit from a recorded outcome: a hand-written `COMPLETED` releases the
-   dependents, and a deleted reservation silently replays the route.
+   hand edit from a recorded outcome: a hand-written `COMPLETED` with any
+   evidence reference releases the dependents, and a deleted reservation
+   silently replays the route.
 5. To run the route again, create a new Run State from the template with a
    new main invocation, and prepare a Task Packet whose `run_state` names it.
    The changed bytes need a new approved digest under the applicable Owner
