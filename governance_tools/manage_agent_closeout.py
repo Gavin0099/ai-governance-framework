@@ -349,7 +349,8 @@ def _registered_submodule_paths(consumer: Path) -> list[str] | None:
     return paths
 
 
-def closeout_execution_readiness(project_root: Path, framework_root: Path) -> dict[str, Any]:
+def closeout_execution_readiness(project_root: Path, framework_root: Path, *,
+                                 self_hosted_supported: bool = False) -> dict[str, Any]:
     """Report whether the save-progress command an install declares could run.
 
     `install` writes a hook whose command is rejected outright when the
@@ -357,6 +358,13 @@ def closeout_execution_readiness(project_root: Path, framework_root: Path) -> di
     project root is missing its governance markers. Both are stable
     properties of the layout and are cheap to check here, so reporting
     `installed` without checking them overclaims (#257).
+
+    ``self_hosted_supported`` is for agents whose pipeline accepts the
+    framework's own checkout as the project (Claude publication, #532). Only
+    then is the same path ready, and only for the framework source checkout
+    that carries the declared entry and its Git metadata (the publication
+    preflight requires `.git`); every other agent still needs a registered
+    submodule.
 
     Only those stable preconditions are checked. A dirty framework checkout
     or a moved gitlink is transient and stays with the pipeline's own
@@ -392,7 +400,12 @@ def closeout_execution_readiness(project_root: Path, framework_root: Path) -> di
         except RootBindingError as exc:
             unmet.append(f"ROOT_BINDING_WOULD_FAIL: {exc}")
 
-    if framework == consumer or not framework.is_relative_to(consumer):
+    from governance_tools.hook_install_validator import is_self_hosted_framework
+
+    if (self_hosted_supported and framework == consumer and is_self_hosted_framework(consumer)
+            and (framework / _PREPARE_ENTRY).is_file() and (framework / ".git").exists()):
+        pass
+    elif framework == consumer or not framework.is_relative_to(consumer):
         unmet.append("FRAMEWORK_NOT_INSIDE_PROJECT: the declared command requires the "
                      "framework to be a registered submodule of the project root")
     else:
@@ -631,7 +644,7 @@ class ClaudeAdapter(AgentAdapter):
         if not instructions.ok:
             return {"status": "blocked", "location": str(settings_path),
                     "message": "Unable to project Claude instructions: " + "; ".join(instructions.errors)}
-        readiness = closeout_execution_readiness(project_root, framework_root)
+        readiness = closeout_execution_readiness(project_root, framework_root, self_hosted_supported=True)
         guidance = " Formal closeout guidance is in CLAUDE.md and AGENTS.md." if instructions.installed_files else ""
         if state == "CORRECTLY_INSTALLED":
             return {"status": "already_installed", "location": loc,
@@ -655,9 +668,9 @@ class ClaudeAdapter(AgentAdapter):
         except _ClaudeSettingsReadError as exc:
             return {"installed": False, "manual_only": False, "status": "blocked",
                     "binding_state": "STALE_OR_WRONG_BINDING", "location": str(exc.path),
-                    "closeout_readiness": closeout_execution_readiness(project_root, framework_root),
+                    "closeout_readiness": closeout_execution_readiness(project_root, framework_root, self_hosted_supported=True),
                     "note": f"Unable to safely read Claude settings: {exc}"}
-        readiness = closeout_execution_readiness(project_root, framework_root)
+        readiness = closeout_execution_readiness(project_root, framework_root, self_hosted_supported=True)
         return {"installed": state == "CORRECTLY_INSTALLED", "manual_only": False,
                 "binding_state": state, "location": loc, "closeout_readiness": readiness,
                 # No pending-hook note: Claude's SessionEnd hook only writes a
