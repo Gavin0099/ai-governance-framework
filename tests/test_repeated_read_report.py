@@ -421,3 +421,176 @@ def test_noclobber_redirect_is_a_write_not_a_read(tmp_path):
 def test_quoted_heredoc_marker_is_not_a_heredoc(tmp_path):
     res = _run(tmp_path, [_read("a.py"), _bash("echo '<<EOF'\ncat a.py")])
     assert _p(res, "a.py")["repeats"] == 1
+
+
+def test_cost_usage_and_polling_turns(tmp_path):
+    usage = {"input_tokens": 10, "cache_creation_input_tokens": 2,
+             "cache_read_input_tokens": 30, "output_tokens": 4}
+    def entry(mid, day, sidechain, *items):
+        return {"type": "assistant", "timestamp": day, "isSidechain": sidechain,
+                "message": {"id": mid, "model": "model-a", "usage": usage,
+                            "content": list(items)}}
+    wait = _use("Bash", command="gh run watch 123", run_in_background=True)
+    entries = [entry("a", "2026-12-01T00:00:00Z", False, wait),
+               entry("a", "2026-12-01T00:00:01Z", False, _use("Bash", command="sleep 5")),
+               entry("b", "2026-12-02T00:00:00Z", True, _use("Bash", command="gh pr checks 1"),
+                     _use("Bash", command="gh pr create")),
+               entry(None, "2026-12-02T00:00:00Z", False, _use("Bash", command="sleep 5; pytest")),
+               entry(None, "2026-12-02T00:00:00Z", False, _use("Bash", command="while true; do sleep 5; done"))]
+    result = _run(tmp_path, entries)
+    assert result["usage"]["overall"]["calls"] == 4
+    assert result["usage"]["overall"]["input_tokens"] == 40
+    assert result["usage"]["controller"]["calls"] == 3
+    assert result["usage"]["worker"]["calls"] == 1
+    assert result["usage"]["usage_without_message_id"] == 2
+    assert result["usage"]["by_model"]["model-a"]["calls"] == 4
+    assert result["usage"]["by_day"]["2026-12-01"]["calls"] == 1
+    assert result["usage"]["by_day"]["2026-12-02"]["calls"] == 3
+    assert result["ci_wait"] == {"tool_calls": 4, "pure_tool_calls": 4, "mixed_tool_calls": 0, "unparsed_tool_calls": 0,
+                                 "run_in_background": 1, "polling_turns": 2}
+    assert set(("skipped_lines", "totals", "paths", "git_show", "top")) <= result.keys()
+    assert result["unattributed"]
+
+
+@pytest.mark.parametrize("command", ["gh run view 10", "gh run list --limit 3", "gh pr view 2",
+                                     "python -m governance_tools.t0_delivery_status watch --pr 2"])
+def test_more_ci_wait_forms(tmp_path, command):
+    assert _run(tmp_path, [_bash(command)])["ci_wait"]["tool_calls"] == 1
+
+
+@pytest.mark.parametrize("command", [
+    "cd E:/x/agf-r327 && gh pr checks 524 --watch --interval 30 > E:/tmp/checks.txt 2>&1; echo done",
+    "cd E:/x && timeout 60 gh pr view 539 --json headRefOid,mergeStateStatus --jq '.headRefOid'",
+    '''cd E:/x && for i in $(seq 1 12); do R=$(timeout 30 gh run list --commit abc --json databaseId --jq '.[0].databaseId' 2>/dev/null | head -1); [ -n "$R" ] && break; sleep 10; done; echo run=$R''',
+    "cd ../agf-s3b && python -X utf8 -m governance_tools.t0_delivery_status watch owner/repo 123 abc E:/tmp/w.log 2>&1 | tail -2",
+])
+def test_real_ci_wait_commands_are_pure(tmp_path, command):
+    counts = _run(tmp_path, [_bash(command)])["ci_wait"]
+    assert counts["pure_tool_calls"] == counts["tool_calls"] == 1
+    assert counts["mixed_tool_calls"] == 0
+
+
+@pytest.mark.parametrize("command", ["git push && gh pr checks 1", "gh pr merge 1 && gh pr view 1"])
+def test_ci_wait_mixed_with_real_work(tmp_path, command):
+    counts = _run(tmp_path, [_bash(command)])["ci_wait"]
+    assert counts["mixed_tool_calls"] == 1
+    assert counts["tool_calls"] == counts["pure_tool_calls"] == counts["polling_turns"] == 0
+
+
+def test_ci_wait_ignores_heredoc_body(tmp_path):
+    command = "cat > f.md <<'EOF'\ngh pr view 5\nEOF"
+    counts = _run(tmp_path, [_bash(command)])["ci_wait"]
+    assert counts["mixed_tool_calls"] == counts["unparsed_tool_calls"] == counts["tool_calls"] == 0
+    command += "\ngh pr checks 5"
+    assert _run(tmp_path, [_bash(command)])["ci_wait"]["mixed_tool_calls"] == 1
+
+
+def test_ci_wait_quoted_operators_and_unparsed(tmp_path):
+    command = "gh pr view 522 --json a,b --jq '.a,(.comments|length)'; git for-each-ref --sort=-committerdate refs/heads"
+    assert _run(tmp_path, [_bash(command)])["ci_wait"]["mixed_tool_calls"] == 1
+    counts = _run(tmp_path, [_bash('gh pr view 522 --jq "unterminated')])["ci_wait"]
+    assert counts["unparsed_tool_calls"] == 1
+    assert counts["tool_calls"] == counts["mixed_tool_calls"] == counts["polling_turns"] == 0
+
+
+def test_ci_wait_echo_output_is_work_but_wait_output_is_not(tmp_path):
+    commands = ["gh pr checks 1; echo data > important.txt",
+                "gh pr checks 1; printf data > important.txt",
+                "gh pr checks 1 --watch > checks.txt 2>&1; echo done > /dev/null"]
+    counts = _run(tmp_path, [_bash(command) for command in commands])["ci_wait"]
+    assert counts["mixed_tool_calls"] == 2
+    assert counts["pure_tool_calls"] == 1
+
+
+def test_ci_wait_neutral_filter_redirect_is_work(tmp_path):
+    counts = _run(tmp_path, [_bash("gh pr checks 1; head -1 source > important.txt")])["ci_wait"]
+    assert counts["mixed_tool_calls"] == 1 and counts["pure_tool_calls"] == 0
+
+
+@pytest.mark.parametrize("command", ["gh pr checks 1; echo `git push`",
+                                     'gh pr checks 1; echo "`git push`"'])
+def test_ci_wait_backtick_substitution_is_unparsed(tmp_path, command):
+    counts = _run(tmp_path, [_bash(command)])["ci_wait"]
+    assert counts["unparsed_tool_calls"] == 1 and counts["pure_tool_calls"] == 0
+
+
+def test_ci_wait_deep_substitution_is_unparsed(tmp_path):
+    command = "gh pr view 1; " + "$(" * 1100 + "echo x" + ")" * 1100
+    counts = _run(tmp_path, [_bash(command)])["ci_wait"]
+    assert counts["unparsed_tool_calls"] == 1
+    assert counts["tool_calls"] == 0
+
+
+@pytest.mark.parametrize("values", [
+    {"input_tokens": -1, "cached_input_tokens": 0, "output_tokens": 1},
+    {"input_tokens": 1, "cached_input_tokens": 2, "output_tokens": 1},
+    {"input_tokens": True, "cached_input_tokens": 0, "output_tokens": 1},
+    {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": "1"},
+    {"input_tokens": 1, "cached_input_tokens": 0},
+])
+def test_codex_invalid_last_usage_is_unknown(tmp_path, values):
+    transcript = _write_transcript(tmp_path, [])
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_text(json.dumps({"payload": {"type": "token_count", "info": {
+        "total_token_usage": values}}}), encoding="utf-8")
+    report = analyze_transcript(transcript, codex_rollouts=[rollout])["codex_workers"]
+    assert report["files"][0]["usage"] == "UNKNOWN"
+    assert report["files"][0]["reason"]
+    assert all(value == 0 for value in report["totals"].values())
+
+
+def test_conflicting_usage_counts_each_id_once_and_keeps_first(tmp_path):
+    def entry(mid, tokens):
+        return {"type": "assistant", "message": {"id": mid, "usage": {"input_tokens": tokens}, "content": []}}
+    usage = _run(tmp_path, [entry("a", 1), entry("a", 2), entry("a", 3),
+                            entry("b", 4), entry("b", 4)])["usage"]
+    assert usage["overall"]["input_tokens"] == 5
+    assert usage["overall"]["calls"] == 2
+    assert usage["usage_conflicting_message_ids"] == 1
+
+
+def test_codex_rollout_and_cli_formats(tmp_path):
+    transcript = _write_transcript(tmp_path, [_read("a"), _read("a")])
+    rollout = tmp_path / "rollout.jsonl"
+    empty = tmp_path / "empty.jsonl"
+    def row(amount):
+        return {"payload": {"type": "token_count", "info": {"total_token_usage": {
+            "input_tokens": amount, "cached_input_tokens": 3, "output_tokens": 2}}}}
+    rollout.write_text(json.dumps(row(5)) + "\n" + json.dumps(row(10)) + "\n", encoding="utf-8")
+    empty.write_text('{}\n', encoding="utf-8")
+    args = (str(transcript), "--codex-rollout", str(rollout), "--codex-rollout", str(empty))
+    proc = _cli(*args, "--format", "json")
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)["codex_workers"]
+    assert data["totals"] == {"input_tokens": 10, "cached_input_tokens": 3,
+                              "output_tokens": 2, "uncached_input_tokens": 7}
+    assert data["files"][1]["usage"] == "UNKNOWN"
+    human = _cli(*args, "--format", "human")
+    assert human.returncode == 0, human.stderr
+    assert "Cost hotspots" in human.stdout and "repeats=1 reads=2 a" in human.stdout
+
+
+def test_ci_wait_unquoted_heredoc_substitution_is_unparsed():
+    from governance_tools.repeated_read_report import _ci_wait
+
+    assert _ci_wait("gh pr checks 1; cat <<EOF\n$(git push)\nEOF") == "unparsed"
+    assert _ci_wait("gh pr checks 1; cat <<EOF\n`git push`\nEOF") == "unparsed"
+    # A quoted delimiter does not expand, and a plain unquoted body is only text.
+    # (`cat` itself is work, so these are mixed rather than unparsed.)
+    assert _ci_wait("gh pr checks 1; cat <<'EOF'\n$(git push)\nEOF") == "mixed"
+    assert _ci_wait("gh pr checks 1; cat <<EOF\nplain text\nEOF") == "mixed"
+
+
+def test_ci_wait_process_substitution_is_unparsed():
+    from governance_tools.repeated_read_report import _ci_wait
+
+    assert _ci_wait("gh pr checks 1; echo <(git push)") == "unparsed"
+    assert _ci_wait('gh pr checks 1; echo "x" >(git push)') == "unparsed"
+    assert _ci_wait("gh pr checks 1; echo '<(not run)'") == "pure"
+
+
+def test_ci_wait_web_view_is_not_a_wait():
+    from governance_tools.repeated_read_report import _ci_wait
+
+    assert _ci_wait("gh pr view 1 --web") is None
+    assert _ci_wait("gh pr view 1 --json state") == "pure"
