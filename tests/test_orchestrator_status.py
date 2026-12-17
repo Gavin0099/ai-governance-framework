@@ -825,6 +825,20 @@ def test_reconcile_keeps_reporting_a_recorded_hold_after_the_packet_changes(adva
     assert [(item["stage"], item["reason"]) for item in report["held"]] == [("first", "adapter needs input")]
 
 
+def test_reconcile_reads_a_present_receipt_for_a_recorded_hold(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first")])
+    execute(lambda *_: {"status": "HOLD", "reason": "adapter needs input"}, approved)
+    packet = state_path.parent / "task.md"
+    attempt_id = reconcile_report(packet)["held"][0]["attempt_id"]
+    receipt = packet.parent / f"dispatch-{attempt_id}.json"
+    receipt.write_text(json.dumps({"attempt_id": attempt_id, "status": "HOLD"}), encoding="utf-8")
+    report = reconcile_report(packet)
+    assert report["held"][0]["receipt"]["state"] == "present"
+    assert report["held"][0]["receipt"]["status"] == "HOLD"
+    assert report["reserved_count"] == 0 and report["capacity_blocked"] is False
+
+
 def test_reconcile_lists_only_held_reservations(advance_flow):
     create, execute, state_path = advance_flow
     approved = create([advance_route("first"), advance_route("after", "first")])
