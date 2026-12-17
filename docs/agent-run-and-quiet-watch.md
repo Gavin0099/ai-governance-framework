@@ -55,6 +55,43 @@ without a packet, check its existing authorization and normal entry point. An em
 only describes the supplied packets. Account for the remaining acceptance
 items before reporting that the Mission has no work it can run.
 
+### Reconcile a held reservation
+
+An advance attempt is recorded as `RESERVED` before its adapter starts. If
+the controller stops before it records the outcome, the attempt stays
+`RESERVED`. The route then reports HOLD with "existing reservation requires
+reconciliation", its dependents are blocked, and it is never replayed. Two
+such attempts fill the Run State's two worker slots, so no other route can
+start. Only the trusted controller that owns the Run State reconciles it.
+
+1. Confirm that no advance invocation for this Run State is still running.
+   Adapters run outside the Run State lock, so a live run can still record
+   the outcome.
+2. Read the attempt's `attempt_id`, `profile` and `reserved_at` from the
+   ledger. Look for `dispatch-<attempt_id>.json` next to the Task Packet.
+   Both dispatch adapters write it before they return an outcome. An adapter
+   stopped before that point leaves none, so its absence does not mean
+   nothing ran. One stopped while writing can leave a partial file. Its
+   presence is adapter evidence, not a recorded outcome.
+3. For a `--delivery-worktree` `test_candidate`, inspect the candidate
+   worktree. Integration may have changed it before the stop. Delivery
+   refuses to continue while that attempt is reserved.
+4. Leave the reservation and the receipt in place. Do not change the status,
+   add an evidence reference or delete the attempt. Advance cannot tell a
+   hand edit from a recorded outcome. It accepts a hand-written `COMPLETED`
+   with any evidence reference and releases the dependents. Delivery also
+   checks the receipt of a completed attempt. In both modes a deleted
+   reservation can replay the route without any warning.
+5. To run the route again, create a new Run State from the template with a
+   new main invocation, and prepare a Task Packet whose `run_state` names it.
+   The changed bytes need a new approved digest under the applicable Owner
+   decision. The new ledger binds that digest, the main invocation and the
+   dispatch authority. No earlier outcome carries over, so routes that had
+   completed are evaluated again under the usual authorization and dependency
+   checks. With a new Run State, delivery refuses a worktree that still holds
+   candidate changes. Keep the old Run State and receipts as the record of the
+   interrupted attempt. The O300 rules below still apply.
+
 ### O300 WIP
 
 Apply after explicit Owner activation and merge. Use the approved Mission

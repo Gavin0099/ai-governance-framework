@@ -221,12 +221,11 @@ def test_direct_finalization_rejects_HOLD_even_with_release_record(queued, monke
     assert owner(root)['state'] == 'RELEASED'
 
 
-@pytest.mark.parametrize('phase', ['claim', 'begin', 'tail', 'receipt', 'release', 'released', 'finalized'])
-def test_real_process_crash_recovery(queued, phase):
+def _crash_process(queued, phase):
     import os
     import subprocess
     import sys
-    root, request_id, provider, _ = queued
+    root, request_id, _, _ = queued
     code = r'''
 import json, os, sys
 from pathlib import Path
@@ -249,6 +248,8 @@ def rp(lease,relative,value,**kw):
 def hp(lease,relative,value,**kw):
     result=hpub(lease,relative,value,**kw)
     if (phase=='claim' and '/attempts/' in relative and value.get('receipt_identity') is None
+        or phase=='intent' and '/begin-intent/' in relative
+        or phase=='bound' and '/attempts/' in relative and value.get('receipt_identity') is not None
         or phase=='tail' and '/receipt-material/' in relative
         or phase=='finalized' and relative.endswith('/finalized.json')): os._exit(86)
     return result
@@ -259,13 +260,34 @@ h.consume_exact_request(root,sys.argv[2],session_id='session-A',provider=h.Fixtu
         cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, encoding='utf-8',
         env={**os.environ, 'PYTHONUTF8':'1', 'PYTHONIOENCODING':'utf-8'}, timeout=40)
     assert result.returncode == 86, result.stdout + result.stderr
+
+
+def _readiness(queued):
+    root, _, provider, _ = queued
+    with r2.execution_exclusion(root, create=False) as lease:
+        request = h._read(r2._closeout_request_slot(root, 'session-A'))
+        return h.validate_recovery_readiness(lease, request, provider)
+
+
+@pytest.mark.parametrize('phase', ['claim', 'begin', 'tail', 'receipt', 'release', 'released', 'finalized'])
+def test_real_process_crash_recovery(queued, phase, monkeypatch):
+    root = queued[0]
+    _crash_process(queued, phase)
     if phase == 'begin':
-        with pytest.raises(h.HandoffError):
-            consume(queued)
-        assert owner(root)['state'] == 'HOLD'
+        reserved = owner(root)
+        assert reserved['state'] == 'HOLD' and reserved['receipt_identity']
+        claim, = (final_path(root).parent / 'attempts').glob('*.json')
+        before = claim.read_bytes()
+        assert h._read(claim)['receipt_identity'] is None
+        intent = claim.parent.parent / 'begin-intent' / claim.name
+        original_intent = intent.read_bytes()
+        assert h._read(intent)['receipt_identity'] == reserved['receipt_identity']
+        monkeypatch.setattr(r2, 'mint_receipt_identity', lambda: pytest.fail('minted on resume'))
+        assert _readiness(queued) == {'status': 'RECOVERABLE', 'recovery_kind': 'resume_from_begin'}
+        assert claim.read_bytes() == before and owner(root) == reserved
         assert not final_path(root).exists()
         assert not (root/'artifacts/runtime/closeout-completions/session-A.json').exists()
-        return
+        assert not (root/'artifacts/codeburn_closeout_ingest.db').exists()
     if phase == 'finalized':
         prepare(root, 'session-B')
         assert consume(queued)['status'] == 'ALREADY_FINALIZED'
@@ -275,12 +297,167 @@ h.consume_exact_request(root,sys.argv[2],session_id='session-A',provider=h.Fixtu
     result = consume(queued)
     assert result['status'] == 'FINALIZED'
     assert owner(root)['state'] == 'RELEASED'
+    if phase == 'begin':
+        assert owner(root)['receipt_identity'] == reserved['receipt_identity']
+        assert intent.read_bytes() == original_intent
+        assert h._read(claim)['receipt_identity'] == reserved['receipt_identity']
+        assert h._read(final_path(root))['attempt_id'] == claim.stem
     assert try_next(root)['generation'] == 2
     if phase != 'claim':
         # Recovery does not rerun transcript ingestion.
         import sqlite3
         with sqlite3.connect(root/'artifacts/codeburn_closeout_ingest.db') as db:
             assert db.execute("select count(*) from steps where session_id='session-A'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize('blocker', ['ingested', 'invalid-db', 'completion', 'receipt-material',
+                                     'ingestion', 'release', 'failed', 'bound'])
+def test_begin_retry_refuses_ambiguous_or_bound_claim(queued, monkeypatch, blocker):
+    from governance_tools import session_closeout_entry as entry
+    from runtime_hooks.core._canonical_closeout import write_closeout_completion_marker
+    root, _, _, ref = queued
+    _crash_process(queued, 'bound' if blocker == 'bound' else 'begin')
+    directory = final_path(root).parent
+    claim, = (directory / 'attempts').glob('*.json')
+    before = claim.read_bytes()
+    assert (h._read(claim)['receipt_identity'] is not None) == (blocker == 'bound')
+    if blocker == 'ingested':
+        transcript = root / ref['immutable_locator']
+        hook._ingest_transcript_for_closeout(root, 'session-A', transcript)
+        h._verify_ingestion(root, 'session-A', transcript, 'codex')
+    elif blocker == 'invalid-db':
+        (root / 'artifacts/codeburn_closeout_ingest.db').write_bytes(b'not a database')
+    elif blocker == 'completion':
+        write_closeout_completion_marker('session-A', root, [root / r2.TEXT])
+    elif blocker in {'receipt-material', 'ingestion', 'release'}:
+        path = (root / r2.AREA / 'releases/1.json' if blocker == 'release'
+                else directory / blocker / claim.name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'{}')
+    elif blocker == 'failed':
+        read_owner = r2._owner
+        monkeypatch.setattr(r2, '_owner', lambda lease: dict(read_owner(lease), hold_reason='failed'))
+    monkeypatch.setattr(entry, 'run', lambda *a, **kw: pytest.fail('core must not run'))
+    reason = 'NO_RECEIPT_OR_CHECKPOINT' if blocker == 'bound' else 'NO_BOUND_ATTEMPT'
+    assert _readiness(queued) == {'status': 'EARLY_HOLD_UNKNOWN', 'reason': reason}
+    with pytest.raises(h.HandoffError, match='^TRANSCRIPT_INGESTION_UNCONFIRMED$'):
+        consume(queued)
+    assert claim.read_bytes() == before
+    assert owner(root)['state'] == 'HOLD'
+    assert not final_path(root).exists()
+
+
+@pytest.mark.parametrize('case', ['other-entry', 'missing', 'request-digest', 'generation', 'noncanonical'])
+def test_resume_requires_exact_begin_intent(queued, monkeypatch, case):
+    from governance_tools import session_closeout_entry as entry
+    root = queued[0]
+    _crash_process(queued, 'intent' if case == 'other-entry' else 'begin')
+    directory = final_path(root).parent
+    claim, = (directory / 'attempts').glob('*.json')
+    intent = directory / 'begin-intent' / claim.name
+    record = h._read(intent)
+    if case == 'other-entry':
+        assert owner(root)['state'] == 'OWNED'
+        with r2.execution_exclusion(root) as lease:
+            other = r2.begin_closeout(lease, 'session-A', 1)
+        assert other['receipt_identity'] != record['receipt_identity']
+    elif case == 'missing':
+        intent.unlink()
+    elif case == 'request-digest':
+        intent.write_bytes(h.canonical_bytes(dict(record, request_sha256='0' * 64)))
+    elif case == 'generation':
+        # True compares equal to generation 1 in Python but has different canonical bytes.
+        intent.write_bytes(h.canonical_bytes(dict(record, generation=True)))
+    elif case == 'noncanonical':
+        intent.write_bytes(intent.read_bytes() + b'\n')
+    reserved = owner(root)
+    monkeypatch.setattr(entry, 'run', lambda *a, **kw: pytest.fail('replayed the core'))
+    assert _readiness(queued) == {'status': 'EARLY_HOLD_UNKNOWN', 'reason': 'NO_BOUND_ATTEMPT'}
+    with pytest.raises(h.HandoffError, match='^TRANSCRIPT_INGESTION_UNCONFIRMED$'):
+        consume(queued)
+    assert owner(root) == reserved
+    assert h._read(claim)['receipt_identity'] is None
+    assert not final_path(root).exists()
+
+
+def test_begin_closeout_rejects_malformed_identity_and_mints_by_default(queued):
+    root = queued[0]
+    prepared = owner(root)
+    with r2.execution_exclusion(root) as lease:
+        for bad in (42, '', '20260230T000000000000Z_r2_' + 'a' * 32,
+                    '20261216T000000000000Z_r2_' + 'A' * 32, r2.mint_receipt_identity()[:-1]):
+            with pytest.raises(r2.OwnershipError, match='INVALID_OWNER'):
+                r2.begin_closeout(lease, 'session-A', 1, receipt_identity=bad)
+            assert owner(root) == prepared
+        reserved = r2.begin_closeout(lease, 'session-A', 1)
+        assert r2._RECEIPT_ID.fullmatch(reserved['receipt_identity'])
+        assert owner(root) == reserved
+
+
+def test_begin_resume_requires_same_session_and_exact_request(queued):
+    root, request_id, provider, _ = queued
+    _crash_process(queued, 'begin')
+    reserved = owner(root)
+    with pytest.raises(h.HandoffError, match='MISSING_PROOF'):
+        h.consume_exact_request(root, request_id, session_id='session-B', provider=provider)
+    with pytest.raises(h.HandoffError, match='REQUEST_ID_MISMATCH'):
+        h.consume_exact_request(root, '0' * 64, session_id='session-A', provider=provider)
+    with pytest.raises(r2.OwnershipError, match='OWNER_CONFLICT'):
+        try_next(root)
+    assert owner(root) == reserved
+    assert _readiness(queued)['recovery_kind'] == 'resume_from_begin'
+
+
+def test_begin_resume_uses_only_last_claim(queued):
+    root, _, _, ref = queued
+    _crash_process(queued, 'claim')
+    _crash_process(queued, 'begin')
+    first, last = sorted((final_path(root).parent / 'attempts').glob('*.json'))
+    before = first.read_bytes()
+    # A database with rows for a different transcript does not block this request.
+    other = root / 'other.jsonl'
+    other.write_bytes((root / ref['immutable_locator']).read_bytes().replace(b'10', b'20'))
+    hook._ingest_transcript_for_closeout(root, 'session-A', other)
+    h._verify_ingestion(root, 'session-A', other, 'codex')
+    assert _readiness(queued)['recovery_kind'] == 'resume_from_begin'
+    assert consume(queued)['status'] == 'FINALIZED'
+    assert first.read_bytes() == before
+    assert h._read(final_path(root))['attempt_id'] == last.stem
+
+
+def test_can_resume_from_begin_rejects_any_bound_claim(queued):
+    # Defense in depth: consume routes bound claims elsewhere, so pin the guard directly.
+    root, _, _, _ = queued
+    request = h._read(r2._closeout_request_slot(root, 'session-A'))
+    b = request['binding']
+    pending = dict(state='HOLD', hold_reason='closeout_pending', receipt_identity='20261216T000000000000Z_r2_' + '0' * 32,
+                   session_id=b['session_id'], generation=b['generation'])
+    bound = dict(attempt_id=f'{1:032d}', receipt_identity=pending['receipt_identity'])
+    unbound = dict(attempt_id=f'{2:032d}', receipt_identity=None)
+    # Give the last (unbound) claim a valid intent, so only the bound sibling can refuse.
+    intent = h._begin_intent_path(root, request, unbound)
+    intent.parent.mkdir(parents=True, exist_ok=True)
+    intent.write_bytes(h.canonical_bytes(h._begin_intent_record(request, unbound, pending['receipt_identity'])))
+    assert h._can_resume_from_begin(root, request, pending, [(None, unbound)]) is True
+    assert h._can_resume_from_begin(root, request, pending, [(None, bound), (None, unbound)]) is False
+
+
+def test_resume_begun_closeout_only_reads_exact_reservation(queued, monkeypatch):
+    root = queued[0]
+    with r2.execution_exclusion(root) as lease:
+        with pytest.raises(r2.OwnershipError, match='INVALID_OWNER'):
+            r2.resume_begun_closeout(lease, 'session-A', 1, None)
+        reserved = r2.begin_closeout(lease, 'session-A', 1)
+        identity = reserved['receipt_identity']
+        monkeypatch.setattr(r2, '_publish', lambda *a, **kw: pytest.fail('republished owner'))
+        with pytest.raises(r2.OwnershipError, match='INVALID_OWNER'):
+            r2.resume_begun_closeout(lease, 'session-A', 1, identity + 'x')
+        with pytest.raises(r2.OwnershipError, match='GENERATION_MISMATCH'):
+            r2.resume_begun_closeout(lease, 'session-A', 2, identity)
+        with pytest.raises(r2.OwnershipError, match='OWNER_CONFLICT'):
+            r2.resume_begun_closeout(lease, 'session-B', 1, identity)
+        assert r2.resume_begun_closeout(lease, 'session-A', 1, identity) == reserved
+        assert owner(root) == reserved
 
 
 @pytest.mark.parametrize('operation', ['reprepare-A', 'prepare-B', 'publish', 'consume'])

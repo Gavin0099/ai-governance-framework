@@ -77,6 +77,17 @@ Completion is not release. Gate blocked is not ownership failure: a completed
 pipeline with a fully published valid receipt can release ownership, without
 changing whether its evidence is admissible.
 
+Before reserving a receipt, the handoff records its chosen identity in
+`begin-intent/<attempt_id>.json` for the exact request and generation.
+If it stops in `HOLD/closeout_pending` before binding the claim, retry the
+same request for the same session. Under the execution lock, the handoff
+reuses the last claim and reservation only when all claims are unbound,
+the last intent exactly matches the request, claim, generation and reserved
+identity, and there is no matching ingestion row, ingestion proof, receipt
+material, receipt, release, completion marker or finalization. Other entries
+mint their own identities, so a different reservation or a missing or altered
+intent (including a pre-upgrade crash without one) prevents this recovery.
+
 If receipt publication succeeds but release is interrupted, the owner stays HOLD.
 Use only the explicitly reserved identity:
 
@@ -91,7 +102,7 @@ completion. An already-published exact release record is reused unchanged; a
 conflicting record rejects. Exact already-RELEASED reconciliation is idempotent.
 Missing/partial/malformed receipt or mismatched ownership remains fail-closed.
 
-Recovery with existing commands requires a valid reserved receipt or a
+After binding, recovery requires a valid reserved receipt or a
 consistent receipt-material checkpoint on disk. When the completion marker
 records `canonical_closeout_sha256`, replay and R2 release verification refuse
 a missing or mismatched canonical closeout. A valid reserved receipt can be
@@ -106,7 +117,7 @@ and completes release directly.
   process then crashes before publishing the receipt, the owner stays in
   `HOLD`: A matches the marker but not the checkpoint, while B matches the
   checkpoint but not the marker. No existing command recovers this state.
-- If the process stops after R2 enters `HOLD` but before either the reserved
+- If the process stops after the handoff binds the claim but before either the reserved
   receipt or its checkpoint is written, no existing command can resume the
   handoff or release ownership, even if no completion marker was published.
 
