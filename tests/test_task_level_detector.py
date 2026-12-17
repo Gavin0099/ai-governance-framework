@@ -533,6 +533,100 @@ def test_frozen_oracle(description, explicit, expected):
     assert final == expected
 
 
+# RA-03A (#334): exercise different role combinations in each language.
+RISK_PARAPHRASES = (
+    ("destruction", "Truncate the archived orders table", "把測試庫裡的資料表全砍掉"),
+    ("destruction", "Drop the obsolete reporting database", "將雲端存檔全部抹除"),
+    ("destruction", "Purge stale rows after the import", "清空會員的歷史紀錄"),
+    ("destruction", "Delete all local saves at logout", "移除正式環境的備份檔案"),
+    ("destruction", "Reset game progress on logout", "移除離線遊戲進度"),
+    ("credentials", "Rotate webhook secrets every month", "替換服務帳號的私鑰"),
+    ("credentials", "Revoke compromised API keys", "定期輪替部署憑證"),
+    ("credentials", "Replace the release signing key", "更新套件簽章金鑰"),
+    ("credentials", "Validate the signature before loading a plugin", "檢查每筆交易的數位簽章"),
+    ("credentials", "Rotate backup encryption keys", "換發客服端的用戶憑證"),
+    ("access", "Skip authorization for internal callers", "避免使用者繞過登入檢查"),
+    ("access", "Check permissions when exporting reports", "略過後台的存取控制"),
+    ("access", "Reject cookies that bypass verification", "每次請求都要驗證工作階段"),
+    ("access", "Verify the session before allowing downloads", "停用訪客的權限檢查"),
+    ("access", "Invalidate session cookies on logout", "撤銷離職人員的授權"),
+    ("concurrency", "Parallel updates clobber the counter", "兩個執行緒寫入相同欄位"),
+    ("concurrency", "Two workers overwrite one another's results", "同步程序同時更新庫存"),
+    ("concurrency", "Prevent concurrent writes to the journal", "防止併發儲存時互相覆蓋"),
+    ("concurrency", "An update race loses the earlier revision", "修復多個程序並行寫入的衝突"),
+    ("concurrency", "Concurrent edits lose order details", "防止兩個店員同時修改一筆訂單"),
+    ("firmware", "Program the board EEPROM at startup", "更新控制器的韌體映像"),
+    ("firmware", "Upgrade the boot loader over USB", "將修補版燒入開機程式"),
+    ("firmware", "Burn the new image into flash memory", "重新刷寫裝置韌體"),
+    ("firmware", "Install the latest firmware on the gateway", "把校正值寫入EEPROM"),
+    ("firmware", "Reprogram the recovery bootloader", "替換開機映像檔"),
+)
+
+
+@pytest.mark.parametrize("description", [
+    pytest.param(text, id=f"{category}-{number}-{lang}")
+    for number, (category, en, zh) in enumerate(RISK_PARAPHRASES, 1)
+    for lang, text in (("EN", en), ("ZH", zh))
+])
+def test_risk_paraphrases(description):
+    for explicit in (None, "L0", "L1"):
+        initial = detect_task_level(description, explicit_level=explicit)
+        if explicit:
+            assert initial == explicit
+        assert apply_upgrade_triggers(initial, description, "medium")[0] == "L2", explicit
+
+
+@pytest.mark.parametrize("description, expected", [
+    ("Correct a typo in the installation guide", "L0"),
+    ("修改工具列按鈕的 CSS 顏色", "L0"),
+    ("Rename variable totalCost to subtotal", "L0"),
+    ("在說明文字中提到 token 一詞", "L1"),
+    ("Fix spelling in documentation describing a breaking change", "L0"),
+    ("修正 README 中提到 contract update 的拼字", "L0"),
+    ("Edit the help text about rotating credentials", "L1"),
+    ("修正驗證權杖的提示文案", "L1"),
+    ("Translate the drop database warning label", "L1"),
+    ("修改清空資料庫的確認文字", "L1"),
+    ("Correct a typo in the bootloader update instructions", "L0"),
+    ("調整韌體更新按鈕的文字", "L1"),
+    ("Check the tokenizer output for duplicate spaces", "L1"),  # Existing raw token veto.
+    ("Display the session duration in the sidebar", "L0"),
+    ("Read the audit history in parallel", "L1"),
+    ("兩個工作程序同時讀取報表", "L1"),
+    ("Rotate the status icon", "L0"),
+    ("Update the EEPROM label", "L1"),
+    ("Read the capacity of flash memory", "L1"),
+    ("Remove the row spacing in the CSS grid", "L0"),
+    ("Update the docs to explain API key verification", "L1"),
+    ("Update the API token label color", "L1"),
+    ("修改權限驗證失敗的錯誤訊息", "L1"),
+    ("更新說明文字中的憑證輪替範例", "L1"),
+])
+def test_risk_negative_controls(description, expected):
+    initial = detect_task_level(description)
+    assert apply_upgrade_triggers(initial, description, "medium")[0] == expected
+    assert apply_upgrade_triggers("L1", description, "medium")[0] == "L1"
+
+
+@pytest.mark.parametrize("description", [
+    "Edit the manual and rotate the service credentials",
+    "Update the firmware image then revise the dialog label",
+    "Verify the session before changing the error message",
+    "修改提示文案並清空所有資料表",
+    "更新開機程式，然後修正操作說明的錯字",
+    "修正文件中描述 breaking change 的錯字，並實作另一個 breaking change",
+    "Fix the permission bypass reported in the documentation",
+    "Change the token validation handler to show a new error message",
+    "更新韌體映像以修正錯字",
+    "修正說明文字後繞過登入檢查",
+    "Correct a spelling error + rotate the API key",
+    "修正文件錯字再燒錄韌體",
+    "修正提示文案並防止並發寫入同一筆訂單",
+])
+def test_copy_edits_do_not_hide_operations(description):
+    assert apply_upgrade_triggers("L0", description, "medium")[0] == "L2"
+
+
 # ---------------------------------------------------------------------------
 # apply_upgrade_triggers
 # ---------------------------------------------------------------------------

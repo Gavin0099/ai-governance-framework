@@ -219,16 +219,61 @@ def destructive_data_veto(task_description: str) -> list[str]:
     return verbs + objects
 
 
-def _risk_text(description: str) -> str:
-    """README 勘誤只排除明示未改契約的描述性片語，保留其他操作。"""
-    text = description.lower()
-    if "readme" not in text or not (_contains_keyword(text, "typo") or "錯字" in text):
-        return text
-    unchanged = r"\bno contract changes?\b|不改契約"
-    if not re.search(unchanged, text):
-        return text
-    mention = r"(?:\bdescrib(?:e[sd]?|ing)\s+(?:the |a )?|描述\s*)breaking[ -]changes?"
-    return re.sub(unchanged, "", re.sub(mention + _ASCII_RIGHT, "", text))
+_CLAUSE_BREAK = re.compile(
+    r"[,;，；。、\n]|\.(?=\s)|\s[+&]\s|\b(?:and|then|but|before|after|while)\b|"
+    r"並(?![行發])且?|以及|然後|接著|再|後(?!台|端)"
+)
+_EDIT_VERB = re.compile(
+    r"(?:(?:please|only)\s+)*(?:fix|correct|edit|revise|update|change|adjust|add|translate|"
+    r"rename|reword|rewrite|clarify)\s+(?:(?:an?|the)\s+)?|"
+    r"[請只僅]*(?:修改|修正|修復|更正|調整|更新|翻譯|新增|改)\s*"
+)
+_TEXT_SUBJECT = re.compile(
+    r"(?:typos?|spelling|grammar|punctuation|documentation|docs?|readme|help text|wording)"
+    r"(?![a-z0-9])|錯字|拼字|標點|文案|說明文字|文件"
+)
+_COPY_SUFFIX = re.compile(
+    r"(?:\b(?:tooltip|label|wording|title|error message|help text)(?: copy)?|"
+    r"\b(?:button|label|icon) (?:style|color|text|layout)|文案|文字|標籤|錯誤訊息|錯字|拼字)"
+    r"(?:\s+only)?[.!?]?$"
+)
+_UNCHANGED = re.compile(r"no (?:[\w-]+ ){1,3}changes?|不(?:改|變更|修改)\s*[a-z]+")
+
+
+def _is_presentation_edit(clause: str) -> bool:
+    """文件須為編輯對象。修補文件中提報的漏洞，或先驗證再改文案，仍有操作風險。"""
+    if re.match(r"(?:restyle|recolor|resize)\b", clause):
+        return any(_contains_keyword(clause, noun) for noun in UI_ELEMENT_NOUNS)
+    edit = _EDIT_VERB.match(clause)
+    if not edit:
+        return False
+    target = clause[edit.end():]
+    if _TEXT_SUBJECT.match(target):
+        return True
+    # 「改驗證流程以顯示錯誤訊息」的受詞是流程，句尾只是目的。
+    if re.search(r"\b(?:to|by|via|using)\b|以|用來", target):
+        return False
+    return bool(_COPY_SUFFIX.search(target))
+
+
+def _risk_text(description: str, *, operations_only: bool = False) -> str:
+    """初判保留文案中的 L0 否決訊號，計算操作下限時只配對實際操作。"""
+    parts = []
+    previous_edit = False
+    for part in _CLAUSE_BREAK.split(description.lower()):
+        clause = part.strip()
+        if not clause:
+            continue
+        if previous_edit and _UNCHANGED.fullmatch(clause.rstrip(".")):
+            continue
+        previous_edit = _is_presentation_edit(clause)
+        if previous_edit:
+            if operations_only:
+                continue
+            for phrase in L2_KEYWORDS:
+                clause = clause.replace(phrase, "")
+        parts.append(clause)
+    return "; ".join(parts)
 
 
 def detect_task_level(
@@ -321,47 +366,76 @@ def get_l0_context_limits() -> dict:
     }
 
 
-_COPY_TARGET = re.compile(
-    r"(?:\b(?:tooltip|label|wording|title|error message)(?: copy)?\b|文案|(?:提示|按鈕)的?文字)"
-    r"(?:\s+only)?\s*[.!。]?$"
+# 每列為同一類風險的兩種角色。任一側可用英文或中文，順序不限。
+# 沿用 _contains_keyword 的詞界與詞形，不把單獨的名詞當成操作。
+_CREDENTIALS = (
+    "token", "jwt", "secret", "credential", "password", "api key", "signing key",
+    "private key", "encryption key", "signature", "certificate",
+    "權杖", "密碼", "憑證", "密鑰", "金鑰", "私鑰", "簽章", "簽名",
+)
+_FIRMWARE = (
+    "firmware", "bootloader", "boot loader", "boot image", "eeprom", "bios",
+    "韌體", "開機程式", "引導程式", "開機映像",
+)
+_L2_RISK_PAIRS = (
+    # 既有檔案與資料破壞。SQL 物件也會出現在排版任務，只搭配破壞性動作。
+    (
+        (*DATA_OBJECT_KEYWORDS, "database", "db", "game progress", "遊戲進度"),
+        (*DESTRUCTIVE_OPERATION_KEYWORDS, *AMBIGUOUS_REMOVAL_KEYWORDS, "刪光", "清掉"),
+    ),
+    (
+        ("table", "row", "schema", "column"),
+        (*DESTRUCTIVE_OPERATION_KEYWORDS, "drop", "truncate", "delete", "clear", "清空", "刪除"),
+    ),
+    # 身分驗證、授權與簽章檢查。
+    (
+        (*_CREDENTIALS, "auth", "authentication", "authorization", "permission", "access control",
+         "login", "session", "cookie", "oauth", "認證", "授權", "權限", "存取控制", "工作階段", "登入"),
+        ("verify", "verification", "validate", "validation", "check", "logic", "bypass", "skip",
+         "disable", "enforce", "grant", "revoke", "rotate", "invalidate", "驗證", "驗簽", "檢查",
+         "邏輯", "略過", "跳過", "繞過", "停用", "關閉", "授予", "撤銷", "輪替", "輪換"),
+    ),
+    # 憑證生命週期。
+    (
+        _CREDENTIALS,
+        ("rotation", "replace", "update", "change", "reset", "renew", "generate", "regenerate",
+         "替換", "更換", "更新", "重設", "換發", "作廢", "產生"),
+    ),
+    # 並行與寫入已構成風險，不必等到明示資料已遺失。
+    (
+        ("concurrent", "concurrency", "concurrently", "race", "parallel", "simultaneous",
+         "simultaneously", "two workers", "two threads", "two clients", "two processes",
+         "each other", "同時", "並行", "併發", "並發", "競速", "競態", "多執行緒", "兩個執行緒", "互相"),
+        ("write", "update", "edit", "overwrite", "overwritten", "clobber", "save", "persist",
+         "寫入", "更新", "修改", "覆寫", "覆蓋", "儲存", "存檔"),
+    ),
+    # flash memory 裡的 flash 是物件的一部分，不能同時充當燒錄動詞。
+    (
+        (*_FIRMWARE, "flash memory", "快閃記憶體"),
+        ("update", "upgrade", "install", "replace", "program", "reprogram", "burn", "reflash", "write",
+         "更新", "升級", "安裝", "替換", "燒錄", "燒入", "刷寫", "寫入"),
+    ),
+    ((*_FIRMWARE, "hardware", "硬體"), ("flash", "reflash", "program", "燒錄")),
 )
 
 
 def _risk_floor(text: str) -> str:
     """只依已知訊號設定下限，與 explicit 或 Auto 的初始分類無關。"""
-    if any(kw in text for kw in L2_KEYWORDS):
+    # 保留跨子句的角色（例如先交代並行條件，再說明覆寫），排除純文案。
+    actions = _risk_text(text, operations_only=True)
+    if any(kw in actions for kw in L2_KEYWORDS):
         return "L2"
 
-    # 文案可能提到危險操作。只排除以文案為修改目標的子句，保留並列操作。
-    clauses = re.split(r"[,;，；。\n]|\.(?=\s)|\band\b|並且|以及", text)
-    actions = " ".join(part for part in clauses if not _COPY_TARGET.search(part))
+    actions = re.sub(r"[-_]", " ", actions)
 
-    def has(*terms: str) -> bool:
+    def has(terms: tuple[str, ...]) -> bool:
         return any(_contains_keyword(actions, term) for term in terms)
 
-    # 沿用既有動詞、詞形與 UI 守衛。破壞動詞還要有資料受詞才升到 L2。
-    destruction = destructive_data_veto(text)
-    if destruction:
-        active = destruction if actions == text else destructive_data_veto(actions)
-        if any(signal in DATA_OBJECT_KEYWORDS for signal in active):
-            return "L2"
-
-    if (has("token", "jwt", "signature", "權杖", "簽章", "登入")
-            and has("validate", "validation", "verify", "verification", "驗證", "驗簽")):
-        return "L2"
-    if has("auth", "authentication", "認證") and has("logic", "check", "邏輯", "檢查"):
-        return "L2"
-
-    if (has("write", "寫入") and has("race", "concurrent", "競速", "競態", "並行", "併發")
-            and has("lose", "lost", "loss", "遺失", "丟失", "流失")):
-        return "L2"
-
-    if (has("firmware", "hardware", "韌體", "硬體")
-            and has("flash", "reflash", "program", "燒錄")):
+    if any(has(objects) and has(verbs) for objects, verbs in _L2_RISK_PAIRS):
         return "L2"
 
     # UI 事件、排序與資料庫索引涉及行為。刪除帳號的提示文案仍保留 L1。
-    if destruction or has("handler", "sort order", "index", "點擊事件", "排序", "索引"):
+    if destructive_data_veto(text) or has(("handler", "sort order", "index", "點擊事件", "排序", "索引")):
         return "L1"
     return "L0"
 
@@ -388,7 +462,7 @@ def apply_upgrade_triggers(
         return task_level, []
 
     # L0 < L1 < L2。即使下限為 L2，仍須保留原始 L0 觸發的載入清單。
-    final_level = max(task_level, _risk_floor(_risk_text(task_description)))
+    final_level = max(task_level, _risk_floor(task_description))
     if task_level == "L1":
         return final_level, []
 
