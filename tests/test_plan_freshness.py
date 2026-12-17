@@ -11,7 +11,7 @@ Test groups:
 
 import json
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -46,6 +46,12 @@ def _write_plan(tmp_path: Path, content: str) -> Path:
     p = tmp_path / "PLAN.md"
     p.write_text(content, encoding="utf-8")
     return p
+
+
+def _set_offset(tmp_path, offset):
+    config = tmp_path / ".governance"
+    config.mkdir()
+    (config / "plan-utc-offset").write_text(offset, encoding="ascii")
 
 
 TODAY = date(2026, 3, 6)
@@ -211,6 +217,45 @@ class TestCheckFreshnessStatus:
 # ── D. threshold_override / today override ────────────────────────────────────
 
 class TestCheckFreshnessOverrides:
+    def test_default_clock_uses_project_day_and_respects_explicit_today(self, tmp_path, monkeypatch):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz):
+                assert tz == timezone.utc
+                return cls(2026, 12, 22, 23, 30, tzinfo=tz)
+
+        monkeypatch.setattr("governance_tools.plan_freshness.datetime", Clock)
+        plan = _write_plan(tmp_path, _make_plan("2026-12-15"))
+        _set_offset(tmp_path, "+08:00")
+        assert check_freshness(plan).days_since_update == 8
+        assert check_freshness(plan, 7, date(2026, 12, 22)).days_since_update == 7
+
+    @pytest.mark.parametrize("offset,instant,days,status", [
+        (None, "2026-12-23T07:30:00+08:00", 7, STATUS_FRESH),
+        ("+08:00", "2026-12-22T23:30:00+00:00", 8, STATUS_STALE),
+        ("-03:30", "2026-12-23T03:29:00+00:00", 7, STATUS_FRESH),
+        ("-03:30", "2026-12-23T03:30:00+00:00", 8, STATUS_STALE),
+    ])
+    def test_project_calendar(self, tmp_path, offset, instant, days, status):
+        plan = _write_plan(tmp_path, _make_plan("2026-12-15"))
+        if offset is not None:
+            _set_offset(tmp_path, offset)
+        result = check_freshness(plan, now=datetime.fromisoformat(instant))
+        assert (result.days_since_update, result.status) == (days, status)
+
+    @pytest.mark.parametrize("offset", ["", "+24:00", "+08:60", "Asia/Taipei"])
+    def test_invalid_offset_does_not_fall_back_to_utc(self, tmp_path, offset):
+        plan = _write_plan(tmp_path, _make_plan("2026-12-15"))
+        _set_offset(tmp_path, offset)
+        result = check_freshness(plan, now=datetime.fromisoformat("2026-12-15T03:00:00+00:00"))
+        assert result.status == STATUS_ERROR and result.days_since_update is None
+        assert "plan-utc-offset" in result.errors[0]
+
+    def test_naive_instant_cannot_select_host_timezone(self, tmp_path):
+        plan = _write_plan(tmp_path, _make_plan("2026-12-15"))
+        result = check_freshness(plan, now=datetime(2026, 12, 15))
+        assert result.status == STATUS_ERROR and "timezone-aware" in result.errors[0]
+
     def test_threshold_override_changes_boundary(self, tmp_path):
         # days=8 from TODAY; default threshold=7 → STALE
         # with override=14 → FRESH

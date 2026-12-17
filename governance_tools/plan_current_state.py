@@ -1,4 +1,6 @@
 """Read-only PLAN Current State. Run from the framework root. Controller inputs are required for O300 admission."""
+from __future__ import annotations
+
 import argparse
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -17,15 +19,19 @@ from governance_tools.state_generator import plan_source_lines
 from scripts.plan_summary import build_plan_summary
 
 
+def _queried_at(now):
+    return now.astimezone(timezone.utc).isoformat() if now.utcoffset() is not None else UNKNOWN
+
+
 def _plan(path, now):
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    source = {"sha256": digest, "queried_at": now.isoformat(), "freshness": "ERROR"}
+    source = {"sha256": digest, "queried_at": _queried_at(now), "freshness": "ERROR"}
     try:
         summary = build_plan_summary(path, path.parent)
     except UnicodeDecodeError:
         return {}, [], source, "PLAN invalid UTF-8"
-    fresh = check_freshness(path, today=now.date())
+    fresh = check_freshness(path, now=now)
     if summary["source"]["sha256"] != digest or path.read_bytes() != raw:
         return {}, [], source, "PLAN changed during query"
 
@@ -60,7 +66,10 @@ def _plan(path, now):
     if (fresh.last_updated is None or fresh.last_updated.isoformat() != header.get("最後更新")
             or fresh.policy != header.get("Freshness") or fresh.owner != header.get("Owner")):
         return fields, active, source, "missing or conflicting PLAN header"
-    if fresh.last_updated > now.date():
+    # Reuse the signed age so both checks use exactly the same project day.
+    if fresh.days_since_update is None:
+        return fields, active, source, "invalid PLAN date policy or query time"
+    if fresh.days_since_update < 0:
         return fields, active, source, "future PLAN date"
     if fresh.status == "FRESH" and fresh.warnings:
         return fields, active, source, "invalid or missing PLAN metadata"
@@ -240,7 +249,7 @@ def build_state(path, packets=(), *, now=None, runner=None):
         fields, active, source, problem = _plan(path, now)
     except (OSError, ValueError) as exc:
         fields, active, problem = {}, [], f"PLAN {type(exc).__name__}"
-        source = {"sha256": UNKNOWN, "queried_at": now.isoformat(), "freshness": "ERROR"}
+        source = {"sha256": UNKNOWN, "queried_at": _queried_at(now), "freshness": "ERROR"}
 
     problems = [problem] if problem else []
     try:

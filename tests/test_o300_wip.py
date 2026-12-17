@@ -12,7 +12,7 @@ from governance_tools.orchestrator_status import advance
 from tests.test_orchestrator_batch_status import make_packet
 from tests.test_orchestrator_delivery import make_plan, product
 from tests.test_orchestrator_dispatch import _packet, _route, worktree
-from tests.test_plan_current_state import plan
+from tests.test_plan_current_state import plan, taipei_plan
 
 
 NOW = datetime(2026, 12, 14, 3, tzinfo=timezone.utc)
@@ -35,9 +35,11 @@ def sources(plan, monkeypatch):
         return json.dumps(value)
 
     class Clock(datetime):
+        instant = NOW
+
         @classmethod
         def now(cls, tz):
-            return NOW
+            return cls.instant
 
     read = current._plan
     monkeypatch.setattr(current, "_plan", lambda path, now: read(plan, now))
@@ -70,6 +72,51 @@ def test_one_allows_next_qualified_candidate(sources, tmp_path):
     result = run(make_packet(tmp_path / "new", "O300-new"), REQUEST)
     assert result["wip"]["global"] == 1
     assert result["advance"]["attempts"]
+
+
+def test_taipei_morning_start_requires_capacity_and_authority(sources, taipei_plan, tmp_path):
+    # 07:30 on the PLAN date. The inventory is exactly five minutes old.
+    current.datetime.instant = datetime(2026, 12, 14, 23, 30, tzinfo=timezone.utc)
+    request = replace(REQUEST, complete_at="2026-12-14T23:25:00+00:00")
+    packet = make_packet(tmp_path / "new", "O300-new")
+    sources[CONSUMER.lower()] = [PR]
+    assert run(packet, replace(request, qualified_by=None))["status"] == "HOLD"
+    assert not run(packet, request, False)["advance"]["attempts"]
+    result = run(packet, request)
+    assert result["wip"]["global"] == 1
+    assert result["advance"]["attempts"]
+
+
+@pytest.mark.parametrize("complete_at,prs,count,reason", [
+    ("2026-12-14T23:30:00+00:00", [PR], 2, ""),
+    ("2026-12-14T23:30:00+00:00", ConnectionError(), "UNKNOWN", "ConnectionError"),
+    ("2026-12-14T23:24:59+00:00", [], "UNKNOWN", "missing or stale complete inventory"),
+])
+def test_taipei_morning_hold_still_allows_exact_finish(
+        sources, taipei_plan, tmp_path, complete_at, prs, count, reason):
+    current.datetime.instant = datetime(2026, 12, 14, 23, 30, tzinfo=timezone.utc)
+    sources[current.FRAMEWORK] = prs
+    active = make_packet(tmp_path / "active", "O300-old")
+    request = replace(REQUEST, complete_at=complete_at, units=(f"O300-old={active}",))
+    held = run(make_packet(tmp_path / "new", "O300-new"), request)
+    assert held["status"] == "HOLD" and held["wip"]["global"] == count
+    assert held["wip"]["reason"] == reason
+    finish = replace(request, start=None, finish="O300-old")
+    assert run(active, finish)["advance"]["attempts"]
+
+
+@pytest.mark.parametrize("instant,reason", [
+    ("2026-12-13T07:30:00+08:00", "future PLAN date"),
+    ("2026-12-14T07:30:00+08:00", "future PLAN date"),
+    ("2026-12-23T07:30:00+08:00", "PLAN STALE"),
+    ("2026-12-30T07:30:00+08:00", "PLAN CRITICAL"),
+])
+def test_invalid_plan_day_blocks_start_with_free_capacity(sources, taipei_plan, instant, reason):
+    utc = datetime.fromisoformat(instant).astimezone(timezone.utc)
+    request = replace(REQUEST, complete_at=utc.isoformat())
+    result = request.admit("O300-new", None, now=utc)
+    assert not result["allowed"] and result["global"] == "UNKNOWN"
+    assert result["reason"] == reason
 
 
 @pytest.mark.parametrize("offline", [False, True])

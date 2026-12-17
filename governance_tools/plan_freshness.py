@@ -23,7 +23,7 @@ import re
 import sys
 import json
 import argparse
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -101,14 +101,34 @@ def parse_policy(policy_str: str) -> Optional[int]:
     return None
 
 
+def _project_date(plan_path: Path, now: datetime) -> date:
+    """Interpret PLAN's Last Updated in its project's fixed-offset calendar.
+
+    The project may commit .governance/plan-utc-offset beside PLAN.md with a
+    signed HH:MM offset (this framework uses +08:00 for Taipei). Absence means
+    UTC. Fixed offsets do not follow DST and need no host timezone or tzdata.
+    """
+    if now.utcoffset() is None:
+        raise ValueError("PLAN requires a timezone-aware instant")
+    config = plan_path.parent / ".governance" / "plan-utc-offset"
+    try:
+        offset = config.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return now.astimezone(timezone.utc).date()
+    if not re.fullmatch(r"[+-](?:[01][0-9]|2[0-3]):[0-5][0-9]", offset):
+        raise ValueError("invalid .governance/plan-utc-offset (expected ±HH:MM)")
+    delta = timedelta(hours=int(offset[1:3]), minutes=int(offset[4:]))
+    return now.astimezone(timezone(-delta if offset[0] == "-" else delta)).date()
+
+
 def check_freshness(
     plan_path: Path,
     threshold_override: Optional[int] = None,
     today: Optional[date] = None,
+    *,
+    now: Optional[datetime] = None,
 ) -> FreshnessResult:
-    """主檢查邏輯。"""
-    if today is None:
-        today = date.today()
+    """Use the project date at now, unless today already supplies that date."""
 
     # ── 讀取檔案 ──────────────────────────────────────────────────────────
     if not plan_path.exists():
@@ -127,6 +147,12 @@ def check_freshness(
 
     errors = []
     warnings = []
+
+    if today is None:
+        try:
+            today = _project_date(plan_path, now or datetime.now(timezone.utc))
+        except (OSError, ValueError, OverflowError) as exc:
+            errors.append(f"PLAN date error: {exc}")
 
     # ── 解析 最後更新 ──────────────────────────────────────────────────────
     raw_date = fields.get("最後更新", "").strip()
