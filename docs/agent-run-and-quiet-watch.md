@@ -81,7 +81,7 @@ start. Only the trusted controller that owns the Run State reconciles it.
    hand edit from a recorded outcome. It accepts a hand-written `COMPLETED`
    with any evidence reference and releases the dependents. Delivery also
    checks the receipt of a completed attempt. In both modes a deleted
-   reservation silently replays the route.
+   reservation can replay the route without any warning.
 5. To run the route again, create a new Run State from the template with a
    new main invocation, and prepare a Task Packet whose `run_state` names it.
    The changed bytes need a new approved digest under the applicable Owner
