@@ -18,6 +18,7 @@ Step 5: L0 Payload Short-Circuit
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from unicodedata import normalize
 
 
@@ -339,22 +340,91 @@ _PREDICATE = (
     r"安裝|升級|替換|更換|刪除|刪掉|移除|清空|清除|抹除|銷毀|重設|驗證|檢查|停用|略過|"
     r"跳過|繞過|輪替|撤銷|授予|寫入|覆寫|儲存|燒錄|刷寫|防止|關閉|格式化|砍掉|刪光|清掉)"
 )
-_COMMAND_PREFIX = (
-    r"\s*(?:(?:also|please|only)\s+|[請只僅也]\s*)*"
-    r"(?:(?:can|could|would)\s+you\s+|"
-    r"(?:i|we|you|they|it)\s+(?:(?:will|should|must|can)\s+|(?:need|needs|have|has)\s+to\s+)?)?"
-    r"(?:(?:[a-z]+ly\s+)|(?:先|再|立即|定期|全部)\s*)*"
+_INTRO = r"(?:also|please|only)\s+|[請只僅也]\s*"
+_SUBJECT = (
+    r"(?:can|could|would)\s+you\s+|"
+    r"(?:i|we|you|they|it)\s+(?:(?:will|should|must|can)\s+|(?:need|needs|have|has)\s+to\s+)?"
 )
-_PREDICATE_PREFIX = rf"{_COMMAND_PREFIX}(?:[將把](?!來)[^,，、;；。!?！？\n]{{0,24}}?)?"
+_ADVERB = r"[a-z]+ly\s+|(?:先|再|立即|定期|全部)\s*"
+# Intro words cannot begin the predicate. In particular, there is no need to
+# retry each division of repeated "only" between the intro and adverb runs.
+_COMMAND_PREFIX = rf"\s*(?:{_INTRO})*(?!(?:{_INTRO}))(?:{_SUBJECT})?(?:{_ADVERB})*"
+_FRONTED_PREFIX = r"(?:[將把](?!來)[^,，、;；。!?！？\n]{0,24}?)?"
+_PREDICATE_PREFIX = _COMMAND_PREFIX + _FRONTED_PREFIX
 _ACTION_START = rf"(?:{_PREDICATE}|(?:{_gerunds(_EN_ACTION)}|rolling\s+out){_ASCII_RIGHT})"
-_CLAUSE_BREAK = re.compile(
-    r"[;；。!?！？\n]|\.(?=\s)|"
-    r"(?:[,，、]\s*)?\b(?:before|after|while)\b"
-    rf"(?={_PREDICATE_PREFIX}{_ACTION_START})|"
+_CLAUSE_PUNCTUATION = re.compile(r"[;；。!?！？\n]|\.(?=\s)")
+_SEQUENCE_CONNECTOR = re.compile(r"(?:[,，、]\s*)?\b(?:before|after|while)\b")
+_ADDITIVE_CONNECTOR = re.compile(
     r"(?:[,，、]\s*)?(?:\b(?:and\s+then|and|then|but|plus|as\s+well\s+as|along\s+with|also)\b|"
     r"(?:同時)?並(?![行發])且?|以及|另外|然後|接著|再|後(?!台|端)|但(?:是)?|[,，、]|\s[+&]\s)"
-    rf"(?={_PREDICATE_PREFIX}(?:{_ACTION_START}|no\s|不(?:改|變更|修改)))"
 )
+_CLAUSE_COMMA = re.compile(r"[,，、]")
+_CLAUSE_CANDIDATE = re.compile(
+    rf"(?={_CLAUSE_PUNCTUATION.pattern}|{_SEQUENCE_CONNECTOR.pattern}|{_ADDITIVE_CONNECTOR.pattern})"
+)
+_ACTION_TAIL = re.compile(_FRONTED_PREFIX + _ACTION_START)
+_ADDITIVE_TAIL = re.compile(rf"{_FRONTED_PREFIX}(?:{_ACTION_START}|no\s|不(?:改|變更|修改))")
+_INTRO_PATTERN = re.compile(_INTRO)
+_SUBJECT_PATTERN = re.compile(_SUBJECT)
+_ADVERB_PATTERN = re.compile(_ADVERB)
+_SPACES = re.compile(r"\s*")
+
+
+def _clause_parts(text: str) -> list[str]:
+    """Reuse predicate lookaheads when connector candidates share a prefix."""
+    intro_results = {tail: {} for tail in (_ACTION_TAIL, _ADDITIVE_TAIL)}
+    adverb_results = {tail: {} for tail in (_ACTION_TAIL, _ADDITIVE_TAIL)}
+
+    def follows_prefix(pos, prefix, results, followed_by):
+        visited = []
+        while pos not in results:
+            if followed_by(pos):
+                results[pos] = True
+                break
+            match = prefix.match(text, pos)
+            if not match:
+                results[pos] = False
+                break
+            visited.append(pos)
+            pos = match.end()
+        result = results[pos]
+        results.update(dict.fromkeys(visited, result))
+        return result
+
+    def starts_action(offset: int, tail: re.Pattern[str]) -> bool:
+        def after_adverbs(pos: int) -> bool:
+            return follows_prefix(pos, _ADVERB_PATTERN, adverb_results[tail],
+                                  lambda end: tail.match(text, end) is not None)
+
+        def after_intro(pos: int) -> bool:
+            subject = _SUBJECT_PATTERN.match(text, pos)
+            return after_adverbs(pos) or (subject is not None and after_adverbs(subject.end()))
+
+        return follows_prefix(_SPACES.match(text, offset).end(), _INTRO_PATTERN,
+                              intro_results[tail], after_intro)
+
+    parts = []
+    last = 0
+    for candidate in _CLAUSE_CANDIDATE.finditer(text):
+        start = candidate.start()
+        if start < last:
+            continue
+        separator = _CLAUSE_PUNCTUATION.match(text, start)
+        if not separator:
+            for connector, tail in ((_SEQUENCE_CONNECTOR, _ACTION_TAIL),
+                                    (_ADDITIVE_CONNECTOR, _ADDITIVE_TAIL),
+                                    (_CLAUSE_COMMA, _ADDITIVE_TAIL)):
+                match = connector.match(text, start)
+                if match and starts_action(match.end(), tail):
+                    separator = match
+                    break
+        if separator:
+            parts.append(text[last:start])
+            last = separator.end()
+    parts.append(text[last:])
+    return parts
+
+
 _EDIT_VERB = re.compile(
     r"(?:(?:also|please|only)\s+)*(?:(?:we|you|they)\s+(?:will|should|must|can)\s+)?"
     rf"(?P<english>{_EN_EDIT_ACTION}|{_gerunds(_EN_EDIT_ACTION)})"
@@ -420,12 +490,16 @@ _FIRMWARE = (
     "firmware", "bootloader", "boot loader", "boot image", "eeprom", "bios",
     "韌體", "開機程式", "引導程式", "開機映像",
 )
-_RISK_CONTEXT_BREAK = re.compile(
-    r"\b(?:to|by|via|using|from|for|in|on|during|with|that|which|against|about|of|regarding|"
-    r"matches|equals|before|after|when|while|if|unless|until|so\s+that|at|into|onto|above|below|"
-    r"under|beside|behind|near|next\s+to|inside|outside|between|without)\b"
-    r"|[:：]|以|用來|造成"
+_CONTEXT_WORDS = (
+    r"to|by|via|using|from|for|in|on|during|with|that|which|against|about|of|regarding|"
+    r"matches|equals|before|after|when|while|if|unless|until|at|into|onto|above|below|"
+    r"under|beside|behind|near|inside|outside|between|without"
 )
+_CONTEXT_PHRASES = r"so\s+that|next\s+to"
+_CONTEXT_MARKS = r"[:：]|以|用來|造成"
+_CONTEXT_AT_START = re.compile(rf"(?:{_CONTEXT_WORDS}|{_CONTEXT_PHRASES})\b|{_CONTEXT_MARKS}")
+_RISK_CONTEXT_BREAK = re.compile(rf"\b(?:{_CONTEXT_WORDS}|{_CONTEXT_PHRASES})\b|{_CONTEXT_MARKS}")
+_OVERLAPPING_CONTEXT_BREAK = re.compile(rf"(?={_RISK_CONTEXT_BREAK.pattern})")
 _PRESENTATION_HEAD = re.compile(
     r"(?:(?<![a-z0-9])(?:"
     + "|".join(noun for noun in UI_ELEMENT_NOUNS if noun.isascii())
@@ -440,10 +514,13 @@ _PRESENTATION_HEAD = re.compile(
     r"\b(?:[a-z]+ly|only)\s*[.!?]?$))"
 )
 _UI_CACHE = re.compile(r"\bcached data\s+from\s+[\w\s-]{0,48}\b(?:component|dropdown) state\b")
-_COORDINATED_TARGET = re.compile(r"\s+\b(?:and|or)\s+(?=(?:the|an?|this|these|those|another)\b)")
+_COORDINATED_TARGET = re.compile(r"(?<!\s)\s+\b(?:and|or)\s+(?=(?:the|an?|this|these|those|another)\b)")
 _LIST_SEPARATOR = re.compile(r"\s*[,、]\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+")
-_LIST_ITEM = re.compile(r"[\w.]+(?:\s+[\w.]+){0,5}")
-_TEST_TARGET = re.compile(r"\btests?[.!?]?$")
+_LIST_WORD = re.compile(r"[\w.]+")
+_TEST_END = r"tests?[.!?]?$"
+_TEST_TARGET = re.compile(r"\b" + _TEST_END)
+_BARE_TEST_TARGET = re.compile(_TEST_END)
+_OVERLAPPING_PRESENTATION_HEAD = re.compile(rf"(?={_PRESENTATION_HEAD.pattern})")
 
 
 def _has_presentation_head(
@@ -611,28 +688,171 @@ _CREDENTIAL_PREDICATE = re.compile(_COMMAND_PREFIX + rf"(?:{_CREDENTIAL_EDIT.pat
 def _operation_matches(
     clause: str, pattern: re.Pattern[str], *, action: bool = False,
 ) -> list[re.Match[str]]:
-    return [match for match in pattern.finditer(clause)
-            if not _has_presentation_head(
-                clause[match.end():], coordinated=action, include_test_targets=True,
-            )]
+    matches = list(pattern.finditer(clause))
+    if len(matches) <= 1:
+        return [match for match in matches if not _has_presentation_head(
+            clause[match.end():], coordinated=action, include_test_targets=True,
+        )]
+
+    # Suffixes ending at the same context break share the same target members.
+    breaks = [match.start() for match in _OVERLAPPING_CONTEXT_BREAK.finditer(clause)]
+    breaks.append(len(clause))
+    index = 0
+    operations = []
+    for start, end in zip([0, *(pos + 1 for pos in breaks[:-1])], breaks):
+        group = []
+        while index < len(matches) and matches[index].end() <= end:
+            match = matches[index]
+            index += 1
+            # Cutting after the keyword can expose a new word boundary.
+            if _CONTEXT_AT_START.match(clause, match.end()):
+                operations.append(match)
+            else:
+                group.append(match)
+        if not group:
+            continue
+
+        target = clause[start:end].rstrip()
+        separators = list(_COORDINATED_TARGET.finditer(target))
+        member_ends = [sep.start() for sep in separators] + [len(target)]
+        member_starts = [0] + [sep.end() for sep in separators]
+        last_heads = []
+        bare_tests = []
+        last_missing = -1
+        for member, (left, right) in enumerate(zip(member_starts, member_ends)):
+            # Use the original left boundary of the member for the lookbehind.
+            text = target[left:right]
+            head = max((hit.start() for hit in _OVERLAPPING_PRESENTATION_HEAD.finditer(text)), default=-1)
+            test = _BARE_TEST_TARGET.search(text)
+            bare_tests.append(left + test.start() if test else -1)
+            if test and _TEST_TARGET.match(text, test.start()):
+                head = max(head, test.start())
+            last_heads.append(left + head if head >= 0 else -1)
+            if head < 0:
+                last_missing = member
+        for match in group:
+            offset = match.end() - start
+            member = bisect_left(member_ends, offset)
+            if (member == len(member_ends)
+                    or (action and last_missing > member)
+                    or (offset > last_heads[member] and offset != bare_tests[member])):
+                operations.append(match)
+    # The cut-boundary cases and the target cases were collected separately.
+    return sorted(operations, key=lambda match: match.start())
+
+
+# The multiword context breaks already contain a standalone break at their end.
+# List gaps only test for presence. The presentation rule still uses the full pattern.
+_LIST_CONTEXT_AT_START = re.compile(rf"(?:{_CONTEXT_WORDS})\b|{_CONTEXT_MARKS}")
+_LIST_CONTEXT_BREAK = re.compile(rf"\b(?:{_CONTEXT_WORDS})\b|{_CONTEXT_MARKS}")
+_LIST_CONTEXT_WIDTH = max(map(len, _CONTEXT_WORDS.split("|")))
+
+
+def _has_list_pair(clause: str, starts: list[int], ends: list[int]) -> bool:
+    """Follow the same greedy separators as split, sharing each remaining list."""
+    separators = [
+        separator for position in re.finditer(r"\s+|[,、]", clause)
+        if (separator := _LIST_SEPARATOR.match(clause, position.start()))
+    ]
+    if not separators:
+        return False
+    sep_starts = [sep.start() for sep in separators]
+    separator_at = dict(zip(sep_starts, separators))
+    words = list(_LIST_WORD.finditer(clause))
+    word_ends = [word.end() for word in words]
+    bad_chars = [hit.start() for hit in re.finditer(r"[^\w.\s]", clause)]
+    breaks = list(_LIST_CONTEXT_BREAK.finditer(clause))
+    break_starts = [hit.start() for hit in breaks]
+
+    def item(left: int, right: int) -> bool:
+        if left >= right:
+            return False
+        first = bisect_right(word_ends, left)
+        last = bisect_left(word_ends, right)
+        if last >= len(words) or last - first >= 6:
+            return False
+        bad = bisect_left(bad_chars, left)
+        if bad < len(bad_chars) and bad_chars[bad] < right:
+            return False
+        context = bisect_left(break_starts, left)
+        return (
+            (context == len(breaks) or breaks[context].end() > right)
+            and not _LIST_CONTEXT_AT_START.match(clause, left, right)
+            and not _LIST_CONTEXT_BREAK.search(clause, max(left, right - _LIST_CONTEXT_WIDTH), right)
+        )
+
+    def skip_space(offset: int) -> int:
+        while offset < len(clause) and clause[offset].isspace():
+            offset += 1
+        return offset
+
+    trimmed_ends = []
+    for end in ends:
+        while end and clause[end - 1].isspace():
+            end -= 1
+        trimmed_ends.append(end)
+
+    # If the gap cuts a comma separator before the space following and/or,
+    # split still consumes the comma but leaves the partial conjunction as an item.
+    through_separator = {}
+    suffix_starts = {sep.end() for sep in separators}
+    suffix_reaches_object = {}
+    for left in sorted(suffix_starts | set(sep_starts), reverse=True):
+        if left in suffix_starts:
+            index = bisect_left(sep_starts, left)
+            separator = separators[index] if index < len(separators) else None
+            # Only a terminal item can end here. An object farther away must
+            # be reached through the next separator's already computed result.
+            limit = separator.end() if separator else len(clause) + 1
+            first = bisect_right(trimmed_ends, left)
+            stop = bisect_left(trimmed_ends, limit)
+            suffix_reaches_object[left] = (
+                any(item(left, trimmed_ends[pos]) for pos in range(first, stop))
+                or (separator is not None and item(left, separator.start())
+                    and through_separator[separator.start()])
+            )
+        if left in separator_at:
+            sep = separator_at[left]
+            comma = re.match(r"\s*[,、]\s*", sep[0])
+            reaches_object = suffix_reaches_object[sep.end()]
+            if comma and not reaches_object:
+                rest = left + comma.end()
+                first = bisect_right(trimmed_ends, rest)
+                stop = bisect_left(trimmed_ends, sep.end())
+                reaches_object = any(item(rest, trimmed_ends[pos]) for pos in range(first, stop))
+            through_separator[left] = reaches_object
+
+    for start in starts:
+        left = skip_space(start)
+        index = bisect_left(sep_starts, left)
+        if index < len(separators):
+            sep = separators[index]
+            if through_separator[sep.start()] and item(left, sep.start()):
+                return True
+    return False
 
 
 def _has_risk_pair(clause: str, objects: re.Pattern[str], actions: re.Pattern[str]) -> bool:
     object_matches = _operation_matches(clause, objects)
-    for action in _operation_matches(clause, actions, action=True):
-        for obj in object_matches:
-            first, second = sorted((action, obj), key=lambda match: match.start())
-            if first.end() > second.start():
-                continue
-            gap = clause[first.end():second.start()]
-            if len(gap) <= 40 and len(gap.split()) <= 6:
-                return True
-            if first is action and not _RISK_CONTEXT_BREAK.search(gap):
-                # A shared noun after a coordinated list is still the action's object.
-                members = _LIST_SEPARATOR.split(gap.strip())
-                if len(members) > 1 and all(_LIST_ITEM.fullmatch(member) for member in members):
-                    return True
-    return False
+    if not object_matches:
+        return False
+    action_matches = _operation_matches(clause, actions, action=True)
+    if not action_matches:
+        return False
+    object_starts = [match.start() for match in object_matches]
+    object_ends = [match.end() for match in object_matches]
+    for action in action_matches:
+        # On each side, extending the nearest non-overlapping gap can only
+        # increase its length and word count.
+        following = bisect_left(object_starts, action.end())
+        preceding = bisect_right(object_ends, action.start()) - 1
+        if (following < len(object_starts) and object_starts[following] - action.end() <= 40
+                and len(clause[action.end():object_starts[following]].split()) <= 6):
+            return True
+        if (preceding >= 0 and action.start() - object_ends[preceding] <= 40
+                and len(clause[object_ends[preceding]:action.start()].split()) <= 6):
+            return True
+    return _has_list_pair(clause, [match.end() for match in action_matches], object_starts)
 
 
 def _edits_credential(clause: str) -> bool:
@@ -668,7 +888,7 @@ def _risk_floor(text: str) -> str:
         return "L2"
 
     actions: list[str] = []
-    for part in _CLAUSE_BREAK.split(text):
+    for part in _clause_parts(text):
         clause = part.strip()
         if not clause or _is_presentation_edit(clause):
             continue
@@ -735,7 +955,7 @@ def apply_upgrade_triggers(
 ) -> tuple[str, list[str]]:
     """套用既有升級條件和風險底線，保留既有條件要求載入的文件。"""
     base_level, additional_loads = _base_upgrade_result(task_level, task_description, risk_level)
-    if base_level not in ("L0", "L1"):
+    if base_level not in ("L0", "L1") or not isinstance(task_description, str):
         return base_level, additional_loads
 
     final_level = max(base_level, _risk_floor(task_description), key=_LEVEL_ORDER.__getitem__)

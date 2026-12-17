@@ -889,6 +889,39 @@ def test_noncanonical_upgrade_levels_keep_base_passthrough(level):
     assert apply_upgrade_triggers(level, "drop the orders table", "critical") == (level, [])
 
 
+@pytest.mark.parametrize("description", [b"drop table", None, 42, ["drop table"]])
+def test_non_string_description_keeps_l1_base_result(description):
+    assert apply_upgrade_triggers("L1", description, "low") == ("L1", [])
+
+
+@pytest.mark.parametrize(("description", "expected"), [
+    pytest.param("寫入" * 250 + "x" * 50 + "同時" * 250, "L1", id="zh-separated-1050"),
+    pytest.param("寫入" * 1000 + "x" * 50 + "同時" * 1000, "L1", id="zh-separated-4050"),
+    pytest.param("write " * 340 + "x" * 50 + " race" * 400, "L1", id="en-separated-4090"),
+    pytest.param("x write " * 300 + "x concurrent " * 300, "L2", id="en-prefix-6300"),
+    pytest.param("寫入同時" * 1024, "L2", id="zh-interleaved-4096"),
+    pytest.param(("write race " * 373)[:4096], "L2", id="en-interleaved-4096"),
+    pytest.param("再" * 4095 + "x", "L1", id="zh-repeated-connector"),
+    pytest.param("and " + "only " * 818 + "x", "L1", id="en-repeated-prefix"),
+])
+def test_dense_risk_keywords_and_connectors_finish_within_two_seconds(description, expected):
+    start = perf_counter()
+    result = apply_upgrade_triggers("L1", description, "low")
+    elapsed = perf_counter() - start
+    assert result == (expected, [])
+    assert elapsed < 2, f"classification took {elapsed:.3f}s"
+
+
+@pytest.mark.parametrize(("description", "expected"), [
+    ("write first draft copy and second draft main and third draft race", "L2"),
+    ("write first draft copy and second draft main after third draft race", "L1"),
+    ("write first draft copy and second draft main, and race", "L2"),
+    ("write first draft copy and second draft main race count", "L1"),
+])
+def test_long_coordinated_risk_gaps_preserve_list_boundaries(description, expected):
+    assert apply_upgrade_triggers("L1", description) == (expected, [])
+
+
 def test_long_whitespace_finishes_within_two_seconds():
     description = "delete" + " " * 100_000 + "x"
     start = perf_counter()
