@@ -798,6 +798,47 @@ def test_reconcile_rejects_malformed_reservation(advance_flow, change):
         reconcile_report(packet)
 
 
+def test_reconcile_reports_recorded_hold_and_cli(advance_flow, capsys):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first")])
+    execute(lambda *_: {"status": "HOLD", "reason": "adapter needs input",
+                        "evidence_ref": "fixture:held"}, approved)
+    packet = state_path.parent / "task.md"
+    report = reconcile_report(packet)
+    assert report["held_count"] == 1 and report["reserved"] == []
+    item = report["held"][0]
+    assert item["stage"] == "first" and item["reason"] == "adapter needs input"
+    assert item["evidence_ref"] == "fixture:held" and "finished_at" in item
+    assert item["receipt"] == {"path": f"dispatch-{item['attempt_id']}.json", "state": "absent"}
+    assert main(["--task-packet", str(packet), "--reconcile"]) == 0
+    assert json.loads(capsys.readouterr().out) == report
+
+
+def test_reconcile_keeps_reporting_a_recorded_hold_after_the_packet_changes(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first")])
+    execute(lambda *_: {"status": "HOLD", "reason": "adapter needs input"}, approved)
+    packet = state_path.parent / "task.md"
+    packet.write_bytes(packet.read_bytes().replace(b'"stage": "first"', b'"stage": "renamed"'))
+    report = reconcile_report(packet)
+    assert report["packet_matches_ledger"] is False
+    assert [(item["stage"], item["reason"]) for item in report["held"]] == [("first", "adapter needs input")]
+
+
+def test_reconcile_reads_a_present_receipt_for_a_recorded_hold(advance_flow):
+    create, execute, state_path = advance_flow
+    approved = create([advance_route("first")])
+    execute(lambda *_: {"status": "HOLD", "reason": "adapter needs input"}, approved)
+    packet = state_path.parent / "task.md"
+    attempt_id = reconcile_report(packet)["held"][0]["attempt_id"]
+    receipt = packet.parent / f"dispatch-{attempt_id}.json"
+    receipt.write_text(json.dumps({"attempt_id": attempt_id, "status": "HOLD"}), encoding="utf-8")
+    report = reconcile_report(packet)
+    assert report["held"][0]["receipt"]["state"] == "present"
+    assert report["held"][0]["receipt"]["status"] == "HOLD"
+    assert report["reserved_count"] == 0 and report["capacity_blocked"] is False
+
+
 def test_reconcile_lists_only_held_reservations(advance_flow):
     create, execute, state_path = advance_flow
     approved = create([advance_route("first"), advance_route("after", "first")])

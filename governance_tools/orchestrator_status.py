@@ -704,6 +704,23 @@ def _downstream(routes, key):
     return [route["stage"] for route in routes if _route_key(route) in blocked - {key}]
 
 
+def _reconcile_receipt(packet_path, attempt_id):
+    receipt_path = packet_path.parent / f"dispatch-{attempt_id}.json"
+    receipt = {"path": receipt_path.name, "state": "absent"}
+    if receipt_path.is_symlink() or receipt_path.exists():
+        receipt["state"] = "unreadable"
+        try:
+            if not receipt_path.is_symlink() and receipt_path.is_file():
+                receipt_bytes = receipt_path.read_bytes()
+                data = json.loads(receipt_bytes.decode("utf-8"))
+                if isinstance(data, dict) and data.get("attempt_id") == attempt_id:
+                    receipt.update(state="present", sha256=hashlib.sha256(receipt_bytes).hexdigest(),
+                                   status=data.get("status") if isinstance(data.get("status"), str) else None)
+        except (OSError, UnicodeError, ValueError, RecursionError):
+            pass
+    return receipt
+
+
 def reconcile_report(task_packet):
     """Inspect held reservations without changing the packet, state, or receipts."""
     packet_path = Path(task_packet).resolve(strict=True)
@@ -716,27 +733,24 @@ def reconcile_report(task_packet):
     ledger = state.get("advance")
     routes = {_route_key(route): route for route in packet["routes"]}
     reserved = []
+    held = []
     for attempt in ledger.get("attempts", []) if ledger is not None else []:
-        if attempt["status"] != "RESERVED":
+        if attempt["status"] not in {"RESERVED", "HOLD"}:
             continue
         attempt_id = attempt.get("attempt_id")
         key = (attempt.get("stage"), attempt.get("role"))
-        if not isinstance(attempt_id, str) or not re.fullmatch(r"[a-f0-9]{32}", attempt_id) or key not in routes:
+        if not isinstance(attempt_id, str) or not re.fullmatch(r"[a-f0-9]{32}", attempt_id):
+            raise ValueError("malformed Run State advance reservation")
+        receipt = _reconcile_receipt(packet_path, attempt_id)
+        if attempt["status"] == "HOLD":
+            # A held attempt needs no route data; keep reporting it after a packet change.
+            fields = ("stage", "role", "attempt_id", "profile", "reserved_at",
+                      "finished_at", "reason", "evidence_ref")
+            held.append({**{field: attempt[field] for field in fields if field in attempt}, "receipt": receipt})
+            continue
+        if key not in routes:
             raise ValueError("malformed Run State advance reservation")
         route = routes[key]
-        receipt_path = packet_path.parent / f"dispatch-{attempt_id}.json"
-        receipt = {"path": receipt_path.name, "state": "absent"}
-        if receipt_path.is_symlink() or receipt_path.exists():
-            receipt["state"] = "unreadable"
-            try:
-                if not receipt_path.is_symlink() and receipt_path.is_file():
-                    receipt_bytes = receipt_path.read_bytes()
-                    data = json.loads(receipt_bytes.decode("utf-8"))
-                    if isinstance(data, dict) and data.get("attempt_id") == attempt_id:
-                        receipt.update(state="present", sha256=hashlib.sha256(receipt_bytes).hexdigest(),
-                                       status=data.get("status") if isinstance(data.get("status"), str) else None)
-            except (OSError, UnicodeError, ValueError, RecursionError):
-                pass
         operation = route.get("operation")
         requires = ["confirm_no_live_advance", "owner_approved_new_task_packet"]
         if operation == "test_candidate":
@@ -751,7 +765,7 @@ def reconcile_report(task_packet):
             "liveness": "UNKNOWN",
             "liveness_note": "adapters run outside the Run State lock; confirm no advance invocation is still running",
             "reserved_count": len(reserved), "capacity_blocked": len(reserved) >= ADVANCE_PARALLELISM,
-            "reserved": reserved}
+            "reserved": reserved, "held_count": len(held), "held": held}
 
 
 def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authority_binding: dict | None = None, o300=None):
