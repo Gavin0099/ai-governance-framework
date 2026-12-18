@@ -162,6 +162,13 @@ KNOWN_RUNTIME_ENTRYPOINTS: dict[str, dict[str, Any]] = {
         "primary_output": "validated and isolated child Git environment",
         "artifact_effect": "none (fail-closed environment validation helper)",
     },
+    "context_selection": {
+        "path": "runtime_hooks/core/context_selection.py",
+        "category": "runtime-init",
+        "input_mode": "internal-library",
+        "primary_output": "task-level governance document and domain selection",
+        "artifact_effect": "none (read-only selection shared by session_start, pre_task_check and report-only native tier evidence)",
+    },
     "dispatcher": {
         "path": "runtime_hooks/dispatcher.py",
         "category": "shared-dispatch",
