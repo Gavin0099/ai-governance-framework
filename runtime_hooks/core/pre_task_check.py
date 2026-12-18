@@ -15,9 +15,7 @@ if __package__ in (None, ""):
 
 from governance_tools.plan_freshness import check_freshness
 from governance_tools.architecture_impact_estimator import estimate_architecture_impact
-from governance_tools.contract_resolver import resolve_contract
 from governance_tools.domain_governance_metadata import domain_risk_tier
-from governance_tools.domain_contract_loader import load_domain_contract
 from governance_tools.output_tier import (
     OutputTier,
     TieredOutput,
@@ -31,10 +29,10 @@ from governance_tools.rule_classifier import classify_task_topic, filter_rules_b
 from governance_tools.assumption_check import evaluate_assumption_check
 from runtime_hooks.core.decision_policy_v1_runtime import evaluate_decision_policy
 from runtime_hooks.core.evidence_integrity_gate import evaluate_evidence_integrity_gate
-from governance_tools.domain_summary_loader import load_domain_summary
 from governance_tools.runtime_injection_observation import observe_full_read_requirement
 from governance_tools.runtime_injection_snapshot import load_runtime_injection_snapshot
 from governance_tools.runtime_phase_policy import build_phase_classification
+from runtime_hooks.core.context_selection import load_pre_task_domain
 from runtime_hooks.core.human_summary import build_summary_line, format_contract_summary_label
 from validators.precondition_gate_validator import evaluate_precondition_gate
 
@@ -558,29 +556,12 @@ def run_pre_task_check(
     # Always load at minimum the originally requested rules (filtering is advisory
     # for L0/L1; skip filtering if topic is 'general' or unknown).
     rules_to_load = filtered_rules if filtered_rules else requested_rules
-    if skip_domain_contract:
-        from governance_tools.contract_resolver import ContractResolution
-        contract_resolution = ContractResolution(path=None, source="skipped")
-        resolved_contract_file = None
-        domain_contract = None
-        summary_first_active = False
-    else:
-        contract_resolution = resolve_contract(contract_file, project_root=project_root)
-        resolved_contract_file = contract_resolution.path
-        # Summary-first gate
-        # For L1 and below, if a domain adapter summary exists, load the contract
-        # metadata (rule_roots, validators) but skip loading document file content.
-        # The domain summary will replace inline document content in session_start.
-        # L2 always gets full content for reviewer/human-approval paths.
-        summary_first_active = False
-        if resolved_contract_file and task_level != "L2" and not disable_summary_first:
-            summary = load_domain_summary(resolved_contract_file)
-            summary_first_active = summary is not None
-        domain_contract = (
-            load_domain_contract(resolved_contract_file, skip_document_content=summary_first_active)
-            if resolved_contract_file
-            else None
-        )    framework_root = Path(__file__).resolve().parents[2]
+    contract_resolution, domain_contract, summary = load_pre_task_domain(
+        project_root, contract_file, task_level,
+        skip_domain_contract=skip_domain_contract, disable_summary_first=disable_summary_first,
+    )
+    resolved_contract_file = contract_resolution.path
+    summary_first_active = summary is not None    framework_root = Path(__file__).resolve().parents[2]
     runtime_injection_snapshot = load_runtime_injection_snapshot(framework_root)
     rules_roots = [Path(path) for path in (domain_contract or {}).get("rule_roots", [])] + [framework_root / "governance" / "rules"]
     rule_packs = describe_rule_selection(rules_to_load, rules_roots)

@@ -124,7 +124,8 @@ def read_only_record(
 
 @pytest.mark.parametrize("prompt, levels, loads", [
     (PROMPT, ("L0", "L0"), []),
-    ("", ("L1", "L1"), []),
+    ("", ("UNKNOWN", "UNKNOWN"), []),
+    ("  ", ("UNKNOWN", "UNKNOWN"), []),
     ("Change the schema", ("L1", "L1"), []),
     ("A breaking change", ("L2", "L2"), []),
     ("Fix typo in the kdc label", ("L0", "L1"), ["domain_summary"]),
@@ -158,6 +159,80 @@ def test_classifier_receives_no_explicit_level_and_medium_risk(
     submit(event())
     assert calls == [("detect", PROMPT), ("upgrade", "L0", PROMPT, "medium")]
     read_only_record(tmp_path, project, levels=("L0", "L1"), loads=["domain_summary"])
+
+
+@pytest.mark.parametrize("prompt_fields", [{}, {"prompt": []}, {"prompt": ""}, {"prompt": " \n"}])
+def test_context_evidence_is_unknown_without_task_text(project, submit, prompt_fields):
+    payload = event()
+    del payload["prompt"]
+    submit({**payload, **prompt_fields})
+    record = json.loads((project / "artifacts/runtime/level-floor" / KNOWN_RECORD_NAME).read_bytes())
+    evidence = record["context_evidence"]
+    assert evidence["level"] == evidence["selected"] == evidence["would_add"] == "UNKNOWN"
+    assert evidence["unavailable_reason"] == "missing_task_text"
+
+
+def test_context_evidence_survives_detector_failure(project, submit, monkeypatch):
+    def fail(_):
+        raise RuntimeError("private diagnostic")
+
+    monkeypatch.setattr(classifier, "detect_task_level", fail)
+    assert submit(event()).err == ""
+    record = json.loads((project / "artifacts/runtime/level-floor" / KNOWN_RECORD_NAME).read_bytes())
+    evidence = record["context_evidence"]
+    assert evidence["level"] == evidence["selected"] == "UNKNOWN"
+    assert evidence["unavailable_reason"] == "classification_unavailable"
+    assert record["error_codes"] == ["classifier_error"]
+    assert "private diagnostic" not in json.dumps(record)
+
+
+def test_context_evidence_compares_full_l2_files_with_native_entry(project, submit, monkeypatch):
+    from runtime_hooks.core import context_selection
+
+    monkeypatch.delenv("AI_GOVERNANCE_CONTRACT", raising=False)
+    (project / "governance").mkdir()
+    authority = "---\ndefault_load: always\n---\nCore rules\n"
+    (project / "governance/AGENT.md").write_text(authority, encoding="utf-8")
+    entry = "Native instructions 🐢"
+    (project / "AGENTS.md").write_text(entry, encoding="utf-8")
+    contract = ("documents:\n  - preconditions.md\n  - AGENTS.md\n"
+                "ai_behavior_override:\n  - override.md\n"
+                "preconditions_missing_spec:\n  - admission checks\n")
+    (project / "contract.yaml").write_text(contract, encoding="utf-8")
+    (project / "preconditions.md").write_text("乾淨測試樣本", encoding="utf-8")
+    (project / "override.md").write_text("Require reviewer action", encoding="utf-8")
+    summary_file = project / "summary.md"
+    summary_file.write_text("Short summary", encoding="utf-8")
+    monkeypatch.setattr(context_selection, "load_domain_summary", lambda _: {
+        "source": str(summary_file), "content": "Short summary",
+    })
+
+    submit(event("Change the work items"))
+    submit(event("Change the login token signature validation logic"))
+    submit(event("Fix typo in the kdc label"))
+    path = project / "artifacts/runtime/level-floor" / KNOWN_RECORD_NAME
+    l1, l2, domain_upgrade = [json.loads(line)["context_evidence"] for line in path.read_bytes().splitlines()]
+    assert l1["level"] == "L1"
+    assert l1["selected"] == ["contract.yaml", "governance/AGENT.md", "summary.md"]
+    assert l1["would_skip"] == ["AGENTS.md"] and l1["would_skip_chars"] == len(entry)
+    assert l2["level"] == "L2" and l2["upgraded"] is True
+    assert l2["upgrade_reasons"] == ["l2_risk_floor"]
+    assert l2["selected"] == ["AGENTS.md", "contract.yaml", "governance/AGENT.md", "override.md", "preconditions.md"]
+    assert l2["rendered"] == ["AGENTS.md"] and l2["would_skip"] == []
+    assert l2["would_add"] == ["contract.yaml", "governance/AGENT.md", "override.md", "preconditions.md"]
+    expected_added = len(contract + authority + "Require reviewer action" + "乾淨測試樣本")
+    assert l2["would_add_chars"] == expected_added
+    assert l2["selected_chars"] == expected_added + len(entry)
+    assert domain_upgrade["level"] == "L1" and domain_upgrade["upgraded"] is True
+
+
+def test_context_evidence_is_unknown_on_missing_l2_document(project, submit, monkeypatch):
+    monkeypatch.delenv("AI_GOVERNANCE_CONTRACT", raising=False)
+    (project / "contract.yaml").write_text("documents:\n  - missing.md\n", encoding="utf-8")
+    submit(event("A breaking change"))
+    record = json.loads((project / "artifacts/runtime/level-floor" / KNOWN_RECORD_NAME).read_bytes())
+    assert record["context_evidence"]["level"] == record["context_evidence"]["selected"] == "UNKNOWN"
+    assert record["context_evidence"]["unavailable_reason"] == "selection_unavailable"
 
 
 def test_classifier_output_and_untrusted_metadata_cannot_leak_prompt(

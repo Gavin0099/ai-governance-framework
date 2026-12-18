@@ -6,11 +6,15 @@ delegated to a ``sonnet`` subagent. The hint must never block a prompt.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from governance_tools import model_select_hooks as hooks
 from runtime_hooks.adapters.claude_code import model_route_hint as hint
@@ -41,6 +45,36 @@ def test_hook_process_emits_additional_context_for_user_prompt_submit():
     assert done.returncode == 0
     out = json.loads(done.stdout)["hookSpecificOutput"]
     assert out["hookEventName"] == "UserPromptSubmit" and "[Model Select]" in out["additionalContext"]
+
+
+@pytest.mark.parametrize("prompt", ["修正驗證器的錯誤", None, 12])
+def test_native_evidence_keeps_claude_route_stdout_byte_identical(tmp_path, prompt):
+    (tmp_path / "CLAUDE.md").write_text("Native entry instructions", encoding="utf-8")
+    (tmp_path / "governance").mkdir()
+    (tmp_path / "governance/AGENT.md").write_text("---\ndefault_load: always\n---\nRules", encoding="utf-8")
+    stdin = json.dumps({
+        "prompt": prompt, "hook_event_name": "UserPromptSubmit", "session_id": "claude-session",
+    }).encode("utf-8")
+    env = {key: value for key, value in os.environ.items() if key not in {
+        "CLAUDE_PROJECT_DIR", "AI_GOVERNANCE_CONTRACT",
+    }}
+    args = [sys.executable, "-B", str(SCRIPT)]
+    before = subprocess.run(args, input=stdin, env=env, capture_output=True, check=True, timeout=30)
+    after = subprocess.run(args, input=stdin, env={**env, "CLAUDE_PROJECT_DIR": str(tmp_path)},
+                           capture_output=True, check=True, timeout=30)
+    assert before.stdout == after.stdout
+    assert before.stderr == after.stderr == b""
+    filename = hashlib.sha256(b"claude-session").hexdigest()[:32] + ".jsonl"
+    record = json.loads((tmp_path / "artifacts/runtime/level-floor" / filename).read_bytes())
+    evidence = record["context_evidence"]
+    assert evidence["provider"] == "claude_code"
+    assert record["turn_id_sha256"] is None
+    if isinstance(prompt, str):
+        assert evidence["level"] == "L1" and evidence["selected"] == ["governance/AGENT.md"]
+        assert evidence["rendered"] == ["CLAUDE.md", "hook:claude_code:model_route_hint"]
+    else:
+        assert evidence["level"] == evidence["selected"] == "UNKNOWN"
+        assert evidence["rendered"] == ["CLAUDE.md"]
 
 
 def test_hook_never_blocks_on_bad_input():

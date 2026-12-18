@@ -610,6 +610,37 @@ def test_frozen_oracle(description, explicit, expected):
     assert final == expected
 
 
+def test_native_report_only_selection_matches_all_frozen_levels(monkeypatch):
+    from collections import Counter, defaultdict
+    from pathlib import Path
+
+    from runtime_hooks.adapters.codex.user_prompt_submit import _empty_record, populate_context_evidence
+
+    monkeypatch.delenv("AI_GOVERNANCE_CONTRACT", raising=False)
+    root = Path(__file__).resolve().parents[1]
+    distribution = Counter()
+    selections = defaultdict(set)
+    for floor, english, chinese in ORACLE_TASKS:
+        for text in (english, chinese):
+            for explicit, expected in zip((None, "L0", "L1"), ORACLE_FINAL_LEVELS[floor]):
+                record = _empty_record()
+                populate_context_evidence(record, root, text, provider="codex", explicit_level=explicit)
+                evidence = record["context_evidence"]
+                assert evidence["level"] == expected, (text, explicit, evidence)
+                assert evidence["upgraded"] == (record["detector_level"] != expected)
+                selected = evidence["selected"]
+                assert {"governance/AGENT.md", "governance/SYSTEM_PROMPT.md"} <= set(selected)
+                if expected == "L2":
+                    assert {"contract.yaml", "AGENTS.base.md", "PLAN.md", "governance/TESTING.md"} <= set(selected)
+                distribution[expected] += 1
+                selections[expected].add((tuple(selected), evidence["selected_chars"]))
+    assert sum(distribution.values()) == 60
+    for level in sorted(distribution):
+        print(f"{level}: {distribution[level]} cases")
+        for files, chars in sorted(selections[level]):
+            print(f"  {len(files)} files, {chars} chars: {', '.join(files)}")
+
+
 # RA-03A (#334): exercise different role combinations in each language.
 RISK_PARAPHRASES = (
     ("destruction", "Truncate the archived orders table", "把測試庫裡的資料表全砍掉"),

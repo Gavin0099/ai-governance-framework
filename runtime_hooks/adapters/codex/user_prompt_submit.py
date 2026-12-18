@@ -1,4 +1,4 @@
-"""Record text-derived provisional levels; stage A emits no context or decisions.
+"""Record text-derived levels and document selection without native context output.
 
 Identifiers are stored only as full SHA-256 hex digests for transcript
 correlation, never as raw metadata. Missing, non-string or non-UTF-8 identifiers
@@ -132,7 +132,9 @@ def _diagnostic(code: str) -> None:
         pass
 
 
-def _empty_record() -> dict:
+def _empty_record(provider: str = "codex") -> dict:
+    from runtime_hooks.adapters.native_tier_evidence import unknown_context_evidence
+
     return {
         "schema_version": "1.0",
         "recorded_at": None,
@@ -144,6 +146,7 @@ def _empty_record() -> dict:
         "provisional_level": "UNKNOWN",
         "provisional_level_basis": "text_heuristic_report_only",
         "upgrade_additional_loads": [],
+        "context_evidence": unknown_context_evidence(provider, "bootstrap_error"),
         "framework_commit": None,
         "handler_elapsed_ms": 0.0,
         "error_codes": [],
@@ -159,18 +162,21 @@ def _read_payload(record: dict) -> tuple[str | None, bool]:
     except (Exception, SystemExit):
         _add_error(record, "invalid_json")
 
+    return _normalize_payload(record, payload)
+
+
+def _normalize_payload(record: dict, payload, *, require_turn_id: bool = True) -> tuple[str | None, bool]:
     data = payload if isinstance(payload, dict) else {}
     prompt = data.get("prompt")
     prompt = prompt if isinstance(prompt, str) else None
-    valid_event = isinstance(payload, dict) and data.get("hook_event_name") == "UserPromptSubmit"
+    valid_event = data.get("hook_event_name") == "UserPromptSubmit"
     if not valid_event:
         _add_error(record, "wrong_event")
     record["session_id_sha256"] = _identifier(
         data.get("session_id"), record, "invalid_session_id",
     )
-    record["turn_id_sha256"] = _identifier(
-        data.get("turn_id"), record, "invalid_turn_id",
-    )
+    if require_turn_id or "turn_id" in data:
+        record["turn_id_sha256"] = _identifier(data.get("turn_id"), record, "invalid_turn_id")
     if "prompt" not in data:
         _add_error(record, "missing_prompt")
     elif prompt is None:
@@ -192,9 +198,9 @@ def _level(value, record: dict) -> str:
     return "UNKNOWN"
 
 
-def _classify(record: dict, prompt: str, detect, upgrade) -> None:
+def _classify(record: dict, prompt: str, detect, upgrade, *, explicit_level: str | None = None) -> None:
     try:
-        level = detect(prompt)
+        level = detect(prompt) if explicit_level is None else detect(prompt, explicit_level=explicit_level)
     except (Exception, SystemExit):
         _add_error(record, "classifier_error")
         return
@@ -217,6 +223,50 @@ def _classify(record: dict, prompt: str, detect, upgrade) -> None:
             _add_error(record, "invalid_upgrade_load")
 
 
+def populate_context_evidence(
+    record: dict,
+    project_root: Path,
+    prompt: str | None,
+    *,
+    provider: str,
+    explicit_level: str | None = None,
+    route_hint: str | None = None,
+) -> None:
+    from governance_tools.task_level_detector import apply_upgrade_triggers, detect_task_level
+    from runtime_hooks.adapters.native_tier_evidence import build_context_evidence
+
+    if isinstance(prompt, str) and prompt.strip():
+        _classify(record, prompt, detect_task_level, apply_upgrade_triggers, explicit_level=explicit_level)
+    level = record["provisional_level"] if "invalid_upgrade_load" not in record["error_codes"] else "UNKNOWN"
+    record["context_evidence"] = build_context_evidence(
+        project_root, prompt, provider=provider, detected=record["detector_level"],
+        level=level, additional_loads=record["upgrade_additional_loads"], route_hint=route_hint,
+    )
+
+
+def _record_filename(record: dict) -> str:
+    digest = record["session_id_sha256"]
+    return digest[:32] + ".jsonl" if digest is not None else "invalid-session.jsonl"
+
+
+def record_claude_prompt(project_root: Path, payload, route_hint: str | None) -> None:
+    """Append Claude evidence to the existing level-floor JSONL format."""
+    started = perf_counter()
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        record = _empty_record("claude_code")
+        record["recorded_at"] = datetime.now(timezone.utc).isoformat()
+        record["framework_commit"] = _framework_commit()
+        prompt, valid_event = _normalize_payload(record, payload, require_turn_id=False)
+        try:
+            populate_context_evidence(
+                record, project_root, prompt if valid_event else None,
+                provider="claude_code", route_hint=route_hint,
+            )
+        except (Exception, SystemExit):
+            _add_error(record, "bootstrap_error")
+        _write_record(project_root, _record_filename(record), record, started)
+
+
 def main() -> int:
     project_root = None
     started = 0.0
@@ -232,23 +282,17 @@ def main() -> int:
             _diagnostic("invalid_arguments")
             return 0
         project_root = args.project_root
-        record = _empty_record()
+        if __package__ in (None, ""):
+            sys.dont_write_bytecode = True
+            sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
         # Import/setup output is just as untrusted as classifier diagnostics.
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            record = _empty_record()
             record["recorded_at"] = datetime.now(timezone.utc).isoformat()
             record["framework_commit"] = _framework_commit()
             prompt, valid_event = _read_payload(record)
-            session_digest = record["session_id_sha256"]
-            if session_digest is not None:
-                filename = session_digest[:32] + ".jsonl"
-            if __package__ in (None, ""):
-                sys.dont_write_bytecode = True
-                sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-            from governance_tools.task_level_detector import (
-                apply_upgrade_triggers, detect_task_level,
-            )
-            if prompt is not None and valid_event:
-                _classify(record, prompt, detect_task_level, apply_upgrade_triggers)
+            filename = _record_filename(record)
+            populate_context_evidence(record, project_root, prompt if valid_event else None, provider="codex")
     except (Exception, SystemExit):
         _diagnostic("bootstrap_error")
         try:
