@@ -50,6 +50,16 @@ def plan(tmp_path):
     return path
 
 
+@pytest.fixture
+def taipei_plan(plan):
+    config = plan.parent / ".governance"
+    config.mkdir()
+    (config / "plan-utc-offset").write_bytes((ROOT / ".governance/plan-utc-offset").read_bytes())
+    plan.write_text(plan.read_text(encoding="utf-8").replace("2026-12-14", "2026-12-15"),
+                    encoding="utf-8")
+    return plan
+
+
 def query(plan, data=None, days=0, packets=()):
     def runner(argv, *, timeout):
         assert argv[:3] == ["gh", "pr", "list"] and timeout > 0
@@ -116,6 +126,34 @@ def test_freshness_boundary(plan, days, status):
     if status != "FRESH":
         assert state["wip"]["global"] == "UNKNOWN" and "PLAN" in state["wip"]["reason"]
         assert "Review" not in state["next_action"]
+
+
+@pytest.mark.parametrize("taipei,status", [
+    ("13T07:30", "ERROR"),   # two days ahead
+    ("14T23:59", "ERROR"),   # tomorrow, even one minute before midnight
+    ("15T00:00", "FRESH"),
+    ("15T07:30", "FRESH"),
+    ("15T07:59", "FRESH"),
+    ("15T08:00", "FRESH"),
+    ("22T23:59", "FRESH"),   # day 7
+    ("23T00:00", "STALE"),   # day 8
+    ("23T07:30", "STALE"),
+    ("29T23:59", "STALE"),   # day 14
+    ("30T00:00", "CRITICAL"),
+])
+def test_taipei_calendar_and_utc_query_timestamp(taipei_plan, taipei, status):
+    local = datetime.fromisoformat(f"2026-12-{taipei}:00+08:00")
+    utc = local.astimezone(timezone.utc)
+
+    def read(instant):
+        return current.build_state(taipei_plan, now=instant, runner=lambda *a, **k: "[]")
+
+    state = read(utc)
+    assert state["source"]["freshness"] == status
+    assert state["source"]["queried_at"] == utc.isoformat()
+    assert read(local) == state
+    if status == "ERROR":
+        assert state["wip"]["reason"] == "future PLAN date"
 
 
 @pytest.mark.parametrize("key", ["最後更新", "Freshness", "北極星", "模式", "Batch 2"])

@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Issue 404: seventh review finding addressed in e6010113; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:2dd41fdc32b041c12fb946598c0a1215215b33829c5b129942b559d9bc571e97 -->
+- PR 546 (#334 RA-03A) narrowed to an upgrade-only L2 risk floor after 5 independent reviews; Owner-authorized merge e88734cd. <!-- memory_record_projection:active-task-summary:27850fed5abece082e72d1f5b858e104d5d3ce298f0cb32f8ef9f23c0dcbde80 -->
