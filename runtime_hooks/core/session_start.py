@@ -13,11 +13,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from governance_tools.authority_loader import (
-    filter_for_session,
-    load_authority_table,
-    validate_session_payload,
-)
+from governance_tools.authority_loader import validate_session_payload
 from governance_tools.governance_version_check import (
     DEFAULT_ARTIFACT_PATH as _VERSION_COMPAT_ARTIFACT_PATH,
     DEFAULT_REQUIRED_VERSIONS_PATH,
@@ -43,8 +39,8 @@ from governance_tools.state_generator import generate_state
 from governance_tools.task_level_detector import (
     apply_upgrade_triggers,
     detect_task_level,
-    get_l0_context_limits,
 )
+from runtime_hooks.core.context_selection import select_governance_files
 from runtime_hooks.core.human_summary import build_summary_line, format_contract_summary_label
 from runtime_hooks.core.payload_audit_logger import log_session_payload
 from runtime_hooks.core.pre_task_check import run_pre_task_check
@@ -330,20 +326,8 @@ def build_session_start_context(
 
     # Authority filter: determine allowed governance files for this session.
     # L0 → always-load only; L1/L2 → always + on-demand.
-    governance_dir = project_root / "governance"
-    authority_table = load_authority_table(governance_dir)
     include_on_demand = final_level != "L0"
-    allowed_governance_files = filter_for_session(authority_table, include_on_demand=include_on_demand)
-
-    # ── L0 forbidden load guard ──────────────────────────────────────────────
-    # Belt-and-suspenders: ensure forbidden files are not in allowed set.
-    if final_level == "L0":
-        limits = get_l0_context_limits()
-        forbidden = limits["forbidden_load"]
-        allowed_governance_files = [
-            f for f in allowed_governance_files
-            if not any(fb.replace("governance/", "") in f for fb in forbidden)
-        ]
+    allowed_governance_files, authority_table = select_governance_files(project_root, final_level)
 
     authority_validation = validate_session_payload(allowed_governance_files, authority_table)
 

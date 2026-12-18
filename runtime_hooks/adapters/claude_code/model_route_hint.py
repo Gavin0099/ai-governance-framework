@@ -13,6 +13,7 @@ output, and the request continues without a hint.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -65,9 +66,22 @@ def route_hint(prompt: str, platform: str = "claude", *, native_assigned: bool =
 def main() -> int:
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
-        text = route_hint(payload.get("prompt") if isinstance(payload, dict) else None)
     except Exception:  # noqa: BLE001 - a routing hint must never block the prompt
         return 0
+    try:
+        text = route_hint(payload.get("prompt") if isinstance(payload, dict) else None)
+    except Exception:  # Preserve the existing empty response on route failure.
+        text = None
+    project_dir = os.environ.get("CLAUDE_PROJECT_DIR")
+    if project_dir and isinstance(payload, dict) and payload.get("hook_event_name") == "UserPromptSubmit":
+        try:
+            project_root = Path(project_dir)
+            if project_root.is_absolute() and project_root.is_dir():
+                from runtime_hooks.adapters.codex.user_prompt_submit import record_claude_prompt
+
+                record_claude_prompt(project_root, payload, text)
+        except (Exception, SystemExit):
+            pass  # Report-only evidence has no effect on the routing hint.
     if text:
         sys.stdout.write(json.dumps({"hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit", "additionalContext": text}}, ensure_ascii=False) + "\n")
