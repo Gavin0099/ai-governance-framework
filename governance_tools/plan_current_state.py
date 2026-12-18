@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -14,7 +14,7 @@ import sys
 from governance_tools import t0_delivery_status as t0
 from governance_tools.governance_update_reporting import _markdown_table_cells
 from governance_tools.orchestrator_status import UNKNOWN, evaluate_many, inspect_inventory, unit_inventory
-from governance_tools.plan_freshness import check_freshness, parse_header_fields
+from governance_tools.plan_freshness import _project_date, check_freshness, parse_header_fields
 from governance_tools.state_generator import plan_source_lines
 from scripts.plan_summary import build_plan_summary
 
@@ -81,7 +81,37 @@ FRAMEWORK = "Gavin0099/ai-governance-framework"
 WIP_LIMIT = 2
 
 
-def _open_prs(runner, repo=FRAMEWORK):
+def wip_scope(path):
+    """Read the Owner's scope independently of PLAN freshness."""
+    error = "missing or invalid WIP scope declaration"
+    try:
+        raw = path.read_bytes()
+        summary = build_plan_summary(path, path.parent)
+        if summary["source"]["sha256"] != hashlib.sha256(raw).hexdigest() or path.read_bytes() != raw:
+            raise ValueError(error)
+        lines, code = plan_source_lines(raw.decode("utf-8"))
+        sections = [s for s in summary["section_index"]
+                    if s["heading"] == "WIP 條件（Owner 核准，已啟用）"]
+        if len(sections) != 1:
+            raise ValueError(error)
+        section = sections[0]
+        declarations = [lines[i - 1] for i in range(section["line"] + 1, section["end_line"] + 1)
+                        if i not in code and lines[i - 1].startswith("- 計數範圍：")]
+        if len(declarations) != 1:
+            raise ValueError(error)
+        match = re.fullmatch(r"- 計數範圍：([^；]+)；依據 .+；複查 (\d{4}-\d{2}-\d{2})。", declarations[0])
+        if not match:
+            raise ValueError(error)
+        repos = match.group(1).casefold().split(", ")
+        if (any(not re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", repo) for repo in repos)
+                or len(set(repos)) != len(repos)):
+            raise ValueError(error)
+        return set(repos), date.fromisoformat(match.group(2))
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise ValueError(error) from exc
+
+
+def _open_prs(runner, repo=FRAMEWORK, observations=None):
     # One bounded T0 query includes drafts. A saturated page is not a complete count.
     args = ["gh", "pr", "list", "--repo", repo,
             "--state", "open", "--limit", "101", "--json",
@@ -99,6 +129,8 @@ def _open_prs(runner, repo=FRAMEWORK):
                 or not isinstance(pr["draft"], bool) or not isinstance(pr["head"], str)
                 or not re.fullmatch("[0-9a-f]{40}", pr["head"])):
             raise ValueError("incomplete or duplicate PR")
+        if observations is not None:
+            observations[n] = row
         # Report observations only. No readiness verdict from the rollup.
         ci = ",".join(f"{k}:{v}" for k, v in sorted(pr["checks"].items())
                       if re.fullmatch("[A-Z_]+", k)) or UNKNOWN
@@ -113,6 +145,7 @@ def add_o300_arguments(parser, *, dispatch=True):
     group.add_argument("--unit", action="append", metavar="ACTIVE_ID[=PACKET]")
     group.add_argument("--consumer", action="append", metavar="OWNER/REPO")
     group.add_argument("--complete-at", help="UTC timestamp attesting complete O300 inventory")
+    group.add_argument("--ready", action="append", nargs=3, metavar=("OWNER/REPO#N", "HEAD", "REVIEW_REF"))
     group.add_argument("--unit-pr", action="append", nargs=3, metavar=("ID", "OWNER/REPO#N", "HEAD"))
     group.add_argument("--owner-park", action="append", nargs=4, metavar=("ID", "DECISION_REF", "REASON", "REVIEW_AT"))
     if dispatch:
@@ -126,6 +159,7 @@ def o300_request(args):
     request = O300(
         units=tuple(args.unit or ()), consumers=tuple(args.consumer or ()), complete_at=args.complete_at,
         links=tuple(args.unit_pr or ()), parked=tuple(args.owner_park or ()),
+        ready=tuple(getattr(args, "ready", None) or ()),
         start=getattr(args, "o300_start", None), finish=getattr(args, "o300_finish", None),
         qualified_by=getattr(args, "qualified_by", None),
     )
@@ -143,6 +177,7 @@ class O300:
     consumers: tuple = ()
     complete_at: str | None = None
     links: tuple = ()
+    ready: tuple = ()
     parked: tuple = ()
     start: str | None = None
     finish: str | None = None
@@ -162,7 +197,7 @@ class O300:
             parked.add(key)
         return expected, parked
 
-    def _count(self, now, runner, plan, expected, parked):
+    def _count(self, now, runner, plan, expected, parked, repos, observations=None):
         if not self.complete_at or not timedelta(0) <= now - datetime.fromisoformat(
                 self.complete_at) <= timedelta(minutes=5):
             raise ValueError("missing or stale complete inventory")
@@ -176,14 +211,18 @@ class O300:
             # be waiting for CI, review or Owner acceptance.
             if expected[key] is not None and status == UNKNOWN:
                 raise ValueError("invalid Task Packet or Run State")
-        repos = {repo.casefold() for repo in self.consumers}
-        if ("gavin0099/bookstore-scraper" not in repos
-                or any(not re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", repo) for repo in repos)):
-            raise ValueError("incomplete O300 repository coverage")
+        # --consumer names the declared repositories other than the Framework.
+        if self.consumers and {repo.casefold() for repo in self.consumers} != repos - {FRAMEWORK.casefold()}:
+            raise ValueError("consumer list conflicts with declared WIP scope")
         prs = {}
-        for repo in [FRAMEWORK, *sorted(repos - {FRAMEWORK.casefold()})]:
-            for number, (head, _) in _open_prs(runner, repo).items():
-                prs[f"{repo.casefold()}#{number}"] = head
+        # Exactly the Owner-declared repositories, Framework first when declared.
+        for repo in [FRAMEWORK] * (FRAMEWORK.casefold() in repos) + sorted(repos - {FRAMEWORK.casefold()}):
+            rows = {}
+            for number, (head, _) in _open_prs(runner, repo, rows).items():
+                key = f"{repo.casefold()}#{number}"
+                prs[key] = head
+                if observations is not None:
+                    observations[key] = rows[number]
         # Repeated session observations are idempotent. The same approved
         # candidate can have one exact publication per repository.
         linked = {}
@@ -199,18 +238,204 @@ class O300:
         # Unclassified PRs count individually, including identical heads.
         return len(expected.keys() - parked) + len(prs)
 
+    def _shadow(self, count, observations, repos, parked, runner):
+        # Shadow-only until separate Owner enablement changes PLAN WIP text (§3).
+        result = {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": 4,
+                  "total_limit": 6, "start_allowed": False, "ready_prs": [],
+                  "not_ready": {}, "reason": "",
+                  "verified": ["head", "draft", "required_checks", "review_binding", "mergeable", "scope"],
+                  "controller_attested": ["authorization_scope", "implementation_complete", "side_effects_known", "receipts", "only_owner_merge_remaining"]}
+        try:
+            candidates = {}
+            for key, head, ref in self.ready:
+                match = re.fullmatch(r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)", key)
+                url = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)", ref)
+                if (not match or not url or not re.fullmatch(r"[0-9a-f]{40}", head)
+                        or url.group(1).casefold() != match.group(1).casefold()
+                        or url.group(2) != match.group(2)):
+                    raise ValueError("malformed ready entry")
+                key = key.casefold()
+                if key in candidates or match.group(1).casefold() not in repos or key not in observations:
+                    raise ValueError("duplicate, out of scope, or non-open ready PR")
+                candidates[key] = head, url.group(3)
+            links = {pr.casefold(): unit for unit, pr, _ in self.links}
+            link_heads = {pr.casefold(): head for _, pr, head in self.links}
+            qualified = set()
+            required_cache = {}
+            for key in sorted(candidates):
+                head, comment_id = candidates[key]
+                repo, _, number = key.partition("#")
+                row = json.loads(runner(["gh", "pr", "view", number, "--repo", repo, "--json", "number,state,isDraft,headRefOid,baseRefName,mergeable,statusCheckRollup"], timeout=15))
+                if not isinstance(row, dict) or row.get("number") != int(number) or row.get("state") != "OPEN" or not isinstance(row.get("isDraft"), bool):
+                    raise ValueError("invalid PR view response")
+                comment = json.loads(runner(["gh", "api", f"repos/{repo}/issues/comments/{comment_id}"], timeout=15))
+                if not isinstance(comment, dict) or not isinstance(comment.get("body"), str) or not isinstance(comment.get("issue_url"), str):
+                    raise ValueError("invalid comment response")
+                base = row.get("baseRefName")
+                cache_key = (repo, base) if isinstance(base, str) else (repo, None)
+                if cache_key not in required_cache:
+                    required = set()
+                    succeeded = 0
+                    from urllib.parse import quote
+                    branch = quote(base, safe='') if isinstance(base, str) and base else None
+                    for source in ("protection", "rules"):
+                        try:
+                            if not branch:
+                                raise ValueError("missing base")
+                            endpoint = (f"repos/{repo}/branches/{branch}/protection/required_status_checks"
+                                        if source == "protection" else f"repos/{repo}/rules/branches/{branch}")
+                            data = json.loads(runner(["gh", "api", endpoint], timeout=15))
+                            if source == "protection":
+                                checks = data.get("checks")
+                                entries = checks if checks is not None else [{"context": c} for c in data["contexts"]]
+                            else:
+                                if not isinstance(data, list):
+                                    raise ValueError("invalid rules")
+                                entries = [entry for rule in data if rule["type"] == "required_status_checks"
+                                           for entry in rule["parameters"]["required_status_checks"]]
+                            if not isinstance(entries, list):
+                                raise ValueError("invalid required checks")
+                            parsed = set()
+                            for entry in entries:
+                                name = entry["context"]
+                                app = entry.get("app_id" if source == "protection" else "integration_id")
+                                if not isinstance(name, str) or not name or (app is not None and type(app) is not int):
+                                    raise ValueError("invalid required check")
+                                parsed.add((name, app))
+                            required.update(parsed)
+                            succeeded += 1
+                        except Exception:
+                            pass
+                    # Both sources must be read: a requirement from an unread
+                    # source is unknown, so the set is unverifiable.
+                    required_cache[cache_key] = required if succeeded == 2 else set()
+                required = required_cache[cache_key]
+                checks_passing = False
+                checks_unverifiable = False
+                if required:
+                    try:
+                        runs_data = json.loads(runner(["gh", "api", f"repos/{repo}/commits/{head}/check-runs?per_page=100"], timeout=15))
+                        runs = runs_data["check_runs"]
+                        if not isinstance(runs, list) or type(runs_data["total_count"]) is not int or runs_data["total_count"] > len(runs):
+                            raise ValueError("incomplete check runs")
+                        latest = {}
+                        for run in runs:
+                            identity = (run["name"], run["app"]["id"])
+                            if type(run["id"]) is not int:
+                                raise ValueError("invalid check run")
+                            if identity not in latest or run["id"] > latest[identity]["id"]:
+                                latest[identity] = run
+                        statuses = {}
+                        if any(app in (None, -1) for _, app in required):
+                            status_data = json.loads(runner(["gh", "api", f"repos/{repo}/commits/{head}/status"], timeout=15))
+                            if not isinstance(status_data["statuses"], list):
+                                raise ValueError("invalid statuses")
+                            for status in status_data["statuses"]:
+                                statuses.setdefault(status["context"], status["state"])
+                        def passes(name, app):
+                            return any(n == name and (app in (None, -1) or app == a)
+                                       and run["status"] == "completed"
+                                       and run["conclusion"] in ("success", "skipped", "neutral")
+                                       for (n, a), run in latest.items()) or (app in (None, -1) and statuses.get(name) == "success")
+                        checks_passing = all(passes(name, app) for name, app in required)
+                    except Exception:
+                        checks_unverifiable = True
+                rollup = row.get("statusCheckRollup")
+                passing_names = set()
+                all_passing = isinstance(rollup, list) and bool(rollup)
+                for check in rollup if isinstance(rollup, list) else []:
+                    if not isinstance(check, dict):
+                        all_passing = False
+                        continue
+                    if check.get("__typename") == "CheckRun":
+                        good = check.get("status") == "COMPLETED" and check.get("conclusion") in ("SUCCESS", "SKIPPED", "NEUTRAL")
+                        name = check.get("name")
+                    else:
+                        good = check.get("__typename") == "StatusContext" and check.get("state") == "SUCCESS"
+                        name = check.get("context")
+                    all_passing = all_passing and good
+                    if good and isinstance(name, str):
+                        passing_names.add(name)
+                reason = ""
+                if (row.get("headRefOid") != head or observations[key].get("headRefOid") != head
+                        or (key in link_heads and link_heads[key] != head)):
+                    reason = "HEAD changed between observations"
+                elif row.get("isDraft"):
+                    reason = "draft"
+                elif row.get("mergeable") != "MERGEABLE":
+                    reason = "mergeability not confirmed"
+                elif not required or checks_unverifiable:
+                    reason = "required check set unverifiable"
+                elif not all_passing or not checks_passing:
+                    reason = "checks missing or not passing"
+                elif not comment["issue_url"].casefold().endswith(f"/repos/{repo}/issues/{number}"):
+                    reason = "review belongs to another PR"
+                # Reviewer identity and independence are attested by the trusted Controller (§1.2).
+                elif not any(re.fullmatch(r"ACCEPT for HEAD (?:`" + re.escape(head) + r"`|" + re.escape(head) + r")\.?", re.sub(r"^(\*\*|__)(.*)\1$", r"\2", line.strip()).strip())
+                             for line in comment["body"].splitlines()):
+                    reason = "review does not accept HEAD"
+                unit = links.get(key)
+                if reason:
+                    result["not_ready"][key] = reason
+                elif unit in parked:
+                    result["not_ready"][key] = "owner parked"
+                else:
+                    qualified.add(key)
+            groups = {}
+            for key in sorted(qualified):
+                unit = links.get(key)
+                publications = {pr for pr, linked_unit in links.items() if linked_unit == unit} if unit is not None else {key}
+                if not publications <= qualified:
+                    result["not_ready"][key] = "linked candidate has a non-ready publication"
+                else:
+                    groups.setdefault(("unit", unit) if unit is not None else ("pr", key), []).append(key)
+            result["ready"] = 0
+            for keys in groups.values():
+                if result["ready"] == 4:
+                    for key in keys:
+                        result["not_ready"][key] = "ready limit reached"
+                else:
+                    result["ready_prs"].extend(keys)
+                    result["ready"] += 1
+            result["active"] = count - result["ready"]
+            result["start_allowed"] = result["active"] < 2 and result["ready"] < 4
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError,
+                KeyError, RecursionError, OverflowError, IndexError) as exc:
+            result.update(active=UNKNOWN, ready=UNKNOWN, start_allowed=False,
+                          ready_prs=[], reason=str(exc) or type(exc).__name__)
+        return result
+
     def observe(self, *, now=None, runner=None, plan=None):
         now = now or datetime.now(timezone.utc)
         result = {"global": UNKNOWN, "limit": WIP_LIMIT, "reason": ""}
+        observations = {}
         try:
+            plan = plan or Path(__file__).resolve().parents[1] / "PLAN.md"
+            repos, review = wip_scope(plan)
+            # The review date is a project calendar day, like the PLAN date.
+            result.update(scope=sorted(repos), scope_review_due=_project_date(plan, now) > review)
             expected, parked = self._active(now)
-            count = self._count(now, runner or t0._runner, plan or Path(__file__).resolve().parents[1] / "PLAN.md",
-                                expected, parked)
+            count = self._count(now, runner or t0._runner, plan, expected, parked, repos, observations)
             result["global"] = count
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError,
                 KeyError, RecursionError, OverflowError) as exc:
             result["reason"] = str(exc) if type(exc) is ValueError else type(exc).__name__
+        if result["global"] != UNKNOWN:
+            try:
+                result["shadow"] = self._shadow(count, observations, repos, parked, runner or t0._runner)
+            except Exception as exc:
+                result["shadow"] = self._shadow_unknown(type(exc).__name__)
+        if "shadow" not in result:
+            result["shadow"] = self._shadow_unknown(result["reason"])
         return result
+
+    @staticmethod
+    def _shadow_unknown(reason):
+        return {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": 4,
+                "total_limit": 6, "start_allowed": False, "ready_prs": [],
+                "not_ready": {}, "reason": reason,
+                "verified": ["head", "draft", "required_checks", "review_binding", "mergeable", "scope"],
+                "controller_attested": ["authorization_scope", "implementation_complete", "side_effects_known", "receipts", "only_owner_merge_remaining"]}
 
     def admit(self, task_id, packet, *, now=None, runner=None, plan=None):
         now = now or datetime.now(timezone.utc)

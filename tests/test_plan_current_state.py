@@ -91,8 +91,8 @@ def test_live_draft_open_and_empty_inventory_are_not_global_wip(plan):
 def test_real_plan_is_short_and_contains_limits_not_index_or_history():
     state = query(ROOT / "PLAN.md")
     human = current.format_human(state)
-    assert state["source"]["capability_ref"] == "PLAN.md:110"
-    assert "capability_ref=PLAN.md:110" in human
+    assert state["source"]["capability_ref"] == "PLAN.md:112"
+    assert "capability_ref=PLAN.md:112" in human
     assert "M6" in state["north_star"]
     assert "#334" in state["priority"] and "已啟用" in state["mode"]
     for term in ("Owner", "600 Credits", "凍結"):

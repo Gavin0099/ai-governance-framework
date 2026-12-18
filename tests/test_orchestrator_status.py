@@ -10,6 +10,7 @@ from threading import Event
 
 import pytest
 
+from governance_tools import orchestrator_status
 from governance_tools.orchestrator_status import advance, main, reconcile_report, repair_trigger
 
 
@@ -510,7 +511,10 @@ def test_advance_freezes_packet_and_run_state_binding(advance_flow):
 
 @pytest.mark.parametrize("change", [None, {"expected_head": "c" * 40}, {"approved_profiles": []},
                                     {"worktree": "other-worktree"}])
-def test_advance_cannot_reuse_terminal_state_under_changed_authority(advance_flow, change):
+def test_advance_cannot_reuse_terminal_state_under_changed_authority(advance_flow, change, monkeypatch):
+    # The fixture worktrees are labels, not repositories. Repository admission
+    # is covered in test_auto01b_admission_scope; this test isolates reuse.
+    monkeypatch.setattr(orchestrator_status, "_governed_worktree", lambda _worktree: False)
     create, execute, state_path = advance_flow
     approved = create([advance_route("first")])
     authority = {"expected_head": TARGET, "worktree": "fixture-worktree", "approved_profiles": ["primary"]}

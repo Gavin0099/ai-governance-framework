@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 from uuid import uuid4
@@ -768,6 +769,68 @@ def reconcile_report(task_packet):
             "reserved": reserved, "held_count": len(held), "held": held}
 
 
+_GITHUB_REMOTE = re.compile(r"(?:https://github\.com/|git@github\.com:)([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?",
+                            re.IGNORECASE)
+# Files that identify a Framework checkout whatever its remotes say.
+_FRAMEWORK_MARKERS = ("governance/SYSTEM_PROMPT.md", "governance_tools/plan_current_state.py")
+
+
+def _governed_worktree(worktree):
+    """Return whether dispatch from this worktree needs WIP admission.
+
+    Every raw and effective (``insteadOf``-rewritten) fetch and push URL of
+    every remote counts, so a declared repository under any remote name or
+    URL rewrite is found. A Framework checkout (both marker files at its top
+    level) is governed by content while the Framework is declared, whatever
+    its remotes. A Git failure, an unparseable URL, or an unreadable scope
+    with a remote present is governed.
+
+    Known limit: identity is inferred, not bound. A declared repository other
+    than the Framework, or a checkout missing a marker file, is recognised only
+    through its remote URLs; with no remote it is treated as local scratch and
+    with only undeclared GitHub remotes as outside the scope. The trusted
+    Controller must not dispatch governed work from such a checkout.
+    """
+    from governance_tools.composed_hook import _git_environment
+    from governance_tools.plan_current_state import FRAMEWORK, wip_scope
+
+    try:
+        scope, _ = wip_scope(Path(__file__).resolve().parents[1] / "PLAN.md")
+    except (OSError, ValueError):
+        scope = None
+
+    def git(*args, ok=(0,)):
+        result = subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True,
+                                timeout=15, env=_git_environment())
+        # Decide by exit code only: Git messages are localized.
+        if result.returncode not in ok:
+            raise ValueError("unverifiable repository identity")
+        return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+    try:
+        root = Path(git("rev-parse", "--show-toplevel")[0])
+        if (scope is None or FRAMEWORK.casefold() in scope) and all(
+                (root / marker).is_file() for marker in _FRAMEWORK_MARKERS):
+            return True
+        urls = []
+        for name in git("remote"):
+            for key in ("url", "pushurl"):
+                urls += git("config", "--get-all", f"remote.{name}.{key}", ok=(0, 1))
+            urls += git("remote", "get-url", "--all", name)
+            urls += git("remote", "get-url", "--push", "--all", name)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return True
+    if not urls:
+        return False
+    if scope is None:
+        return True
+    for url in urls:
+        match = _GITHUB_REMOTE.fullmatch(url)
+        if not match or match.group(1).casefold() in scope:
+            return True
+    return False
+
+
 def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authority_binding: dict | None = None, o300=None):
     """Advance an approved packet in the foreground, with two workers per Run State.
 
@@ -780,6 +843,9 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     adapter-qualified evidence, with native observations only when available.
     A reservation is recorded before an adapter starts. An ambiguous attempt
     is kept for reconciliation without automatically starting a replacement.
+    WIP admission applies by repository only when ``authority_binding`` names
+    the ``worktree``; both dispatch adapters always supply it, and any other
+    caller dispatching governed work must supply it too.
     """
     if authority_binding is not None:
         if not isinstance(authority_binding, dict):
@@ -799,9 +865,11 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     # Both dispatch adapters converge here. Check once per approved candidate,
     # before the first reservation, never once per worker or retry.
     admission = None
-    if o300 is not None or task_id.casefold().startswith("o300"):
+    governed = authority_binding is not None and "worktree" in authority_binding and _governed_worktree(authority_binding["worktree"])
+    if o300 is not None or task_id.casefold().startswith("o300") or governed:
         if o300 is None:
-            admission = {"global": UNKNOWN, "allowed": False, "reason": "missing O300 inventory"}
+            admission = {"global": UNKNOWN, "allowed": False, "reason":
+                         "missing WIP admission inventory for governed repository" if governed else "missing O300 inventory"}
         else:
             admission = o300.admit(task_id, packet_path)
         if admission["allowed"] is not True:

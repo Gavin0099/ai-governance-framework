@@ -16,16 +16,19 @@ from governance_tools import state_generator
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "PLAN.md"
 OPEN_RANGES = {
-    23: 23, 24: 24, 138: 138,
-    145: 145, 146: 146, 147: 147, 148: 148, 149: 149,
-    152: 152, 153: 153, 154: 154, 155: 155, 156: 156, 157: 157,
-    158: 158, 159: 159, 162: 162, 163: 163, 164: 164,
+    24: 24, 140: 140,
+    147: 147, 148: 148, 149: 149, 150: 150, 151: 151,
+    154: 154, 155: 155, 156: 156, 157: 157, 158: 158, 159: 159,
+    160: 160, 161: 161, 164: 164, 165: 165, 166: 166,
 }
+# PLAN.md:23 records Controller housekeeping as a plain note, not a checkbox
+# (AUTO-01a §1.7), so it must never surface as an open or active item.
+HOUSEKEEPING_LINE = 23
 # Current State, owner limits, admission, WIP, M6, M5, F01-F30, capability
 # evidence, phase posture, standing restrictions and both consumed R0 grants.
 CONSTRAINT_RANGES = [
-    (3, 21), (29, 31), (33, 41), (42, 49), (50, 59), (60, 72),
-    (73, 109), (110, 131), (132, 139), (166, 173), (179, 192), (193, 200),
+    (3, 21), (30, 32), (34, 42), (43, 51), (52, 61), (62, 74),
+    (75, 111), (112, 133), (134, 141), (168, 175), (181, 194), (195, 202),
 ]
 
 
@@ -178,8 +181,15 @@ def test_real_plan_every_current_checkbox_has_exact_full_text_and_lines(real_sum
         assert actual[start]["text"] == expected
         assert expected in human
         assert f"PLAN.md:{start}-{end}" in human
-    active, p3 = (23, 162) if plan_path == PLAN else (79, 2360)
-    assert actual[active]["status"] == "in_progress"
+    if plan_path == PLAN:
+        p3 = 164
+        assert HOUSEKEEPING_LINE not in actual
+        # The Current Sprint (PLAN.md:22-25) has no in-progress item; Phase E (140) still is.
+        assert not [n for n, item in actual.items() if n < 26 and item["status"] == "in_progress"]
+        assert actual[140]["status"] == "in_progress"
+    else:
+        p3 = 2360
+        assert actual[79]["status"] == "in_progress"
     assert actual[p3]["priority"] == "P3"
     assert real_summary["backlog_open"] == {"P0": 0, "P1": 5, "P2": 8}
     assert state_generator.parse_backlog_counts("\n".join(lines)) == real_summary["backlog_open"]
@@ -225,7 +235,7 @@ def test_real_plan_decisions_have_date_effect_and_source_range(real_summary, pla
     decisions = {d["line"]: d for d in real_summary["decision_index"]}
     # Owner direction and the retained R0 decisions. Prior grants live in
     # the immutable history snapshot linked by the current plan.
-    required = [26, 179, 193] if plan_path == PLAN else BASE_DECISIONS
+    required = [26, 181, 195] if plan_path == PLAN else BASE_DECISIONS
     for start in required:
         decision = decisions[start]
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", decision["date"])
@@ -253,10 +263,9 @@ def test_real_plan_legacy_keys_keep_types_and_phase_e_uses_current_sprint(real_s
         assert "Wave A" in real_summary["open_sprint_items"][0]
         assert any("reviewable" in item for item in real_summary["open_sprint_items"])
         return
-    assert len(real_summary["open_sprint_items"]) == 2
+    assert len(real_summary["open_sprint_items"]) == 1
     assert real_summary["open_phase_e_tasks"] == real_summary["open_sprint_items"]
-    assert "UNKNOWN" in real_summary["open_sprint_items"][0]
-    assert "後續獨立工作待授權" in real_summary["open_sprint_items"][1]
+    assert "後續獨立工作待授權" in real_summary["open_sprint_items"][0]
 
 
 def test_current_summary_retains_original_limits_and_pending_sources():
