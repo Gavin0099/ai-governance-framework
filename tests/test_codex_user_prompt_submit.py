@@ -226,6 +226,62 @@ def test_context_evidence_compares_full_l2_files_with_native_entry(project, subm
     assert domain_upgrade["level"] == "L1" and domain_upgrade["upgraded"] is True
 
 
+def test_context_evidence_applies_risk_floor_and_disables_summary(project, submit, monkeypatch, tmp_path):
+    from governance_tools import framework_versioning
+    from governance_tools.framework_risk_signal import write_risk_signal
+    from runtime_hooks.core import context_selection
+
+    monkeypatch.delenv("AI_GOVERNANCE_CONTRACT", raising=False)
+    framework = tmp_path / "framework"
+    write_risk_signal(framework, ["summary_first_gate"], "critical", "test")
+    monkeypatch.setattr(framework_versioning, "repo_root_from_tooling", lambda: framework)
+    (project / "governance").mkdir()
+    (project / "governance/AGENT.md").write_text("---\ndefault_load: on-demand\n---\nRules", encoding="utf-8")
+    (project / "contract.yaml").write_text("documents:\n  - full.md\n", encoding="utf-8")
+    (project / "full.md").write_text("Full document", encoding="utf-8")
+    summary = project / "summary.md"
+    summary.write_text("Summary", encoding="utf-8")
+    monkeypatch.setattr(context_selection, "load_domain_summary", lambda _: {
+        "source": str(summary), "content": "Summary",
+    })
+
+    assert submit(event("Fix typo")).err == ""
+    evidence = json.loads((project / "artifacts/runtime/level-floor" / KNOWN_RECORD_NAME).read_bytes())["context_evidence"]
+    assert evidence["level"] == "L1" and evidence["upgraded"] is True
+    assert evidence["upgrade_reasons"] == ["risk_signal:min_task_level=L1"]
+    assert "governance/AGENT.md" in evidence["selected"]
+    assert "full.md" in evidence["selected"] and "summary.md" not in evidence["selected"]
+
+
+def test_context_evidence_signal_read_failure_is_unknown_and_hook_succeeds(project, submit, monkeypatch):
+    from governance_tools import framework_risk_signal
+
+    def fail(_):
+        raise OSError("private signal error")
+
+    monkeypatch.setattr(framework_risk_signal, "read_risk_signal", fail)
+    assert submit(event()).err == ""
+    record = json.loads((project / "artifacts/runtime/level-floor" / KNOWN_RECORD_NAME).read_bytes())
+    evidence = record["context_evidence"]
+    assert evidence["level"] == evidence["selected"] == evidence["upgraded"] == "UNKNOWN"
+    assert evidence["unavailable_reason"] == "risk_signal_unavailable"
+    assert "private signal error" not in json.dumps(record)
+
+
+def test_context_evidence_upgrade_without_loads_has_reason(project, submit, monkeypatch):
+    from governance_tools import framework_risk_signal
+
+    monkeypatch.setattr(framework_risk_signal, "read_risk_signal", lambda _: None)
+    monkeypatch.setattr(classifier, "detect_task_level", lambda _: "L0")
+    monkeypatch.setattr(classifier, "apply_upgrade_triggers", lambda *args, **kwargs: ("L1", []))
+    (project / "governance").mkdir()
+    (project / "governance/AGENT.md").write_text("---\ndefault_load: always\n---\nRules", encoding="utf-8")
+    assert submit(event()).err == ""
+    evidence = json.loads((project / "artifacts/runtime/level-floor" / KNOWN_RECORD_NAME).read_bytes())["context_evidence"]
+    assert evidence["level"] == "L1" and evidence["upgraded"] is True
+    assert evidence["upgrade_reasons"] == ["upgrade_trigger_without_additional_loads"]
+
+
 def test_context_evidence_is_unknown_on_missing_l2_document(project, submit, monkeypatch):
     monkeypatch.delenv("AI_GOVERNANCE_CONTRACT", raising=False)
     (project / "contract.yaml").write_text("documents:\n  - missing.md\n", encoding="utf-8")
