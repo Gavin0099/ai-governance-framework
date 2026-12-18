@@ -112,7 +112,7 @@ For example, from the Framework root, inspect one active local candidate.
 Replace the timestamp with the actual time of the complete reconciliation.
 
 ```bash
-python -m governance_tools.plan_current_state --unit O300-F26 --consumer Gavin0099/Bookstore-Scraper --complete-at 2026-12-14T03:00:00Z
+python -m governance_tools.plan_current_state --unit O300-F26 --complete-at 2026-12-14T03:00:00Z
 ```
 
 * Supply each active global candidate as `--unit ID[=PACKET]`, including
@@ -120,8 +120,13 @@ python -m governance_tools.plan_current_state --unit O300-F26 --consumer Gavin00
   Use the same ID across sessions, one authoritative packet per ID, and separate
   IDs for independent candidates. Reconcile every in-progress sprint row by
   its leading ID. Missing or stale PLAN information cannot release a slot.
-* Framework PRs are queried automatically. Include Bookstore-Scraper and
-  repeat `--consumer OWNER/REPO` for every additional authorized Consumer.
+* Every repository named on the PLAN line `計數範圍：` in `WIP 條件` is
+  queried automatically: the Framework only since the 2026-12-14 Owner ruling.
+  `--consumer OWNER/REPO` is optional; if given, it must list exactly the
+  declared repositories other than the Framework. Widening or narrowing the
+  scope is an Owner decision recorded on that PLAN line, never a command-line
+  choice. A missing or malformed line gives UNKNOWN. After its review date the
+  result reports `scope_review_due` and keeps the declared scope.
   Bind a local unit to its published candidate with
   `--unit-pr ID OWNER/REPO#N FULL_HEAD`. For the same confirmed candidate
   spanning repositories, repeat the binding once per repository. Never
@@ -150,9 +155,24 @@ and acceptance path. Keep the existing approved digest and route controls.
   authorized scope (repair, test, review or delivery). This remains possible
   at capacity and when other sources fail. It cannot restart parked work.
 
-Use an `O300-` task ID for new O300 packets. Such IDs without inputs are
-held. For legacy IDs the controller must explicitly select the O300 action.
-Unmarked generic packets retain their existing behavior. A WIP hold returns
+Admission applies, whatever the task ID, to every dispatch from a worktree
+that belongs to the declared scope; without the inventory it is held before
+reservation. A worktree belongs to the scope when any raw or effective
+(`insteadOf`/`pushInsteadOf`-rewritten) fetch or push URL of any remote names
+a declared GitHub repository, or, while the Framework is declared, when the
+worktree contains the Framework itself. An unparseable URL, a Git failure, or
+an unreadable scope declaration while a remote exists is held too. `O300-` IDs
+without inputs are still held. Only a worktree with no remote and no Framework
+content (a local scratch repository), or one whose every URL names an
+undeclared GitHub repository, keeps its existing behavior. Both dispatch
+adapters pass the worktree; a direct `advance` caller must pass it as well.
+Known limit: identity is inferred, not bound. A declared repository other than
+the Framework, or a Framework checkout missing either marker file
+(`governance/SYSTEM_PROMPT.md`, `governance_tools/plan_current_state.py`), is
+recognised only through its remote URLs, so such a checkout whose remotes were
+removed or all point elsewhere is not recognised. The trusted
+controller must not dispatch governed work from such a checkout. Binding each
+candidate to an explicit target repository belongs to AUTO-01c. A WIP hold returns
 exit 2 before reservation. A positive WIP decision grants no route, push or
 merge authority. Recheck these assumptions when the portfolio or controller
 changes, or when concurrent admission becomes possible.

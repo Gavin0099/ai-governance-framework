@@ -24,7 +24,9 @@ REQUEST = current.O300(start="O300-new", qualified_by="Owner #334, defect A, pre
 
 @pytest.fixture
 def sources(plan, monkeypatch):
-    plan.write_text(plan.read_text(encoding="utf-8").replace("- [>] Live", "- [ ] Waiting"), encoding="utf-8")
+    text = plan.read_text(encoding="utf-8").replace("- [>] Live", "- [ ] Waiting")
+    text += "\n### WIP 條件（Owner 核准，已啟用）\n- 計數範圍：Gavin0099/ai-governance-framework, Gavin0099/Bookstore-Scraper；依據 2026-12-14 Owner 裁決；複查 2026-12-28。\n"
+    plan.write_text(text, encoding="utf-8")
     rows = {current.FRAMEWORK: [], CONSUMER.lower(): []}
 
     def runner(args, *, timeout):
@@ -43,6 +45,8 @@ def sources(plan, monkeypatch):
 
     read = current._plan
     monkeypatch.setattr(current, "_plan", lambda path, now: read(plan, now))
+    read_scope = current.wip_scope
+    monkeypatch.setattr(current, "wip_scope", lambda path: read_scope(plan))
     monkeypatch.setattr(current, "datetime", Clock)
     monkeypatch.setattr(current.t0, "_runner", runner)
     return rows
@@ -187,7 +191,7 @@ def test_one_explicit_candidate_published_across_repos_counts_once(sources):
 
 
 @pytest.mark.parametrize("changes", [
-    {"consumers": ()}, {"consumers": ("other/Bookstore-Scraper",)},
+    {"consumers": ("other/Bookstore-Scraper",)},
     {"units": ("missing=not-present.md",)}, {"complete_at": None},
     {"complete_at": "2026-12-14T02:54:59Z"}, {"complete_at": "2026-12-14T03:01:00Z"},
     {"complete_at": "invalid"}, {"units": ("a=x", "a=y")},
@@ -243,6 +247,7 @@ def test_delivery_cli_holds_before_patch_or_worker_when_consumer_is_missing(prod
         "--approved-packet-sha256", packet["packet_sha256"], "--delivery-worktree", str(candidate),
         "--allow-path", "counter.txt", "--approved-profile", "gpt-6.1-terra", "--test-file", "test_counter.py",
         "--o300-start", "counter-improvement", "--complete-at", NOW.isoformat(), "--qualified-by", "Owner scope B",
+        "--consumer", "other/repository",
     ]) == 2
     assert json.loads(capsys.readouterr().out)["wip"]["global"] == "UNKNOWN"
     assert (candidate / "counter.txt").read_bytes() == b"1\n"

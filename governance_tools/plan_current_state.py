@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -14,7 +14,7 @@ import sys
 from governance_tools import t0_delivery_status as t0
 from governance_tools.governance_update_reporting import _markdown_table_cells
 from governance_tools.orchestrator_status import UNKNOWN, evaluate_many, inspect_inventory, unit_inventory
-from governance_tools.plan_freshness import check_freshness, parse_header_fields
+from governance_tools.plan_freshness import _project_date, check_freshness, parse_header_fields
 from governance_tools.state_generator import plan_source_lines
 from scripts.plan_summary import build_plan_summary
 
@@ -79,6 +79,36 @@ def _plan(path, now):
 
 FRAMEWORK = "Gavin0099/ai-governance-framework"
 WIP_LIMIT = 2
+
+
+def wip_scope(path):
+    """Read the Owner's scope independently of PLAN freshness."""
+    error = "missing or invalid WIP scope declaration"
+    try:
+        raw = path.read_bytes()
+        summary = build_plan_summary(path, path.parent)
+        if summary["source"]["sha256"] != hashlib.sha256(raw).hexdigest() or path.read_bytes() != raw:
+            raise ValueError(error)
+        lines, code = plan_source_lines(raw.decode("utf-8"))
+        sections = [s for s in summary["section_index"]
+                    if s["heading"] == "WIP 條件（Owner 核准，已啟用）"]
+        if len(sections) != 1:
+            raise ValueError(error)
+        section = sections[0]
+        declarations = [lines[i - 1] for i in range(section["line"] + 1, section["end_line"] + 1)
+                        if i not in code and lines[i - 1].startswith("- 計數範圍：")]
+        if len(declarations) != 1:
+            raise ValueError(error)
+        match = re.fullmatch(r"- 計數範圍：([^；]+)；依據 .+；複查 (\d{4}-\d{2}-\d{2})。", declarations[0])
+        if not match:
+            raise ValueError(error)
+        repos = match.group(1).casefold().split(", ")
+        if (any(not re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", repo) for repo in repos)
+                or len(set(repos)) != len(repos)):
+            raise ValueError(error)
+        return set(repos), date.fromisoformat(match.group(2))
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise ValueError(error) from exc
 
 
 def _open_prs(runner, repo=FRAMEWORK):
@@ -162,7 +192,7 @@ class O300:
             parked.add(key)
         return expected, parked
 
-    def _count(self, now, runner, plan, expected, parked):
+    def _count(self, now, runner, plan, expected, parked, repos):
         if not self.complete_at or not timedelta(0) <= now - datetime.fromisoformat(
                 self.complete_at) <= timedelta(minutes=5):
             raise ValueError("missing or stale complete inventory")
@@ -176,12 +206,12 @@ class O300:
             # be waiting for CI, review or Owner acceptance.
             if expected[key] is not None and status == UNKNOWN:
                 raise ValueError("invalid Task Packet or Run State")
-        repos = {repo.casefold() for repo in self.consumers}
-        if ("gavin0099/bookstore-scraper" not in repos
-                or any(not re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", repo) for repo in repos)):
-            raise ValueError("incomplete O300 repository coverage")
+        # --consumer names the declared repositories other than the Framework.
+        if self.consumers and {repo.casefold() for repo in self.consumers} != repos - {FRAMEWORK.casefold()}:
+            raise ValueError("consumer list conflicts with declared WIP scope")
         prs = {}
-        for repo in [FRAMEWORK, *sorted(repos - {FRAMEWORK.casefold()})]:
+        # Exactly the Owner-declared repositories, Framework first when declared.
+        for repo in [FRAMEWORK] * (FRAMEWORK.casefold() in repos) + sorted(repos - {FRAMEWORK.casefold()}):
             for number, (head, _) in _open_prs(runner, repo).items():
                 prs[f"{repo.casefold()}#{number}"] = head
         # Repeated session observations are idempotent. The same approved
@@ -203,9 +233,12 @@ class O300:
         now = now or datetime.now(timezone.utc)
         result = {"global": UNKNOWN, "limit": WIP_LIMIT, "reason": ""}
         try:
+            plan = plan or Path(__file__).resolve().parents[1] / "PLAN.md"
+            repos, review = wip_scope(plan)
+            # The review date is a project calendar day, like the PLAN date.
+            result.update(scope=sorted(repos), scope_review_due=_project_date(plan, now) > review)
             expected, parked = self._active(now)
-            count = self._count(now, runner or t0._runner, plan or Path(__file__).resolve().parents[1] / "PLAN.md",
-                                expected, parked)
+            count = self._count(now, runner or t0._runner, plan, expected, parked, repos)
             result["global"] = count
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError,
                 KeyError, RecursionError, OverflowError) as exc:
