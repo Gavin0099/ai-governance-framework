@@ -18,12 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "PLAN.md"
 # W14, M1702 and M0659 remain explicit completed items on the current PLAN.
 COMPLETED_BOUNDARY_RANGES = {
-    170: 170, 171: 171, 172: 172,
+    172: 172, 173: 173, 174: 174,
 }
 # Current restrictions, linked evidence and consumed grants after #334.
 RELOCATED_CONSTRAINT_RANGES = [
-    (29, 31), (33, 40), (42, 48), (50, 58), (60, 71), (73, 108),
-    (110, 130), (168, 169), (179, 191), (193, 200),
+    (30, 32), (34, 41), (43, 50), (52, 60), (62, 73), (75, 110),
+    (112, 132), (170, 171), (181, 193), (195, 202),
 ]
 
 
@@ -92,7 +92,7 @@ def test_real_plan_every_matching_completed_boundary_has_full_text_in_its_sectio
         assert f"PLAN.md:{start}-{end} | completed |" in section
         assert expected in section, f"Missing full completed boundary at PLAN.md:{start}-{end}"
     # These were missed by the original evaluation; none becomes pending work.
-    assert ({170, 171, 172} if path == PLAN else {54, 911, 2434}).issubset(actual)
+    assert ({172, 173, 174} if path == PLAN else {54, 911, 2434}).issubset(actual)
     assert {t["line"] for t in summary["open_items"]}.isdisjoint(actual)
 
 
