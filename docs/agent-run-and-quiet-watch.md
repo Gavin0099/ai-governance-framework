@@ -101,6 +101,16 @@ start. Only the trusted controller that owns the Run State reconciles it.
 
 ### O300 WIP
 
+Use --ready OWNER/REPO#N HEAD REVIEW_REF to request a verified shadow
+Ready classification. The shadow output reports the counts and hypothetical
+start decision; live admission remains unchanged until Owner enablement.
+The output labels checks performed by the tool separately from Controller
+attestations: authorization and change scope, implementation completion, known
+side effects, receipts, and only the Owner merge decision remaining. Reviewer
+identity and independence are attested by the trusted Controller; review records
+use the same account. Dependencies on an unmerged Ready candidate are also a
+Controller rule: this tool has no dependency input and does not verify them.
+
 Apply after explicit Owner activation and merge. Use the approved Mission
 inventory above across **all** sessions, worktrees and repositories. One
 controller must serialize starts, record each start in that inventory before

@@ -87,7 +87,8 @@ worker's report, a label or a title is not evidence.
    accepting verdict and no unresolved blocking finding. A review that is still
    running, partial or not bound to the HEAD does not qualify.
 4. The required check set on the base branch has all succeeded on that HEAD.
-5. Current-base integration evidence is valid under the Merge Authority Contract.
+5. Current-base integration evidence is checked at merge time for the next
+   candidate under the Merge Authority Contract, not as a Ready condition.
 6. No side effect is unconfirmed. `--reconcile` reports `liveness: UNKNOWN` by
    design, so `reserved_count = 0` alone is not enough: the Controller must also
    confirm that no invocation for the candidate is still running and that the
@@ -104,25 +105,22 @@ slot frees; new starts are already frozen while Ready is full (§1.2).
 
 ### 1.4 Invalidation and return
 
+Amended 2026-12-18 by Owner instruction (relayed); amendment adopted only when the Owner accepts this PR.
+
 - A change of HEAD, required check set or result, authorization, dependency or
-  integration evidence revokes Ready at once. The record is kept and the
+  integration evidence (other than the base-only advance below) revokes Ready at once. The record is kept and the
   candidate returns to Active for finishing.
 - If a return makes Active exceed 2, new starts freeze. Finishing continues under
   the finish exception. Nothing is dropped, re-dispatched or parked by the
   Controller.
-- **Base-only advance (HEAD unchanged).** Base drift invalidates the
-  integration evidence (Merge Authority Contract, "Integration checks for the
-  current target tip"), so Ready is revoked and the candidate returns to Active
-  like any other invalidation. Its first finishing step is to refresh the
-  current-base integration evidence. Base drift does not invalidate the head's
-  own checks, the independent review or the exact-HEAD Owner attestation, so
-  those are not redone. Once fresh evidence passes, the Controller re-checks
-  §1.3 and the candidate returns to Ready. If GitHub requires updating the
-  branch, HEAD changes and the exact-HEAD rules apply again.
-- *Consequence, stated for adoption:* every merge advances the base, so the
-  other Ready candidates return to Active until refreshed. If that makes Active
-  exceed 2, new starts freeze for that period while the refreshes run under the
-  finish exception.
+- **Base-only advance (HEAD unchanged).** Base drift keeps the candidate Ready.
+  Before merging the next candidate, refresh its integration evidence for the
+  current target tip under the unchanged Merge Authority Contract. If refresh
+  requires a branch update, HEAD changes and Ready is revoked under the first
+  bullet. A failed refresh returns that candidate to Active.
+- *Consequence, stated for adoption:* refresh only the next merge candidate;
+  do not rerun integration CI for every remaining Ready PR as main advances.
+  Existing exact-HEAD review, checks and Owner attestation conditions remain.
 - A Ready candidate does not satisfy a dependency on its merged result. A slice
   that needs it waits for the merge.
 
@@ -179,8 +177,9 @@ re-dispatched or parked by the Controller.
 | P1, P2 (finish at capacity), P3 (Owner parking) | Unchanged |
 | N1–N6 (offline, stale inventory, coverage, park review, stale HEAD link, relabel) | Unchanged; N3 now uses the declared scope (§1.5) |
 
-New negatives: fake Ready (missing review, CI or integration evidence), wrong
-HEAD or base, Ready full, Active over limit after return, incomplete inventory,
+New negatives: fake Ready (missing review or CI evidence), wrong HEAD, failed or
+missing merge-time refresh for the next merge candidate (base-only drift keeps Ready, §1.4),
+Ready full, Active over limit after return, incomplete inventory,
 restart, duplicate ID, and a dependency on an unmerged Ready candidate.
 
 ## 2. AUTO-02a — Mission batch pre-authorization contract
