@@ -284,6 +284,27 @@ def test_cli_consumes_native_json_without_generated_id(repo):
     assert read_session_envelope("known-session",repo)["provider"] == "codex"
 
 
+def test_submit_evidence_keeps_codex_native_stdout_byte_identical(repo):
+    adapters = Path(__file__).resolve().parents[1] / "runtime_hooks/adapters/codex"
+    (repo / "AGENTS.md").write_text("Existing native entry instructions", encoding="utf-8")
+
+    def invoke(script, payload):
+        return subprocess.run(
+            [sys.executable, "-B", str(adapters / script), "--project-root", str(repo)],
+            input=json.dumps(payload).encode("utf-8"), capture_output=True, check=True, timeout=15,
+        ).stdout
+
+    before = invoke("session_start.py", event(repo))
+    prompt_output = invoke("user_prompt_submit.py", {
+        "hook_event_name": "UserPromptSubmit", "session_id": "known-session",
+        "turn_id": "turn-1", "prompt": "Fix a typo",
+    })
+    after = invoke("session_start.py", event(repo))
+    assert prompt_output == b""
+    assert before == after == f"{{}}{os.linesep}".encode("ascii")
+    assert len(list((repo / "artifacts/runtime/level-floor").glob("*.jsonl"))) == 1
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows native transport")
 def test_installed_windows_command_transports_stdin_and_space_paths(repo):
     install(repo)

@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import runtime_hooks.core.pre_task_check as pre_task_check
+from runtime_hooks.core import context_selection
 
 
 class _FreshnessStub:
@@ -606,7 +607,7 @@ def test_pre_task_check_human_output_includes_decision_boundary_effect(local_tmp
 
 def test_pre_task_check_runtime_injection_escalates_when_summary_first_degrades_context(local_tmp_dir, monkeypatch):
     monkeypatch.setattr(pre_task_check, "check_freshness", lambda _: _FreshnessStub())
-    monkeypatch.setattr(pre_task_check, "load_domain_summary", lambda _: {"domain": "summary-only"})
+    monkeypatch.setattr(context_selection, "load_domain_summary", lambda _: {"domain": "summary-only"})
     (local_tmp_dir / "PLAN.md").write_text("> **Owner**: Tester\n", encoding="utf-8")
     (local_tmp_dir / "contract.yaml").write_text(
         "name: injection-contract\n"
@@ -637,7 +638,7 @@ def test_pre_task_check_runtime_injection_escalates_when_summary_first_degrades_
 
 def test_pre_task_check_human_output_includes_runtime_injection_effect(local_tmp_dir, monkeypatch):
     monkeypatch.setattr(pre_task_check, "check_freshness", lambda _: _FreshnessStub())
-    monkeypatch.setattr(pre_task_check, "load_domain_summary", lambda _: {"domain": "summary-only"})
+    monkeypatch.setattr(context_selection, "load_domain_summary", lambda _: {"domain": "summary-only"})
     (local_tmp_dir / "PLAN.md").write_text("> **Owner**: Tester\n", encoding="utf-8")
     (local_tmp_dir / "contract.yaml").write_text(
         "name: injection-contract\n"
@@ -665,7 +666,7 @@ def test_pre_task_check_human_output_includes_runtime_injection_effect(local_tmp
 
 def test_pre_task_check_adds_advisory_large_file_consumption_observation(local_tmp_dir, monkeypatch):
     monkeypatch.setattr(pre_task_check, "check_freshness", lambda _: _FreshnessStub())
-    monkeypatch.setattr(pre_task_check, "load_domain_summary", lambda _: {"domain": "summary-only"})
+    monkeypatch.setattr(context_selection, "load_domain_summary", lambda _: {"domain": "summary-only"})
     (local_tmp_dir / "PLAN.md").write_text("> **Owner**: Tester\n", encoding="utf-8")
     large_doc = local_tmp_dir / "AGENTS.base.md"
     large_doc.write_text("\n".join(f"line {i}" for i in range(250)), encoding="utf-8")
@@ -702,7 +703,7 @@ def test_pre_task_check_adds_advisory_large_file_consumption_observation(local_t
 
 def test_pre_task_check_human_output_includes_consumption_observation(local_tmp_dir, monkeypatch):
     monkeypatch.setattr(pre_task_check, "check_freshness", lambda _: _FreshnessStub())
-    monkeypatch.setattr(pre_task_check, "load_domain_summary", lambda _: {"domain": "summary-only"})
+    monkeypatch.setattr(context_selection, "load_domain_summary", lambda _: {"domain": "summary-only"})
     (local_tmp_dir / "PLAN.md").write_text("> **Owner**: Tester\n", encoding="utf-8")
     large_doc = local_tmp_dir / "AGENTS.base.md"
     large_doc.write_text("\n".join(f"line {i}" for i in range(250)), encoding="utf-8")
