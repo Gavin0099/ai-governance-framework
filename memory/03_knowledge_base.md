@@ -824,3 +824,17 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: fcd36be9
 - Test evidence: memory/evidence/issue-404-final-pytest.json (68 scoped tests passed)
 - Daily record: memory/2026-12-14.md (memory_record, commit fcd36be9)
+
+## CANDIDATE / UNREVIEWED: PLAN date checks must use the project calendar
+- Root cause: PLAN `最後更新` is written in the project's local date, but freshness and the future-date guard compared it with the UTC date, so a PLAN updated in Taipei 00:00-07:59 was rejected as a future date and the 7/14-day boundaries were off by 8 hours.
+- Fix: A fixed `.governance/plan-utc-offset` (`±HH:MM`, beside PLAN.md) defines the project date; absent means UTC; invalid offsets or a naive `now` fail closed.
+- Fix commit: 7fd8612f (merged 46908f45)
+- Test evidence: reviewer reran 115 scoped tests and 289 tests on the merged tree; CI Governance Check passed on 2179877c.
+- Daily record: memory/2026-12-18.md (memory_record, commit 2179877c)
+
+## CANDIDATE / UNREVIEWED: Risk floors must not adjust the initial classification
+- Root cause: RA-03A changed `detect_task_level` (stripping L2 keywords from documentation-led clauses, then quoted text) at the same time as adding a floor, so each rule fix opened a new downgrade path; separately, pairing every action with every object over the gap text was cubic.
+- Fix: Keep `detect_task_level` identical to base and add the floor only in `apply_upgrade_triggers` with an explicit level order, so results cannot fall below base by construction; index break positions for pairing.
+- Fix commit: 8ef3013e, 185db7c1 (merged e88734cd)
+- Test evidence: 917 passed 2 skipped on 185db7c1; held-out and fuzz comparisons found 0 results below base.
+- Daily record: memory/2026-12-18.md (memory_record, commit 779c7098)
