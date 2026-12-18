@@ -9,6 +9,8 @@ import sys
 
 import pytest
 from governance_tools import pre_push_installation_integrity as p5
+from governance_tools.external_governance_submodule_updater import _preexisting_unmanaged_hook_overlaps
+from governance_tools.hook_install_validator import validate_hook_install
 
 ROOT = Path(__file__).resolve().parents[1]
 GIT = shutil.which('git')
@@ -185,7 +187,7 @@ def test_shipped_scanner_exact_identity():
 def test_receipt_identity_without_native_execution(tmp_path, monkeypatch, failure):
     # Pure receipt checks remain portable; this does not qualify a native hook.
     monkeypatch.setattr(p5, 'require_supported_platform', lambda: None)
-    repo=tmp_path/'repo'; hooks=repo/'.git/hooks'; hooks.mkdir(parents=True)
+    repo=tmp_path/'repo'; command('init',str(repo)); hooks=repo/'.git/hooks'
     framework=tmp_path/'framework'; (framework/'governance_tools/profiles').mkdir(parents=True)
     for name in (p5.VERIFIER, p5.TEMPLATE): shutil.copyfile(ROOT/name,framework/name)
     shutil.copyfile(ROOT/'governance_tools/profiles/external_tree_inventory_guard_195a204f.py',framework/p5.SCANNER)
@@ -204,3 +206,107 @@ def test_receipt_identity_without_native_execution(tmp_path, monkeypatch, failur
     if failure:
         with pytest.raises((p5.InstallationMismatch,OSError)): p5.verify(*args)
     else: assert p5.verify(*args)['scanner_sha256']==p5.SCANNER_SHA
+
+
+@pytest.mark.parametrize("layout", [
+    "ordinary", "relative", "absolute", "linked-worktree", "submodule", "missing-hooks", "custom-hook",
+])
+def test_install_and_verify_effective_hooks(tmp_path, monkeypatch, layout):
+    # These are path/receipt checks. Native P5 execution is covered separately.
+    if sys.platform != "win32":
+        monkeypatch.setattr(p5, "require_supported_platform", lambda: None)
+    repo = primary = tmp_path / "consumer repo"
+    command("init", *(["--template="] if layout == "missing-hooks" else []), str(repo))
+    if layout in {"linked-worktree", "submodule"}:
+        command("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "--allow-empty", "-m", "fixture", cwd=primary)
+        if layout == "linked-worktree":
+            repo = tmp_path / "linked repo"
+            command("worktree", "add", "--detach", str(repo), "HEAD", cwd=primary)
+        else:
+            parent = tmp_path / "superproject"
+            command("init", str(parent))
+            command("-c", "protocol.file.allow=always", "submodule", "add", str(primary), "child", cwd=parent)
+            repo = parent / "child"
+        assert (repo / ".git").is_file()
+    if layout in {"relative", "custom-hook"}:
+        command("config", "core.hooksPath", ".githooks", cwd=repo)
+    elif layout == "absolute":
+        command("config", "core.hooksPath", (tmp_path / "external hooks").as_posix(), cwd=repo)
+
+    git_path = Path(command("rev-parse", "--git-path", "hooks", cwd=repo).decode().strip())
+    hooks = repo / git_path
+    assert p5.effective_hooks_dir(repo) == hooks
+    push = hooks / "pre-push"
+    if layout == "missing-hooks":
+        assert not hooks.exists()
+    if layout == "custom-hook":
+        hooks.mkdir()
+        push.write_bytes(b"#!/bin/sh\necho consumer hook\n")
+        original = push.read_bytes()
+
+    env = {**os.environ, "AI_GOVERNANCE_PYTHON": Path(sys.executable).as_posix(),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    args = [str(BASH), (ROOT / "scripts/install-hooks.sh").as_posix(),
+            "--target", repo.as_posix(), "--repository-id", REPOSITORY, "--no-verify"]
+    install = subprocess.run(args, cwd=repo, env=env, capture_output=True, timeout=60)
+    if layout == "custom-hook":
+        assert install.returncode == 1, (install.stdout, install.stderr)
+        assert b"unmanaged hook" in install.stdout
+        assert list(hooks.iterdir()) == [push]
+        assert push.read_bytes() == original
+        assert not (repo / p5.CONFIG).exists()
+        assert _preexisting_unmanaged_hook_overlaps(repo, ROOT, p5.effective_hooks_dir(repo)) == [
+            ".githooks/pre-push",
+        ]
+        push.unlink()  # The fixture can now exercise a successful install at the same path.
+        install = subprocess.run(args, cwd=repo, env=env, capture_output=True, timeout=60)
+    assert install.returncode == 0, (install.stdout, install.stderr)
+    for name in ("pre-commit", "pre-push"):
+        assert (hooks / name).read_bytes() == (ROOT / "scripts/hooks" / name).read_bytes().replace(b"\r\n", b"\n")
+    validation = validate_hook_install(repo, ROOT)
+    assert validation.valid, validation.errors
+    assert Path(validation.hook_dir) == hooks
+    assert _preexisting_unmanaged_hook_overlaps(repo, ROOT, p5.effective_hooks_dir(repo)) == []
+
+    framework = tmp_path / "fixed-profile"
+    (framework / "governance_tools/profiles").mkdir(parents=True)
+    for name in (p5.VERIFIER, p5.TEMPLATE):
+        shutil.copyfile(ROOT / name, framework / name)
+    shutil.copyfile(ROOT / "governance_tools/profiles/external_tree_inventory_guard_195a204f.py",
+                    framework / p5.SCANNER)
+    config = repo / p5.CONFIG
+    config_sha = p5.digest(config.read_bytes())
+    enrolled = primary if layout == "linked-worktree" else repo
+    if enrolled != repo:
+        (enrolled / p5.CONFIG).parent.mkdir()
+        shutil.copyfile(config, enrolled / p5.CONFIG)
+    candidate = tmp_path / "candidate"
+    with pytest.raises(p5.InstallationMismatch, match="prepare cannot write"):
+        p5.prepare(repo, framework, REPOSITORY, config_sha, hooks / "candidate")
+    assert not (hooks / "candidate").exists()
+    prepared = p5.prepare(enrolled, framework, REPOSITORY, config_sha, candidate)
+    for name in ("pre-push", p5.RECEIPT):
+        shutil.copyfile(candidate / name, hooks / name)
+    def verify_placement(root, hook, receipt):
+        return p5.verify(root, framework, hook, receipt, REPOSITORY, REPOSITORY, config_sha)
+
+    assert verify_placement(repo, push, hooks / p5.RECEIPT) == prepared
+    with pytest.raises(p5.InstallationMismatch, match="placement"):
+        verify_placement(repo, candidate / "pre-push", hooks / p5.RECEIPT)
+    with pytest.raises(p5.InstallationMismatch, match="placement"):
+        verify_placement(repo, push, candidate / p5.RECEIPT)
+
+    unrelated = tmp_path / "unrelated"
+    command("init", str(unrelated))
+    command("config", "core.hooksPath", hooks.as_posix(), cwd=unrelated)
+    (unrelated / p5.CONFIG).parent.mkdir()
+    shutil.copyfile(config, unrelated / p5.CONFIG)
+    with pytest.raises(p5.InstallationMismatch, match="different repository"):
+        verify_placement(unrelated, push, hooks / p5.RECEIPT)
+
+
+def test_hooks_resolution_fails_closed_when_git_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(OSError, match="cannot resolve Git paths"):
+        p5.effective_hooks_dir(tmp_path)

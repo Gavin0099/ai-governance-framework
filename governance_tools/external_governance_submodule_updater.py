@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from governance_tools.framework_versioning import current_framework_release
-from governance_tools.hook_installer import _framework_root_config_value
+from governance_tools.hook_installer import HOOK_NAMES, _framework_root_config_value
 from governance_tools.hook_install_validator import _vscode_hook_config_safe
 from governance_tools.composed_hook import (
     CompositionError, atomic_write_hook, declared_fragment, expected_hook, normalized,
@@ -33,6 +33,7 @@ from governance_tools.governance_update_reporting import (
     format_governance_maturity_stage as _format_governance_maturity_stage,
     print_console_safe as _print_console_safe,
 )
+from governance_tools.pre_push_installation_integrity import effective_hooks_dir
 from governance_tools.protected_base_sync import (
     BASELINE_RELATIVE_PATH as PROTECTED_BASELINE_RELATIVE_PATH,
     BLOCKING_STATUSES as PROTECTED_SYNC_BLOCKING_STATUSES,
@@ -57,9 +58,6 @@ GOVERNANCE_SUBMODULE_URL_NAMES = ("ai-governance-framework",)
 FRAMEWORK_LOCK_RELATIVE_PATH = Path("governance") / "framework.lock.json"
 SUBMODULE_APPLY_MUTATION_ALLOWLIST = (
     ".gitignore",
-    ".git/hooks/ai-governance-framework-root",
-    ".git/hooks/pre-commit",
-    ".git/hooks/pre-push",
     "AGENTS.base.md",
     "AGENTS.md",
     RECEIPT_RELATIVE_PATH,
@@ -529,9 +527,20 @@ class DirtyPathSnapshot:
     fingerprint: str
 
 
-def _submodule_apply_mutation_allowlist(submodule_path: str) -> frozenset[str]:
+def _hook_report_path(repo: Path, path: Path) -> str:
+    path = Path(os.path.normpath(path))
+    return (path.relative_to(repo) if path.is_relative_to(repo) else path).as_posix()
+
+
+def _submodule_apply_mutation_allowlist(
+    submodule_path: str, repo: Path, hook_dir: Path,
+) -> frozenset[str]:
     normalized_submodule = submodule_path.replace("\\", "/").rstrip("/")
-    return frozenset((*SUBMODULE_APPLY_MUTATION_ALLOWLIST, normalized_submodule))
+    hook_paths = (
+        _hook_report_path(repo, hook_dir / name)
+        for name in (*HOOK_NAMES, "ai-governance-framework-root")
+    )
+    return frozenset((*SUBMODULE_APPLY_MUTATION_ALLOWLIST, normalized_submodule, *hook_paths))
 
 
 def _parse_name_status(output: str, *, scope: str) -> list[tuple[str, str]]:
@@ -1419,10 +1428,6 @@ def _git_dir(repo: Path) -> Path:
     return git_dir.resolve()
 
 
-def _git_hook_dir(repo: Path) -> Path:
-    return _git_common_dir(repo) / "hooks"
-
-
 def _require_safe_hook_mutation_authority(repo: Path) -> None:
     if _git_dir(repo) != _git_common_dir(repo):
         raise SubmoduleUpdateError(
@@ -1435,29 +1440,29 @@ def _require_safe_hook_mutation_authority(repo: Path) -> None:
 def _preexisting_unmanaged_hook_overlaps(
     repo: Path,
     submodule_repo: Path,
+    hook_dir: Path,
 ) -> list[str]:
     source_hook_dir = submodule_repo / "scripts" / "hooks"
-    hook_dir = _git_hook_dir(repo)
     overlapping: list[str] = []
     try:
         fragment = declared_fragment(repo)
     except (CompositionError, OSError) as exc:
         raise SubmoduleUpdateError(str(exc)) from exc
 
-    for hook_name in ("pre-commit", "pre-push"):
+    for hook_name in HOOK_NAMES:
         target = hook_dir / hook_name
         try:
             target_stat = target.lstat()
         except FileNotFoundError:
             if hook_name == "pre-push" and fragment is not None:
-                overlapping.append(f".git/hooks/{hook_name}")
+                overlapping.append(_hook_report_path(repo, target))
             continue
         except OSError as exc:
             raise SubmoduleUpdateError(
                 f"cannot inspect pre-existing hook {target}: {exc}"
             ) from exc
         if not stat.S_ISREG(target_stat.st_mode):
-            overlapping.append(f".git/hooks/{hook_name}")
+            overlapping.append(_hook_report_path(repo, target))
             continue
         source = source_hook_dir / hook_name
         try:
@@ -1472,7 +1477,7 @@ def _preexisting_unmanaged_hook_overlaps(
                 f"cannot inspect pre-existing hook {target}: {exc}"
             ) from exc
         if not source_matches:
-            overlapping.append(f".git/hooks/{hook_name}")
+            overlapping.append(_hook_report_path(repo, target))
 
     config = hook_dir / "ai-governance-framework-root"
     try:
@@ -1485,7 +1490,7 @@ def _preexisting_unmanaged_hook_overlaps(
         ) from exc
     if config_stat is not None:
         if not stat.S_ISREG(config_stat.st_mode):
-            overlapping.append(".git/hooks/ai-governance-framework-root")
+            overlapping.append(_hook_report_path(repo, config))
             return sorted(overlapping)
         try:
             config_text = config.read_text(encoding="utf-8", errors="replace")
@@ -1494,7 +1499,7 @@ def _preexisting_unmanaged_hook_overlaps(
                 f"cannot inspect pre-existing hook config {config}: {exc}"
             ) from exc
         if not _framework_root_config_matches(config_text, submodule_repo):
-            overlapping.append(".git/hooks/ai-governance-framework-root")
+            overlapping.append(_hook_report_path(repo, config))
 
     return sorted(overlapping)
 
@@ -1526,9 +1531,8 @@ def _framework_root_config_matches(text: str, submodule_repo: Path) -> bool:
         return False
 
 
-def _ensure_hook_advisory(repo: Path, submodule_repo: Path) -> dict[str, Any]:
+def _ensure_hook_advisory(repo: Path, submodule_repo: Path, hook_dir: Path) -> dict[str, Any]:
     source_hook_dir = submodule_repo / "scripts" / "hooks"
-    hook_dir = _git_hook_dir(repo)
     changed: list[str] = []
     errors: list[str] = []
 
@@ -1576,25 +1580,23 @@ def _ensure_hook_advisory(repo: Path, submodule_repo: Path) -> dict[str, Any]:
 
     if errors:
         status = "missing"
-    elif _check_hook_validator_enforcement(repo) == "verified":
+    elif _check_hook_validator_enforcement(hook_dir) == "verified":
         status = "updated" if changed else "verified"
     else:
         status = "missing"
     return {"status": status, "changed_files": changed, "errors": errors}
 
 
-def _check_hook_validator_enforcement(repo: Path) -> str:
-    hook_candidates = [_git_hook_dir(repo) / "pre-commit", repo / ".githooks" / "pre-commit"]
-    for candidate in hook_candidates:
-        if not candidate.exists() or candidate.stat().st_size == 0:
-            continue
+def _check_hook_validator_enforcement(hook_dir: Path) -> str:
+    candidate = hook_dir / "pre-commit"
+    if candidate.is_file():
         text = candidate.read_text(encoding="utf-8", errors="replace")
         if "MEMORY_WORKFLOW_TOOL" in text and "memory_workflow" in text:
             return "verified"
     return "missing"
 
 
-def _report_hook_validator_enforcement(repo: Path) -> str:
+def _report_hook_validator_enforcement(repo: Path, hook_dir: Path) -> str:
     """Dry-run view of the hook stage, including Copilot hook safety.
 
     A framework bridge still registered in the VS Code hook config (the legacy
@@ -1604,7 +1606,7 @@ def _report_hook_validator_enforcement(repo: Path) -> str:
     """
     if not _vscode_hook_config_safe(repo / ".github" / "hooks" / "ai-governance-vscode.json"):
         return "missing"
-    return _check_hook_validator_enforcement(repo)
+    return _check_hook_validator_enforcement(hook_dir)
 
 
 def _check_existing_memory_normalization(repo: Path) -> str:
@@ -2015,6 +2017,7 @@ def update_governance_submodule(
         _require_initialized_git_checkout(submodule_repo)
         _require_no_initial_staged_files(repo)
         _require_clean_nested(submodule_repo)
+        hook_dir = effective_hooks_dir(repo)
         if not dry_run:
             # F-J: an interrupted protected-hash sync is reported as such (and
             # fails closed) before the generic dirty-overlap refusal hides it.
@@ -2024,7 +2027,7 @@ def update_governance_submodule(
                 raise SubmoduleUpdateError(
                     f"protected-hash sync incomplete: {pending_sync['reason']}"
                 )
-            apply_allowlist = _submodule_apply_mutation_allowlist(submodule_path)
+            apply_allowlist = _submodule_apply_mutation_allowlist(submodule_path, repo, hook_dir)
             overlapping, parent_dirty_before = _capture_parent_dirty_snapshot(
                 repo,
                 allowlist=apply_allowlist,
@@ -2033,6 +2036,7 @@ def update_governance_submodule(
             hook_overlapping = _preexisting_unmanaged_hook_overlaps(
                 repo,
                 submodule_repo,
+                hook_dir,
             )
             # Raised after the read-only protected preflight below, so a known
             # protected-file state is reported as such rather than as dirt.
@@ -2146,7 +2150,7 @@ def update_governance_submodule(
             )
             if early_hold is not None:
                 return early_hold
-            hook_report = _ensure_hook_advisory(repo, submodule_repo)
+            hook_report = _ensure_hook_advisory(repo, submodule_repo, hook_dir)
             gitignore_report = _ensure_gitignore_hygiene(repo)
             allowed_ignored_transitions = _freeze_allowed_ignored_transitions(
                 repo,
@@ -2289,7 +2293,7 @@ def update_governance_submodule(
                     target_source=target_source,
                     repo_local_instruction=_check_repo_local_instruction_coverage(repo),
                     memory_writer_coverage=_check_memory_writer_coverage(repo),
-                    hook_validator_enforcement=_report_hook_validator_enforcement(repo),
+                    hook_validator_enforcement=_report_hook_validator_enforcement(repo, hook_dir),
                     existing_memory_normalization=_check_existing_memory_normalization(repo),
                     gitignore_hygiene=_check_gitignore_hygiene(repo),
                     protected_hash_sync=protected_preflight["status"],
@@ -2355,7 +2359,7 @@ def update_governance_submodule(
         )
         if early_hold is not None:
             return early_hold
-        hook_report = _ensure_hook_advisory(repo, submodule_repo)
+        hook_report = _ensure_hook_advisory(repo, submodule_repo, hook_dir)
         gitignore_report = _ensure_gitignore_hygiene(repo)
         allowed_ignored_transitions = _freeze_allowed_ignored_transitions(
             repo,

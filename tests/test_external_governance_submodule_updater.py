@@ -1956,11 +1956,16 @@ def test_apply_blocks_preexisting_dirty_governance_overlap_before_mutation(
     assert not (consumer / RECEIPT_RELATIVE_PATH).exists()
 
 
+@pytest.mark.parametrize("hooks_path", [None, ".githooks", "absolute"])
 def test_apply_blocks_preexisting_unmanaged_hook_before_mutation(
-    tmp_path: Path,
+    tmp_path: Path, hooks_path: str | None,
 ) -> None:
     consumer, _framework, old_head, _new_head = _make_fixture(tmp_path)
-    hook = consumer / ".git" / "hooks" / "pre-commit"
+    if hooks_path is not None:
+        configured = (tmp_path / "external hooks").as_posix() if hooks_path == "absolute" else hooks_path
+        _git(consumer, "config", "core.hooksPath", configured)
+    hook = Path(_git(consumer, "rev-parse", "--path-format=absolute", "--git-path", "hooks")) / "pre-push"
+    hook.parent.mkdir(exist_ok=True)
     hook.write_text("#!/usr/bin/env bash\necho user hook\n", encoding="utf-8")
     before = hook.read_bytes()
 
@@ -1972,7 +1977,8 @@ def test_apply_blocks_preexisting_unmanaged_hook_before_mutation(
     )
 
     assert result.ok is False
-    assert ".git/hooks/pre-commit" in result.errors[0]
+    expected = hook.relative_to(consumer) if hook.is_relative_to(consumer) else hook
+    assert expected.as_posix() in result.errors[0]
     assert hook.read_bytes() == before
     assert _git(consumer / "ai-governance-framework", "rev-parse", "HEAD") == old_head
     assert not (consumer / RECEIPT_RELATIVE_PATH).exists()
@@ -2220,20 +2226,18 @@ def test_apply_blocks_matching_hook_symlink_before_mutation(
     assert not (consumer / RECEIPT_RELATIVE_PATH).exists()
 
 
-def test_submodule_apply_allowlist_is_fixed_and_includes_managed_hooks() -> None:
-    allowlist = _submodule_apply_mutation_allowlist("vendor/governance")
+def test_submodule_apply_allowlist_includes_effective_hooks(tmp_path: Path) -> None:
+    allowlist = _submodule_apply_mutation_allowlist("vendor/governance", tmp_path, tmp_path / ".githooks")
 
     assert allowlist == frozenset(
         {
             *SUBMODULE_APPLY_MUTATION_ALLOWLIST,
             "vendor/governance",
+            ".githooks/ai-governance-framework-root",
+            ".githooks/pre-commit",
+            ".githooks/pre-push",
         }
     )
-    assert {
-        ".git/hooks/ai-governance-framework-root",
-        ".git/hooks/pre-commit",
-        ".git/hooks/pre-push",
-    } <= allowlist
 
 
 def test_apply_does_not_complete_when_hook_advisory_source_missing(tmp_path: Path) -> None:

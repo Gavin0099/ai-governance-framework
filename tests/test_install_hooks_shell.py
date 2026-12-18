@@ -331,19 +331,16 @@ def test_shell_refuses_unexpected_composition_before_any_write(
     assert _snapshot(consumer) == before
 
 
-def test_shell_backs_up_both_unmanaged_hooks(consumer: Path, framework: Path) -> None:
+def test_shell_refuses_unmanaged_hooks(consumer: Path, framework: Path) -> None:
     for name in HOOK_NAMES:
         _write(consumer / ".git/hooks" / name, f"# custom {name}\n".encode())
+    before = _snapshot(consumer)
 
     result = _shell(consumer, framework)
 
-    assert result.returncode == 0, result.stdout
-    for name in HOOK_NAMES:
-        assert (consumer / ".git/hooks" / name).read_bytes() == NEW_HOOK
-        backups = list((consumer / ".git/hooks").glob(f"{name}.bak.*"))
-        assert len(backups) == 1
-        assert backups[0].read_bytes() == f"# custom {name}\n".encode()
-    assert REPOSITORY_ID in json.loads((consumer / IDENTITY_CONFIG_REL).read_bytes())["repository_identities"]
+    assert result.returncode == 1, result.stdout
+    assert "unmanaged hook" in result.stdout
+    assert _snapshot(consumer) == before
 
 
 @pytest.mark.parametrize("prior", [False, True])
@@ -397,7 +394,7 @@ def test_shell_dry_run_never_mutates_files(
 
     result = _shell(consumer, framework, dry_run=True)
 
-    assert result.returncode == 0, result.stdout
-    assert "[dry-run]" in result.stdout
+    assert result.returncode == (1 if state == "unmanaged" else 0), result.stdout
+    assert ("unmanaged hook" if state == "unmanaged" else "[dry-run]") in result.stdout
     assert _snapshot(consumer) == before
     assert _snapshot(framework) == framework_before
