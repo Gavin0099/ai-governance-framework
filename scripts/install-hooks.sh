@@ -74,10 +74,20 @@ if [ ! -d "$TARGET_REPO/.git" ] && [ ! -f "$TARGET_REPO/.git" ]; then
     echo "   請確認 --target 路徑是 git repo 根目錄"
     exit 1
 fi
-if ! TARGET_HOOKS_DIR="$(git -C "$TARGET_REPO" rev-parse --path-format=absolute --git-path hooks)" ||
+if ! TARGET_HOOKS_DIR="$(
+    local_git_vars="$(git rev-parse --local-env-vars)" || exit 1
+    while IFS= read -r name; do
+        unset "$name"
+    done <<< "$local_git_vars"
+    safe_repo="$(realpath "$TARGET_REPO")"
+    if command -v cygpath >/dev/null 2>&1; then
+        safe_repo="$(cygpath -am "$safe_repo")"
+    fi
+    git -c "safe.directory=$safe_repo" -C "$TARGET_REPO" rev-parse --path-format=absolute --git-path hooks
+)" ||
     [[ "$TARGET_HOOKS_DIR" == *$'\n'* ]] ||
     [[ "$TARGET_HOOKS_DIR" != /* && "$TARGET_HOOKS_DIR" != [a-zA-Z]:/* ]]; then
-    echo "❌ 無法解析 Git hooks 目錄: $TARGET_REPO" >&2
+    echo "❌ 無法解析 Git hooks 目錄: $TARGET_REPO（需要 Git ≥ 2.31）" >&2
     exit 1
 fi
 HOOK_CONFIG="$TARGET_HOOKS_DIR/ai-governance-framework-root"

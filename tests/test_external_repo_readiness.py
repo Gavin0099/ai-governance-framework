@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
 from datetime import date as _date
 from pathlib import Path
 
@@ -55,7 +56,12 @@ def _write_identity_config(target_root: Path) -> None:
     )
 
 
+def _init_git_repo(target_root: Path) -> None:
+    subprocess.run(["git", "init", "--quiet", str(target_root)], check=True, capture_output=True)
+
+
 def _make_target_repo(target_root: Path, framework_root: Path) -> None:
+    _init_git_repo(target_root)
     hook_dir = target_root / ".git" / "hooks"
     _write(hook_dir / "pre-commit", "# AI Governance Framework\n")
     _write(hook_dir / "pre-push", "# AI Governance Framework\n")
@@ -173,13 +179,14 @@ def test_assess_external_repo_reports_missing_contract_and_hooks() -> None:
     assert any("contract.yaml not resolved" in item for item in result.warnings)
 
 
-def test_assess_external_repo_can_use_explicit_framework_root() -> None:
-    root = _reset_fixture("explicit_framework_root")
+def test_assess_external_repo_can_use_explicit_framework_root(tmp_path: Path) -> None:
+    root = tmp_path
     framework_root = root / "framework"
     target_root = root / "target"
     hook_dir = target_root / ".git" / "hooks"
 
     _make_framework(framework_root)
+    _init_git_repo(target_root)
     _write(hook_dir / "pre-commit", "# AI Governance Framework\n")
     _write(hook_dir / "pre-push", "# AI Governance Framework\n")
     _write_identity_config(target_root)

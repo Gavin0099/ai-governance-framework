@@ -1440,8 +1440,10 @@ def _require_safe_hook_mutation_authority(repo: Path) -> None:
 def _preexisting_unmanaged_hook_overlaps(
     repo: Path,
     submodule_repo: Path,
-    hook_dir: Path,
+    hook_dir: Path | None = None,
 ) -> list[str]:
+    if hook_dir is None:
+        hook_dir = effective_hooks_dir(repo, safe_directory=True)
     source_hook_dir = submodule_repo / "scripts" / "hooks"
     overlapping: list[str] = []
     try:
@@ -1531,7 +1533,11 @@ def _framework_root_config_matches(text: str, submodule_repo: Path) -> bool:
         return False
 
 
-def _ensure_hook_advisory(repo: Path, submodule_repo: Path, hook_dir: Path) -> dict[str, Any]:
+def _ensure_hook_advisory(
+    repo: Path, submodule_repo: Path, hook_dir: Path | None = None,
+) -> dict[str, Any]:
+    if hook_dir is None:
+        hook_dir = effective_hooks_dir(repo, safe_directory=True)
     source_hook_dir = submodule_repo / "scripts" / "hooks"
     changed: list[str] = []
     errors: list[str] = []
@@ -1596,7 +1602,7 @@ def _check_hook_validator_enforcement(hook_dir: Path) -> str:
     return "missing"
 
 
-def _report_hook_validator_enforcement(repo: Path, hook_dir: Path) -> str:
+def _report_hook_validator_enforcement(repo: Path, hook_dir: Path | None = None) -> str:
     """Dry-run view of the hook stage, including Copilot hook safety.
 
     A framework bridge still registered in the VS Code hook config (the legacy
@@ -1606,6 +1612,8 @@ def _report_hook_validator_enforcement(repo: Path, hook_dir: Path) -> str:
     """
     if not _vscode_hook_config_safe(repo / ".github" / "hooks" / "ai-governance-vscode.json"):
         return "missing"
+    if hook_dir is None:
+        hook_dir = effective_hooks_dir(repo, safe_directory=True)
     return _check_hook_validator_enforcement(hook_dir)
 
 
@@ -2017,7 +2025,7 @@ def update_governance_submodule(
         _require_initialized_git_checkout(submodule_repo)
         _require_no_initial_staged_files(repo)
         _require_clean_nested(submodule_repo)
-        hook_dir = effective_hooks_dir(repo)
+        hook_dir = effective_hooks_dir(repo, safe_directory=True)
         if not dry_run:
             # F-J: an interrupted protected-hash sync is reported as such (and
             # fails closed) before the generic dirty-overlap refusal hides it.

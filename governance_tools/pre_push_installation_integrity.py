@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -28,32 +29,59 @@ TEMPLATE = 'governance_tools/profiles/pre_push_195a204f.sh'
 RECEIPT = 'p5-pre-push-receipt.json'
 MARKER = b'if [ ! -f "$RUNTIME_SCRIPT" ]; then\n'
 
+# Mirrors `git rev-parse --local-env-vars`. Hook processes may inherit these
+# from the pushing checkout, even when inspecting a different checkout via -C.
+GIT_LOCAL_ENV_VARS = frozenset({
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+})
+
 
 class InstallationMismatch(ValueError):
     pass
 
 
-def _git_paths(repo_root: Path, *args: str) -> list[Path]:
-    command = ["git", "-C", str(repo_root), "rev-parse", "--path-format=absolute", *args]
+def _git_paths(repo_root: Path, *args: str, safe_directory: bool = False) -> list[Path]:
+    repo_root = repo_root.resolve()
+    command = ["git"]
+    if safe_directory:
+        command.extend(("-c", f"safe.directory={repo_root.as_posix()}"))
+    command.extend(("-C", str(repo_root), "rev-parse", "--path-format=absolute", "--show-toplevel", *args))
+    env = {key: value for key, value in os.environ.items() if key not in GIT_LOCAL_ENV_VARS}
     try:
-        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", check=True)
+        result = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8", check=True)
     except subprocess.CalledProcessError as exc:
         raise OSError(f"cannot resolve Git paths for {repo_root}: {exc.stderr.strip() or exc}") from exc
     except (OSError, UnicodeError) as exc:
         raise OSError(f"cannot resolve Git paths for {repo_root}: {exc}") from exc
     paths = [Path(line) for line in result.stdout.splitlines()]
     if not paths or any(not path.is_absolute() for path in paths):
-        raise OSError(f"Git did not return absolute paths for {repo_root}")
-    return paths
+        raise OSError(f"Git did not return absolute paths for {repo_root}; requires Git ≥ 2.31")
+    if paths[0].resolve() != repo_root:
+        raise OSError(f"not a Git worktree root: {repo_root} (Git found {paths[0]})")
+    return paths[1:]
 
 
-def effective_hooks_dir(repo_root: Path) -> Path:
+def effective_hooks_dir(repo_root: Path, *, safe_directory: bool = False) -> Path:
     """Return the hook directory Git will use, even before it exists.
 
     Keep this resolver in the stdlib-only verifier so the fixed profile's
     verifier digest also covers its placement check.
     """
-    paths = _git_paths(repo_root, "--git-path", "hooks")
+    paths = _git_paths(repo_root, "--git-path", "hooks", safe_directory=safe_directory)
     if len(paths) != 1:
         raise OSError(f"Git did not return a single hooks path for {repo_root}")
     return paths[0]

@@ -258,6 +258,15 @@ def _apply_external_tree_identity_config(
     installed.append(str(config))
 
 
+def _has_marker(path: Path, marker: str) -> bool:
+    if not path.exists():
+        return False
+    try:
+        return marker in path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
 def _normalize_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
@@ -426,6 +435,12 @@ def _backup_file(path: Path, backups: list[str]) -> None:
     backup = path.with_name(f"{path.name}.bak.{timestamp}")
     shutil.copy2(path, backup)
     backups.append(str(backup))
+
+
+def _backup_unmanaged(path: Path, marker: str, backups: list[str]) -> None:
+    if not path.exists() or _has_marker(path, marker):
+        return
+    _backup_file(path, backups)
 
 
 def _apply_copilot_instructions(
@@ -1012,7 +1027,7 @@ def install_governance_hooks(
     try:
         if not (repo_root / ".git").exists():
             raise OSError(f"not a git repo: {repo_root}")
-        hook_dir = effective_hooks_dir(repo_root)
+        hook_dir = effective_hooks_dir(repo_root, safe_directory=True)
     except OSError as exc:
         return HookInstallApplyResult(
             ok=False, repo_root=str(repo_root), framework_root=str(framework_root), errors=[str(exc)],
@@ -1028,16 +1043,11 @@ def install_governance_hooks(
             target = hook_dir / hook_name
             if target.is_symlink():
                 raise CompositionError(f"symlink hook {target}; refusing overwrite")
-            try:
-                target_mode = target.lstat().st_mode
-            except FileNotFoundError:
-                continue
-            if not stat.S_ISREG(target_mode):
-                raise CompositionError(f"non-regular hook {target}; refusing overwrite")
-            try:
-                existing_hooks[hook_name] = target.read_bytes()
-            except OSError as exc:
-                raise CompositionError(f"cannot read existing hook {target}; refusing overwrite: {exc}") from exc
+            if target.is_file():
+                try:
+                    existing_hooks[hook_name] = target.read_bytes()
+                except OSError as exc:
+                    raise CompositionError(f"cannot read existing hook {target}; refusing overwrite: {exc}") from exc
         fragment = declared_fragment(repo_root)
         for hook_name in HOOK_NAMES:
             source = source_hook_dir / hook_name
@@ -1054,17 +1064,14 @@ def install_governance_hooks(
                 and not matches_prior_composition(framework_root, existing_push, fragment)
             ):
                 errors.append("declared composed pre-push differs from expected hook; refusing overwrite")
-        # Check both hooks before identity/config writes.
+        # Check both hooks before identity/config writes or any hook backup.
         # A framework marker identifies ownership, not unedited standard bytes.
         for hook_name in HOOK_NAMES:
             if hook_name == "pre-push" and fragment is not None:
                 continue  # The stricter declared-composition check above owns it.
             existing = existing_hooks.get(hook_name)
-            if existing is None:
-                continue
-            if FRAMEWORK_MARKER.encode("utf-8") not in existing:
-                errors.append(f"unmanaged hook {hook_dir / hook_name}; refusing overwrite")
-            elif not _matches_standard_hook(framework_root, hook_name, existing):
+            if (existing is not None and FRAMEWORK_MARKER.encode("utf-8") in existing
+                    and not _matches_standard_hook(framework_root, hook_name, existing)):
                 errors.append(f"framework-marked {hook_name} differs from standard hook; refusing overwrite")
     except (CompositionError, OSError) as exc:
         errors.append(str(exc))
@@ -1112,6 +1119,7 @@ def install_governance_hooks(
         if not source.is_file():
             errors.append(f"missing source hook: {source}")
             continue
+        _backup_unmanaged(target, FRAMEWORK_MARKER, backups)
         try:
             payload_changed = atomic_write_hook(target, payloads[hook_name])
             mode_changed = _ensure_managed_hook_executable(target)

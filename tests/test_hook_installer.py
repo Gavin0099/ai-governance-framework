@@ -241,20 +241,21 @@ def test_install_governance_hooks_normalizes_shell_hooks_to_lf(tmp_path: Path) -
         assert b"\n" in installed
 
 
-def test_install_governance_hooks_refuses_unmanaged_hook(tmp_path: Path) -> None:
+def test_install_governance_hooks_backs_up_unmanaged_hook(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"
     _init_hook_repo(repo)
-    _write(repo / ".git" / "hooks" / "pre-push", "# custom hook\n")
+    target = repo / ".git/hooks/pre-push"
+    _write(target, "# custom hook\n")
+    original = target.read_bytes()
     _make_framework(framework)
-    before = _install_tree_snapshot(repo)
 
     result = install_governance_hooks(repo, framework)
 
-    assert result.ok is False
-    assert any("unmanaged hook" in error and "pre-push" in error for error in result.errors)
-    assert result.installed_files == result.changed_files == result.backups == []
-    assert _install_tree_snapshot(repo) == before
+    assert result.ok is True
+    backup, = (Path(item) for item in result.backups if Path(item).name.startswith("pre-push.bak."))
+    assert backup.read_bytes() == original
+    assert target.read_bytes() == (framework / "scripts/hooks/pre-push").read_bytes().replace(b"\r\n", b"\n")
 
 
 def _preflight_layout(tmp_path: Path, identity_present: bool) -> tuple[Path, Path]:
