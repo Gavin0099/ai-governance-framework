@@ -64,6 +64,7 @@ def _reset_fixture(name: str) -> Path:
     _write(path / "framework/.governance/version_manifest.yaml",
            "default_self_smoke_contract_dependency: not_applicable\n")
     _write_identity_config(path / "target")
+    _run(["git", "init", "--quiet"], cwd=path / "target")
     return path
 
 
@@ -273,6 +274,7 @@ def test_validate_hook_install_accepts_self_hosted_framework_repo() -> None:
     root = _reset_fixture("self_hosted_repo")
     repo_root = root / "framework"
     hook_dir = repo_root / ".git" / "hooks"
+    _run(["git", "init", "--quiet"], cwd=repo_root)
 
     _write(hook_dir / "pre-commit", "# AI Governance Framework\n")
     _write(hook_dir / "pre-push", "# AI Governance Framework\n")

@@ -2,7 +2,7 @@
 # install-hooks.sh — 安裝 AI Governance Git Hooks
 #
 # 用法：
-#   bash scripts/install-hooks.sh           # 安裝到當前 repo 的 .git/hooks/
+#   bash scripts/install-hooks.sh           # 安裝到 Git 使用的 hooks 目錄
 #   bash scripts/install-hooks.sh --target /path/to/other/repo
 #   bash scripts/install-hooks.sh --dry-run # 只顯示將執行的操作
 #
@@ -11,7 +11,7 @@
 #   pre-push    — push 前檢查（含每日 memory fail-closed gate）
 #
 # 解除安裝：
-#   rm .git/hooks/pre-commit .git/hooks/pre-push
+#   路徑請見安裝結束時顯示的解除安裝指令。
 
 set -euo pipefail
 
@@ -63,19 +63,34 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-TARGET_HOOKS_DIR="$TARGET_REPO/.git/hooks"
-HOOK_CONFIG="$TARGET_HOOKS_DIR/ai-governance-framework-root"
 FRAMEWORK_ROOT="$(realpath "$SCRIPT_DIR/..")"
 FRAMEWORK_ROOT_CONFIG_VALUE="$FRAMEWORK_ROOT"
 PYTHON_LIB="$FRAMEWORK_ROOT/scripts/lib/python.sh"
 HOOK_VALIDATOR="$FRAMEWORK_ROOT/governance_tools/hook_install_validator.py"
 
 # ── 驗證目標 repo ─────────────────────────────────────────────────────────
-if [ ! -d "$TARGET_REPO/.git" ]; then
-    echo "❌ 找不到 .git 目錄: $TARGET_REPO"
+if [ ! -d "$TARGET_REPO/.git" ] && [ ! -f "$TARGET_REPO/.git" ]; then
+    echo "❌ 找不到 .git 目錄或 gitfile: $TARGET_REPO"
     echo "   請確認 --target 路徑是 git repo 根目錄"
     exit 1
 fi
+if ! TARGET_HOOKS_DIR="$(
+    local_git_vars="$(git rev-parse --local-env-vars)" || exit 1
+    while IFS= read -r name; do
+        unset "$name"
+    done <<< "$local_git_vars"
+    safe_repo="$(realpath "$TARGET_REPO")"
+    if command -v cygpath >/dev/null 2>&1; then
+        safe_repo="$(cygpath -am "$safe_repo")"
+    fi
+    git -c "safe.directory=$safe_repo" -C "$TARGET_REPO" rev-parse --path-format=absolute --git-path hooks
+)" ||
+    [[ "$TARGET_HOOKS_DIR" == *$'\n'* ]] ||
+    [[ "$TARGET_HOOKS_DIR" != /* && "$TARGET_HOOKS_DIR" != [a-zA-Z]:/* ]]; then
+    echo "❌ 無法解析 Git hooks 目錄: $TARGET_REPO（需要 Git ≥ 2.31）" >&2
+    exit 1
+fi
+HOOK_CONFIG="$TARGET_HOOKS_DIR/ai-governance-framework-root"
 
 echo "📂 目標 repo: $(realpath "$TARGET_REPO")"
 echo "📁 hooks 來源: $HOOKS_SRC"

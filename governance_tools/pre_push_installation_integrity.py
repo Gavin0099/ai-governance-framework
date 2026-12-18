@@ -11,8 +11,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,9 +29,69 @@ TEMPLATE = 'governance_tools/profiles/pre_push_195a204f.sh'
 RECEIPT = 'p5-pre-push-receipt.json'
 MARKER = b'if [ ! -f "$RUNTIME_SCRIPT" ]; then\n'
 
+# Mirrors `git rev-parse --local-env-vars`. Hook processes may inherit these
+# from the pushing checkout, even when inspecting a different checkout via -C.
+GIT_LOCAL_ENV_VARS = frozenset({
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+})
+
 
 class InstallationMismatch(ValueError):
     pass
+
+
+def _git_paths(repo_root: Path, *args: str, safe_directory: bool = False) -> list[Path]:
+    repo_root = repo_root.resolve()
+    command = ["git"]
+    if safe_directory:
+        command.extend(("-c", f"safe.directory={repo_root.as_posix()}"))
+    command.extend(("-C", str(repo_root), "rev-parse", "--path-format=absolute", "--show-toplevel", *args))
+    env = {key: value for key, value in os.environ.items() if key not in GIT_LOCAL_ENV_VARS}
+    try:
+        result = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8", check=True)
+    except subprocess.CalledProcessError as exc:
+        raise OSError(f"cannot resolve Git paths for {repo_root}: {exc.stderr.strip() or exc}") from exc
+    except (OSError, UnicodeError) as exc:
+        raise OSError(f"cannot resolve Git paths for {repo_root}: {exc}") from exc
+    paths = [Path(line) for line in result.stdout.splitlines()]
+    if not paths or any(not path.is_absolute() for path in paths):
+        raise OSError(f"Git did not return absolute paths for {repo_root}; requires Git ≥ 2.31")
+    if paths[0].resolve() != repo_root:
+        raise OSError(f"not a Git worktree root: {repo_root} (Git found {paths[0]})")
+    return paths[1:]
+
+
+def effective_hooks_dir(repo_root: Path, *, safe_directory: bool = False) -> Path:
+    """Return the hook directory Git will use, even before it exists.
+
+    Keep this resolver in the stdlib-only verifier so the fixed profile's
+    verifier digest also covers its placement check.
+    """
+    paths = _git_paths(repo_root, "--git-path", "hooks", safe_directory=safe_directory)
+    if len(paths) != 1:
+        raise OSError(f"Git did not return a single hooks path for {repo_root}")
+    return paths[0]
+
+
+def _git_metadata_dirs(repo_root: Path) -> tuple[Path, Path]:
+    paths = _git_paths(repo_root, "--absolute-git-dir", "--git-common-dir")
+    if len(paths) != 2:
+        raise OSError(f"Git did not return the Git and common directories for {repo_root}")
+    return canonical(paths[0]), canonical(paths[1])
 
 
 def require_supported_platform():
@@ -117,10 +179,9 @@ fi
 def expected(repo_root: Path, framework_root: Path, repository_id: str, config_sha256: str):
     validate_adoption(repository_id, config_sha256)
     repo_root, framework_root = canonical(repo_root), canonical(framework_root)
-    # This profile deliberately supports ordinary .git directories only. Shared
-    # worktree hooks require a distinct installation design, not guessed roots.
-    if not canonical(repo_root/'.git').is_dir():
-        raise InstallationMismatch('ordinary repository .git directory required')
+    git_entry = canonical(repo_root/'.git')
+    if not (git_entry.is_dir() or git_entry.is_file()):
+        raise InstallationMismatch('repository .git directory or gitfile required')
     config = read(repo_root/CONFIG)
     if digest(config) != config_sha256:
         raise InstallationMismatch('adopted identity config changed')
@@ -157,9 +218,11 @@ def prepare(repo_root: Path, framework_root: Path, repository_id: str,
     hook, receipt = expected(repo_root, framework_root, repository_id, adopted_config_sha256)
     output = output.absolute()
     canonical(output.parent)
-    # Never offer an accidental deployment mode through the candidate output.
-    if output == repo_root.absolute()/'.git' or repo_root.absolute()/'.git' in output.parents:
-        raise InstallationMismatch('prepare cannot write into target .git')
+    # Protect both the active hooks and Git metadata reached through a gitfile.
+    metadata_dirs = _git_metadata_dirs(repo_root)
+    hooks_dir = effective_hooks_dir(repo_root).resolve()
+    if any(output.is_relative_to(path) for path in (*metadata_dirs, hooks_dir)):
+        raise InstallationMismatch('prepare cannot write into target Git metadata or hooks directory')
     output.mkdir(exist_ok=False)
     (output/'pre-push').write_bytes(hook)
     (output/RECEIPT).write_bytes(encode(receipt))
@@ -173,10 +236,22 @@ def verify(repo_root: Path, framework_root: Path, hook: Path, receipt: Path,
         raise InstallationMismatch('wrong repository identity')
     # Read receipt first. Absence must stop rather than enroll the current state.
     value = parse(read(receipt))
-    if (canonical(hook) != canonical(repo_root/'.git/hooks/pre-push')
-            or canonical(receipt) != canonical(repo_root/'.git/hooks'/RECEIPT)):
+    hooks_dir = effective_hooks_dir(repo_root)
+    if (canonical(hook) != hooks_dir/'pre-push'
+            or canonical(receipt) != hooks_dir/RECEIPT):
         raise InstallationMismatch('unexpected installed hook/receipt placement')
     wanted_hook, wanted_receipt = expected(repo_root, framework_root, expected_repository_id, adopted_config_sha256)
+    enrolled_root = value.get('repo_root')
+    if type(enrolled_root) is str and enrolled_root != wanted_receipt['repo_root']:
+        # A receipt shared by linked worktrees must still enroll a checkout of
+        # this repository that uses this exact hook directory.
+        enrolled = canonical(Path(enrolled_root))
+        if (_git_metadata_dirs(enrolled)[1] != _git_metadata_dirs(repo_root)[1]
+                or effective_hooks_dir(enrolled) != hooks_dir):
+            raise InstallationMismatch('receipt belongs to a different repository or hook directory')
+        wanted_hook, wanted_receipt = expected(
+            enrolled, framework_root, expected_repository_id, adopted_config_sha256,
+        )
     if value != wanted_receipt:
         raise InstallationMismatch('missing, stale or mismatched receipt identity')
     if read(hook) != wanted_hook:

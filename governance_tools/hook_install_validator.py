@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import re
 import shlex
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +32,7 @@ from governance_tools.external_tree_inventory_guard import (
     load_repository_identity_values,
 )
 from governance_tools.framework_versioning import load_framework_lock
+from governance_tools.pre_push_installation_integrity import effective_hooks_dir
 from governance_tools.self_smoke_capability_reader import read_self_smoke_capability
 
 
@@ -371,6 +372,7 @@ def _normalize_framework_root(raw_value: str) -> Path:
 
 
 def _resolve_hook_dir(repo_root: Path) -> Path:
+    """Legacy adoption-doctor lookup; installation validation uses Git directly."""
     dot_git = repo_root / ".git"
     if dot_git.is_dir():
         return dot_git / "hooks"
@@ -532,13 +534,27 @@ def _check_copilot_instructions_projection(
 
 def validate_hook_install(repo_root: Path, framework_root: Path | None = None) -> HookInstallResult:
     repo_root = repo_root.resolve()
-    hook_dir = _resolve_hook_dir(repo_root)
     comparison_root = framework_root.resolve() if framework_root is not None else None
     if comparison_root is None and is_self_hosted_framework(repo_root):
         comparison_root = repo_root
     checks: dict[str, bool] = {}
     errors: list[str] = []
     warnings: list[str] = []
+
+    try:
+        if not (repo_root / ".git").exists():
+            raise OSError(f"not a git repo: {repo_root}")
+        hook_dir = effective_hooks_dir(repo_root)
+    except OSError as exc:
+        return HookInstallResult(
+            valid=False,
+            repo_root=str(repo_root),
+            hook_dir="",
+            framework_root=None,
+            comparison_framework_root=str(comparison_root) if comparison_root else None,
+            checks={"git_hooks_dir_present": False},
+            errors=[str(exc)],
+        )
 
     if not hook_dir.is_dir():
         return HookInstallResult(

@@ -346,6 +346,22 @@ def test_shell_backs_up_both_unmanaged_hooks(consumer: Path, framework: Path) ->
     assert REPOSITORY_ID in json.loads((consumer / IDENTITY_CONFIG_REL).read_bytes())["repository_identities"]
 
 
+def test_shell_reports_minimum_git_version(consumer, framework, tmp_path, monkeypatch):
+    bash_env = tmp_path / "old-git.sh"
+    _write(bash_env, b'''git() {
+    if [[ "$*" == "rev-parse --local-env-vars" ]]; then
+        printf 'GIT_DIR\\n'
+    else
+        printf '%s\\n' --path-format=absolute .git/hooks
+    fi
+}
+''')
+    monkeypatch.setenv("BASH_ENV", bash_env.as_posix())
+    result = _shell(consumer, framework, dry_run=True)
+    assert result.returncode == 1, result.stdout
+    assert "需要 Git ≥ 2.31" in result.stdout
+
+
 @pytest.mark.parametrize("prior", [False, True])
 @pytest.mark.parametrize("crlf", [False, True])
 def test_shell_upgrades_only_exact_standard_hooks(

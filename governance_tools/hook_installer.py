@@ -42,6 +42,7 @@ from governance_tools.instruction_context_budget import (
     CODEX_PROJECT_DOC_DEFAULT_MAX_BYTES,
     measure_codex_project_doc,
 )
+from governance_tools.pre_push_installation_integrity import effective_hooks_dir
 
 
 FRAMEWORK_MARKER = "AI Governance Framework"
@@ -440,38 +441,6 @@ def _backup_unmanaged(path: Path, marker: str, backups: list[str]) -> None:
     if not path.exists() or _has_marker(path, marker):
         return
     _backup_file(path, backups)
-
-
-def _resolve_hook_dir(repo_root: Path) -> Path:
-    dot_git = repo_root / ".git"
-    if dot_git.is_dir():
-        return dot_git / "hooks"
-    if not dot_git.is_file():
-        return dot_git / "hooks"
-    completed = subprocess.run(
-        [
-            "git",
-            "-c",
-            f"safe.directory={repo_root.as_posix()}",
-            "-C",
-            str(repo_root),
-            "rev-parse",
-            "--git-common-dir",
-        ],
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    common_dir = (completed.stdout or "").strip()
-    if completed.returncode == 0 and common_dir:
-        common_path = Path(common_dir)
-        if not common_path.is_absolute():
-            common_path = repo_root / common_path
-        return common_path.resolve() / "hooks"
-    return dot_git / "hooks"
 
 
 def _apply_copilot_instructions(
@@ -1048,7 +1017,6 @@ def install_governance_hooks(
 ) -> HookInstallApplyResult:
     repo_root = repo_root.resolve()
     framework_root = framework_root.resolve()
-    hook_dir = _resolve_hook_dir(repo_root)
     source_hook_dir = framework_root / "scripts" / "hooks"
     errors: list[str] = []
     installed: list[str] = []
@@ -1056,8 +1024,14 @@ def install_governance_hooks(
     backups: list[str] = []
     copilot_mode: str | None = None
 
-    if not (repo_root / ".git").exists():
-        errors.append(f"not a git repo: {repo_root}")
+    try:
+        if not (repo_root / ".git").exists():
+            raise OSError(f"not a git repo: {repo_root}")
+        hook_dir = effective_hooks_dir(repo_root, safe_directory=True)
+    except OSError as exc:
+        return HookInstallApplyResult(
+            ok=False, repo_root=str(repo_root), framework_root=str(framework_root), errors=[str(exc)],
+        )
     if not source_hook_dir.is_dir():
         errors.append(f"missing framework hooks source: {source_hook_dir}")
     payloads: dict[str, bytes] = {}
@@ -1096,11 +1070,9 @@ def install_governance_hooks(
             if hook_name == "pre-push" and fragment is not None:
                 continue  # The stricter declared-composition check above owns it.
             existing = existing_hooks.get(hook_name)
-            if existing is not None and FRAMEWORK_MARKER.encode("utf-8") in existing:
-                if not _matches_standard_hook(
-                    framework_root, hook_name, existing,
-                ):
-                    errors.append(f"framework-marked {hook_name} differs from standard hook; refusing overwrite")
+            if (existing is not None and FRAMEWORK_MARKER.encode("utf-8") in existing
+                    and not _matches_standard_hook(framework_root, hook_name, existing)):
+                errors.append(f"framework-marked {hook_name} differs from standard hook; refusing overwrite")
     except (CompositionError, OSError) as exc:
         errors.append(str(exc))
     if codex_lifecycle and not errors:

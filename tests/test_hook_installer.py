@@ -129,10 +129,15 @@ def _run(args: list[str], cwd: Path) -> str:
     return (completed.stdout or "").strip()
 
 
+def _init_hook_repo(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    _run(["git", "init", "--quiet"], repo)
+
+
 def test_install_governance_hooks_writes_windows_safe_config_without_bom(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     _make_framework(framework)
 
     result = install_governance_hooks(repo, framework)
@@ -154,7 +159,7 @@ def test_install_governance_hooks_writes_windows_safe_config_without_bom(tmp_pat
 def test_install_governance_hooks_is_idempotent(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     _make_framework(framework)
 
     first = install_governance_hooks(repo, framework)
@@ -221,7 +226,7 @@ def test_common_installer_refuses_conflicting_codex_config_before_shared_writes(
 def test_install_governance_hooks_normalizes_shell_hooks_to_lf(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     _make_framework(framework)
     for hook_name in ("pre-commit", "pre-push"):
         hook = framework / "scripts" / "hooks" / hook_name
@@ -239,18 +244,24 @@ def test_install_governance_hooks_normalizes_shell_hooks_to_lf(tmp_path: Path) -
 def test_install_governance_hooks_backs_up_unmanaged_hook(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"
-    _write(repo / ".git" / "hooks" / "pre-push", "# custom hook\n")
+    _init_hook_repo(repo)
+    target = repo / ".git/hooks/pre-push"
+    _write(target, "# custom hook\n")
+    original = target.read_bytes()
     _make_framework(framework)
 
     result = install_governance_hooks(repo, framework)
 
     assert result.ok is True
-    assert any(Path(item).name.startswith("pre-push.bak.") for item in result.backups)
+    backup, = (Path(item) for item in result.backups if Path(item).name.startswith("pre-push.bak."))
+    assert backup.read_bytes() == original
+    assert target.read_bytes() == (framework / "scripts/hooks/pre-push").read_bytes().replace(b"\r\n", b"\n")
 
 
 def _preflight_layout(tmp_path: Path, identity_present: bool) -> tuple[Path, Path]:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"
+    _init_hook_repo(repo)
     _make_framework(framework)
     for name in ("pre-commit", "pre-push"):
         _write(repo / ".git/hooks" / name, f"# custom {name}\n")
@@ -293,7 +304,7 @@ def test_install_refuses_unreadable_hook_before_any_write(
         return original_open(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        # Both text and byte reads fail, including the old marker helper's read.
+        # Reject the unreadable target before inspecting ownership.
         patch.setattr(Path, "open", unreadable_hook)
         result = install_governance_hooks(repo, framework, dry_run=dry_run)
 
@@ -385,7 +396,7 @@ def test_historical_standard_hook_git_trust_is_scoped_and_environment_sanitized(
 def test_install_governance_hooks_hooks_only_does_not_touch_copilot(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     _make_framework(framework)
 
     result = install_governance_hooks(repo, framework, include_copilot=False)
@@ -466,7 +477,7 @@ def test_identity_config_preserves_valid_aliases_and_adds_repository_root(tmp_pa
 def test_invalid_identity_config_is_not_overwritten_or_partially_installed(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     _make_framework(framework)
     config = repo / IDENTITY_CONFIG_REL
     invalid = b'{"schema":"wrong","repository_identities":["example/consumer"]}\n'
@@ -660,7 +671,7 @@ def _instructions(repo: Path) -> Path:
 def test_copilot_instructions_created_when_target_is_absent(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
 
     result = install_governance_hooks(repo, framework)
 
@@ -672,7 +683,7 @@ def test_copilot_instructions_created_when_target_is_absent(tmp_path: Path) -> N
 def test_copilot_instructions_preserve_consumer_content(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     _write(_instructions(repo), "# House rules\n\nUse tabs, never spaces.\n")
 
     result = install_governance_hooks(repo, framework)
@@ -689,7 +700,7 @@ def test_copilot_instructions_preserve_consumer_content(tmp_path: Path) -> None:
 def test_copilot_instructions_replace_only_managed_block_on_update(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     _write(_instructions(repo), "# House rules\n\nUse tabs.\n")
     install_governance_hooks(repo, framework)
 
@@ -733,7 +744,7 @@ def test_copilot_instructions_migrate_pre_managed_block_install(tmp_path: Path) 
     """A whole-file install from an older framework version becomes one managed block."""
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     _write(_instructions(repo), _legacy_shipped_template())
 
     result = install_governance_hooks(repo, framework)
@@ -750,7 +761,7 @@ def test_edited_legacy_install_is_not_migrated_away(tmp_path: Path) -> None:
     """A hand-edited legacy file must not lose its consumer rules to migration."""
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     edited = _legacy_shipped_template().rstrip("\n") + "\n\n## House rule\n\nNever touch vendor/.\n"
     _write(_instructions(repo), edited)
 
@@ -793,7 +804,7 @@ def test_every_shipped_template_digest_is_recognised_as_legacy(tmp_path: Path) -
     for index, shipped in enumerate(legacy):
         repo = tmp_path / f"repo{index}"
         framework = _managed_framework(tmp_path / f"framework{index}")
-        (repo / ".git" / "hooks").mkdir(parents=True)
+        _init_hook_repo(repo)
         _write(_instructions(repo), shipped)
 
         result = install_governance_hooks(repo, framework)
@@ -806,7 +817,7 @@ def test_managed_block_template_is_not_treated_as_legacy(tmp_path: Path) -> None
     """The shipped template itself must take the `replaced` path, not `migrated`."""
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     current = (REPO_ROOT / "governance" / "copilot-instructions-template.md").read_text(
         encoding="utf-8"
     )
@@ -821,7 +832,7 @@ def test_managed_block_template_is_not_treated_as_legacy(tmp_path: Path) -> None
 def test_copilot_instructions_install_is_byte_idempotent(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     _write(_instructions(repo), "# House rules\n\nUse tabs.\n")
 
     install_governance_hooks(repo, framework)
@@ -836,7 +847,7 @@ def test_copilot_instructions_tolerate_crlf_checkout(tmp_path: Path) -> None:
     """core.autocrlf=true checkouts must not be reported as a pending change."""
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     install_governance_hooks(repo, framework)
     target = _instructions(repo)
     crlf = target.read_bytes().replace(b"\n", b"\r\n")
@@ -873,7 +884,7 @@ def test_copilot_instructions_crlf_write_matches_b6a04e3c(tmp_path, has_managed_
 def test_copilot_instructions_refuse_to_merge_ambiguous_markers(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     damaged = MANAGED_TEMPLATE + f"{COPILOT_BLOCK_BEGIN}\nstray\n{COPILOT_BLOCK_END}\n"
     _write(_instructions(repo), damaged)
 
@@ -887,7 +898,7 @@ def test_copilot_instructions_refuse_to_merge_ambiguous_markers(tmp_path: Path) 
 def test_copilot_instructions_only_leaves_git_hooks_untouched(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
 
     result = install_copilot_instructions(repo, framework)
 
@@ -903,7 +914,7 @@ def test_legacy_template_without_markers_is_wrapped(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = tmp_path / "framework"
     _make_framework(framework)  # writes the v1.0 unwrapped template
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
 
     result = install_governance_hooks(repo, framework)
 
@@ -1043,7 +1054,7 @@ def test_edited_lifecycle_bridge_is_backed_up_before_replacement(tmp_path: Path)
     """
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     install_governance_hooks(repo, framework)
 
     edited = _lifecycle(repo).read_text(encoding="utf-8") + "\n# CFU: dynamic memory pressure\n"
@@ -1061,7 +1072,7 @@ def test_edited_lifecycle_bridge_is_backed_up_before_replacement(tmp_path: Path)
 def test_custom_vscode_hook_config_is_preserved_without_replacement(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     install_governance_hooks(repo, framework)
     _write(_vscode_config(repo), '{"version":1,"hooks":{"UserPromptSubmit":[]}}\n')
 
@@ -1081,7 +1092,7 @@ def test_unmodified_lifecycle_files_are_not_backed_up_on_reinstall(tmp_path: Pat
     """Framework upgrades must not litter consumer repos with backups."""
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     install_governance_hooks(repo, framework)
 
     # Framework ships a new bridge; the consumer never touched theirs.
@@ -1097,7 +1108,7 @@ def test_unmodified_lifecycle_files_are_not_backed_up_on_reinstall(tmp_path: Pat
 def test_managed_manifest_records_installed_lifecycle_digests(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
 
     install_governance_hooks(repo, framework)
 
@@ -1113,7 +1124,7 @@ def test_managed_manifest_records_installed_lifecycle_digests(tmp_path: Path) ->
 def test_lifecycle_install_stays_byte_idempotent(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     install_governance_hooks(repo, framework)
 
     second = install_governance_hooks(repo, framework)
@@ -1132,7 +1143,7 @@ def test_installed_configs_register_each_session_boundary_exactly_once(tmp_path:
     """
     repo = tmp_path / "repo"
     framework = _managed_framework(tmp_path / "framework")
-    (repo / ".git" / "hooks").mkdir(parents=True)
+    _init_hook_repo(repo)
     _write(
         framework / "governance" / "copilot-hooks-vscode-template.json",
         (REPO_ROOT / "governance" / "copilot-hooks-vscode-template.json").read_text(encoding="utf-8"),
@@ -1227,7 +1238,7 @@ class TestAgentContractSurfaces:
 
     def _consumer(self, tmp_path, agents_text=None):
         repo = tmp_path / "consumer"
-        (repo / ".git" / "hooks").mkdir(parents=True)
+        _init_hook_repo(repo)
         if agents_text is not None:
             _write(repo / "AGENTS.md", agents_text)
         return repo
@@ -1424,7 +1435,7 @@ class TestCodexProjectDocBudget:
 
     def _consumer(self, tmp_path, agents_text):
         repo = tmp_path / "consumer"
-        (repo / ".git" / "hooks").mkdir(parents=True)
+        _init_hook_repo(repo)
         (repo / "AGENTS.md").write_bytes(agents_text.encode("utf-8"))
         return repo
 
