@@ -6163,3 +6163,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: tests/test_auto01c_dispatch_integration.py 64 passed (29 fail on 0d80cc4f code); related -k set 1365 passed 2 skipped 1 failed, failure test_selective_memory_blocker_uses_valid_base_for_each_event also fails on unmodified base (environment FileNotFoundError)
 - Next action: Obtain independent final-head read-only review of the fix head; then continue remaining AUTO-01c acceptance (dual-queue switch, rollback, dependency, restart) per handover.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:b572070a0b7c4a85f1c6f643ec82b7919fdba07c651b93d623f08953374a9da2 -->
+### Canonical memory checkpoint — cli-20261220-130435
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `b572070a0b7c4a85f1c6f643ec82b7919fdba07c651b93d623f08953374a9da2`
+- Commit binding: `1fa603f3` (bound)
+- Record: Round-2 independent review (Codex gpt-6.1-sol, read-only) of 5798e204: CHANGES_REQUESTED, 3 blocking against b80e5f41: underscore-wrapped key escaped the declaration pre-scan; requiring all remotes to agree held worktrees with an upstream fork or local mirror remote (changed original contract); broad pre-scan rejected packets with an ordinary HTML comment mentioning target_repository. Correction to the b80e5f41 record: its claim that undeclared packets were unchanged was false for such comments. Fix 1fa603f3 scans only identity bullet lines, normalises backtick/*/_ around the key, rejects malformed or duplicate declarations, ignores non-bullet lines, and restores the any-evidence match (a readable remote or both Framework markers); ssh:// support and per-remote failure isolation kept.
+- Validation boundary: PASS: tests/test_auto01c_dispatch_integration.py 102 passed (32 fail on b80e5f41 code); related -k set 1403 passed 2 skipped 1 failed, failure test_selective_memory_blocker_uses_valid_base_for_each_event is pre-existing environment FileNotFoundError on the unmodified base
+- Next action: Obtain independent final-head read-only review; then continue remaining AUTO-01c acceptance per handover.
+- PLAN reconciliation: `not_applicable`
