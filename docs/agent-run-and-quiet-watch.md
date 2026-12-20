@@ -176,13 +176,16 @@ without inputs are still held. Only a worktree with no remote and no Framework
 content (a local scratch repository), or one whose every URL names an
 undeclared GitHub repository, keeps its existing behavior. Both dispatch
 adapters pass the worktree; a direct `advance` caller must pass it as well.
-Known limit: identity is inferred, not bound. A declared repository other than
-the Framework, or a Framework checkout missing either marker file
-(`governance/SYSTEM_PROMPT.md`, `governance_tools/plan_current_state.py`), is
-recognised only through its remote URLs, so such a checkout whose remotes were
-removed or all point elsewhere is not recognised. The trusted
-controller must not dispatch governed work from such a checkout. Binding each
-candidate to an explicit target repository belongs to AUTO-01c. A WIP hold returns
+The Task Packet `## identity` section requires `- task_id: ID` and may include
+`- target_repository: OWNER/REPO`. Declare the target for governed work: an
+in-scope target requires admission even when the caller omits the worktree, and
+any supplied worktree must match its declared target by Git remote identity or,
+for the Framework, by both Framework marker files.
+
+Known limit: for packets without `target_repository`, identity is inferred, not
+bound. A checkout with missing Framework markers and no matching remote can be
+mistaken for outside the scope. The trusted controller must not dispatch governed
+work from such a checkout. A WIP hold returns
 exit 2 before reservation. A positive WIP decision grants no route, push or
 merge authority. Recheck these assumptions when the portfolio or controller
 changes, or when concurrent admission becomes possible.

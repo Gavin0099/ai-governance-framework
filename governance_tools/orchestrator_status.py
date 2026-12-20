@@ -353,7 +353,14 @@ def _packet(document):
     task_ids = re.findall(r"^- task_id:[ \t]*(\S+)[ \t]*\r?$", identity, re.MULTILINE)
     if len(task_ids) != 1:
         raise ValueError("Task Packet identity must specify exactly one task_id")
-    return task_ids[0], _json_block(_section_match(document, "routing")[1])
+    targets = re.findall(r"^- target_repository:[ \t]*([^\r\n]*)\r?$", identity, re.MULTILINE)
+    if len(targets) > 1 or (targets and not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", targets[0].strip())):
+        raise ValueError("Task Packet target_repository must be OWNER/REPO")
+    routing = _json_block(_section_match(document, "routing")[1])
+    routing.pop("target_repository", None)
+    if targets:
+        routing["target_repository"] = targets[0].strip()
+    return task_ids[0], routing
 
 
 def _route_key(route):
@@ -775,29 +782,9 @@ _GITHUB_REMOTE = re.compile(r"(?:https://github\.com/|git@github\.com:)([A-Za-z0
 _FRAMEWORK_MARKERS = ("governance/SYSTEM_PROMPT.md", "governance_tools/plan_current_state.py")
 
 
-def _governed_worktree(worktree):
-    """Return whether dispatch from this worktree needs WIP admission.
-
-    Every raw and effective (``insteadOf``-rewritten) fetch and push URL of
-    every remote counts, so a declared repository under any remote name or
-    URL rewrite is found. A Framework checkout (both marker files at its top
-    level) is governed by content while the Framework is declared, whatever
-    its remotes. A Git failure, an unparseable URL, or an unreadable scope
-    with a remote present is governed.
-
-    Known limit: identity is inferred, not bound. A declared repository other
-    than the Framework, or a checkout missing a marker file, is recognised only
-    through its remote URLs; with no remote it is treated as local scratch and
-    with only undeclared GitHub remotes as outside the scope. The trusted
-    Controller must not dispatch governed work from such a checkout.
-    """
+def _worktree_identities(worktree):
+    """Collect raw and effective fetch/push identities and Framework markers."""
     from governance_tools.composed_hook import _git_environment
-    from governance_tools.plan_current_state import FRAMEWORK, wip_scope
-
-    try:
-        scope, _ = wip_scope(Path(__file__).resolve().parents[1] / "PLAN.md")
-    except (OSError, ValueError):
-        scope = None
 
     def git(*args, ok=(0,)):
         result = subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True,
@@ -807,28 +794,31 @@ def _governed_worktree(worktree):
             raise ValueError("unverifiable repository identity")
         return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
+    root = Path(git("rev-parse", "--show-toplevel")[0])
+    content = all((root / marker).is_file() for marker in _FRAMEWORK_MARKERS)
+    urls = []
+    for name in git("remote"):
+        for key in ("url", "pushurl"):
+            urls += git("config", "--get-all", f"remote.{name}.{key}", ok=(0, 1))
+        urls += git("remote", "get-url", "--all", name)
+        urls += git("remote", "get-url", "--push", "--all", name)
+    matches = [_GITHUB_REMOTE.fullmatch(url) for url in urls]
+    return {match.group(1).casefold() for match in matches if match}, content, bool(urls), any(match is None for match in matches)
+
+
+def _governed_worktree(worktree):
+    """Infer admission conservatively from content and every configured URL."""
+    from governance_tools.plan_current_state import FRAMEWORK, wip_scope
     try:
-        root = Path(git("rev-parse", "--show-toplevel")[0])
-        if (scope is None or FRAMEWORK.casefold() in scope) and all(
-                (root / marker).is_file() for marker in _FRAMEWORK_MARKERS):
-            return True
-        urls = []
-        for name in git("remote"):
-            for key in ("url", "pushurl"):
-                urls += git("config", "--get-all", f"remote.{name}.{key}", ok=(0, 1))
-            urls += git("remote", "get-url", "--all", name)
-            urls += git("remote", "get-url", "--push", "--all", name)
+        scope, _ = wip_scope(Path(__file__).resolve().parents[1] / "PLAN.md")
+    except (OSError, ValueError):
+        scope = None
+    try:
+        identities, content, has_urls, unknown = _worktree_identities(worktree)
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return True
-    if not urls:
-        return False
-    if scope is None:
-        return True
-    for url in urls:
-        match = _GITHUB_REMOTE.fullmatch(url)
-        if not match or match.group(1).casefold() in scope:
-            return True
-    return False
+    return bool((content and (scope is None or FRAMEWORK.casefold() in scope))
+                or (has_urls and (scope is None or unknown or bool(identities.intersection(scope)))))
 
 
 def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authority_binding: dict | None = None, o300=None):
@@ -843,9 +833,8 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     adapter-qualified evidence, with native observations only when available.
     A reservation is recorded before an adapter starts. An ambiguous attempt
     is kept for reconciliation without automatically starting a replacement.
-    WIP admission applies by repository only when ``authority_binding`` names
-    the ``worktree``; both dispatch adapters always supply it, and any other
-    caller dispatching governed work must supply it too.
+    Declared targets require admission when in scope, even without a worktree;
+    otherwise repository applicability is inferred from the bound worktree.
     """
     if authority_binding is not None:
         if not isinstance(authority_binding, dict):
@@ -865,7 +854,27 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     # Both dispatch adapters converge here. Check once per approved candidate,
     # before the first reservation, never once per worker or retry.
     admission = None
-    governed = authority_binding is not None and "worktree" in authority_binding and _governed_worktree(authority_binding["worktree"])
+    target = packet.get("target_repository")
+    worktree = authority_binding.get("worktree") if authority_binding is not None else None
+    declared_governed = False
+    if target:
+        from governance_tools.plan_current_state import FRAMEWORK, wip_scope
+        try:
+            scope, _ = wip_scope(Path(__file__).resolve().parents[1] / "PLAN.md")
+            declared_governed = target.casefold() in {repo.casefold() for repo in scope}
+        except (OSError, ValueError):
+            declared_governed = True
+        if authority_binding is not None and "worktree" in authority_binding:
+            try:
+                identities, content, _, _ = _worktree_identities(worktree)
+                matched = target.casefold() in identities or (target.casefold() == FRAMEWORK.casefold() and content)
+            except (OSError, subprocess.SubprocessError, ValueError, IndexError, TypeError):
+                matched = False
+            if not matched:
+                return {"task_id": task_id, "status": "HOLD",
+                        "reason": "worktree does not match declared target repository",
+                        "commit_authorized": False, "push_authorized": False}
+    governed = declared_governed or (authority_binding is not None and "worktree" in authority_binding and _governed_worktree(worktree))
     if o300 is not None or task_id.casefold().startswith("o300") or governed:
         if o300 is None:
             admission = {"global": UNKNOWN, "allowed": False, "reason":
