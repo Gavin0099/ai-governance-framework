@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- AUTO-01c part 2: re-review of 5eb8fe97 CHANGES_REQUESTED (status pagination), fixed in eba6e4f7; final re-review pending. <!-- memory_record_projection:active-task-summary:69094b7967e785c2b622a07eeb690d89ec1616ee0b73420f8bab63a1b5aebba3 -->
+- AUTO-01c: review of 3fa560b1 found 3 blocking required-check misreads; fixed in 412a913c (GraphQL rollup + isRequired) on top of bbf8ab26/0ee7e647; this session took over as single Controller per owner. <!-- memory_record_projection:active-task-summary:9d54efed317e0cd7aa394001bf4eabe29b1a4af9bdb3a13c1521985bc13465fe -->

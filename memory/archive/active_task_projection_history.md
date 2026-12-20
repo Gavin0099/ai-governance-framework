@@ -176,3 +176,5 @@ projection superseded them. History only; not current state.
 - AUTO-01c part 2: review of ca22dfab CHANGES_REQUESTED (2 blocking), fixed in 352a2190; re-review pending. <!-- memory_record_projection:active-task-summary:27b912ff76e905efc51fee47b7ab79569613a0f88eecc6cee293a0f3149316ab -->
 
 - AUTO-01c part 2: re-review of 707d16db CHANGES_REQUESTED (same-name check OR), fixed in f206caa7; final re-review pending. <!-- memory_record_projection:active-task-summary:f70b16d86227aff2e0f1530b880e9054ce33ddb31a84cc5040191607c8f67650 -->
+
+- AUTO-01c part 2: re-review of 5eb8fe97 CHANGES_REQUESTED (status pagination), fixed in eba6e4f7; final re-review pending. <!-- memory_record_projection:active-task-summary:69094b7967e785c2b622a07eeb690d89ec1616ee0b73420f8bab63a1b5aebba3 -->

@@ -852,3 +852,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 352a2190, f206caa7, eba6e4f7 (combined status completeness)
 - Test evidence: 324 passed (auto01c dual queue, dispatch integration, auto01b ready shadow; 28 of 77 new cases fail before f206caa7).
 - Daily record: memory/2026-12-20.md (memory_record, commits 352a2190, f206caa7, eba6e4f7)
+
+## CANDIDATE / UNREVIEWED: Do not rebuild GitHub's required-check rules when GitHub can answer
+- Root cause: AUTO-01c `_checks_pass` reconstructed required-check semantics from the check-runs and combined-status REST endpoints. Each rebuilt rule diverged: same-name runs from different workflows collapsed to one, app-bound checks ignored same-name commit statuses, and status contexts were matched case-sensitively, so a failing required check could pass.
+- Fix: Ready reads the GraphQL `statusCheckRollup` with `isRequired(pullRequestNumber:)`, fully paginated with totalCount/cursor checks; all required contexts must succeed and every required name (case-insensitive) must be present. The tested merge commit keeps a conservative all-same-name-sources fallback.
+- Fix commit: 412a913c
+- Test evidence: 425 passed (dispatch integration, dual queue, ready shadow); live read-only check on #553 showed isRequired marking exactly the 3 branch-protection checks, also on non-head merge commit 86fab1a6.
+- Daily record: memory/2026-12-20.md (memory_record, commit 412a913c)

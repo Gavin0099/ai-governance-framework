@@ -6218,3 +6218,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 338 passed (auto01c dual queue, dispatch integration, auto01b ready shadow; 14 new pagination cases); related -k set 1743 passed 2 skipped 1 failed, pre-existing environment failure test_selective_memory_blocker_uses_valid_base_for_each_event
 - Next action: Final independent re-review of AUTO-01c part 2 to exact-HEAD ACCEPT.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:9d54efed317e0cd7aa394001bf4eabe29b1a4af9bdb3a13c1521985bc13465fe -->
+### Canonical memory checkpoint — cli-20261220-194004
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `9d54efed317e0cd7aa394001bf4eabe29b1a4af9bdb3a13c1521985bc13465fe`
+- Commit binding: `412a913c` (bound)
+- Record: Review (Codex gpt-6.1-sol, read-only) of 3fa560b1: 3 blocking in _checks_pass: same-name runs from different workflows collapsed so a failing one was dropped; app-bound required checks ignored same-name commit statuses; status contexts matched case-sensitively. Root cause: required-check semantics rebuilt from REST endpoints. Fix 412a913c reads GitHub's GraphQL statusCheckRollup with isRequired, fully paginated; merge-commit path keeps a conservative same-name fallback. Merged on top of bbf8ab26 (branch rules pagination, from the other Controller) and 0ee7e647 (main merge). Owner chose this session as the single AUTO-01c Controller.
+- Validation boundary: PASS: 425 passed (auto01c dispatch integration, dual queue, auto01b ready shadow); related -k set 1152 passed 6 skipped 19 failed, all 19 in tests/test_governance_workflow_contract.py and identical on clean 0ee7e647 (environment); new test files on pre-fix code: 215 failed 108 passed (fixtures changed to GraphQL, not a targeted discrimination count)
+- Next action: Independent re-review of 412a913c records head to exact-HEAD ACCEPT; no merge without owner approval.
+- PLAN reconciliation: `not_applicable`
