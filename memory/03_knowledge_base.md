@@ -851,4 +851,4 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix: Ready needs only the exact-HEAD required check set; mergeability is checked only in the next-merge refresh; an unbound required check needs at least one same-name source and all of them (each app's latest run and the latest status) to pass.
 - Fix commit: 352a2190, f206caa7, eba6e4f7 (combined status completeness)
 - Test evidence: 324 passed (auto01c dual queue, dispatch integration, auto01b ready shadow; 28 of 77 new cases fail before f206caa7).
-- Daily record: memory/2026-12-20.md (memory_record, commits 352a2190, f206caa7)
+- Daily record: memory/2026-12-20.md (memory_record, commits 352a2190, f206caa7, eba6e4f7)
