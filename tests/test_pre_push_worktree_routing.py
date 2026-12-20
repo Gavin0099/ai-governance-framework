@@ -91,7 +91,7 @@ def test_separate_consumer_keeps_installed_framework_even_with_git_environment(f
     result = invoke(consumer, main, env)
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert 'framework main' in result.stdout.split('runtime-governance smoke: PASS')[1]
-    log = Path(git(consumer, 'rev-parse', '--absolute-git-dir')) / 'ai-governance' / 'pre-push-smoke.log'
+    log = Path(git(consumer, 'rev-parse', '--absolute-git-dir')) / 'ai-governance-pre-push-smoke.log'
     assert 'framework main' in log.read_text(encoding='utf-8').split('SMOKE_EXECUTED=')[1]
 
 
@@ -108,7 +108,7 @@ def test_plain_framework_directory_inside_consumer_is_not_framework_worktree(tmp
     assert 'vendor/framework' in result.stdout.split('runtime-governance smoke: PASS')[1]
     # GLA-02 (#554): a consumer push keeps the smoke transcript out of the console.
     assert 'SMOKE_EXECUTED=' not in result.stdout
-    log = Path(git(consumer, 'rev-parse', '--absolute-git-dir')) / 'ai-governance' / 'pre-push-smoke.log'
+    log = Path(git(consumer, 'rev-parse', '--absolute-git-dir')) / 'ai-governance-pre-push-smoke.log'
     assert 'vendor/framework' in log.read_text(encoding='utf-8').split('SMOKE_EXECUTED=')[1]
     assert len(result.stdout.splitlines()) <= 20, result.stdout
 
@@ -123,6 +123,7 @@ def test_consumer_smoke_failure_still_blocks_and_prints_the_log(tmp_path):
     result = invoke(consumer, installed)
     assert result.returncode != 0
     assert 'runtime-governance smoke: FAIL' in result.stdout
+    assert 'framework_root=' in result.stdout
     assert 'vendor/framework' in result.stdout.split('SMOKE_EXECUTED=')[1]
     assert 'runtime-governance enforcement failed' in result.stdout
 
