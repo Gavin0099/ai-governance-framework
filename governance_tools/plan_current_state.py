@@ -386,14 +386,17 @@ class O300:
                             if not branch:
                                 raise ValueError("missing base")
                             endpoint = (f"repos/{repo}/branches/{branch}/protection/required_status_checks"
-                                        if source == "protection" else f"repos/{repo}/rules/branches/{branch}")
+                                        if source == "protection" else f"repos/{repo}/rules/branches/{branch}?per_page=100")
                             data = json.loads(runner(["gh", "api", endpoint], timeout=15))
                             if source == "protection":
                                 checks = data.get("checks")
                                 entries = checks if checks is not None else [{"context": c} for c in data["contexts"]]
                             else:
-                                if not isinstance(data, list):
-                                    raise ValueError("invalid rules")
+                                # The rules list is paginated with no total count:
+                                # a full page may hide a required rule on the next
+                                # page, so the set is unverifiable.
+                                if not isinstance(data, list) or len(data) >= 100:
+                                    raise ValueError("invalid or possibly truncated rules")
                                 entries = [entry for rule in data if rule["type"] == "required_status_checks"
                                            for entry in rule["parameters"]["required_status_checks"]]
                             if not isinstance(entries, list):

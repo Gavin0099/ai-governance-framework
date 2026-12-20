@@ -352,7 +352,7 @@ def test_advisory_checks_do_not_veto_ready_or_start(scope_plan, advisory):
         item["statusCheckRollup"].append(advisory)
     fake.responses[f"repos/{REPO}/branches/main/protection/required_status_checks"] = {
         "checks": [{"context": "build", "app_id": 42}]}
-    fake.responses[f"repos/{REPO}/rules/branches/main"] = [{"type": "required_status_checks",
+    fake.responses[f"repos/{REPO}/rules/branches/main?per_page=100"] = [{"type": "required_status_checks",
         "parameters": {"required_status_checks": [{"context": "build", "integration_id": 42}]}}]
     runs = [RUN, dict(RUN, id=2, name="advisory", status=advisory["status"].lower(),
                       conclusion=advisory["conclusion"].lower() if advisory["conclusion"] else None)]
@@ -367,7 +367,7 @@ def test_required_checks_fail_closed_despite_green_rollup(scope_plan, failure):
     switch(scope_plan)
     fake = T0(1)
     protection = f"repos/{REPO}/branches/main/protection/required_status_checks"
-    rules = f"repos/{REPO}/rules/branches/main"
+    rules = f"repos/{REPO}/rules/branches/main?per_page=100"
     checks = f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"
     fake.responses[protection] = {"checks": [{"context": "build", "app_id": 42}]}
     if failure in ("failed", "pending", "missing", "wrong_app"):
@@ -389,6 +389,29 @@ def test_required_checks_fail_closed_despite_green_rollup(scope_plan, failure):
     result = admit(scope_plan, fake, request(1, units=("local",)))
     assert not result["allowed"] and result["active"] == 2 and result["ready"] == 0
     assert ready(1)[0] in result["shadow"]["not_ready"]
+
+
+@pytest.mark.parametrize("next_merge", [False, True])
+@pytest.mark.parametrize("rule_count,complete", [(99, True), (100, False)])
+def test_branch_rules_full_page_is_unverifiable(scope_plan, next_merge, rule_count, complete):
+    # The rules endpoint has no total count: a full page may hide a required
+    # rule on page 2, so neither Ready nor the merge-time refresh may pass.
+    switch(scope_plan)
+    fake = T0(2)
+    fake.integration = "merge"
+    fake.responses[f"repos/{REPO}/branches/main/protection/required_status_checks"] = {
+        "checks": [{"context": "build", "app_id": 42}]}
+    filler = [{"type": "deletion", "parameters": {}} for _ in range(rule_count - 1)]
+    fake.responses[f"repos/{REPO}/rules/branches/main?per_page=100"] = filler + [
+        {"type": "required_status_checks",
+         "parameters": {"required_status_checks": [{"context": "build", "integration_id": 42}]}}]
+    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    if complete:
+        assert result["ready"] == 2 and result["shadow"]["not_ready"] == {}
+    else:
+        assert result["ready"] == 0 and not result["allowed"]
+        assert all(reason == "required check set unverifiable"
+                   for reason in result["shadow"]["not_ready"].values())
 
 
 @pytest.mark.parametrize("change,allowed", [("unknown", True), ("conflicting", True),
