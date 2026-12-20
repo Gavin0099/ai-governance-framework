@@ -164,3 +164,21 @@ projection superseded them. History only; not current state.
 - Issue 404: seventh review finding addressed in e6010113; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:2dd41fdc32b041c12fb946598c0a1215215b33829c5b129942b559d9bc571e97 -->
 
 - PR 545 (#334 R1 PLAN project calendar): independent review APPROVE; Owner-authorized merge 46908f45. <!-- memory_record_projection:active-task-summary:2601850844f7d87d0118214cd6c064ccc24a2f596f8a1c8fe2ec797bfa842b33 -->
+
+- PR 546 (#334 RA-03A) narrowed to an upgrade-only L2 risk floor after 5 independent reviews; Owner-authorized merge e88734cd. <!-- memory_record_projection:active-task-summary:27850fed5abece082e72d1f5b858e104d5d3ce298f0cb32f8ef9f23c0dcbde80 -->
+
+- AUTO-01c part 1 (0d80cc4f): independent review CHANGES_REQUESTED, 3 blocking fixed in b80e5f41; final-head re-review pending. <!-- memory_record_projection:active-task-summary:f6ee586f2712e204a7f1e0c0ab90612e824c9ce0b675be3fa058ee22cc4785a3 -->
+
+- AUTO-01c part 1: round-2 review of 5798e204 CHANGES_REQUESTED, fixed in 1fa603f3; final-head re-review pending. <!-- memory_record_projection:active-task-summary:b572070a0b7c4a85f1c6f643ec82b7919fdba07c651b93d623f08953374a9da2 -->
+
+- AUTO-01c part 1 ACCEPT for HEAD 7c17b77a; part 2 abdbb11b (dual-queue switch default-old, rollback, merge dependency, restart) awaiting independent review. <!-- memory_record_projection:active-task-summary:01a71f74b6d1b97819b1b347ac2395ae56bd654bdd352f14127f5fd29be0c857 -->
+
+- AUTO-01c part 2: review of ca22dfab CHANGES_REQUESTED (2 blocking), fixed in 352a2190; re-review pending. <!-- memory_record_projection:active-task-summary:27b912ff76e905efc51fee47b7ab79569613a0f88eecc6cee293a0f3149316ab -->
+
+- AUTO-01c part 2: re-review of 707d16db CHANGES_REQUESTED (same-name check OR), fixed in f206caa7; final re-review pending. <!-- memory_record_projection:active-task-summary:f70b16d86227aff2e0f1530b880e9054ce33ddb31a84cc5040191607c8f67650 -->
+
+- AUTO-01c part 2: re-review of 5eb8fe97 CHANGES_REQUESTED (status pagination), fixed in eba6e4f7; final re-review pending. <!-- memory_record_projection:active-task-summary:69094b7967e785c2b622a07eeb690d89ec1616ee0b73420f8bab63a1b5aebba3 -->
+
+- AUTO-01c: review of 3fa560b1 found 3 blocking required-check misreads; fixed in 412a913c (GraphQL rollup + isRequired) on top of bbf8ab26/0ee7e647; this session took over as single Controller per owner. <!-- memory_record_projection:active-task-summary:9d54efed317e0cd7aa394001bf4eabe29b1a4af9bdb3a13c1521985bc13465fe -->
+
+- AUTO-01c: review of cfe5c8c5 CHANGES_REQUESTED (2 blocking: Ready dropped app identity; merge fallback let other-source statuses satisfy app-bound checks); fixed in d17e8a15. <!-- memory_record_projection:active-task-summary:24057e08ded6ad5b5a59d834e03989b75ad77e12db76b90e46fa4c5053de6ce9 -->

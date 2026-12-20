@@ -6152,3 +6152,102 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 917 passed 2 skipped on 185db7c1 (3 detector/session_start/codex test files); Controller held-out 334 descriptions x 9 combos below base 0; 3272 descriptions 8ef3013e vs 185db7c1 diff 0; adversarial inputs <=0.04s; CI Governance Check 11 pass on 779c7098
 - Next action: Measure session-start cost of L2 over-classification on natural tasks before widening the floor.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:f6ee586f2712e204a7f1e0c0ab90612e824c9ce0b675be3fa058ee22cc4785a3 -->
+### Canonical memory checkpoint — cli-20261220-120456
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `f6ee586f2712e204a7f1e0c0ab90612e824c9ce0b675be3fa058ee22cc4785a3`
+- Commit binding: `b80e5f41` (bound)
+- Record: Independent review of 0d80cc4f (AUTO-01c part 1, #499) by Codex gpt-6.1-sol read-only: CHANGES_REQUESTED, 3 blocking introduced by that commit: (1) target_repository formatting variants treated as undeclared, so a worktree-less packet skipped WIP admission; (2) ssh://git@github.com remote produced no identity and held a valid declared target; (3) one failing remote get-url overrode a Framework identity shown by both content markers. Fix b80e5f41 (Codex gpt-6.1-sol) normalises or rejects variants, accepts ssh:// for github.com in declared checks, isolates per-remote read failures while a readable conflicting URL still blocks. Undeclared packets and live admission unchanged; dual queue shadow-only.
+- Validation boundary: PASS: tests/test_auto01c_dispatch_integration.py 64 passed (29 fail on 0d80cc4f code); related -k set 1365 passed 2 skipped 1 failed, failure test_selective_memory_blocker_uses_valid_base_for_each_event also fails on unmodified base (environment FileNotFoundError)
+- Next action: Obtain independent final-head read-only review of the fix head; then continue remaining AUTO-01c acceptance (dual-queue switch, rollback, dependency, restart) per handover.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:b572070a0b7c4a85f1c6f643ec82b7919fdba07c651b93d623f08953374a9da2 -->
+### Canonical memory checkpoint — cli-20261220-130435
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `b572070a0b7c4a85f1c6f643ec82b7919fdba07c651b93d623f08953374a9da2`
+- Commit binding: `1fa603f3` (bound)
+- Record: Round-2 independent review (Codex gpt-6.1-sol, read-only) of 5798e204: CHANGES_REQUESTED, 3 blocking against b80e5f41: underscore-wrapped key escaped the declaration pre-scan; requiring all remotes to agree held worktrees with an upstream fork or local mirror remote (changed original contract); broad pre-scan rejected packets with an ordinary HTML comment mentioning target_repository. Correction to the b80e5f41 record: its claim that undeclared packets were unchanged was false for such comments. Fix 1fa603f3 scans only identity bullet lines, normalises backtick/*/_ around the key, rejects malformed or duplicate declarations, ignores non-bullet lines, and restores the any-evidence match (a readable remote or both Framework markers); ssh:// support and per-remote failure isolation kept.
+- Validation boundary: PASS: tests/test_auto01c_dispatch_integration.py 102 passed (32 fail on b80e5f41 code); related -k set 1403 passed 2 skipped 1 failed, failure test_selective_memory_blocker_uses_valid_base_for_each_event is pre-existing environment FileNotFoundError on the unmodified base
+- Next action: Obtain independent final-head read-only review; then continue remaining AUTO-01c acceptance per handover.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:01a71f74b6d1b97819b1b347ac2395ae56bd654bdd352f14127f5fd29be0c857 -->
+### Canonical memory checkpoint — cli-20261220-142416
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `01a71f74b6d1b97819b1b347ac2395ae56bd654bdd352f14127f5fd29be0c857`
+- Commit binding: `7c17b77a` (bound)
+- Record: Final-head independent review (Codex gpt-6.1-sol, read-only) of 7c17b77a, AUTO-01c part 1: ACCEPT for HEAD 7c17b77a, no blocking/should-fix/nit. Second-round findings confirmed fixed; reviewer probes: 322 declaration/admission, 58 remote/marker, 378 undeclared-packet differential vs base, no misclassification; live admission unchanged; dual queue shadow-only at that HEAD.
+- Validation boundary: NOT CLAIMED: reviewer did not run pytest (read-only sandbox has no temp dir; 102 collected); verification by static review and function probes. Controller run at 1fa603f3: 102 passed, related set 1403 passed 2 skipped 1 pre-existing environment failure.
+- Next action: Independent review of AUTO-01c part 2 (abdbb11b and its memory commit) to exact-HEAD ACCEPT.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:27b912ff76e905efc51fee47b7ab79569613a0f88eecc6cee293a0f3149316ab -->
+### Canonical memory checkpoint — cli-20261220-150622
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `27b912ff76e905efc51fee47b7ab79569613a0f88eecc6cee293a0f3149316ab`
+- Commit binding: `352a2190` (bound)
+- Record: Independent review (Codex gpt-6.1-sol, read-only) of ca22dfab, AUTO-01c part 2: CHANGES_REQUESTED, 2 blocking, both wrongly holding eligible new work in dual mode: a non-next-merge Ready candidate returned to Active on base-only mergeable UNKNOWN/CONFLICTING; non-required advisory checks vetoed Ready. Reviewer confirmed default-old on the real PLAN (56 old/new pairs equal) and that UNKNOWN on a missing WIP section predates this change. Fix 352a2190: Ready ignores mergeable (checked only in --next-merge refresh) and requires only the exact-HEAD required check set; AUTO-01b shadow tests updated.
+- Validation boundary: PASS: 247 passed (test_auto01c_dual_queue, test_auto01c_dispatch_integration, test_auto01b_ready_shadow); related -k set 1652 passed 2 skipped 1 failed, pre-existing environment failure test_selective_memory_blocker_uses_valid_base_for_each_event
+- Next action: Independent re-review of the part 2 fix head to exact-HEAD ACCEPT.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:f70b16d86227aff2e0f1530b880e9054ce33ddb31a84cc5040191607c8f67650 -->
+### Canonical memory checkpoint — cli-20261220-153451
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `f70b16d86227aff2e0f1530b880e9054ce33ddb31a84cc5040191607c8f67650`
+- Commit binding: `f206caa7` (bound)
+- Record: Re-review (Codex gpt-6.1-sol, read-only) of 707d16db: prior 2 blocking fixed; new blocking: unbound required check passed when either same-name CheckRun or commit status succeeded (GitHub requires both), exposed by removing the rollup veto; should-fix: missing knowledge-base candidate and daily pairing for fix commits. Reviewer reconfirmed default-old (56 live pairs equal vs 7c17b77a). Fix f206caa7 requires at least one and all same-name sources to pass.
+- Validation boundary: PASS: 324 passed (auto01c dual queue, dispatch integration, auto01b ready shadow; 28 of 77 new cases fail before fix); related -k set 1729 passed 2 skipped 1 failed, pre-existing environment failure test_selective_memory_blocker_uses_valid_base_for_each_event
+- Next action: Final independent re-review of AUTO-01c part 2 to exact-HEAD ACCEPT.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:69094b7967e785c2b622a07eeb690d89ec1616ee0b73420f8bab63a1b5aebba3 -->
+### Canonical memory checkpoint — cli-20261220-160526
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `69094b7967e785c2b622a07eeb690d89ec1616ee0b73420f8bab63a1b5aebba3`
+- Commit binding: `eba6e4f7` (bound)
+- Record: Re-review (Codex gpt-6.1-sol, read-only) of 5eb8fe97: same-name OR fix and memory pairing confirmed; new blocking: combined status query unpaged (default 30) without total_count check, so a pending same-name status on page 2 let a required check pass (Ready and --next-merge paths). Root cause: completeness check existed for check-runs but not statuses. Fix eba6e4f7 requests per_page=100 and refuses total_count above rows returned. Default-old reconfirmed (56 live pairs equal vs 7c17b77a).
+- Validation boundary: PASS: 338 passed (auto01c dual queue, dispatch integration, auto01b ready shadow; 14 new pagination cases); related -k set 1743 passed 2 skipped 1 failed, pre-existing environment failure test_selective_memory_blocker_uses_valid_base_for_each_event
+- Next action: Final independent re-review of AUTO-01c part 2 to exact-HEAD ACCEPT.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:9d54efed317e0cd7aa394001bf4eabe29b1a4af9bdb3a13c1521985bc13465fe -->
+### Canonical memory checkpoint — cli-20261220-194004
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `9d54efed317e0cd7aa394001bf4eabe29b1a4af9bdb3a13c1521985bc13465fe`
+- Commit binding: `412a913c` (bound)
+- Record: Review (Codex gpt-6.1-sol, read-only) of 3fa560b1: 3 blocking in _checks_pass: same-name runs from different workflows collapsed so a failing one was dropped; app-bound required checks ignored same-name commit statuses; status contexts matched case-sensitively. Root cause: required-check semantics rebuilt from REST endpoints. Fix 412a913c reads GitHub's GraphQL statusCheckRollup with isRequired, fully paginated; merge-commit path keeps a conservative same-name fallback. Merged on top of bbf8ab26 (branch rules pagination, from the other Controller) and 0ee7e647 (main merge). Owner chose this session as the single AUTO-01c Controller.
+- Validation boundary: PASS: 425 passed (auto01c dispatch integration, dual queue, auto01b ready shadow); related -k set 1152 passed 6 skipped 19 failed, all 19 in tests/test_governance_workflow_contract.py and identical on clean 0ee7e647 (environment); new test files on pre-fix code: 215 failed 108 passed (fixtures changed to GraphQL, not a targeted discrimination count)
+- Next action: Independent re-review of 412a913c records head to exact-HEAD ACCEPT; no merge without owner approval.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:24057e08ded6ad5b5a59d834e03989b75ad77e12db76b90e46fa4c5053de6ce9 -->
+### Canonical memory checkpoint — cli-20261220-200912
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `24057e08ded6ad5b5a59d834e03989b75ad77e12db76b90e46fa4c5053de6ce9`
+- Commit binding: `d17e8a15` (bound)
+- Record: Review (Codex gpt-6.1-sol, read-only) of cfe5c8c5: prior 3 blocking fixed; 2 new blocking introduced by 412a913c: Ready reduced (name, app) requirements to a name set so build@42+build@99 passed with only app 42; --next-merge fallback counted any same-name status for an app-bound requirement. Should-fix: docs still called #553 isRequired verification blocked. Fix d17e8a15 checks each (name, app) requirement on its own; app-bound needs that app's CheckRun (statuses cannot satisfy it, documented as conservative); unbound keeps all same-name sources passing; docs updated. Reviewer reconfirmed default-old (PLAN blob equal to 7c17b77a, 8 live decision pairs equal).
+- Validation boundary: PASS: 439 passed (auto01c dual queue, auto01b ready shadow, auto01c dispatch integration; 14 new cases, 6 fail on 412a913c code plus 6 revised cases failing there)
+- Next action: Independent re-review of d17e8a15 records head to exact-HEAD ACCEPT; no merge without owner approval.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a -->
+### Canonical memory checkpoint — cli-20261220-202331
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a`
+- Commit binding: `b647e938` (bound)
+- Record: Re-review (Codex gpt-6.1-sol) of b647e938: both blocking and the docs should-fix from cfe5c8c5 fixed, no new findings; 439 passed plus 32 read-only probes (app None/-1, checkSuite.app null, case, two apps across pages); records consistent, KB still CANDIDATE / UNREVIEWED; PLAN blob equal to 7c17b77a, 8 live decision pairs equal, mode old, dual queue not enabled. Verdict: ACCEPT for HEAD b647e938. Did not re-query #553 live.
+- Validation boundary: PASS: reviewer ran 439 passed (dual queue, ready shadow, dispatch integration) and 32 probes; no live GitHub re-query this round
+- Next action: Exact-HEAD confirmation that this record commit changes only memory; then AUTO-01c awaits owner merge decision for PR #555.
+- PLAN reconciliation: `not_applicable`

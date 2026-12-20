@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- PR 546 (#334 RA-03A) narrowed to an upgrade-only L2 risk floor after 5 independent reviews; Owner-authorized merge e88734cd. <!-- memory_record_projection:active-task-summary:27850fed5abece082e72d1f5b858e104d5d3ce298f0cb32f8ef9f23c0dcbde80 -->
+- AUTO-01c part 2: independent re-review ACCEPT for HEAD b647e938 (fix d17e8a15); default-old reconfirmed; no PR merge without owner approval. <!-- memory_record_projection:active-task-summary:2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a -->

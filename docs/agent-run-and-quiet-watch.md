@@ -101,15 +101,122 @@ start. Only the trusted controller that owns the Run State reconciles it.
 
 ### O300 WIP
 
-Use --ready OWNER/REPO#N HEAD REVIEW_REF to request a verified shadow
-Ready classification. The shadow output reports the counts and hypothetical
-start decision; live admission remains unchanged until Owner enablement.
+Use `--ready OWNER/REPO#N HEAD REVIEW_REF` to request a T0-verified
+Ready classification. The shadow output always reports the counts and hypothetical
+start decision. AUTO-01c part 2 (Refs #499) is **implemented, not enabled**:
+this slice does not change PLAN or its live admission rule.
+
+Required checks use the exact commit's GraphQL `statusCheckRollup.contexts`,
+following every `pageInfo` cursor and verifying the total count. Ready requires
+every context marked `isRequired(pullRequestNumber: N)` to pass, plus a match
+within those contexts for each required `(name, app)` pair from branch protection
+and rulesets. Names are case-insensitive; same-name requirements bound to
+different apps must each be satisfied. Check runs must be `COMPLETED` with
+`SUCCESS`, `SKIPPED` or `NEUTRAL`;
+commit statuses must be `SUCCESS`. Empty/unreadable requirements, query errors
+and incomplete rollups cannot qualify a candidate. Separate workflow contexts
+are never collapsed by name or run ID.
+
+The only switch source is the `WIP 條件（Owner 核准，已啟用）` section of
+the Framework's PLAN, alongside the existing scope declaration. A later,
+separately authorized enablement must update PLAN's WIP prose and add exactly:
+
+```text
+- 雙佇列：啟用；依據 YYYY-MM-DD Owner 裁決。
+```
+
+Use a valid calendar date in place of `YYYY-MM-DD`. The terminal punctuation,
+spacing and wording are literal. `停用` in place of `啟用` explicitly disables
+the queue; removing the declaration also restores the old rule. Code-fenced
+examples are not declarations. Duplicate or malformed declarations, an unreadable
+PLAN or a missing/ambiguous WIP section produce `mode=UNKNOWN` and hold new starts.
+`mode_basis` identifies the PLAN line/decision, default-old absence, or error.
+
+* `mode=old`: live `active=global`, `ready=0`. Every unparked candidate, including
+  every would-be Ready candidate, counts against the existing limit of two.
+  Shadow failures cannot change the old admission verdict, count, reason or decision.
+* `mode=dual`: live counts reuse the verified shadow classification. A new start
+  requires Active < 2, Ready < 4 and the same complete, fresh inventory. A Ready
+  candidate beyond the four available slots stays Active. Unverifiable shadow
+  classification gives UNKNOWN; rejected Ready evidence leaves the candidate
+  Active. Neither case can free capacity. `global` retains the original total
+  count in both modes, for reconciliation rather than a second inventory.
+* Rollback reclassifies all Ready candidates as Active on the next observation.
+  Owner parking requirements and incomplete-inventory UNKNOWN are unchanged.
+  A restored Active count above two freezes new starts. The exact admitted
+  packet can still finish under the existing finish exception. Observation and
+  rollback never discard, re-dispatch or park candidates, or write Run State.
+
+Before merging the **next** Ready candidate, pass `--next-merge OWNER/REPO#N`.
+Only that declared Ready PR receives a current-base integration refresh. GitHub
+must show either that the exact, checked HEAD contains the current base, or that
+the current merge-ref commit has exactly that base and HEAD as parents and passes
+the same required checks (including app bindings). The PR's base and HEAD are
+read again after refresh. Missing, failed or changed evidence returns that
+candidate to Active; other Ready candidates keep their status after base-only
+advance. This is a read-only snapshot, not merge authority: the Controller still
+applies all five predicates of the existing Merge Authority Contract immediately
+before merge. Not selecting a next merge candidate does not claim integration
+freshness or merge eligibility.
+
+For each required `(name, app)` pair, at least one matching source must exist
+and all matching sources must pass. A binding (`app` other than `None` or `-1`)
+accepts only same-name CheckRuns whose `checkSuite.app.databaseId` matches.
+Other apps' CheckRuns and StatusContexts neither satisfy nor veto that pair.
+GraphQL StatusContext has no reliable app identity, so it cannot satisfy an
+app-bound requirement; this is a conservative limitation. An unbound requirement
+includes all same-name CheckRuns (any app) and StatusContexts. Ready applies
+these per-pair checks only within `isRequired=true` contexts and still requires
+every such context to pass, even outside the independently collected pairs.
+The tested merge commit retains the conservative rollup fallback: it applies
+the same per-pair checks across the complete rollup without using `isRequired`.
+
+Read-only verification against PR #553 confirmed `isRequired` on both head
+`240a7f62` and non-head merge commit `86fab1a6`. On the head it marked exactly
+the three branch-protection checks: Reviewer Handoff Policy Gate, Runtime
+Governance Enforcement and Phase Gate Verification (app_id `15368`). On the
+merge commit it identified the same three checks, each `SKIPPED`. This evidence
+corrects the earlier network-blocked/unverified report; this remediation keeps
+the merge fallback and does not switch it to `isRequired`.
+
 The output labels checks performed by the tool separately from Controller
 attestations: authorization and change scope, implementation completion, known
 side effects, receipts, and only the Owner merge decision remaining. Reviewer
 identity and independence are attested by the trusted Controller; review records
-use the same account. Dependencies on an unmerged Ready candidate are also a
-Controller rule: this tool has no dependency input and does not verify them.
+use the same account. For a linked local packet, persisted RESERVED or HOLD
+attempts, or a changed packet digest, prevent Ready classification. A receipt
+file by itself does not settle a reservation or prove no invocation is running.
+These checks supplement, rather than replace, the Controller's T0 reconciliation
+of all effects and receipts. Packetless units still require those attestations.
+
+For a dependency on another candidate's **merged result**, add one optional
+bullet in the Task Packet's `## identity` section:
+
+```text
+- depends_on_merged: OWNER/REPO#N
+```
+
+There is at most one such declaration per packet; a positive decimal PR number
+is required. Parsing follows `target_repository`: only bullets, with the same
+indentation, Markdown delimiters, whitespace and case-insensitive key handling.
+A malformed or repeated recognized field rejects the packet with zero dispatches.
+Paragraphs, comments, headings and routing JSON cannot declare this field.
+The existing route `depends_on` graph only connects stages in the same packet;
+it does not express a cross-candidate merge dependency. In **both modes**, the
+new dependency is checked through GitHub's exact PR endpoint before any reservation.
+Only a matching PR/repository with `merged=true`, closed state and a recorded
+merge time satisfies it. Ready, open, merely closed, missing or unreadable results
+hold dispatch without changing Run State. The finish exception supplies no
+dependency or route authority.
+
+Restart uses only the reconciled GitHub inventory, approved packets, Run State
+and receipts; no process-local queue or second scheduler is introduced. The
+Controller must restore the same complete inputs from those T0 sources. Existing
+Run State locking and reservations prevent duplicate dispatch. In dual mode,
+trying `--o300-start` again on a packet with existing attempts is held under that
+lock: include it in inventory and use the exact-packet `--o300-finish` path.
+An unresolved reservation remains Active after restart, including when a receipt
+exists or a HOLD reason was recorded; it is never automatically retried.
 
 Apply after explicit Owner activation and merge. Use the approved Mission
 inventory above across **all** sessions, worktrees and repositories. One
@@ -160,7 +267,8 @@ the controller's verified scope, value basis, budget, dependencies, environment
 and acceptance path. Keep the existing approved digest and route controls.
 
 * `--o300-start ID` for a qualified new packet outside the active list.
-  Requires a known global count under two.
+  Requires a known global count under two in old mode, or both dual queue
+  thresholds and a complete fresh inventory in dual mode.
 * `--o300-finish ID` only for the exact active `--unit ID=PACKET` and existing
   authorized scope (repair, test, review or delivery). This remains possible
   at capacity and when other sources fail. It cannot restart parked work.
@@ -176,13 +284,35 @@ without inputs are still held. Only a worktree with no remote and no Framework
 content (a local scratch repository), or one whose every URL names an
 undeclared GitHub repository, keeps its existing behavior. Both dispatch
 adapters pass the worktree; a direct `advance` caller must pass it as well.
-Known limit: identity is inferred, not bound. A declared repository other than
-the Framework, or a Framework checkout missing either marker file
-(`governance/SYSTEM_PROMPT.md`, `governance_tools/plan_current_state.py`), is
-recognised only through its remote URLs, so such a checkout whose remotes were
-removed or all point elsewhere is not recognised. The trusted
-controller must not dispatch governed work from such a checkout. Binding each
-candidate to an explicit target repository belongs to AUTO-01c. A WIP hold returns
+The Task Packet `## identity` section requires `- task_id: ID` and may include
+`- target_repository: OWNER/REPO`. Declare the target for governed work: an
+in-scope target requires admission even when the caller omits the worktree, and
+any supplied worktree must match its declared target by Git remote identity or,
+for the Framework, by both Framework marker files.
+The target field accepts indentation, `-`, `*` or `+` bullets, extra horizontal
+whitespace and case-insensitive field names. Only bullet lines are inspected:
+the first token ends at a colon or whitespace, and surrounding Markdown backticks,
+asterisks or underscores are stripped before comparing it to `target_repository`.
+A recognized key requires `key: OWNER/REPO`; a malformed or repeated declaration
+is rejected before reservation and never falls back to inferred identity.
+Non-bullet comments, paragraphs and headings are ignored.
+Declared-target remote identity accepts HTTPS, scp-style SSH and
+`ssh://git@github.com[:PORT]/OWNER/REPO[.git][/]` URLs. Only `github.com` is
+accepted. Each failed `remote get-url` lookup contributes no identity evidence
+and does not erase the Framework markers or other readable URLs. A readable URL
+is taken only from a configured fetch or push URL; Git echoing a remote name
+when no corresponding URL is configured is not identity evidence. A declared
+target matches when any readable remote identity names it, or when it is the
+Framework and both marker files exist. Additional remotes naming other repositories
+or using non-GitHub URLs cannot veto an established match. Without either matching
+identity evidence or the Framework markers, dispatch is held. Missing or unreadable
+remotes alone cannot prove a target match. These rules do not change the existing
+admission inference for packets without a declared target.
+
+Known limit: for packets without `target_repository`, identity is inferred, not
+bound. A checkout with missing Framework markers and no matching remote can be
+mistaken for outside the scope. The trusted controller must not dispatch governed
+work from such a checkout. A WIP hold returns
 exit 2 before reservation. A positive WIP decision grants no route, push or
 merge authority. Recheck these assumptions when the portfolio or controller
 changes, or when concurrent admission becomes possible.

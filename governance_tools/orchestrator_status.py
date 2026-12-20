@@ -353,7 +353,48 @@ def _packet(document):
     task_ids = re.findall(r"^- task_id:[ \t]*(\S+)[ \t]*\r?$", identity, re.MULTILINE)
     if len(task_ids) != 1:
         raise ValueError("Task Packet identity must specify exactly one task_id")
-    return task_ids[0], _json_block(_section_match(document, "routing")[1])
+    declarations = {}
+    for line in identity.splitlines():
+        bullet = re.match(r"[ \t]*[-*+][ \t]+(.*)", line)
+        if bullet is None:
+            continue
+        key = re.split(r"[:\s]", bullet[1], maxsplit=1)[0].strip("`*_")
+        key = key.casefold()
+        if key not in {"target_repository", "depends_on_merged"}:
+            continue
+        field = re.fullmatch(r"[^:\s]+[ \t]*:[ \t]*(.*)", bullet[1])
+        pattern = r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+" + (r"#[1-9][0-9]*" if key == "depends_on_merged" else "")
+        if key in declarations or field is None or not re.fullmatch(pattern, field[1].strip()):
+            raise ValueError(f"Task Packet {key} must be " + ("OWNER/REPO#N" if key == "depends_on_merged" else "OWNER/REPO"))
+        declarations[key] = field[1].strip()
+    routing = _json_block(_section_match(document, "routing")[1])
+    for key in ("target_repository", "depends_on_merged"):
+        routing.pop(key, None)
+    routing.update(declarations)
+    return task_ids[0], routing
+
+
+def _merged_dependency(packet):
+    """A Ready/open/closed PR cannot substitute for a merged result (T0 only)."""
+    dependency = packet.get("depends_on_merged")
+    if dependency is None:
+        return None
+    from governance_tools import t0_delivery_status as t0
+    repo, _, number = dependency.casefold().partition("#")
+    result = {"pr": dependency, "satisfied": False, "reason": "merged dependency unknown"}
+    try:
+        row = json.loads(t0._runner(["gh", "api", f"repos/{repo}/pulls/{number}"], timeout=15))
+        if (not isinstance(row, dict) or type(row.get("number")) is not int
+                or row["number"] != int(number) or row.get("base", {}).get("repo", {}).get("full_name", "").casefold() != repo
+                or type(row.get("merged")) is not bool):
+            return result
+        if row["merged"] is True and row.get("state") == "closed" and _nonempty(row.get("merged_at")):
+            result.update(satisfied=True, reason="GitHub confirms merged result")
+        elif row["merged"] is False:
+            result["reason"] = "dependency has not merged"
+    except Exception:
+        pass
+    return result
 
 
 def _route_key(route):
@@ -771,33 +812,15 @@ def reconcile_report(task_packet):
 
 _GITHUB_REMOTE = re.compile(r"(?:https://github\.com/|git@github\.com:)([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?",
                             re.IGNORECASE)
+_GITHUB_SSH_REMOTE = re.compile(r"ssh://git@github\.com(?::[0-9]+)?/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
+                                re.IGNORECASE)
 # Files that identify a Framework checkout whatever its remotes say.
 _FRAMEWORK_MARKERS = ("governance/SYSTEM_PROMPT.md", "governance_tools/plan_current_state.py")
 
 
-def _governed_worktree(worktree):
-    """Return whether dispatch from this worktree needs WIP admission.
-
-    Every raw and effective (``insteadOf``-rewritten) fetch and push URL of
-    every remote counts, so a declared repository under any remote name or
-    URL rewrite is found. A Framework checkout (both marker files at its top
-    level) is governed by content while the Framework is declared, whatever
-    its remotes. A Git failure, an unparseable URL, or an unreadable scope
-    with a remote present is governed.
-
-    Known limit: identity is inferred, not bound. A declared repository other
-    than the Framework, or a checkout missing a marker file, is recognised only
-    through its remote URLs; with no remote it is treated as local scratch and
-    with only undeclared GitHub remotes as outside the scope. The trusted
-    Controller must not dispatch governed work from such a checkout.
-    """
+def _worktree_identities(worktree, *, declared=False):
+    """Collect URL identities and content; preserve legacy inference by default."""
     from governance_tools.composed_hook import _git_environment
-    from governance_tools.plan_current_state import FRAMEWORK, wip_scope
-
-    try:
-        scope, _ = wip_scope(Path(__file__).resolve().parents[1] / "PLAN.md")
-    except (OSError, ValueError):
-        scope = None
 
     def git(*args, ok=(0,)):
         result = subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True,
@@ -807,28 +830,42 @@ def _governed_worktree(worktree):
             raise ValueError("unverifiable repository identity")
         return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
+    root = Path(git("rev-parse", "--show-toplevel")[0])
+    content = all((root / marker).is_file() for marker in _FRAMEWORK_MARKERS)
+    urls = []
+    for name in git("remote"):
+        configured = {key: git("config", "--get-all", f"remote.{name}.{key}", ok=(0, 1))
+                      for key in ("url", "pushurl")}
+        urls += configured["url"] + configured["pushurl"]
+        for args in (("remote", "get-url", "--all", name), ("remote", "get-url", "--push", "--all", name)):
+            try:
+                effective = git(*args)
+                # Without a configured URL, Git may echo the remote name.
+                if not declared or configured["url"] or ("--push" in args and configured["pushurl"]):
+                    urls += effective
+            except (OSError, subprocess.SubprocessError, ValueError):
+                if not declared:
+                    raise
+                # Missing fetch/push URLs are no evidence either way. Continue
+                # checking all other readable URLs.
+    matches = [(_GITHUB_REMOTE.fullmatch(url) or (_GITHUB_SSH_REMOTE.fullmatch(url) if declared else None))
+               for url in urls]
+    return {match.group(1).casefold() for match in matches if match}, content, bool(urls), any(match is None for match in matches)
+
+
+def _governed_worktree(worktree):
+    """Infer admission conservatively from content and every configured URL."""
+    from governance_tools.plan_current_state import FRAMEWORK, wip_scope
     try:
-        root = Path(git("rev-parse", "--show-toplevel")[0])
-        if (scope is None or FRAMEWORK.casefold() in scope) and all(
-                (root / marker).is_file() for marker in _FRAMEWORK_MARKERS):
-            return True
-        urls = []
-        for name in git("remote"):
-            for key in ("url", "pushurl"):
-                urls += git("config", "--get-all", f"remote.{name}.{key}", ok=(0, 1))
-            urls += git("remote", "get-url", "--all", name)
-            urls += git("remote", "get-url", "--push", "--all", name)
+        scope, _ = wip_scope(Path(__file__).resolve().parents[1] / "PLAN.md")
+    except (OSError, ValueError):
+        scope = None
+    try:
+        identities, content, has_urls, unknown = _worktree_identities(worktree)
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return True
-    if not urls:
-        return False
-    if scope is None:
-        return True
-    for url in urls:
-        match = _GITHUB_REMOTE.fullmatch(url)
-        if not match or match.group(1).casefold() in scope:
-            return True
-    return False
+    return bool((content and (scope is None or FRAMEWORK.casefold() in scope))
+                or (has_urls and (scope is None or unknown or bool(identities.intersection(scope)))))
 
 
 def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authority_binding: dict | None = None, o300=None):
@@ -843,9 +880,8 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     adapter-qualified evidence, with native observations only when available.
     A reservation is recorded before an adapter starts. An ambiguous attempt
     is kept for reconciliation without automatically starting a replacement.
-    WIP admission applies by repository only when ``authority_binding`` names
-    the ``worktree``; both dispatch adapters always supply it, and any other
-    caller dispatching governed work must supply it too.
+    Declared targets require admission when in scope, even without a worktree;
+    otherwise repository applicability is inferred from the bound worktree.
     """
     if authority_binding is not None:
         if not isinstance(authority_binding, dict):
@@ -862,10 +898,35 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     dependencies = _dependencies(packet["routes"])
     validate_test_repair_sources(packet["routes"], dependencies)
     route_inputs = {_route_key(route): route for route in packet["routes"]}
+    dependency = _merged_dependency(packet)
+    if dependency is not None and not dependency["satisfied"]:
+        return {"task_id": task_id, "status": "HOLD", "reason": dependency["reason"],
+                "dependency": dependency, "commit_authorized": False, "push_authorized": False}
     # Both dispatch adapters converge here. Check once per approved candidate,
     # before the first reservation, never once per worker or retry.
     admission = None
-    governed = authority_binding is not None and "worktree" in authority_binding and _governed_worktree(authority_binding["worktree"])
+    target = packet.get("target_repository")
+    worktree = authority_binding.get("worktree") if authority_binding is not None else None
+    declared_governed = False
+    if target:
+        from governance_tools.plan_current_state import FRAMEWORK, wip_scope
+        try:
+            scope, _ = wip_scope(Path(__file__).resolve().parents[1] / "PLAN.md")
+            declared_governed = target.casefold() in {repo.casefold() for repo in scope}
+        except (OSError, ValueError):
+            declared_governed = True
+        if authority_binding is not None and "worktree" in authority_binding:
+            try:
+                identities, content, *_ = _worktree_identities(worktree, declared=True)
+                expected = target.casefold()
+                matched = expected in identities or (expected == FRAMEWORK.casefold() and content)
+            except (OSError, subprocess.SubprocessError, ValueError, IndexError, TypeError):
+                matched = False
+            if not matched:
+                return {"task_id": task_id, "status": "HOLD",
+                        "reason": "worktree does not match declared target repository",
+                        "commit_authorized": False, "push_authorized": False}
+    governed = declared_governed or (authority_binding is not None and "worktree" in authority_binding and _governed_worktree(worktree))
     if o300 is not None or task_id.casefold().startswith("o300") or governed:
         if o300 is None:
             admission = {"global": UNKNOWN, "allowed": False, "reason":
@@ -876,6 +937,7 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
             return {"task_id": task_id, "status": "HOLD", "wip": admission,
                     "commit_authorized": False, "push_authorized": False}
     jobs = {}
+    entered = False
     with ThreadPoolExecutor(max_workers=ADVANCE_PARALLELISM) as executor:
         while True:
             scheduled, outputs = [], {}
@@ -883,6 +945,12 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 source, section, state, evaluated, attempts = _advance_state(
                     state_path, task_id, packet, approved_packet_sha256, dependencies, authority_binding,
                 )
+                if (not entered and attempts and admission is not None and admission.get("mode") == "dual"
+                        and admission.get("decision") == "start"):
+                    return {"task_id": task_id, "status": "HOLD", "wip": {
+                        **admission, "allowed": False, "decision": "already admitted; use exact packet finish"},
+                        "commit_authorized": False, "push_authorized": False}
+                entered = True
                 observed = {_route_key(item) for item in evaluated["dispatches"]}
                 reserved = sum(attempt["status"] == "RESERVED" for attempt in attempts.values())
                 for route, selected in zip(packet["routes"], evaluated["routes"], strict=True):
