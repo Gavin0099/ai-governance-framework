@@ -159,11 +159,15 @@ def _checks_pass(required, head, repo, runner):
         if not isinstance(status_data["statuses"], list):
             raise ValueError("invalid statuses")
         for status in status_data["statuses"]:
+            # Keep the first (latest) state for each context.
             statuses.setdefault(status["context"], status["state"])
     def passes(name, app):
-        return any(n == name and (app in (None, -1) or app == a)
-                   and run["status"] == "completed" and run["conclusion"] in ("success", "skipped", "neutral")
-                   for (n, a), run in latest.items()) or (app in (None, -1) and statuses.get(name) == "success")
+        sources = [run["status"] == "completed" and run["conclusion"] in ("success", "skipped", "neutral")
+                   for (n, a), run in latest.items() if n == name and (app in (None, -1) or app == a)]
+        # Unbound checks require every app's latest run and the commit status.
+        if app in (None, -1) and name in statuses:
+            sources.append(statuses[name] == "success")
+        return bool(sources) and all(sources)
     return bool(required) and all(passes(name, app) for name, app in required)
 
 

@@ -16,6 +16,35 @@ CHECK = {"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conc
 RUN = {"id": 1, "name": "build", "status": "completed", "conclusion": "success", "app": {"id": 42}}
 
 
+UNBOUND_CHECK_CASES = [
+    pytest.param([RUN], [{"context": "build", "state": state}], False, id=f"run-success-status-{state}")
+    for state in ("failure", "pending", "error")
+] + [
+    pytest.param([dict(RUN, conclusion="failure")], [{"context": "build", "state": "success"}], False,
+                 id="run-failure-status-success"),
+    pytest.param([dict(RUN, status="in_progress", conclusion=None)], [{"context": "build", "state": "success"}], False,
+                 id="run-pending-status-success"),
+    pytest.param([RUN], [{"context": "build", "state": "success"}], True, id="both-success"),
+    pytest.param([RUN], [], True, id="run-only-success"),
+    pytest.param([], [{"context": "build", "state": "success"}], True, id="status-only-success"),
+    pytest.param([], [], False, id="no-sources"),
+    pytest.param([RUN, dict(RUN, id=2, app={"id": 99}, conclusion="failure")], [], False,
+                 id="different-apps-mixed"),
+    pytest.param([dict(RUN, id=2), dict(RUN, conclusion="failure")], [], True,
+                 id="latest-run-success"),
+    pytest.param([RUN, dict(RUN, id=2, conclusion="failure")], [], False,
+                 id="latest-run-failure"),
+    pytest.param([RUN], [{"context": "build", "state": "success"}, {"context": "build", "state": "failure"}], True,
+                 id="latest-status-success"),
+    pytest.param([RUN], [{"context": "build", "state": "failure"}, {"context": "build", "state": "success"}], False,
+                 id="latest-status-failure"),
+] + [
+    pytest.param([dict(RUN, conclusion=conclusion)], [{"context": "build", "state": "success"}], True,
+                 id=f"run-{conclusion}-status-success")
+    for conclusion in ("skipped", "neutral")
+]
+
+
 def check_response(endpoint):
     if "/rules/branches/" in endpoint:
         return []
@@ -185,6 +214,33 @@ def test_required_checks(scope_plan, mode):
     assert shadow["ready"] == (1 if mode == "checks_format" else 0)
     if mode == "api_failure":
         assert shadow["not_ready"][ready(1)[0]] == "required check set unverifiable"
+
+
+@pytest.mark.parametrize("app", [None, -1])
+@pytest.mark.parametrize("runs,statuses,expected", UNBOUND_CHECK_CASES)
+def test_unbound_required_check_requires_all_sources(scope_plan, app, runs, statuses, expected):
+    def runner(args, *, timeout):
+        if args[1:3] == ["pr", "list"]:
+            return json.dumps([row(1)])
+        if args[1:3] == ["pr", "view"]:
+            return json.dumps(row(1))
+        endpoint = args[-1]
+        if "/protection/required_status_checks" in endpoint:
+            return json.dumps({"checks": [{"context": "build", "app_id": app}]})
+        if "/check-runs?" in endpoint:
+            return json.dumps({"total_count": len(runs), "check_runs": runs})
+        if endpoint.endswith("/status"):
+            # Combined statuses are newest first; an older state must not win.
+            return json.dumps({"statuses": statuses})
+        checks = check_response(endpoint)
+        if checks is not None:
+            return json.dumps(checks)
+        return json.dumps({"issue_url": f"https://api.github.com/repos/{REPO}/issues/1",
+                           "body": f"ACCEPT for HEAD {HEAD}"})
+    shadow = replace(REQUEST, consumers=(), ready=(ready(1),)).observe(now=NOW, runner=runner, plan=scope_plan)["shadow"]
+    assert shadow["ready"] == int(expected) and shadow["active"] == int(not expected)
+    assert shadow["ready_prs"] == ([ready(1)[0]] if expected else [])
+    assert shadow["not_ready"] == ({} if expected else {ready(1)[0]: "checks missing or not passing"})
 
 
 def test_incomplete_inventory_with_ready_is_unknown(scope_plan):
