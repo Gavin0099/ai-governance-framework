@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- AUTO-01c part 2: independent re-review ACCEPT for HEAD b647e938 (fix d17e8a15); default-old reconfirmed; no PR merge without owner approval. <!-- memory_record_projection:active-task-summary:2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a -->
+- Milestone: AUTO-01c merged (#555, head 01ed473b, merge fd7e6d01) under Owner exact-HEAD authorization; dual queue implemented default-old, not enabled. Next: AUTO-02b. <!-- memory_record_projection:active-task-summary:b04d9eafd6d7bcf57ff3e6d09b29da4f76901d9aaa5265e3b59dc39abc81b871 -->
