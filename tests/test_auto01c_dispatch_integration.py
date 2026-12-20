@@ -2,6 +2,7 @@
 from dataclasses import replace
 import hashlib
 import json
+import subprocess
 
 import pytest
 
@@ -13,17 +14,19 @@ from tests.test_orchestrator_batch_status import make_packet
 from tests.test_plan_current_state import plan
 
 
-def packet(tmp_path, target=None, task="generic"):
+def packet(tmp_path, target=None, task="generic", *, declaration=None):
     path = make_packet(tmp_path, task)
     if target is not None:
+        declaration = f"- target_repository: {target}"
+    if declaration is not None:
         text = path.read_text(encoding="utf-8")
-        text = text.replace("## identity\n", f"## identity\n- target_repository: {target}\n")
+        text = text.replace("## identity\n", f"## identity\n{declaration}\n")
         path.write_text(text, encoding="utf-8")
     return path
 
 
-def invoke(path, root=None, request=None):
-    calls = []
+def invoke(path, root=None, request=None, *, calls=None):
+    calls = [] if calls is None else calls
     def dispatch(*args):
         calls.append(args)
         return {"status": "COMPLETED", "evidence_ref": "fixture"}
@@ -94,6 +97,152 @@ def test_invalid_target_rejected_before_dispatch(tmp_path, admission, target):
     with pytest.raises(ValueError, match="target_repository"):
         invoke(path)
     assert (path.parent / "run-state.md").read_bytes() == before
+
+
+@pytest.mark.parametrize("field", ["-  target_repository:", "  - target_repository:",
+                                   "* target_repository:", "- TARGET_REPOSITORY:",
+                                   "\t* \tTarget_Repository :"])
+@pytest.mark.parametrize("with_inventory", [False, True])
+def test_target_field_variants_preserve_declared_admission(tmp_path, admission, field, with_inventory):
+    path = packet(tmp_path / "p", declaration=f"{field} {current.FRAMEWORK}")
+    result, calls, unchanged = invoke(path, request=admission if with_inventory else None)
+    if with_inventory:
+        assert status._packet(path.read_text(encoding="utf-8"))[1]["target_repository"] == current.FRAMEWORK
+        assert len(calls) == 2 and result["wip"]["allowed"]
+        assert {route["status"] for route in result["advance"]["routes"]} == {"COMPLETED"}
+    else:
+        assert result["status"] == "HOLD" and "missing WIP admission inventory" in result["wip"]["reason"]
+        assert not calls and unchanged
+
+
+@pytest.mark.parametrize("declaration", [
+    f"- target_repository {current.FRAMEWORK}",
+    f"- target_repository={current.FRAMEWORK}",
+    f"target_repository: {current.FRAMEWORK}",
+    f"+ target_repository: {current.FRAMEWORK}",
+    f"- `target_repository`: {current.FRAMEWORK}",
+    "  * TARGET_REPOSITORY:",
+    "* target_repository: https://github.com/owner/repo",
+    f"- target_repository: {current.FRAMEWORK}\n  * TARGET_REPOSITORY: {current.FRAMEWORK}",
+])
+def test_malformed_target_declaration_cannot_fall_back_to_inference(tmp_path, admission, declaration):
+    path = packet(tmp_path / "p", declaration=declaration)
+    before = (path.parent / "run-state.md").read_bytes()
+    calls = []
+    with pytest.raises(ValueError, match="target_repository"):
+        invoke(path, calls=calls)
+    assert not calls and (path.parent / "run-state.md").read_bytes() == before
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com/Gavin0099/ai-governance-framework.git",
+    "git@github.com:Gavin0099/ai-governance-framework.git",
+    "ssh://git@github.com/Gavin0099/ai-governance-framework",
+    "ssh://git@github.com/Gavin0099/ai-governance-framework.git",
+    "ssh://git@github.com/Gavin0099/ai-governance-framework/",
+    "ssh://git@github.com/Gavin0099/ai-governance-framework.git/",
+    "ssh://git@github.com:22/Gavin0099/ai-governance-framework.git",
+    "ssh://git@GitHub.com:443/GAVIN0099/AI-GOVERNANCE-FRAMEWORK.git/",
+])
+def test_github_remote_forms_match_declared_target(tmp_path, repository, admission, url):
+    remote(repository, "remote", "add", "origin", url)
+    result, calls, _ = invoke(packet(tmp_path / "p", current.FRAMEWORK), repository, admission)
+    assert len(calls) == 2 and result["wip"]["allowed"]
+    assert {route["status"] for route in result["advance"]["routes"]} == {"COMPLETED"}
+
+
+@pytest.mark.parametrize("url", [
+    "ssh://git@github.com.evil/Gavin0099/ai-governance-framework.git",
+    "ssh://git@notgithub.com/Gavin0099/ai-governance-framework.git",
+    "ssh://git@github.com@evil.com/Gavin0099/ai-governance-framework.git",
+    "ssh://git@github.com:bad/Gavin0099/ai-governance-framework.git",
+    "ssh://git@github.com/other/ai-governance-framework.git",
+    "ssh://git@github.com/Gavin0099/other.git",
+    "ssh://git@github.com/Gavin0099/ai-governance-framework/extra",
+    "ssh://git@github.com/Gavin0099/ai-governance-framework.git?extra",
+])
+def test_invalid_or_different_ssh_identity_holds(tmp_path, repository, admission, url):
+    remote(repository, "remote", "add", "origin", url)
+    result, calls, unchanged = invoke(packet(tmp_path / "p", current.FRAMEWORK), repository, admission)
+    assert result["status"] == "HOLD" and result["reason"] == "worktree does not match declared target repository"
+    assert not calls and unchanged
+
+
+@pytest.mark.parametrize("broken_name", ["a-broken", "z-broken"])
+@pytest.mark.parametrize("fetch_failure", [False, True])
+def test_push_only_remote_does_not_hide_framework_content(tmp_path, repository, admission, monkeypatch,
+                                                        broken_name, fetch_failure):
+    for marker in status._FRAMEWORK_MARKERS:
+        path = repository / marker
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("marker", encoding="utf-8")
+    remote(repository, "remote", "add", "origin", "https://github.com/" + current.FRAMEWORK + ".git")
+    remote(repository, "config", f"remote.{broken_name}.pushurl", "https://github.com/" + current.FRAMEWORK + ".git")
+    run = status.subprocess.run
+    def missing_fetch(args, **kwargs):
+        if fetch_failure and args[3:5] == ["remote", "get-url"] and args[-1] == broken_name and "--push" not in args:
+            return subprocess.CompletedProcess(args, 128, "", "no fetch URL")
+        return run(args, **kwargs)
+    monkeypatch.setattr(status.subprocess, "run", missing_fetch)
+    result, calls, _ = invoke(packet(tmp_path / "p", current.FRAMEWORK), repository, admission)
+    assert len(calls) == 2 and result["wip"]["allowed"]
+    assert {route["status"] for route in result["advance"]["routes"]} == {"COMPLETED"}
+
+
+@pytest.mark.parametrize("marker_count", [0, 1, 2])
+def test_unreadable_remote_is_not_matching_evidence(tmp_path, repository, admission, monkeypatch, marker_count):
+    for marker in status._FRAMEWORK_MARKERS[:marker_count]:
+        path = repository / marker
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("marker", encoding="utf-8")
+    remote(repository, "config", "remote.broken.pushurl", "https://github.com/" + current.FRAMEWORK + ".git")
+    run = status.subprocess.run
+    def unreadable(args, **kwargs):
+        if args[3:5] == ["config", "--get-all"]:
+            return subprocess.CompletedProcess(args, 1, "", "")
+        if args[3:5] == ["remote", "get-url"]:
+            # Failed command output must not become matching identity evidence.
+            return subprocess.CompletedProcess(args, 128, "https://github.com/" + current.FRAMEWORK, "unreadable")
+        return run(args, **kwargs)
+    monkeypatch.setattr(status.subprocess, "run", unreadable)
+    result, calls, unchanged = invoke(packet(tmp_path / "p", current.FRAMEWORK), repository, admission)
+    if marker_count == 2:
+        assert len(calls) == 2 and result["wip"]["allowed"]
+        assert {route["status"] for route in result["advance"]["routes"]} == {"COMPLETED"}
+    else:
+        assert result["status"] == "HOLD" and not calls and unchanged
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_readable_conflicting_remote_overrides_framework_markers(tmp_path, repository, admission, broken):
+    for marker in status._FRAMEWORK_MARKERS:
+        path = repository / marker
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("marker", encoding="utf-8")
+    if broken:
+        remote(repository, "config", "remote.a-broken.pushurl", "https://github.com/" + current.FRAMEWORK + ".git")
+    remote(repository, "remote", "add", "origin", "https://github.com/other/repo.git")
+    result, calls, unchanged = invoke(packet(tmp_path / "p", current.FRAMEWORK), repository, admission)
+    assert result["status"] == "HOLD" and result["reason"] == "worktree does not match declared target repository"
+    assert not calls and unchanged
+
+
+@pytest.mark.parametrize("url", ["ssh://git@github.com/other/repo.git", "https://github.com/" + current.FRAMEWORK + ".git"])
+def test_no_target_keeps_unparseable_or_unreadable_remote_inference(tmp_path, repository, admission, url):
+    if url.startswith("ssh:"):
+        remote(repository, "remote", "add", "origin", url)
+    else:
+        remote(repository, "config", "remote.broken.pushurl", url)
+    result, calls, unchanged = invoke(packet(tmp_path / "p"), repository)
+    assert result["status"] == "HOLD" and not calls and unchanged
+
+
+@pytest.mark.parametrize("task", ["generic", "target_repository"])
+def test_no_target_mentions_are_not_declarations(tmp_path, admission, task):
+    path = packet(tmp_path / "p", task=task, declaration="- purpose: target_repository binding")
+    result, calls, _ = invoke(path)
+    assert len(calls) == 2 and "wip" not in result
+    assert {route["status"] for route in result["advance"]["routes"]} == {"COMPLETED"}
 
 
 @pytest.mark.parametrize("url,held", [(None, False), ("https://github.com/Gavin0099/ai-governance-framework", True)])

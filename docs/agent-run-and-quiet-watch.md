@@ -181,6 +181,19 @@ The Task Packet `## identity` section requires `- task_id: ID` and may include
 in-scope target requires admission even when the caller omits the worktree, and
 any supplied worktree must match its declared target by Git remote identity or,
 for the Framework, by both Framework marker files.
+The target field accepts indentation, `-` or `*` bullets, extra horizontal
+whitespace and case-insensitive field names. A malformed or repeated declaration
+is rejected before reservation; it never falls back to inferred identity.
+Declared-target remote identity accepts HTTPS, scp-style SSH and
+`ssh://git@github.com[:PORT]/OWNER/REPO[.git][/]` URLs. Only `github.com` is
+accepted. Each failed `remote get-url` lookup contributes no identity evidence
+and does not erase the Framework markers or other readable URLs. A readable URL
+is taken only from a configured fetch or push URL; Git echoing a remote name
+when no corresponding URL is configured is not identity evidence. A readable URL
+that is unparseable or names another repository conflicts with the declaration
+and holds dispatch, even when both markers exist. Missing or unreadable remotes
+alone cannot prove a target match. These rules do not change the existing
+admission inference for packets without a declared target.
 
 Known limit: for packets without `target_repository`, identity is inferred, not
 bound. A checkout with missing Framework markers and no matching remote can be

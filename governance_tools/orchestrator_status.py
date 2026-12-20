@@ -353,13 +353,18 @@ def _packet(document):
     task_ids = re.findall(r"^- task_id:[ \t]*(\S+)[ \t]*\r?$", identity, re.MULTILINE)
     if len(task_ids) != 1:
         raise ValueError("Task Packet identity must specify exactly one task_id")
-    targets = re.findall(r"^- target_repository:[ \t]*([^\r\n]*)\r?$", identity, re.MULTILINE)
-    if len(targets) > 1 or (targets and not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", targets[0].strip())):
-        raise ValueError("Task Packet target_repository must be OWNER/REPO")
+    target = None
+    for line in identity.splitlines():
+        if not re.match(r"^[\W\d]*target_repository\b", line, re.IGNORECASE):
+            continue
+        field = re.fullmatch(r"[ \t]*[-*][ \t]+target_repository[ \t]*:[ \t]*(.*)", line, re.IGNORECASE)
+        if target is not None or field is None or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", field[1].strip()):
+            raise ValueError("Task Packet target_repository must be OWNER/REPO")
+        target = field[1].strip()
     routing = _json_block(_section_match(document, "routing")[1])
     routing.pop("target_repository", None)
-    if targets:
-        routing["target_repository"] = targets[0].strip()
+    if target is not None:
+        routing["target_repository"] = target
     return task_ids[0], routing
 
 
@@ -778,12 +783,14 @@ def reconcile_report(task_packet):
 
 _GITHUB_REMOTE = re.compile(r"(?:https://github\.com/|git@github\.com:)([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?",
                             re.IGNORECASE)
+_GITHUB_SSH_REMOTE = re.compile(r"ssh://git@github\.com(?::[0-9]+)?/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
+                                re.IGNORECASE)
 # Files that identify a Framework checkout whatever its remotes say.
 _FRAMEWORK_MARKERS = ("governance/SYSTEM_PROMPT.md", "governance_tools/plan_current_state.py")
 
 
-def _worktree_identities(worktree):
-    """Collect raw and effective fetch/push identities and Framework markers."""
+def _worktree_identities(worktree, *, declared=False):
+    """Collect URL identities and content; preserve legacy inference by default."""
     from governance_tools.composed_hook import _git_environment
 
     def git(*args, ok=(0,)):
@@ -798,11 +805,22 @@ def _worktree_identities(worktree):
     content = all((root / marker).is_file() for marker in _FRAMEWORK_MARKERS)
     urls = []
     for name in git("remote"):
-        for key in ("url", "pushurl"):
-            urls += git("config", "--get-all", f"remote.{name}.{key}", ok=(0, 1))
-        urls += git("remote", "get-url", "--all", name)
-        urls += git("remote", "get-url", "--push", "--all", name)
-    matches = [_GITHUB_REMOTE.fullmatch(url) for url in urls]
+        configured = {key: git("config", "--get-all", f"remote.{name}.{key}", ok=(0, 1))
+                      for key in ("url", "pushurl")}
+        urls += configured["url"] + configured["pushurl"]
+        for args in (("remote", "get-url", "--all", name), ("remote", "get-url", "--push", "--all", name)):
+            try:
+                effective = git(*args)
+                # Without a configured URL, Git may echo the remote name.
+                if not declared or configured["url"] or ("--push" in args and configured["pushurl"]):
+                    urls += effective
+            except (OSError, subprocess.SubprocessError, ValueError):
+                if not declared:
+                    raise
+                # Missing fetch/push URLs are no evidence either way. Continue
+                # checking all other readable URLs, including conflicting ones.
+    matches = [(_GITHUB_REMOTE.fullmatch(url) or (_GITHUB_SSH_REMOTE.fullmatch(url) if declared else None))
+               for url in urls]
     return {match.group(1).casefold() for match in matches if match}, content, bool(urls), any(match is None for match in matches)
 
 
@@ -866,8 +884,10 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
             declared_governed = True
         if authority_binding is not None and "worktree" in authority_binding:
             try:
-                identities, content, _, _ = _worktree_identities(worktree)
-                matched = target.casefold() in identities or (target.casefold() == FRAMEWORK.casefold() and content)
+                identities, content, _, unknown = _worktree_identities(worktree, declared=True)
+                expected = target.casefold()
+                matched = (not unknown and not identities.difference({expected})
+                           and (expected in identities or (expected == FRAMEWORK.casefold() and content)))
             except (OSError, subprocess.SubprocessError, ValueError, IndexError, TypeError):
                 matched = False
             if not matched:
