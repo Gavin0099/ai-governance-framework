@@ -12,57 +12,78 @@ from tests.test_plan_current_state import plan
 
 REPO = current.FRAMEWORK.casefold()
 HEAD = "a" * 40
-CHECK = {"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}
-RUN = {"id": 1, "name": "build", "status": "completed", "conclusion": "success", "app": {"id": 42}}
+CHECK = {"__typename": "CheckRun", "id": "run-1", "name": "build", "status": "COMPLETED",
+         "conclusion": "SUCCESS", "isRequired": True, "checkSuite": {"app": {"databaseId": 42}}}
+STATUS = {"__typename": "StatusContext", "id": "status-1", "context": "build", "state": "SUCCESS", "isRequired": True}
 
 
-UNBOUND_CHECK_CASES = [
-    pytest.param([RUN], [{"context": "build", "state": state}], False, id=f"run-success-status-{state}")
-    for state in ("failure", "pending", "error")
+ROLLUP_CHECK_CASES = [
+    pytest.param([CHECK, dict(STATUS, state=state)], False, id=f"run-success-status-{state}")
+    for state in ("FAILURE", "PENDING", "ERROR")
 ] + [
-    pytest.param([dict(RUN, conclusion="failure")], [{"context": "build", "state": "success"}], False,
+    pytest.param([dict(CHECK, conclusion="FAILURE"), STATUS], False,
                  id="run-failure-status-success"),
-    pytest.param([dict(RUN, status="in_progress", conclusion=None)], [{"context": "build", "state": "success"}], False,
+    pytest.param([dict(CHECK, status="IN_PROGRESS", conclusion=None), STATUS], False,
                  id="run-pending-status-success"),
-    pytest.param([RUN], [{"context": "build", "state": "success"}], True, id="both-success"),
-    pytest.param([RUN], [], True, id="run-only-success"),
-    pytest.param([], [{"context": "build", "state": "success"}], True, id="status-only-success"),
-    pytest.param([], [], False, id="no-sources"),
-    pytest.param([RUN, dict(RUN, id=2, app={"id": 99}, conclusion="failure")], [], False,
+    pytest.param([CHECK, STATUS], True, id="both-success"),
+    pytest.param([CHECK], True, id="run-only-success"),
+    pytest.param([STATUS], True, id="status-only-success"),
+    pytest.param([], False, id="no-sources"),
+    pytest.param([CHECK, dict(CHECK, id="run-2", checkSuite={"app": {"databaseId": 99}}, conclusion="FAILURE")], False,
                  id="different-apps-mixed"),
-    pytest.param([dict(RUN, id=2), dict(RUN, conclusion="failure")], [], True,
+    # Historical REST rows are absent: GitHub supplies the latest rollup sources.
+    pytest.param([dict(CHECK, id="rerun-2")], True,
                  id="latest-run-success"),
-    pytest.param([RUN, dict(RUN, id=2, conclusion="failure")], [], False,
+    pytest.param([dict(CHECK, id="rerun-2", conclusion="FAILURE")], False,
                  id="latest-run-failure"),
-    pytest.param([RUN], [{"context": "build", "state": "success"}, {"context": "build", "state": "failure"}], True,
+    pytest.param([CHECK, dict(STATUS, id="status-2")], True,
                  id="latest-status-success"),
-    pytest.param([RUN], [{"context": "build", "state": "failure"}, {"context": "build", "state": "success"}], False,
+    pytest.param([CHECK, dict(STATUS, id="status-2", state="FAILURE")], False,
                  id="latest-status-failure"),
+    pytest.param([dict(CHECK, conclusion="FAILURE"), dict(CHECK, id="run-2")], False,
+                 id="different-workflows-same-app-failure-then-success"),
+    pytest.param([dict(CHECK, status="IN_PROGRESS", conclusion=None), dict(CHECK, id="run-2")], False,
+                 id="different-workflows-same-app-pending-then-success"),
+    pytest.param([CHECK, dict(STATUS, context="Build", state="PENDING")], False, id="mixed-case-pending-status"),
+    pytest.param([dict(STATUS, context="Build")], True, id="mixed-case-success-status"),
+    pytest.param([dict(STATUS, context="Build", state="PENDING")], False, id="mixed-case-status-only-pending"),
+    pytest.param([CHECK, dict(CHECK, id="advisory", name="optional", isRequired=False, conclusion="FAILURE")], True,
+                 id="optional-failure"),
+    pytest.param([CHECK, dict(STATUS, id="advisory", context="optional", isRequired=False, state="PENDING")], True,
+                 id="optional-pending"),
+    pytest.param([dict(CHECK, name="optional", isRequired=False)], False, id="required-name-absent"),
 ] + [
-    pytest.param([dict(RUN, conclusion=conclusion)], [{"context": "build", "state": "success"}], True,
+    pytest.param([dict(CHECK, conclusion=conclusion), STATUS], True,
                  id=f"run-{conclusion}-status-success")
-    for conclusion in ("skipped", "neutral")
+    for conclusion in ("SKIPPED", "NEUTRAL")
 ]
 
 
-STATUS_COUNT_CASES = [
-    pytest.param(31, False, id="truncated"),
-    pytest.param(30, True, id="complete"),
+ROLLUP_COUNT_CASES = [
+    pytest.param(32, False, id="truncated"),
+    pytest.param(31, True, id="complete"),
+    pytest.param(30, False, id="overfull"),
+    pytest.param(-1, False, id="negative-total"),
     pytest.param("missing", False, id="missing-total"),
     pytest.param(None, False, id="null-total"),
-    pytest.param("30", False, id="string-total"),
-    pytest.param(30.0, False, id="float-total"),
+    pytest.param("31", False, id="string-total"),
+    pytest.param(31.0, False, id="float-total"),
     pytest.param(True, False, id="bool-total"),
 ]
+
+
+def rollup(nodes=None, *, head=HEAD, **connection):
+    nodes = [CHECK] if nodes is None else nodes
+    return {"data": {"repository": {"object": {"oid": head, "statusCheckRollup": {"contexts": {
+        "nodes": nodes, "totalCount": len(nodes), "pageInfo": {"hasNextPage": False, "endCursor": None}, **connection
+    }}}}}}
 
 
 def check_response(endpoint):
     if "/rules/branches/" in endpoint:
         return []
-    if "/check-runs?" in endpoint:
-        return {"total_count": 1, "check_runs": [RUN]}
-    if endpoint.endswith("/status?per_page=100"):
-        return {"total_count": 0, "statuses": []}
+    if endpoint.startswith("head="):
+        return rollup(head=endpoint.removeprefix("head="))
     return None
 
 
@@ -125,7 +146,7 @@ def test_non_next_merge_readiness_does_not_require_mergeability(scope_plan, merg
 def test_exact_head_required_checks_are_authoritative_over_rollup(scope_plan, rollup):
     item = row(1)
     item["statusCheckRollup"] = rollup
-    # The exact-commit check-runs API still proves the required build succeeded.
+    # The exact-commit GraphQL connection still proves the required build succeeded.
     shadow = run(scope_plan, [item], [ready(1)])["shadow"]
     assert shadow["active"] == 0 and shadow["ready"] == 1 and not shadow["not_ready"]
 
@@ -212,12 +233,12 @@ def test_required_checks(scope_plan, mode):
             if mode == "api_failure":
                 raise RuntimeError("unavailable")
             return json.dumps({"checks": [{"context": "build"}]} if mode == "checks_format" else {"contexts": ["build"]})
-        if mode == "missing" and "/check-runs?" in args[-1]:
-            return json.dumps({"total_count": 0, "check_runs": []})
-        if mode in ("failed", "pending") and "/check-runs?" in args[-1]:
-            run = dict(RUN, conclusion="failure" if mode == "failed" else None,
-                       status="completed" if mode == "failed" else "in_progress")
-            return json.dumps({"total_count": 1, "check_runs": [run]})
+        if mode == "missing" and args[1:3] == ["api", "graphql"]:
+            return json.dumps(rollup([]))
+        if mode in ("failed", "pending") and args[1:3] == ["api", "graphql"]:
+            check = dict(CHECK, conclusion="FAILURE" if mode == "failed" else None,
+                         status="COMPLETED" if mode == "failed" else "IN_PROGRESS")
+            return json.dumps(rollup([check]))
         if check_response(args[-1]) is not None:
             return json.dumps(check_response(args[-1]))
         return json.dumps({"issue_url": f"https://api.github.com/repos/{REPO}/issues/1", "body": f"ACCEPT for HEAD {HEAD}"})
@@ -228,8 +249,8 @@ def test_required_checks(scope_plan, mode):
 
 
 @pytest.mark.parametrize("app", [None, -1])
-@pytest.mark.parametrize("runs,statuses,expected", UNBOUND_CHECK_CASES)
-def test_unbound_required_check_requires_all_sources(scope_plan, app, runs, statuses, expected):
+@pytest.mark.parametrize("contexts,expected", ROLLUP_CHECK_CASES)
+def test_unbound_required_check_requires_all_sources(scope_plan, app, contexts, expected):
     def runner(args, *, timeout):
         if args[1:3] == ["pr", "list"]:
             return json.dumps([row(1)])
@@ -238,11 +259,8 @@ def test_unbound_required_check_requires_all_sources(scope_plan, app, runs, stat
         endpoint = args[-1]
         if "/protection/required_status_checks" in endpoint:
             return json.dumps({"checks": [{"context": "build", "app_id": app}]})
-        if "/check-runs?" in endpoint:
-            return json.dumps({"total_count": len(runs), "check_runs": runs})
-        if endpoint.endswith("/status?per_page=100"):
-            # Combined statuses are newest first; an older state must not win.
-            return json.dumps({"total_count": len(statuses), "statuses": statuses})
+        if args[1:3] == ["api", "graphql"]:
+            return json.dumps(rollup(contexts))
         checks = check_response(endpoint)
         if checks is not None:
             return json.dumps(checks)
@@ -254,22 +272,25 @@ def test_unbound_required_check_requires_all_sources(scope_plan, app, runs, stat
     assert shadow["not_ready"] == ({} if expected else {ready(1)[0]: "checks missing or not passing"})
 
 
-@pytest.mark.parametrize("total_count,expected", STATUS_COUNT_CASES)
-def test_ready_requires_complete_combined_statuses(scope_plan, total_count, expected, monkeypatch):
-    # A required pending build status on page 2 must veto the green check run.
-    payload = {"statuses": [{"context": f"optional-{i}", "state": "success"} for i in range(30)]}
-    if total_count != "missing":
-        payload["total_count"] = total_count
+@pytest.mark.parametrize("total_count,expected", ROLLUP_COUNT_CASES)
+def test_ready_requires_complete_rollup(scope_plan, total_count, expected, monkeypatch):
+    payload = rollup([CHECK] + [dict(STATUS, id=f"optional-{i}", context=f"optional-{i}", isRequired=False)
+                                for i in range(30)])
+    connection = payload["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]
+    if total_count == "missing":
+        connection.pop("totalCount")
+    else:
+        connection["totalCount"] = total_count
     original = check_response
     calls = []
     def response(endpoint):
-        if "/status" in endpoint:
+        if endpoint.startswith("head="):
             calls.append(endpoint)
             return payload
         return original(endpoint)
     monkeypatch.setattr("tests.test_auto01b_ready_shadow.check_response", response)
     shadow = run(scope_plan, [row(1)], [ready(1)])["shadow"]
-    assert set(calls) == {f"repos/{REPO}/commits/{HEAD}/status?per_page=100"}
+    assert set(calls) == {f"head={HEAD}"}
     assert shadow["ready"] == int(expected) and shadow["active"] == int(not expected)
     assert shadow["ready_prs"] == ([ready(1)[0]] if expected else [])
     assert shadow["not_ready"] == ({} if expected else {ready(1)[0]: "required check set unverifiable"})
@@ -321,8 +342,10 @@ def test_bound_required_checks(scope_plan, mode, expected):
                 raise subprocess.CalledProcessError(1, "gh")
             name = "other" if mode == "rules_only" else "build"
             return json.dumps([{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": name, "integration_id": 42}]}}])
-        if "/check-runs?" in endpoint:
-            return json.dumps({"total_count": 2 if mode == "truncated" else 1, "check_runs": [RUN]})
+        if args[1:3] == ["api", "graphql"]:
+            # Requiredness comes from GitHub, including app binding.
+            return json.dumps(rollup([dict(CHECK, isRequired=mode != "wrong_app")],
+                                     totalCount=2 if mode == "truncated" else 1))
         return json.dumps({"issue_url": f"https://api.github.com/repos/{REPO}/issues/1", "body": f"ACCEPT for HEAD {HEAD}"})
     shadow = replace(REQUEST, consumers=(), ready=(ready(1),)).observe(now=NOW, runner=runner, plan=scope_plan)["shadow"]
     assert shadow["ready"] == expected

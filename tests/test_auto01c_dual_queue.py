@@ -17,7 +17,9 @@ import pytest
 
 from governance_tools import orchestrator_status as status, plan_current_state as current
 from tests.test_auto01b_admission_scope import scope_plan
-from tests.test_auto01b_ready_shadow import CHECK, HEAD, REPO, RUN, STATUS_COUNT_CASES, UNBOUND_CHECK_CASES, check_response, ready, row
+from tests.test_auto01b_ready_shadow import (
+    CHECK, HEAD, REPO, STATUS, ROLLUP_COUNT_CASES, ROLLUP_CHECK_CASES, check_response, ready, rollup, row,
+)
 from tests.test_o300_wip import NOW, REQUEST
 from tests.test_orchestrator_batch_status import make_packet
 from tests.test_plan_current_state import plan
@@ -42,8 +44,10 @@ class T0:
     def __call__(self, args, *, timeout):
         self.calls.append(args)
         endpoint = args[-1]
-        if endpoint in self.responses:
-            value = self.responses[endpoint]
+        cursor = next((arg.removeprefix("cursor=") for arg in args if arg.startswith("cursor=")), None)
+        key = (endpoint, cursor) if (endpoint, cursor) in self.responses else endpoint
+        if key in self.responses:
+            value = self.responses[key]
             if isinstance(value, Exception):
                 raise value
             return json.dumps(value)
@@ -162,7 +166,7 @@ def test_false_ready_stays_active_and_return_freezes(scope_plan, failure):
     if failure == "review":
         fake.responses[f"repos/{REPO}/issues/comments/1"] = {"body": "", "issue_url": "wrong"}
     elif failure == "ci":
-        fake.responses[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"] = {"total_count": 0, "check_runs": []}
+        fake.responses[f"head={HEAD}"] = rollup([])
     elif failure == "head":
         fake.rows[0]["headRefOid"] = "f" * 40
     elif failure == "draft":
@@ -252,8 +256,8 @@ def test_next_merge_refresh_failure_returns_only_that_candidate(scope_plan, fail
     elif failure == "wrong_parents":
         fake.responses[f"repos/{REPO}/git/commits/{MERGE}"] = {"sha": MERGE, "parents": [{"sha": "e" * 40}, {"sha": HEAD}]}
     elif failure.startswith("ci_"):
-        runs = [] if failure == "ci_missing" else [dict(RUN, conclusion="failure")]
-        fake.responses[f"repos/{REPO}/commits/{MERGE}/check-runs?per_page=100"] = {"total_count": len(runs), "check_runs": runs}
+        contexts = [] if failure == "ci_missing" else [dict(CHECK, conclusion="FAILURE")]
+        fake.responses[f"head={MERGE}"] = rollup(contexts, head=MERGE)
     else:
         source = fake
         original = source.__call__
@@ -269,36 +273,37 @@ def test_next_merge_refresh_failure_returns_only_that_candidate(scope_plan, fail
 
 
 @pytest.mark.parametrize("app", [None, -1])
-@pytest.mark.parametrize("runs,statuses,expected", UNBOUND_CHECK_CASES)
-def test_next_merge_unbound_required_check_requires_all_sources(scope_plan, app, runs, statuses, expected):
+@pytest.mark.parametrize("contexts,expected", ROLLUP_CHECK_CASES)
+def test_next_merge_unbound_required_check_requires_all_sources(scope_plan, app, contexts, expected):
     switch(scope_plan)
     fake = T0(2)
     fake.integration = "merge"
     fake.responses[f"repos/{REPO}/branches/main/protection/required_status_checks"] = {
         "checks": [{"context": "build", "app_id": app}]}
     # HEAD remains green: only the tested merge commit has these sources.
-    fake.responses[f"repos/{REPO}/commits/{MERGE}/check-runs?per_page=100"] = {
-        "total_count": len(runs), "check_runs": runs}
-    fake.responses[f"repos/{REPO}/commits/{MERGE}/status?per_page=100"] = {
-        "total_count": len(statuses), "statuses": statuses}
+    fake.responses[f"head={MERGE}"] = rollup(contexts, head=MERGE)
     result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0]))
     assert result["allowed"] is expected
     assert result["ready"] == (2 if expected else 1) and result["active"] == (1 if expected else 2)
     assert result["shadow"]["ready_prs"] == ([ready(1)[0], ready(2)[0]] if expected else [ready(2)[0]])
     assert result["shadow"]["not_ready"] == ({} if expected else {ready(1)[0]: "merge-time refresh failed or missing"})
-    assert any(args[-1] == f"repos/{REPO}/commits/{MERGE}/status?per_page=100" for args in fake.calls)
+    assert any(args[1:3] == ["api", "graphql"] and args[-1] == f"head={MERGE}" for args in fake.calls)
 
 
-@pytest.mark.parametrize("total_count,expected", STATUS_COUNT_CASES)
-def test_next_merge_requires_complete_combined_statuses(scope_plan, total_count, expected):
+@pytest.mark.parametrize("total_count,expected", ROLLUP_COUNT_CASES)
+def test_next_merge_requires_complete_rollup(scope_plan, total_count, expected):
     switch(scope_plan)
     fake = T0(2)
     fake.integration = "merge"
-    endpoint = f"repos/{REPO}/commits/{MERGE}/status?per_page=100"
+    endpoint = f"head={MERGE}"
     # HEAD is green; only the tested merge commit has a potentially hidden build status.
-    payload = {"statuses": [{"context": f"optional-{i}", "state": "success"} for i in range(30)]}
-    if total_count != "missing":
-        payload["total_count"] = total_count
+    payload = rollup([CHECK] + [dict(STATUS, id=f"optional-{i}", context=f"optional-{i}", isRequired=False)
+                                for i in range(30)], head=MERGE)
+    connection = payload["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]
+    if total_count == "missing":
+        connection.pop("totalCount")
+    else:
+        connection["totalCount"] = total_count
     fake.responses[endpoint] = payload
     result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0]))
     assert result["allowed"] is expected
@@ -309,14 +314,24 @@ def test_next_merge_requires_complete_combined_statuses(scope_plan, total_count,
 
 
 @pytest.mark.parametrize("next_merge", [False, True])
-@pytest.mark.parametrize("payload", [RuntimeError("offline"), {}, {"total_count": 0, "statuses": None},
-                                   {"total_count": 1, "statuses": [{"context": "build"}]}])
-def test_unbound_status_unverifiable_never_readies(scope_plan, next_merge, payload):
+@pytest.mark.parametrize("failure", ["offline", "empty", "null-nodes", "missing-state", "graphql-error"])
+def test_rollup_unverifiable_never_readies(scope_plan, next_merge, failure):
     switch(scope_plan)
     fake = T0(2)
     fake.integration = "merge"
     commit = MERGE if next_merge else HEAD
-    fake.responses[f"repos/{REPO}/commits/{commit}/status?per_page=100"] = payload
+    payload = rollup(head=commit)
+    if failure == "offline":
+        payload = RuntimeError("offline")
+    elif failure == "empty":
+        payload = {}
+    elif failure == "graphql-error":
+        payload["errors"] = [{"message": "partial response"}]
+    else:
+        connection = payload["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]
+        connection["nodes"] = None if failure == "null-nodes" else [
+            {key: value for key, value in STATUS.items() if key != "state"}]
+    fake.responses[f"head={commit}"] = payload
     result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
     assert not result["allowed"]
     assert result["ready"] == (1 if next_merge else 0) and result["active"] == (2 if next_merge else 3)
@@ -324,20 +339,126 @@ def test_unbound_status_unverifiable_never_readies(scope_plan, next_merge, paylo
         "merge-time refresh failed or missing" if next_merge else "required check set unverifiable")
 
 
+@pytest.mark.parametrize("next_merge", [False, True], ids=["ready", "tested-merge"])
+@pytest.mark.parametrize("contexts,expected", [
+    pytest.param([dict(CHECK, conclusion="FAILURE"), dict(CHECK, id="workflow-2")], False,
+                 id="same-app-workflows-failure-success"),
+    pytest.param([dict(CHECK, status="IN_PROGRESS", conclusion=None), dict(CHECK, id="workflow-2")], False,
+                 id="same-app-workflows-pending-success"),
+    pytest.param([CHECK, dict(STATUS, state="PENDING")], False, id="bound-app-status-pending"),
+    pytest.param([STATUS], True, id="bound-app-status-only-success"),
+    pytest.param([CHECK, dict(STATUS, context="Build", state="PENDING")], False, id="mixed-case-pending"),
+    pytest.param([dict(STATUS, context="Build")], True, id="mixed-case-status-only-success"),
+    pytest.param([CHECK, STATUS], True, id="all-required-success"),
+    pytest.param([CHECK, dict(CHECK, id="advisory", name="optional", isRequired=False, conclusion="FAILURE")], True,
+                 id="optional-failure"),
+    pytest.param([dict(CHECK, name="other")], False, id="required-name-absent"),
+])
+def test_bound_rollup_regressions_at_both_admission_paths(scope_plan, next_merge, contexts, expected):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.integration = "merge"
+    fake.responses[f"repos/{REPO}/branches/main/protection/required_status_checks"] = {
+        "checks": [{"context": "build", "app_id": 42}]}
+    commit = MERGE if next_merge else HEAD
+    fake.responses[f"head={commit}"] = rollup(contexts, head=commit)
+    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    assert result["allowed"] is expected
+    rejected_ready = 1 if next_merge else 0
+    assert result["ready"] == (2 if expected else rejected_ready)
+    assert result["active"] == (1 if expected else 3 - rejected_ready)
+    graphql = [args for args in fake.calls if args[1:3] == ["api", "graphql"]]
+    assert graphql and all("number=1" in args or "number=2" in args for args in graphql)
+    assert any(f"head={commit}" in args and f"merge={str(next_merge).lower()}" in args for args in graphql)
+    assert not any("/check-runs" in args[-1] or "/status?" in args[-1] for args in fake.calls)
+
+
+@pytest.mark.parametrize("next_merge", [False, True], ids=["ready", "tested-merge"])
+@pytest.mark.parametrize("page2", ["success", "pending", "offline", "graphql-error", "no-cursor", "loop",
+                                   "empty-page", "truncated", "changed-total", "duplicate", "wrong-commit"])
+def test_rollup_pagination_must_finish_before_admission(scope_plan, next_merge, page2):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.integration = "merge"
+    commit = MERGE if next_merge else HEAD
+    endpoint = f"head={commit}"
+    first = rollup(head=commit, totalCount=2, pageInfo={"hasNextPage": True, "endCursor": "page-2"})
+    second = rollup([STATUS], head=commit, totalCount=2)
+    if page2 == "pending":
+        second = rollup([dict(STATUS, state="PENDING")], head=commit, totalCount=2)
+    elif page2 == "offline":
+        second = RuntimeError("page 2 offline")
+    elif page2 == "graphql-error":
+        second["errors"] = [{"message": "page 2 partial response"}]
+    elif page2 == "no-cursor":
+        first = rollup(head=commit, totalCount=2, pageInfo={"hasNextPage": True, "endCursor": None})
+    elif page2 == "loop":
+        second = rollup([STATUS], head=commit, totalCount=2,
+                        pageInfo={"hasNextPage": True, "endCursor": "page-2"})
+    elif page2 == "empty-page":
+        second = rollup([], head=commit, totalCount=2,
+                        pageInfo={"hasNextPage": True, "endCursor": "page-3"})
+    elif page2 == "truncated":
+        # Even an apparently matching count cannot excuse an unfinished pageInfo.
+        second = rollup([STATUS], head=commit, totalCount=2,
+                        pageInfo={"hasNextPage": True, "endCursor": "page-3"})
+        fake.responses[(endpoint, "page-3")] = RuntimeError("not retrieved")
+    elif page2 == "changed-total":
+        second = rollup([STATUS], head=commit, totalCount=3)
+    elif page2 == "duplicate":
+        second = rollup([CHECK], head=commit, totalCount=2)
+    elif page2 == "wrong-commit":
+        second = rollup([STATUS], head=BASE, totalCount=2)
+    fake.responses[endpoint] = first
+    fake.responses[(endpoint, "page-2")] = second
+    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    expected = page2 == "success"
+    assert result["allowed"] is expected
+    assert result["ready"] == (2 if expected else int(next_merge))
+    pages = [args for args in fake.calls if args[1:3] == ["api", "graphql"] and args[-1] == endpoint]
+    assert any("cursor=page-2" in args for args in pages) is (page2 != "no-cursor")
+    assert len(pages) <= (3 if next_merge else 6)
+
+
+@pytest.mark.parametrize("next_merge", [False, True], ids=["ready", "tested-merge"])
+def test_rollup_bound_app_ignores_another_apps_failed_run(scope_plan, next_merge):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.integration = "merge"
+    fake.responses[f"repos/{REPO}/branches/main/protection/required_status_checks"] = {
+        "checks": [{"context": "build", "app_id": 42}]}
+    commit = MERGE if next_merge else HEAD
+    fake.responses[f"head={commit}"] = rollup([
+        CHECK, dict(CHECK, id="app-99", isRequired=False, conclusion="FAILURE", checkSuite={"app": {"databaseId": 99}})
+    ], head=commit)
+    assert admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))["allowed"]
+
+
+@pytest.mark.parametrize("contexts,expected", [
+    ([dict(CHECK, isRequired=False)], False),
+    ([CHECK, dict(STATUS, context="build", isRequired=False, state="FAILURE")], True),
+    ([CHECK, dict(STATUS, context="extra-required", state="FAILURE")], False),
+])
+def test_ready_obeys_github_requiredness(scope_plan, contexts, expected):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.responses[f"head={HEAD}"] = rollup(contexts)
+    assert admit(scope_plan, fake, request(2, units=("local",)))["allowed"] is expected
+
+
 @pytest.mark.parametrize("run_status,conclusion,expected", [
-    ("completed", "success", True), ("completed", "skipped", True), ("completed", "neutral", True),
-    ("completed", "failure", False), ("in_progress", None, False),
+    ("COMPLETED", "SUCCESS", True), ("COMPLETED", "SKIPPED", True), ("COMPLETED", "NEUTRAL", True),
+    ("COMPLETED", "FAILURE", False), ("IN_PROGRESS", None, False),
 ])
 def test_bound_required_check_uses_only_bound_app(scope_plan, run_status, conclusion, expected):
     switch(scope_plan)
     fake = T0(1)
     fake.responses[f"repos/{REPO}/branches/main/protection/required_status_checks"] = {
         "checks": [{"context": "build", "app_id": 42}]}
-    runs = [dict(RUN, status=run_status, conclusion=conclusion),
-            dict(RUN, id=2, app={"id": 99}, conclusion="failure" if expected else "success")]
-    fake.responses[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"] = {
-        "total_count": len(runs), "check_runs": runs}
-    fake.responses[f"repos/{REPO}/commits/{HEAD}/status?per_page=100"] = RuntimeError("must not query unbound status")
+    contexts = [dict(CHECK, status=run_status, conclusion=conclusion),
+                dict(CHECK, id="other-app", checkSuite={"app": {"databaseId": 99}}, isRequired=False,
+                     conclusion="FAILURE" if expected else "SUCCESS")]
+    fake.responses[f"head={HEAD}"] = rollup(contexts)
     result = admit(scope_plan, fake, request(1, units=("local",)))
     assert result["allowed"] is expected and result["ready"] == int(expected)
     assert not any("/status" in args[-1] for args in fake.calls)
@@ -354,9 +475,7 @@ def test_advisory_checks_do_not_veto_ready_or_start(scope_plan, advisory):
         "checks": [{"context": "build", "app_id": 42}]}
     fake.responses[f"repos/{REPO}/rules/branches/main?per_page=100"] = [{"type": "required_status_checks",
         "parameters": {"required_status_checks": [{"context": "build", "integration_id": 42}]}}]
-    runs = [RUN, dict(RUN, id=2, name="advisory", status=advisory["status"].lower(),
-                      conclusion=advisory["conclusion"].lower() if advisory["conclusion"] else None)]
-    fake.responses[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"] = {"total_count": 2, "check_runs": runs}
+    fake.responses[f"head={HEAD}"] = rollup([CHECK, dict(advisory, id="advisory", isRequired=False)])
     result = admit(scope_plan, fake, request(2, units=("local",)))
     assert result["allowed"] and result["active"] == 1 and result["ready"] == 2
 
@@ -368,18 +487,18 @@ def test_required_checks_fail_closed_despite_green_rollup(scope_plan, failure):
     fake = T0(1)
     protection = f"repos/{REPO}/branches/main/protection/required_status_checks"
     rules = f"repos/{REPO}/rules/branches/main?per_page=100"
-    checks = f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"
+    checks = f"head={HEAD}"
     fake.responses[protection] = {"checks": [{"context": "build", "app_id": 42}]}
     if failure in ("failed", "pending", "missing", "wrong_app"):
-        run = dict(RUN)
+        check = dict(CHECK)
         if failure == "failed":
-            run["conclusion"] = "failure"
+            check["conclusion"] = "FAILURE"
         elif failure == "pending":
-            run.update(status="in_progress", conclusion=None)
+            check.update(status="IN_PROGRESS", conclusion=None)
         elif failure == "wrong_app":
-            run["app"] = {"id": 99}
-        runs = [] if failure == "missing" else [run]
-        fake.responses[checks] = {"total_count": len(runs), "check_runs": runs}
+            check.update(checkSuite={"app": {"databaseId": 99}}, isRequired=False)
+        contexts = [] if failure == "missing" else [check]
+        fake.responses[checks] = rollup(contexts)
     elif failure == "empty_set":
         fake.responses[protection] = {"checks": []}
     else:
@@ -425,8 +544,7 @@ def test_ready_semantics_at_actual_dispatch_boundary(dispatch_env, tmp_path, mon
     elif change == "next_conflicting":
         fake.rows[0]["mergeable"] = "CONFLICTING"
     elif change == "required_failed":
-        fake.responses[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"] = {
-            "total_count": 1, "check_runs": [dict(RUN, conclusion="failure")]}
+        fake.responses[f"head={HEAD}"] = rollup([dict(CHECK, conclusion="FAILURE")])
     else:
         advisory = dict(CHECK, name="advisory", conclusion="FAILURE" if change == "advisory_failed" else None,
                         status="COMPLETED" if change == "advisory_failed" else "IN_PROGRESS")

@@ -106,6 +106,15 @@ Ready classification. The shadow output always reports the counts and hypothetic
 start decision. AUTO-01c part 2 (Refs #499) is **implemented, not enabled**:
 this slice does not change PLAN or its live admission rule.
 
+Required checks use the exact commit's GraphQL `statusCheckRollup.contexts`,
+following every `pageInfo` cursor and verifying the total count. Ready requires
+every context marked `isRequired(pullRequestNumber: N)` to pass, plus a
+case-insensitive match for every required name from branch protection and
+rulesets. Check runs must be `COMPLETED` with `SUCCESS`, `SKIPPED` or `NEUTRAL`;
+commit statuses must be `SUCCESS`. Empty/unreadable requirements, query errors
+and incomplete rollups cannot qualify a candidate. Separate workflow contexts
+are never collapsed by name or run ID.
+
 The only switch source is the `WIP 條件（Owner 核准，已啟用）` section of
 the Framework's PLAN, alongside the existing scope declaration. A later,
 separately authorized enablement must update PLAN's WIP prose and add exactly:
@@ -147,6 +156,15 @@ advance. This is a read-only snapshot, not merge authority: the Controller still
 applies all five predicates of the existing Merge Authority Contract immediately
 before merge. Not selecting a next merge candidate does not claim integration
 freshness or merge eligibility.
+
+The tested merge commit currently uses the conservative rollup fallback:
+for each required name (case-insensitive), at least one matching source must
+exist and all matching sources must pass. App bindings filter CheckRuns by
+`checkSuite.app.databaseId`; same-name StatusContexts are always included.
+This differs from Ready's `isRequired` selection. Live head/merge `isRequired`
+verification against PR #553 was blocked by the execution environment's network
+policy; merge-commit `isRequired` support remains unverified. Replace this
+fallback only after verifying that behavior on a real tested merge commit.
 
 The output labels checks performed by the tool separately from Controller
 attestations: authorization and change scope, implementation completion, known

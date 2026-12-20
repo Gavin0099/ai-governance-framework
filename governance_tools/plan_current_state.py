@@ -140,37 +140,102 @@ def wip_mode(path):
         raise ValueError(str(exc) if type(exc) is ValueError else error) from exc
 
 
-def _checks_pass(required, head, repo, runner):
-    """Read exact-commit checks, including required app identities, from T0."""
-    runs_data = json.loads(runner(["gh", "api", f"repos/{repo}/commits/{head}/check-runs?per_page=100"], timeout=15))
-    runs = runs_data["check_runs"]
-    if not isinstance(runs, list) or type(runs_data["total_count"]) is not int or runs_data["total_count"] > len(runs):
-        raise ValueError("incomplete check runs")
-    latest = {}
-    for run in runs:
-        identity = (run["name"], run["app"]["id"])
-        if type(run["id"]) is not int:
-            raise ValueError("invalid check run")
-        if identity not in latest or run["id"] > latest[identity]["id"]:
-            latest[identity] = run
-    statuses = {}
-    if any(app in (None, -1) for _, app in required):
-        status_data = json.loads(runner(["gh", "api", f"repos/{repo}/commits/{head}/status?per_page=100"], timeout=15))
-        status_rows = status_data["statuses"]
-        if (not isinstance(status_rows, list) or type(status_data["total_count"]) is not int
-                or status_data["total_count"] > len(status_rows)):
-            raise ValueError("incomplete statuses")
-        for status in status_rows:
-            # Keep the first (latest) state for each context.
-            statuses.setdefault(status["context"], status["state"])
-    def passes(name, app):
-        sources = [run["status"] == "completed" and run["conclusion"] in ("success", "skipped", "neutral")
-                   for (n, a), run in latest.items() if n == name and (app in (None, -1) or app == a)]
-        # Unbound checks require every app's latest run and the commit status.
-        if app in (None, -1) and name in statuses:
-            sources.append(statuses[name] == "success")
-        return bool(sources) and all(sources)
-    return bool(required) and all(passes(name, app) for name, app in required)
+def _checks_pass(required, head, repo, runner, number, *, merge=False):
+    """Use GitHub's complete exact-commit rollup, without collapsing workflows."""
+    if not required:
+        return False
+    owner, name = repo.split("/")
+    query = """query($owner: String!, $name: String!, $head: String!,
+                     $number: Int!, $cursor: String, $merge: Boolean!) {
+      repository(owner: $owner, name: $name) {
+        object(expression: $head) { ... on Commit {
+          oid
+          statusCheckRollup { contexts(first: 100, after: $cursor) {
+            totalCount
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              __typename
+              ... on CheckRun {
+                id name status conclusion
+                isRequired(pullRequestNumber: $number) @skip(if: $merge)
+                checkSuite { app { databaseId } }
+              }
+              ... on StatusContext {
+                id context state
+                isRequired(pullRequestNumber: $number) @skip(if: $merge)
+              }
+            }
+          } }
+        } }
+      }
+    }"""
+    contexts, identities, cursors = [], set(), set()
+    cursor = total = None
+    while True:
+        args = ["gh", "api", "graphql", "-f", f"query={query}",
+                "-f", f"owner={owner}", "-f", f"name={name}",
+                "-F", f"number={number}", "-F", f"merge={str(merge).lower()}"]
+        if cursor is not None:
+            args += ["-f", f"cursor={cursor}"]
+        args += ["-f", f"head={head}"]
+        data = json.loads(runner(args, timeout=15))
+        if data.get("errors"):
+            raise ValueError("rollup query failed")
+        commit = data["data"]["repository"]["object"]
+        if commit["oid"] != head:
+            raise ValueError("rollup commit mismatch")
+        connection = commit["statusCheckRollup"]["contexts"]
+        count, nodes, page = connection["totalCount"], connection["nodes"], connection["pageInfo"]
+        if (type(count) is not int or count < 0 or not isinstance(nodes, list)
+                or (total is not None and count != total)
+                or type(page["hasNextPage"]) is not bool):
+            raise ValueError("invalid or changing rollup pagination")
+        total = count
+        for node in nodes:
+            identity = node["id"]
+            kind = node["__typename"]
+            context_name = node["name" if kind == "CheckRun" else "context"]
+            if (not isinstance(identity, str) or not identity or identity in identities
+                    or kind not in ("CheckRun", "StatusContext")
+                    or not isinstance(context_name, str) or not context_name
+                    or (not merge and type(node["isRequired"]) is not bool)):
+                raise ValueError("invalid or duplicate rollup context")
+            identities.add(identity)
+        contexts.extend(nodes)
+        if len(contexts) > total:
+            raise ValueError("rollup count mismatch")
+        if not page["hasNextPage"]:
+            if len(contexts) != total:
+                raise ValueError("incomplete rollup")
+            break
+        cursor = page["endCursor"]
+        if not nodes or not isinstance(cursor, str) or not cursor or cursor in cursors:
+            raise ValueError("incomplete rollup pagination")
+        cursors.add(cursor)
+
+    def context_name(node):
+        return node["name" if node["__typename"] == "CheckRun" else "context"].casefold()
+
+    def passes(node):
+        if node["__typename"] == "CheckRun":
+            return node["status"] == "COMPLETED" and node["conclusion"] in ("SUCCESS", "SKIPPED", "NEUTRAL")
+        return node["state"] == "SUCCESS"
+
+    if not merge:
+        # GitHub owns app binding and requiredness. The independent required
+        # names guard against absent contexts being mistaken for success.
+        selected = [node for node in contexts if node["isRequired"]]
+        return ({name.casefold() for name, _ in required} <= {context_name(node) for node in selected}
+                and all(passes(node) for node in selected))
+    # Until isRequired is verified on tested merge commits, use the conservative
+    # rollup fallback: all same-name sources, including statuses for bound apps.
+    for name, app in required:
+        selected = [node for node in contexts if context_name(node) == name.casefold()
+                    and (node["__typename"] == "StatusContext" or app in (None, -1)
+                         or (node["checkSuite"]["app"] or {}).get("databaseId") == app)]
+        if not selected or not all(passes(node) for node in selected):
+            return False
+    return True
 
 
 def _refresh_merge(repo, number, row, required, runner):
@@ -191,7 +256,7 @@ def _refresh_merge(repo, number, row, required, runner):
             raise ValueError("missing tested merge commit")
         commit = json.loads(runner(["gh", "api", f"repos/{repo}/git/commits/{tested}"], timeout=15))
         if (commit["sha"] != tested or [parent["sha"] for parent in commit["parents"]] != [base, head]
-                or not _checks_pass(required, tested, repo, runner)):
+                or not _checks_pass(required, tested, repo, runner, number, merge=True)):
             raise ValueError("merge candidate lacks current-base checks")
     refreshed = json.loads(runner(["gh", "pr", "view", number, "--repo", repo, "--json",
                                    "number,state,headRefOid,baseRefOid"], timeout=15))
@@ -420,7 +485,7 @@ class O300:
                 checks_unverifiable = False
                 if required:
                     try:
-                        checks_passing = _checks_pass(required, head, repo, runner)
+                        checks_passing = _checks_pass(required, head, repo, runner, number)
                     except Exception:
                         checks_unverifiable = True
                 # §1.3(4–5): only exact-HEAD required checks gate Ready.
