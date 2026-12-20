@@ -181,18 +181,24 @@ The Task Packet `## identity` section requires `- task_id: ID` and may include
 in-scope target requires admission even when the caller omits the worktree, and
 any supplied worktree must match its declared target by Git remote identity or,
 for the Framework, by both Framework marker files.
-The target field accepts indentation, `-` or `*` bullets, extra horizontal
-whitespace and case-insensitive field names. A malformed or repeated declaration
-is rejected before reservation; it never falls back to inferred identity.
+The target field accepts indentation, `-`, `*` or `+` bullets, extra horizontal
+whitespace and case-insensitive field names. Only bullet lines are inspected:
+the first token ends at a colon or whitespace, and surrounding Markdown backticks,
+asterisks or underscores are stripped before comparing it to `target_repository`.
+A recognized key requires `key: OWNER/REPO`; a malformed or repeated declaration
+is rejected before reservation and never falls back to inferred identity.
+Non-bullet comments, paragraphs and headings are ignored.
 Declared-target remote identity accepts HTTPS, scp-style SSH and
 `ssh://git@github.com[:PORT]/OWNER/REPO[.git][/]` URLs. Only `github.com` is
 accepted. Each failed `remote get-url` lookup contributes no identity evidence
 and does not erase the Framework markers or other readable URLs. A readable URL
 is taken only from a configured fetch or push URL; Git echoing a remote name
-when no corresponding URL is configured is not identity evidence. A readable URL
-that is unparseable or names another repository conflicts with the declaration
-and holds dispatch, even when both markers exist. Missing or unreadable remotes
-alone cannot prove a target match. These rules do not change the existing
+when no corresponding URL is configured is not identity evidence. A declared
+target matches when any readable remote identity names it, or when it is the
+Framework and both marker files exist. Additional remotes naming other repositories
+or using non-GitHub URLs cannot veto an established match. Without either matching
+identity evidence or the Framework markers, dispatch is held. Missing or unreadable
+remotes alone cannot prove a target match. These rules do not change the existing
 admission inference for packets without a declared target.
 
 Known limit: for packets without `target_repository`, identity is inferred, not

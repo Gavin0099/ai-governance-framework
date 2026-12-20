@@ -355,9 +355,13 @@ def _packet(document):
         raise ValueError("Task Packet identity must specify exactly one task_id")
     target = None
     for line in identity.splitlines():
-        if not re.match(r"^[\W\d]*target_repository\b", line, re.IGNORECASE):
+        bullet = re.match(r"[ \t]*[-*+][ \t]+(.*)", line)
+        if bullet is None:
             continue
-        field = re.fullmatch(r"[ \t]*[-*][ \t]+target_repository[ \t]*:[ \t]*(.*)", line, re.IGNORECASE)
+        key = re.split(r"[:\s]", bullet[1], maxsplit=1)[0].strip("`*_")
+        if key.casefold() != "target_repository":
+            continue
+        field = re.fullmatch(r"[^:\s]+[ \t]*:[ \t]*(.*)", bullet[1])
         if target is not None or field is None or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", field[1].strip()):
             raise ValueError("Task Packet target_repository must be OWNER/REPO")
         target = field[1].strip()
@@ -818,7 +822,7 @@ def _worktree_identities(worktree, *, declared=False):
                 if not declared:
                     raise
                 # Missing fetch/push URLs are no evidence either way. Continue
-                # checking all other readable URLs, including conflicting ones.
+                # checking all other readable URLs.
     matches = [(_GITHUB_REMOTE.fullmatch(url) or (_GITHUB_SSH_REMOTE.fullmatch(url) if declared else None))
                for url in urls]
     return {match.group(1).casefold() for match in matches if match}, content, bool(urls), any(match is None for match in matches)
@@ -884,10 +888,9 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
             declared_governed = True
         if authority_binding is not None and "worktree" in authority_binding:
             try:
-                identities, content, _, unknown = _worktree_identities(worktree, declared=True)
+                identities, content, *_ = _worktree_identities(worktree, declared=True)
                 expected = target.casefold()
-                matched = (not unknown and not identities.difference({expected})
-                           and (expected in identities or (expected == FRAMEWORK.casefold() and content)))
+                matched = expected in identities or (expected == FRAMEWORK.casefold() and content)
             except (OSError, subprocess.SubprocessError, ValueError, IndexError, TypeError):
                 matched = False
             if not matched:
