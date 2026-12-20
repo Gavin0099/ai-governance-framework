@@ -6185,3 +6185,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: NOT CLAIMED: reviewer did not run pytest (read-only sandbox has no temp dir; 102 collected); verification by static review and function probes. Controller run at 1fa603f3: 102 passed, related set 1403 passed 2 skipped 1 pre-existing environment failure.
 - Next action: Independent review of AUTO-01c part 2 (abdbb11b and its memory commit) to exact-HEAD ACCEPT.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:27b912ff76e905efc51fee47b7ab79569613a0f88eecc6cee293a0f3149316ab -->
+### Canonical memory checkpoint — cli-20261220-150622
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `27b912ff76e905efc51fee47b7ab79569613a0f88eecc6cee293a0f3149316ab`
+- Commit binding: `352a2190` (bound)
+- Record: Independent review (Codex gpt-6.1-sol, read-only) of ca22dfab, AUTO-01c part 2: CHANGES_REQUESTED, 2 blocking, both wrongly holding eligible new work in dual mode: a non-next-merge Ready candidate returned to Active on base-only mergeable UNKNOWN/CONFLICTING; non-required advisory checks vetoed Ready. Reviewer confirmed default-old on the real PLAN (56 old/new pairs equal) and that UNKNOWN on a missing WIP section predates this change. Fix 352a2190: Ready ignores mergeable (checked only in --next-merge refresh) and requires only the exact-HEAD required check set; AUTO-01b shadow tests updated.
+- Validation boundary: PASS: 247 passed (test_auto01c_dual_queue, test_auto01c_dispatch_integration, test_auto01b_ready_shadow); related -k set 1652 passed 2 skipped 1 failed, pre-existing environment failure test_selective_memory_blocker_uses_valid_base_for_each_event
+- Next action: Independent re-review of the part 2 fix head to exact-HEAD ACCEPT.
+- PLAN reconciliation: `not_applicable`
