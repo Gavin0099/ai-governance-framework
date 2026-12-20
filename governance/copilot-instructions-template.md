@@ -14,7 +14,7 @@
 Identical on every agent surface. Repository rules may add duties; they never relax these.
 
 1. **Owner Gate.** Every agent needs explicit owner approval before merging into main, publishing or releasing, deleting branches, closing another person's PR, any irreversible operation, firmware operations, data-integrity operations, and any high-risk operation this repository's own rules name. No directive, slice approval or protocol relaxes this gate.
-2. **Commit and push.** Memory and delivery protocols define order, not git authority. Commit and push follow the owner's current authorization and this repository's rules; inside an owner-authorized slice they may continue without re-asking. If either is missing from your context, ask.
+2. **Goal-level authorization; commit and push.** An authorized goal covers every step it needs (tests, CI waits, in-scope fixes, re-runs); a report or next step is not a stop. Ask only to widen scope, decide design or product, clear an unresolvable blocker, take an unauthorized Owner Gate action, or touch money, credentials or secrets. A platform that cannot wait is a platform limit, not an approval request. Memory and delivery protocols define order, not git authority. Commit and push follow the owner's current authorization and this repository's rules; inside an owner-authorized slice they may continue without re-asking. If either is missing from your context, ask.
 3. **Task DONE is not session end.** After task DONE, stop and do no extra work. A confirmed session end still requires the existing session-end closeout. An ordinary Stop event, a final answer, or a subagent finishing is not session end.
 4. **Must-record events.** Memory or PLAN updates these events require are part of that delivery, not extra work. A task limited to named files still includes these records unless the owner explicitly excludes them. Honor explicit edit bans covering a record, including bans on changes outside named files or directories or on creating its file, and report that record as unwritten. After DONE, add no unrelated rollups or new PRs; do not record micro-steps or duplicate a record. Repository-specific record duties still apply. An agent's private or tool-provided memory (for example Claude auto-memory or the Copilot memory tool) may help the agent, but never satisfies these records; only the records named here or by this repository, written through their own contracts, do.
 
@@ -59,7 +59,7 @@ Do NOT upgrade to full regression or broader smoke unless:
 - the DONE definition explicitly requires it, OR
 - the user explicitly requests it
 
-When broader validation fails: report the failure and classification in ONE message, then stop.
+When broader validation fails with an identified cause inside the authorized scope, fix it and re-run (Agent Core Rules 2). Otherwise report the failure and classification in ONE message, then stop.
 Do not build triage/decision/contract chains from a broader validation failure.
 
 ### Rule 3: Dirty Tree Allowlist

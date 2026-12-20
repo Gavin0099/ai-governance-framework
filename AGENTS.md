@@ -120,7 +120,7 @@ block at that point.
 Identical on every agent surface. Repository rules may add duties; they never relax these.
 
 1. **Owner Gate.** Every agent needs explicit owner approval before merging into main, publishing or releasing, deleting branches, closing another person's PR, any irreversible operation, firmware operations, data-integrity operations, and any high-risk operation this repository's own rules name. No directive, slice approval or protocol relaxes this gate.
-2. **Commit and push.** Memory and delivery protocols define order, not git authority. Commit and push follow the owner's current authorization and this repository's rules; inside an owner-authorized slice they may continue without re-asking. If either is missing from your context, ask.
+2. **Goal-level authorization; commit and push.** An authorized goal covers every step it needs (tests, CI waits, in-scope fixes, re-runs); a report or next step is not a stop. Ask only to widen scope, decide design or product, clear an unresolvable blocker, take an unauthorized Owner Gate action, or touch money, credentials or secrets. A platform that cannot wait is a platform limit, not an approval request. Memory and delivery protocols define order, not git authority. Commit and push follow the owner's current authorization and this repository's rules; inside an owner-authorized slice they may continue without re-asking. If either is missing from your context, ask.
 3. **Task DONE is not session end.** After task DONE, stop and do no extra work. A confirmed session end still requires the existing session-end closeout. An ordinary Stop event, a final answer, or a subagent finishing is not session end.
 4. **Must-record events.** Memory or PLAN updates these events require are part of that delivery, not extra work. A task limited to named files still includes these records unless the owner explicitly excludes them. Honor explicit edit bans covering a record, including bans on changes outside named files or directories or on creating its file, and report that record as unwritten. After DONE, add no unrelated rollups or new PRs; do not record micro-steps or duplicate a record. Repository-specific record duties still apply. An agent's private or tool-provided memory (for example Claude auto-memory or the Copilot memory tool) may help the agent, but never satisfies these records; only the records named here or by this repository, written through their own contracts, do.
 
@@ -299,21 +299,16 @@ and "might be useful later" are not triggers.
 
 ### 3. Session Done Definition Required
 
-Before edits, use the user's DONE or propose one measurable product outcome and
-wait for confirmation: `DONE = <one measurable product outcome>`.
-Keep it narrow and testable; broad project direction is not DONE.
-An explicit bounded directive ("proceed", "continue", "only converge") authorizes
-execution inside its stated boundary without redundant confirmation. Ask again
-only for scope expansion, enforcement or schema/runtime behavior changes, or
-new irreversible/destructive risk.
+Before edits, state `DONE = <one measurable product outcome>`, narrow and
+testable; broad direction is not DONE. Start when the request names it; confirm
+only an unclear goal or one whose readings change the product.
 
 #### Ambiguous Continuation Is Audit-First
 
-"Continue", "proceed", "keep going", "繼續", "往下做" or "再做下一步" alone
-does not establish a boundary. Without an approved next slice, inspect current
-state and the last committed/validated scope; propose a narrow slice with scope,
-allowed files, non-goals, validation, commit/push intent and non-claims. Wait for
-confirmation before edits. Execute an already approved slice without re-proposing it.
+"Continue", "繼續" or "往下做" runs the approved or queued next slice (PLAN.md
+or this conversation) without re-proposing it. With none, inspect current state
+and the last validated scope, propose a narrow slice (scope, files, non-goals,
+validation, commit/push intent, non-claims) and wait for confirmation.
 
 ### 4. Hard Stop After Done
 
@@ -444,7 +439,9 @@ Next recommended step: <one concrete action>
 ```
 
 If all signals are clear, continue without waiting.
-If any signal is unclear or regressed, surface it before proceeding.
+If a signal regressed for an identified cause inside the authorized scope, report
+it in one line, fix it and re-run. Stop only when the fix leaves the scope, needs
+a new design decision, or the cause stays unknown after a bounded check.
 
 ## Repo-Specific Risk Levels
 <!-- governance:key=risk_levels -->
