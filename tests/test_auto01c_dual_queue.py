@@ -340,21 +340,21 @@ def test_rollup_unverifiable_never_readies(scope_plan, next_merge, failure):
 
 
 @pytest.mark.parametrize("next_merge", [False, True], ids=["ready", "tested-merge"])
-@pytest.mark.parametrize("contexts,expected", [
-    pytest.param([dict(CHECK, conclusion="FAILURE"), dict(CHECK, id="workflow-2")], False,
+@pytest.mark.parametrize("contexts,ready_expected,merge_expected", [
+    pytest.param([dict(CHECK, conclusion="FAILURE"), dict(CHECK, id="workflow-2")], False, False,
                  id="same-app-workflows-failure-success"),
-    pytest.param([dict(CHECK, status="IN_PROGRESS", conclusion=None), dict(CHECK, id="workflow-2")], False,
+    pytest.param([dict(CHECK, status="IN_PROGRESS", conclusion=None), dict(CHECK, id="workflow-2")], False, False,
                  id="same-app-workflows-pending-success"),
-    pytest.param([CHECK, dict(STATUS, state="PENDING")], False, id="bound-app-status-pending"),
-    pytest.param([STATUS], True, id="bound-app-status-only-success"),
-    pytest.param([CHECK, dict(STATUS, context="Build", state="PENDING")], False, id="mixed-case-pending"),
-    pytest.param([dict(STATUS, context="Build")], True, id="mixed-case-status-only-success"),
-    pytest.param([CHECK, STATUS], True, id="all-required-success"),
-    pytest.param([CHECK, dict(CHECK, id="advisory", name="optional", isRequired=False, conclusion="FAILURE")], True,
+    pytest.param([CHECK, dict(STATUS, state="PENDING")], False, True, id="bound-app-status-pending"),
+    pytest.param([STATUS], False, False, id="bound-app-status-only-success"),
+    pytest.param([CHECK, dict(STATUS, context="Build", state="PENDING")], False, True, id="mixed-case-pending"),
+    pytest.param([dict(STATUS, context="Build")], False, False, id="mixed-case-status-only-success"),
+    pytest.param([CHECK, STATUS], True, True, id="all-required-success"),
+    pytest.param([CHECK, dict(CHECK, id="advisory", name="optional", isRequired=False, conclusion="FAILURE")], True, True,
                  id="optional-failure"),
-    pytest.param([dict(CHECK, name="other")], False, id="required-name-absent"),
+    pytest.param([dict(CHECK, name="other")], False, False, id="required-name-absent"),
 ])
-def test_bound_rollup_regressions_at_both_admission_paths(scope_plan, next_merge, contexts, expected):
+def test_bound_rollup_regressions_at_both_admission_paths(scope_plan, next_merge, contexts, ready_expected, merge_expected):
     switch(scope_plan)
     fake = T0(2)
     fake.integration = "merge"
@@ -363,6 +363,7 @@ def test_bound_rollup_regressions_at_both_admission_paths(scope_plan, next_merge
     commit = MERGE if next_merge else HEAD
     fake.responses[f"head={commit}"] = rollup(contexts, head=commit)
     result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    expected = merge_expected if next_merge else ready_expected
     assert result["allowed"] is expected
     rejected_ready = 1 if next_merge else 0
     assert result["ready"] == (2 if expected else rejected_ready)
@@ -371,6 +372,58 @@ def test_bound_rollup_regressions_at_both_admission_paths(scope_plan, next_merge
     assert graphql and all("number=1" in args or "number=2" in args for args in graphql)
     assert any(f"head={commit}" in args and f"merge={str(next_merge).lower()}" in args for args in graphql)
     assert not any("/check-runs" in args[-1] or "/status?" in args[-1] for args in fake.calls)
+
+
+@pytest.mark.parametrize("next_merge", [False, True], ids=["ready", "tested-merge"])
+@pytest.mark.parametrize("apps,ready_expected,merge_expected", [
+    pytest.param([(42, True)], False, False, id="missing-ruleset-app"),
+    pytest.param([(99, True)], False, False, id="missing-protection-app"),
+    pytest.param([(42, True), (99, True)], True, True, id="both-apps-mixed-case"),
+    pytest.param([(42, True), (99, False)], False, True, id="ready-requires-each-app-marked-required"),
+])
+def test_required_app_identities_are_checked_individually(scope_plan, next_merge, apps, ready_expected, merge_expected):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.integration = "merge"
+    fake.responses[f"repos/{REPO}/branches/main/protection/required_status_checks"] = {
+        "checks": [{"context": "Build", "app_id": 42}]}
+    fake.responses[f"repos/{REPO}/rules/branches/main?per_page=100"] = [{
+        "type": "required_status_checks",
+        "parameters": {"required_status_checks": [{"context": "bUiLd", "integration_id": 99}]}}]
+    # A valid HEAD lets --next-merge reach the separate merge-commit check.
+    fake.responses[f"head={HEAD}"] = rollup([
+        CHECK, dict(CHECK, id="app-99", checkSuite={"app": {"databaseId": 99}})])
+    commit = MERGE if next_merge else HEAD
+    fake.responses[f"head={commit}"] = rollup([
+        dict(CHECK, id=f"app-{app}", name="BUILD", isRequired=is_required,
+             checkSuite={"app": {"databaseId": app}}) for app, is_required in apps
+    ], head=commit)
+    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    expected = merge_expected if next_merge else ready_expected
+    assert result["allowed"] is expected
+    assert result["ready"] == (2 if expected else int(next_merge))
+    assert result["active"] == (1 if expected else 3 - int(next_merge))
+    assert result["shadow"]["not_ready"] == ({} if expected else {
+        ready(i)[0]: "merge-time refresh failed or missing" if next_merge else "checks missing or not passing"
+        for i in ([1] if next_merge else [1, 2])})
+    assert any(f"head={commit}" in args and f"merge={str(next_merge).lower()}" in args for args in fake.calls)
+
+
+@pytest.mark.parametrize("next_merge", [False, True], ids=["ready", "tested-merge"])
+@pytest.mark.parametrize("state", ["FAILURE", "PENDING", "ERROR"])
+def test_bound_rollup_ignores_unattributed_status_failures(scope_plan, next_merge, state):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.integration = "merge"
+    fake.responses[f"repos/{REPO}/branches/main/protection/required_status_checks"] = {
+        "checks": [{"context": "BUILD", "app_id": 42}]}
+    commit = MERGE if next_merge else HEAD
+    fake.responses[f"head={commit}"] = rollup([
+        dict(CHECK, name="Build"), dict(STATUS, context="bUiLd", state=state, isRequired=False)
+    ], head=commit)
+    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    assert result["allowed"] and result["ready"] == 2 and result["active"] == 1
+    assert result["shadow"]["not_ready"] == {}
 
 
 @pytest.mark.parametrize("next_merge", [False, True], ids=["ready", "tested-merge"])

@@ -222,17 +222,17 @@ def _checks_pass(required, head, repo, runner, number, *, merge=False):
         return node["state"] == "SUCCESS"
 
     if not merge:
-        # GitHub owns app binding and requiredness. The independent required
-        # names guard against absent contexts being mistaken for success.
-        selected = [node for node in contexts if node["isRequired"]]
-        return ({name.casefold() for name, _ in required} <= {context_name(node) for node in selected}
-                and all(passes(node) for node in selected))
-    # Until isRequired is verified on tested merge commits, use the conservative
-    # rollup fallback: all same-name sources, including statuses for bound apps.
+        # Ready only uses required contexts; every one must pass independently
+        # of the requirements collected from branch protection and rulesets.
+        contexts = [node for node in contexts if node["isRequired"]]
+        if not all(passes(node) for node in contexts):
+            return False
+    # Merge keeps the complete-rollup fallback, without using isRequired.
+    # Preserve each required app identity: statuses cannot prove app binding.
     for name, app in required:
         selected = [node for node in contexts if context_name(node) == name.casefold()
-                    and (node["__typename"] == "StatusContext" or app in (None, -1)
-                         or (node["checkSuite"]["app"] or {}).get("databaseId") == app)]
+                    and (app in (None, -1) or (node["__typename"] == "CheckRun"
+                         and (node["checkSuite"]["app"] or {}).get("databaseId") == app))]
         if not selected or not all(passes(node) for node in selected):
             return False
     return True

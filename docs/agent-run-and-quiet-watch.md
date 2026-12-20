@@ -108,9 +108,11 @@ this slice does not change PLAN or its live admission rule.
 
 Required checks use the exact commit's GraphQL `statusCheckRollup.contexts`,
 following every `pageInfo` cursor and verifying the total count. Ready requires
-every context marked `isRequired(pullRequestNumber: N)` to pass, plus a
-case-insensitive match for every required name from branch protection and
-rulesets. Check runs must be `COMPLETED` with `SUCCESS`, `SKIPPED` or `NEUTRAL`;
+every context marked `isRequired(pullRequestNumber: N)` to pass, plus a match
+within those contexts for each required `(name, app)` pair from branch protection
+and rulesets. Names are case-insensitive; same-name requirements bound to
+different apps must each be satisfied. Check runs must be `COMPLETED` with
+`SUCCESS`, `SKIPPED` or `NEUTRAL`;
 commit statuses must be `SUCCESS`. Empty/unreadable requirements, query errors
 and incomplete rollups cannot qualify a candidate. Separate workflow contexts
 are never collapsed by name or run ID.
@@ -157,14 +159,25 @@ applies all five predicates of the existing Merge Authority Contract immediately
 before merge. Not selecting a next merge candidate does not claim integration
 freshness or merge eligibility.
 
-The tested merge commit currently uses the conservative rollup fallback:
-for each required name (case-insensitive), at least one matching source must
-exist and all matching sources must pass. App bindings filter CheckRuns by
-`checkSuite.app.databaseId`; same-name StatusContexts are always included.
-This differs from Ready's `isRequired` selection. Live head/merge `isRequired`
-verification against PR #553 was blocked by the execution environment's network
-policy; merge-commit `isRequired` support remains unverified. Replace this
-fallback only after verifying that behavior on a real tested merge commit.
+For each required `(name, app)` pair, at least one matching source must exist
+and all matching sources must pass. A binding (`app` other than `None` or `-1`)
+accepts only same-name CheckRuns whose `checkSuite.app.databaseId` matches.
+Other apps' CheckRuns and StatusContexts neither satisfy nor veto that pair.
+GraphQL StatusContext has no reliable app identity, so it cannot satisfy an
+app-bound requirement; this is a conservative limitation. An unbound requirement
+includes all same-name CheckRuns (any app) and StatusContexts. Ready applies
+these per-pair checks only within `isRequired=true` contexts and still requires
+every such context to pass, even outside the independently collected pairs.
+The tested merge commit retains the conservative rollup fallback: it applies
+the same per-pair checks across the complete rollup without using `isRequired`.
+
+Read-only verification against PR #553 confirmed `isRequired` on both head
+`240a7f62` and non-head merge commit `86fab1a6`. On the head it marked exactly
+the three branch-protection checks: Reviewer Handoff Policy Gate, Runtime
+Governance Enforcement and Phase Gate Verification (app_id `15368`). On the
+merge commit it identified the same three checks, each `SKIPPED`. This evidence
+corrects the earlier network-blocked/unverified report; this remediation keeps
+the merge fallback and does not switch it to `isRequired`.
 
 The output labels checks performed by the tool separately from Controller
 attestations: authorization and change scope, implementation completion, known
