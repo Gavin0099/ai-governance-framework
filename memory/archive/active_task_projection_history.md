@@ -164,3 +164,5 @@ projection superseded them. History only; not current state.
 - Issue 404: seventh review finding addressed in e6010113; final-head review and CI pending. <!-- memory_record_projection:active-task-summary:2dd41fdc32b041c12fb946598c0a1215215b33829c5b129942b559d9bc571e97 -->
 
 - PR 545 (#334 R1 PLAN project calendar): independent review APPROVE; Owner-authorized merge 46908f45. <!-- memory_record_projection:active-task-summary:2601850844f7d87d0118214cd6c064ccc24a2f596f8a1c8fe2ec797bfa842b33 -->
+
+- PR 546 (#334 RA-03A) narrowed to an upgrade-only L2 risk floor after 5 independent reviews; Owner-authorized merge e88734cd. <!-- memory_record_projection:active-task-summary:27850fed5abece082e72d1f5b858e104d5d3ce298f0cb32f8ef9f23c0dcbde80 -->

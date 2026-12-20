@@ -6152,3 +6152,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 917 passed 2 skipped on 185db7c1 (3 detector/session_start/codex test files); Controller held-out 334 descriptions x 9 combos below base 0; 3272 descriptions 8ef3013e vs 185db7c1 diff 0; adversarial inputs <=0.04s; CI Governance Check 11 pass on 779c7098
 - Next action: Measure session-start cost of L2 over-classification on natural tasks before widening the floor.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:f6ee586f2712e204a7f1e0c0ab90612e824c9ce0b675be3fa058ee22cc4785a3 -->
+### Canonical memory checkpoint — cli-20261220-120456
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `f6ee586f2712e204a7f1e0c0ab90612e824c9ce0b675be3fa058ee22cc4785a3`
+- Commit binding: `b80e5f41` (bound)
+- Record: Independent review of 0d80cc4f (AUTO-01c part 1, #499) by Codex gpt-6.1-sol read-only: CHANGES_REQUESTED, 3 blocking introduced by that commit: (1) target_repository formatting variants treated as undeclared, so a worktree-less packet skipped WIP admission; (2) ssh://git@github.com remote produced no identity and held a valid declared target; (3) one failing remote get-url overrode a Framework identity shown by both content markers. Fix b80e5f41 (Codex gpt-6.1-sol) normalises or rejects variants, accepts ssh:// for github.com in declared checks, isolates per-remote read failures while a readable conflicting URL still blocks. Undeclared packets and live admission unchanged; dual queue shadow-only.
+- Validation boundary: PASS: tests/test_auto01c_dispatch_integration.py 64 passed (29 fail on 0d80cc4f code); related -k set 1365 passed 2 skipped 1 failed, failure test_selective_memory_blocker_uses_valid_base_for_each_event also fails on unmodified base (environment FileNotFoundError)
+- Next action: Obtain independent final-head read-only review of the fix head; then continue remaining AUTO-01c acceptance (dual-queue switch, rollback, dependency, restart) per handover.
+- PLAN reconciliation: `not_applicable`
