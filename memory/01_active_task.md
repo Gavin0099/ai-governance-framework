@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- AUTO-01c: review of cfe5c8c5 CHANGES_REQUESTED (2 blocking: Ready dropped app identity; merge fallback let other-source statuses satisfy app-bound checks); fixed in d17e8a15. <!-- memory_record_projection:active-task-summary:24057e08ded6ad5b5a59d834e03989b75ad77e12db76b90e46fa4c5053de6ce9 -->
+- AUTO-01c part 2: independent re-review ACCEPT for HEAD b647e938 (fix d17e8a15); default-old reconfirmed; no PR merge without owner approval. <!-- memory_record_projection:active-task-summary:2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a -->

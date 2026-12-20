@@ -180,3 +180,5 @@ projection superseded them. History only; not current state.
 - AUTO-01c part 2: re-review of 5eb8fe97 CHANGES_REQUESTED (status pagination), fixed in eba6e4f7; final re-review pending. <!-- memory_record_projection:active-task-summary:69094b7967e785c2b622a07eeb690d89ec1616ee0b73420f8bab63a1b5aebba3 -->
 
 - AUTO-01c: review of 3fa560b1 found 3 blocking required-check misreads; fixed in 412a913c (GraphQL rollup + isRequired) on top of bbf8ab26/0ee7e647; this session took over as single Controller per owner. <!-- memory_record_projection:active-task-summary:9d54efed317e0cd7aa394001bf4eabe29b1a4af9bdb3a13c1521985bc13465fe -->
+
+- AUTO-01c: review of cfe5c8c5 CHANGES_REQUESTED (2 blocking: Ready dropped app identity; merge fallback let other-source statuses satisfy app-bound checks); fixed in d17e8a15. <!-- memory_record_projection:active-task-summary:24057e08ded6ad5b5a59d834e03989b75ad77e12db76b90e46fa4c5053de6ce9 -->
