@@ -302,11 +302,15 @@ fi
 # the same smoke and blocks on the same failures, but keeps the transcript in a
 # log so routine pushes do not flood the agent's context (#554 GLA-02). Only
 # shell builtins and git are used here: the hook must work on a git-only PATH.
+# The log lives in the temp directory: hook execution must not change the
+# repository's Git directory. One file per repository, overwritten each push.
 SMOKE_LOG=""
-if [ "$SELF_SMOKE_ROOT" != "$TARGET_REPO_ROOT" ] &&
-   SMOKE_GIT_DIR="$(git -C "$TARGET_REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null)" &&
-   [ -n "$SMOKE_GIT_DIR" ] && : 2>/dev/null >"$SMOKE_GIT_DIR/ai-governance-pre-push-smoke.log"; then
-    SMOKE_LOG="$SMOKE_GIT_DIR/ai-governance-pre-push-smoke.log"
+if [ "$SELF_SMOKE_ROOT" != "$TARGET_REPO_ROOT" ]; then
+    _smoke_candidate="${TMPDIR:-/tmp}"
+    _smoke_candidate="${_smoke_candidate%/}/ai-governance-pre-push-smoke-${TARGET_REPO_ROOT//[^A-Za-z0-9]/_}.log"
+    if : 2>/dev/null >"$_smoke_candidate"; then
+        SMOKE_LOG="$_smoke_candidate"
+    fi
 fi
 
 print_smoke_header() {

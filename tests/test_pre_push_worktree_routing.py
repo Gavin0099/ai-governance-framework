@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import sys
 
 import pytest
@@ -55,6 +56,8 @@ def invoke(repo, installed, extra_env=None):
     write(hook_dir / 'ai-governance-framework-root', installed.as_posix() + '\n')
     env = {k:v for k,v in os.environ.items() if not k.startswith(('GIT_', 'AI_GOVERNANCE_'))}
     env.update(AI_GOVERNANCE_PYTHON=sys.executable)
+    # A path both bash and Python resolve, for the consumer smoke log.
+    env['TMPDIR'] = Path(tempfile.gettempdir()).as_posix()
     env.update(extra_env or {})
     return subprocess.run([BASH, hook.as_posix()], cwd=repo, env=env, input='', capture_output=True, text=True, timeout=30)
 
@@ -91,7 +94,8 @@ def test_separate_consumer_keeps_installed_framework_even_with_git_environment(f
     result = invoke(consumer, main, env)
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert 'framework main' in result.stdout.split('runtime-governance smoke: PASS')[1]
-    log = Path(git(consumer, 'rev-parse', '--absolute-git-dir')) / 'ai-governance-pre-push-smoke.log'
+    # MSYS bash reports the temp directory as /tmp; the file name is stable.
+    log = Path(tempfile.gettempdir()) / result.stdout.split('log=')[1].split(')')[0].rsplit('/', 1)[1]
     assert 'framework main' in log.read_text(encoding='utf-8').split('SMOKE_EXECUTED=')[1]
 
 
@@ -108,7 +112,8 @@ def test_plain_framework_directory_inside_consumer_is_not_framework_worktree(tmp
     assert 'vendor/framework' in result.stdout.split('runtime-governance smoke: PASS')[1]
     # GLA-02 (#554): a consumer push keeps the smoke transcript out of the console.
     assert 'SMOKE_EXECUTED=' not in result.stdout
-    log = Path(git(consumer, 'rev-parse', '--absolute-git-dir')) / 'ai-governance-pre-push-smoke.log'
+    # MSYS bash reports the temp directory as /tmp; the file name is stable.
+    log = Path(tempfile.gettempdir()) / result.stdout.split('log=')[1].split(')')[0].rsplit('/', 1)[1]
     assert 'vendor/framework' in log.read_text(encoding='utf-8').split('SMOKE_EXECUTED=')[1]
     assert len(result.stdout.splitlines()) <= 20, result.stdout
 
