@@ -90,7 +90,9 @@ def test_separate_consumer_keeps_installed_framework_even_with_git_environment(f
     env = {'GIT_DIR': str(consumer / '.git'), 'GIT_WORK_TREE': str(consumer)} if git_env else {}
     result = invoke(consumer, main, env)
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert 'framework main' in result.stdout.split('SMOKE_EXECUTED=')[1]
+    assert 'framework main' in result.stdout.split('runtime-governance smoke: PASS')[1]
+    log = Path(git(consumer, 'rev-parse', '--absolute-git-dir')) / 'ai-governance' / 'pre-push-smoke.log'
+    assert 'framework main' in log.read_text(encoding='utf-8').split('SMOKE_EXECUTED=')[1]
 
 
 def test_plain_framework_directory_inside_consumer_is_not_framework_worktree(tmp_path):
@@ -103,7 +105,26 @@ def test_plain_framework_directory_inside_consumer_is_not_framework_worktree(tmp
     runtime(consumer, 9)
     result = invoke(consumer, installed)
     assert result.returncode == 0, result.stderr
+    assert 'vendor/framework' in result.stdout.split('runtime-governance smoke: PASS')[1]
+    # GLA-02 (#554): a consumer push keeps the smoke transcript out of the console.
+    assert 'SMOKE_EXECUTED=' not in result.stdout
+    log = Path(git(consumer, 'rev-parse', '--absolute-git-dir')) / 'ai-governance' / 'pre-push-smoke.log'
+    assert 'vendor/framework' in log.read_text(encoding='utf-8').split('SMOKE_EXECUTED=')[1]
+    assert len(result.stdout.splitlines()) <= 20, result.stdout
+
+
+def test_consumer_smoke_failure_still_blocks_and_prints_the_log(tmp_path):
+    consumer = tmp_path / 'consumer'
+    init(consumer)
+    installed = consumer / 'vendor/framework'
+    write(installed / 'scripts/lib/python.sh', 'set_python_cmd() { PYTHON_CMD=("$AI_GOVERNANCE_PYTHON"); }\n')
+    write(installed / 'governance_tools/external_tree_inventory_guard.py', 'pass\n')
+    runtime(installed, 5)
+    result = invoke(consumer, installed)
+    assert result.returncode != 0
+    assert 'runtime-governance smoke: FAIL' in result.stdout
     assert 'vendor/framework' in result.stdout.split('SMOKE_EXECUTED=')[1]
+    assert 'runtime-governance enforcement failed' in result.stdout
 
 
 def test_scanner_failure_still_blocks_before_smoke(framework):

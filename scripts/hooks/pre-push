@@ -298,37 +298,78 @@ if [ ! -f "$SELF_SMOKE_SCRIPT" ]; then
     exit 1
 fi
 
-echo "[governance] running runtime-governance enforcement before push"
-echo "[governance] runtime-governance smoke context: framework_self_smoke_advisory"
-echo "[governance]   framework_root=$FRAMEWORK_ROOT"
-echo "[governance]   target_repo_root=$TARGET_REPO_ROOT"
-echo "[governance]   smoke_project_root=$SELF_SMOKE_ROOT"
-echo "[governance]   checked_plan_path=$SELF_SMOKE_ROOT/PLAN.md"
-# Clear only the variables Git itself injects into a pre-push hook before
-# crossing into the framework self-smoke repo; leave any other GIT_* overrides
-# (e.g. GIT_CONFIG_PARAMETERS, GIT_WORK_TREE) intact so #413 still rejects them.
-if ! (cd "$SELF_SMOKE_ROOT" && unset GIT_DIR GIT_EXEC_PATH GIT_PREFIX && /bin/bash "$SELF_SMOKE_SCRIPT" --mode smoke); then
+# Framework development keeps the full smoke transcript. A consumer push runs
+# the same smoke and blocks on the same failures, but keeps the transcript in a
+# log so routine pushes do not flood the agent's context (#554 GLA-02).
+CONSUMER_QUIET=1
+[ "$SELF_SMOKE_ROOT" = "$TARGET_REPO_ROOT" ] && CONSUMER_QUIET=0
+SMOKE_LOG=""
+if [ "$CONSUMER_QUIET" = 1 ]; then
+    if SMOKE_LOG_DIR="$(git -C "$TARGET_REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null)/ai-governance" &&
+       mkdir -p "$SMOKE_LOG_DIR"; then
+        SMOKE_LOG="$SMOKE_LOG_DIR/pre-push-smoke.log"
+    else
+        CONSUMER_QUIET=0
+    fi
+fi
+
+run_self_smoke() {
+    # Clear only the variables Git itself injects into a pre-push hook before
+    # crossing into the framework self-smoke repo; leave any other GIT_* overrides
+    # (e.g. GIT_CONFIG_PARAMETERS, GIT_WORK_TREE) intact so #413 still rejects them.
+    (cd "$SELF_SMOKE_ROOT" && unset GIT_DIR GIT_EXEC_PATH GIT_PREFIX && /bin/bash "$SELF_SMOKE_SCRIPT" --mode smoke)
+}
+
+smoke_failed() {
     echo ""
     echo "[governance] runtime-governance enforcement failed"
     echo "  fix the runtime governance failures before push"
     echo "  bypass once: git push --no-verify"
     echo ""
     exit 1
+}
+
+if [ "$CONSUMER_QUIET" = 1 ]; then
+    if run_self_smoke >"$SMOKE_LOG" 2>&1; then
+        echo "[governance] runtime-governance smoke: PASS (smoke_project_root=$SELF_SMOKE_ROOT; log=$SMOKE_LOG)"
+    else
+        echo "[governance] runtime-governance smoke: FAIL (smoke_project_root=$SELF_SMOKE_ROOT; log=$SMOKE_LOG)"
+        cat "$SMOKE_LOG"
+        smoke_failed
+    fi
+else
+    echo "[governance] running runtime-governance enforcement before push"
+    echo "[governance] runtime-governance smoke context: framework_self_smoke_advisory"
+    echo "[governance]   framework_root=$FRAMEWORK_ROOT"
+    echo "[governance]   target_repo_root=$TARGET_REPO_ROOT"
+    echo "[governance]   smoke_project_root=$SELF_SMOKE_ROOT"
+    echo "[governance]   checked_plan_path=$SELF_SMOKE_ROOT/PLAN.md"
+    run_self_smoke || smoke_failed
 fi
 
 if [ -f "$VERSION_BUMP_GUARD" ]; then
-    echo "[governance] version bump recommendation (advisory)"
     # Detect remote default branch via symbolic ref; fall back to origin/main.
     _VBG_BASE="$(git -C "$TARGET_REPO_ROOT" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)"
     _VBG_BASE="${_VBG_BASE#refs/remotes/}"
     [ -z "$_VBG_BASE" ] && _VBG_BASE="origin/main"
-    (
-        cd "$TARGET_REPO_ROOT"
-        "${PYTHON_CMD[@]}" "$VERSION_BUMP_GUARD" --base-ref "$_VBG_BASE" --head-ref HEAD --format human
-    ) || (
-        cd "$TARGET_REPO_ROOT"
-        "${PYTHON_CMD[@]}" "$VERSION_BUMP_GUARD" --base-ref HEAD~1 --head-ref HEAD --format human
-    ) || true
+    run_version_bump_guard() {
+        (
+            cd "$TARGET_REPO_ROOT"
+            "${PYTHON_CMD[@]}" "$VERSION_BUMP_GUARD" --base-ref "$_VBG_BASE" --head-ref HEAD --format human
+        ) || (
+            cd "$TARGET_REPO_ROOT"
+            "${PYTHON_CMD[@]}" "$VERSION_BUMP_GUARD" --base-ref HEAD~1 --head-ref HEAD --format human
+        ) || true
+    }
+    if [ "$CONSUMER_QUIET" = 1 ]; then
+        _VBG_OUT="$(run_version_bump_guard 2>&1)"
+        printf '%s\n' "$_VBG_OUT" >>"$SMOKE_LOG"
+        _VBG_BUMP="$(printf '%s\n' "$_VBG_OUT" | grep -m1 '^recommended_bump=' || true)"
+        echo "[governance] version bump recommendation (advisory): ${_VBG_BUMP#recommended_bump=}"
+    else
+        echo "[governance] version bump recommendation (advisory)"
+        run_version_bump_guard
+    fi
 fi
 
 exit 0
