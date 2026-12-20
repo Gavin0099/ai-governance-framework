@@ -6196,3 +6196,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 247 passed (test_auto01c_dual_queue, test_auto01c_dispatch_integration, test_auto01b_ready_shadow); related -k set 1652 passed 2 skipped 1 failed, pre-existing environment failure test_selective_memory_blocker_uses_valid_base_for_each_event
 - Next action: Independent re-review of the part 2 fix head to exact-HEAD ACCEPT.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:f70b16d86227aff2e0f1530b880e9054ce33ddb31a84cc5040191607c8f67650 -->
+### Canonical memory checkpoint — cli-20261220-153451
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `f70b16d86227aff2e0f1530b880e9054ce33ddb31a84cc5040191607c8f67650`
+- Commit binding: `f206caa7` (bound)
+- Record: Re-review (Codex gpt-6.1-sol, read-only) of 707d16db: prior 2 blocking fixed; new blocking: unbound required check passed when either same-name CheckRun or commit status succeeded (GitHub requires both), exposed by removing the rollup veto; should-fix: missing knowledge-base candidate and daily pairing for fix commits. Reviewer reconfirmed default-old (56 live pairs equal vs 7c17b77a). Fix f206caa7 requires at least one and all same-name sources to pass.
+- Validation boundary: PASS: 324 passed (auto01c dual queue, dispatch integration, auto01b ready shadow; 28 of 77 new cases fail before fix); related -k set 1729 passed 2 skipped 1 failed, pre-existing environment failure test_selective_memory_blocker_uses_valid_base_for_each_event
+- Next action: Final independent re-review of AUTO-01c part 2 to exact-HEAD ACCEPT.
+- PLAN reconciliation: `not_applicable`

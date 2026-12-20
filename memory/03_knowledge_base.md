@@ -838,3 +838,17 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 8ef3013e, 185db7c1 (merged e88734cd)
 - Test evidence: 917 passed 2 skipped on 185db7c1; held-out and fuzz comparisons found 0 results below base.
 - Daily record: memory/2026-12-18.md (memory_record, commit 779c7098)
+
+## CANDIDATE / UNREVIEWED: A declared identity field must fail closed on look-alike lines, not fall back to inference
+- Root cause: AUTO-01c part 1 parsed `target_repository` with one exact regex, so spacing, bullet or markdown variants were read as "not declared" and the packet fell back to inferred admission (skipping WIP admission). The first fix (b80e5f41) over-corrected with a broad pre-scan that missed `__key__` and matched ordinary HTML comments, and required every remote to agree, which changed the contract.
+- Fix: Read only identity bullet lines (as for task_id), strip backtick/`*`/`_` from the first token, reject malformed or duplicate declarations, ignore non-bullet lines; a declared target matches on any readable remote naming it or both Framework markers. Accept `ssh://git@github.com` remotes; isolate per-remote `get-url` failures (an unreadable URL is no evidence either way).
+- Fix commit: b80e5f41, 1fa603f3 (exact-HEAD ACCEPT 7c17b77a)
+- Test evidence: tests/test_auto01c_dispatch_integration.py 102 passed (32 fail on b80e5f41 code).
+- Daily record: memory/2026-12-20.md (memory_record, commits b80e5f41, 1fa603f3)
+
+## CANDIDATE / UNREVIEWED: Shadow classifiers must be re-checked before they gate live decisions
+- Root cause: The AUTO-01b Ready shadow included GitHub `mergeable` and the whole `statusCheckRollup`; harmless while shadow-only, but once AUTO-01c dual mode fed it into live admission, base-only drift and advisory jobs held eligible work (contrary to #551 §1.3(4–5), §1.4). Removing the rollup then exposed an OR between same-name CheckRun and commit status, letting a failing required check pass.
+- Fix: Ready needs only the exact-HEAD required check set; mergeability is checked only in the next-merge refresh; an unbound required check needs at least one same-name source and all of them (each app's latest run and the latest status) to pass.
+- Fix commit: 352a2190, f206caa7
+- Test evidence: 324 passed (auto01c dual queue, dispatch integration, auto01b ready shadow; 28 of 77 new cases fail before f206caa7).
+- Daily record: memory/2026-12-20.md (memory_record, commits 352a2190, f206caa7)
