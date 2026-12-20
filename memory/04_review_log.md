@@ -6229,3 +6229,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 425 passed (auto01c dispatch integration, dual queue, auto01b ready shadow); related -k set 1152 passed 6 skipped 19 failed, all 19 in tests/test_governance_workflow_contract.py and identical on clean 0ee7e647 (environment); new test files on pre-fix code: 215 failed 108 passed (fixtures changed to GraphQL, not a targeted discrimination count)
 - Next action: Independent re-review of 412a913c records head to exact-HEAD ACCEPT; no merge without owner approval.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:24057e08ded6ad5b5a59d834e03989b75ad77e12db76b90e46fa4c5053de6ce9 -->
+### Canonical memory checkpoint — cli-20261220-200912
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `24057e08ded6ad5b5a59d834e03989b75ad77e12db76b90e46fa4c5053de6ce9`
+- Commit binding: `d17e8a15` (bound)
+- Record: Review (Codex gpt-6.1-sol, read-only) of cfe5c8c5: prior 3 blocking fixed; 2 new blocking introduced by 412a913c: Ready reduced (name, app) requirements to a name set so build@42+build@99 passed with only app 42; --next-merge fallback counted any same-name status for an app-bound requirement. Should-fix: docs still called #553 isRequired verification blocked. Fix d17e8a15 checks each (name, app) requirement on its own; app-bound needs that app's CheckRun (statuses cannot satisfy it, documented as conservative); unbound keeps all same-name sources passing; docs updated. Reviewer reconfirmed default-old (PLAN blob equal to 7c17b77a, 8 live decision pairs equal).
+- Validation boundary: PASS: 439 passed (auto01c dual queue, auto01b ready shadow, auto01c dispatch integration; 14 new cases, 6 fail on 412a913c code plus 6 revised cases failing there)
+- Next action: Independent re-review of d17e8a15 records head to exact-HEAD ACCEPT; no merge without owner approval.
+- PLAN reconciliation: `not_applicable`
