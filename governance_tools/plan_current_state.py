@@ -140,6 +140,34 @@ def wip_mode(path):
         raise ValueError(str(exc) if type(exc) is ValueError else error) from exc
 
 
+def mission_grant_mode(path):
+    """AUTO-02b has its own Owner switch; adoption/dual queue do not enable it."""
+    try:
+        raw = path.read_bytes()
+        summary = build_plan_summary(path, path.parent)
+        if summary["source"]["sha256"] != hashlib.sha256(raw).hexdigest() or path.read_bytes() != raw:
+            raise ValueError("PLAN changed during grant mode query")
+        lines, code = plan_source_lines(raw.decode("utf-8"))
+        sections = [s for s in summary["section_index"] if s["heading"] == "WIP 條件（Owner 核准，已啟用）"]
+        if len(sections) != 1:
+            raise ValueError("missing or ambiguous WIP section for Mission grant mode")
+        section = sections[0]
+        declarations = [(i, lines[i - 1]) for i in range(section["line"] + 1, section["end_line"] + 1)
+                        if i not in code and re.match(r"\s*(?:[-*+]\s*)?[`*_]*Mission grant", lines[i - 1], re.IGNORECASE)]
+        if not declarations:
+            return "old", f"PLAN.md:{section['line']} no Mission grant declaration (default-old)"
+        if len(declarations) != 1:
+            raise ValueError("duplicate Mission grant declaration")
+        number, line = declarations[0]
+        match = re.fullmatch(r"- Mission grant：(啟用|停用)；依據 (\d{4}-\d{2}-\d{2}) Owner 裁決。", line)
+        if not match:
+            raise ValueError("invalid Mission grant declaration")
+        date.fromisoformat(match[2])
+        return ("enabled" if match[1] == "啟用" else "old"), f"PLAN.md:{number} {line[2:]}"
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise ValueError(str(exc) if type(exc) is ValueError else "invalid Mission grant mode source") from exc
+
+
 def _checks_pass(required, head, repo, runner, number, *, merge=False):
     """Use GitHub's complete exact-commit rollup, without collapsing workflows."""
     if not required:

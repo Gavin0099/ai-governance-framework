@@ -322,6 +322,180 @@ A required check can constrain merge, but runs after PR creation and cannot
 observe local candidates. A count-only blocker would also stall the existing
 work needed to drain a full portfolio. Keep live admission at dispatch.
 
+### Mission grant (AUTO-02b, default-old)
+
+AUTO-02a adoption does not enable grant enforcement. `advance` reports
+`mission_grant.shadow` for packets carrying a Mission section. Its pure checker
+is `governance_tools.mission_grant.evaluate_grant`; it reads no files, calls no
+services and keeps no budget ledger. Existing WIP admission, route dependency,
+reservation, caller authorization and review checks still apply. A grant cannot
+make a WIP HOLD pass or supply the WIP finish exception with operation authority.
+
+Use one UTF-8 document with one `## mission grant` section and one fenced JSON
+object. The Owner's durable statement must approve the SHA-256 of the **entire
+file's exact bytes**, including whitespace and newlines. The Controller verifies
+the original statement and passes its digest and source separately; the packet's
+digest alone is not Owner approval. Minimal complete example:
+
+````markdown
+## mission grant
+
+```json
+{
+  "mission_id": "M-example",
+  "owner_statement": "OWNER_DECISION_SOURCE",
+  "issued_at": "2026-12-20T00:00:00Z",
+  "expires_at": "2026-12-21T00:00:00Z",
+  "tools": ["git", "python"],
+  "models": [{"model": "primary", "capabilities": ["code"]}],
+  "fallback": {"models": [], "tools": []},
+  "mission_budget": {"unit": "tokens", "limit": 10000, "unknown": "hold"},
+  "lifecycle": {
+    "stop": ["Stop at a safe checkpoint on global HOLD or exhausted budget"],
+    "revocation": ["Controller checks the current Owner revocation source"],
+    "resume": ["Requires current authority and reconciled prior effects"],
+    "local_hold": ["Hold only the affected slice"]
+  },
+  "slices": [{
+    "slice_id": "build", "priority": 1,
+    "dependencies": [],
+    "repository": "OWNER/REPO",
+    "allowed_paths": ["src/", "tests/test_example.py"],
+    "allowed_operations": ["implement_patch", "test_candidate", "review_candidate"],
+    "forbidden_operations": ["commit", "push_own_branch", "create_pr"],
+    "conditions": {
+      "implementation": ["Only the approved scope"],
+      "test": ["The approved focused tests pass"],
+      "independent_review": ["Independent accepting review of the exact candidate"],
+      "acceptance": ["Original DONE criteria met"]
+    },
+    "repairs": {"allowed": true, "max_retries": 2},
+    "permissions": {"commit": false, "push_own_branch": false, "create_pr": false},
+    "budget": {"unit": "tokens", "limit": 5000, "unknown": "hold"}
+  }]
+}
+```
+````
+
+This expresses all nine AUTO-02a §2.1 fields. Missing required fields, duplicate
+JSON keys, invalid types or unverifiable Owner approval grant no authority.
+Priority is ascending (ties use slice ID). Cross-candidate dependencies name
+approved slice IDs or exact `OWNER/REPO#N` merged results, matching the existing
+`depends_on_merged` identity format for a known PR. Slice references allow an
+approved dependency to precede PR creation; the Controller verifies its merged
+result from the existing packet/PR records. Unknown slice references and cycles
+are invalid. Ready or merely closed never satisfies a dependency. Paths ending in
+`/` grant that directory tree; other paths grant that exact file. Paths are
+literal, case-sensitive repository paths, without globs, absolute paths or `..`.
+The existing relative-path safety checks apply to both grant and requested paths.
+
+Each Task Packet under the grant adds:
+
+```text
+## mission authorization
+
+- mission_id: M-example
+- grant_sha256: SHA256_OF_THE_EXACT_GRANT_FILE_BYTES
+- slice_id: build
+```
+
+Replace the digest placeholder with 64 lowercase hex characters. Only bullet
+fields declare these values, using the same indentation, bullet, key case and
+Markdown-key normalization as `target_repository`. A malformed or duplicate
+recognized field, missing field, duplicate section or variant section heading
+gives a failed shadow decision and blocks when enabled. Paragraphs and comments
+cannot supply fields. Additional prose such as `merge: allowed` adds no authority.
+The independently approved **packet** digest continues to bind the whole packet,
+including this section; a changed packet is refused in both modes.
+
+The trusted Controller calls `advance(..., mission_context=read_current_facts)`.
+The callback is refreshed before each reservation cycle, including after earlier
+work settles. It returns these facts from existing records:
+
+* `grant_bytes`, `approved_grant_sha256`, `approved_owner_source`: exact document
+  bytes and independently verified Owner approval. The source must match
+  `owner_statement`. Do not take approval from a worker or from grant text itself.
+* `revoked` and `global_hold`: explicit current booleans; unknown blocks the
+  Mission. Current UTC time is supplied by `advance`, never taken from a packet.
+* `mission_usage` and `slice_usage` (keyed by slice ID): each snapshot has `unit`,
+  `used`, `complete: true` and a nonempty `evidence_ref` to the existing record.
+  Units are `tokens`, `credits` or `usd`; only finite nonnegative values qualify.
+  Completeness includes all relevant agents, operations and outstanding effects.
+* `dependencies_merged`: Controller-verified current booleans keyed by the
+  grant's slice ID or exact merged PR identity. A packet's `depends_on_merged`
+  must also be explicitly listed among its slice's approved dependencies and
+  continues to pass the existing T0 merged-result check. No new network query
+  is introduced by the grant checker.
+* `conditions_satisfied` (keyed by slice ID): Controller verification that the
+  requested operation meets the grant's applicable implementation, test, review,
+  acceptance and stop/resume/local-HOLD conditions. These condition descriptions
+  are carried as text, not executed as a new policy language. The existing
+  `authorize` callback must also approve every route/profile.
+* `estimated_usage`: keyed by `stage/role`, then unit, e.g.
+  `{"build/worker": {"tokens": 400, "usd": 0.01}}`. Include the request's bounded
+  repairs/retries. Slice and Mission may use different units; both estimates are
+  required. Estimates never substitute for measured prior usage.
+* `own_branch: true` only after verifying an own-branch push request.
+
+The request's repository comes from packet identity, paths from route
+`write_paths`, model from the selected profile, operation from route `operation`,
+and tools/capabilities from explicit route `tools` and `required_capabilities`
+lists. Fallback must name an allowed model/tool combination. Repair lanes also
+need the grant's repair permission. The checker does not infer these values from
+prompts. General-grant operation names are limited to `implement_patch`,
+`test_candidate`, `review_candidate`, `read_git_head`, `repair`, `retry`, `commit`,
+`push_own_branch`, `create_pr` and `move_to_ready`. Delivery permissions must also
+be true; all other operations, including merge, safety relaxation, credentials,
+production deployment, hardware and budget increases, require separate authority.
+
+Budget source boundary: routing `budget_remaining` and profile `estimated_cost`
+are selection inputs, not a measured Mission/slice ledger. Native model telemetry
+and `ExperimentBudgetGuard.snapshot()` can be existing sources only when the
+Controller can verify their complete attribution to the requested scope. Neither
+has a universal Mission/slice binding here. With no qualifying existing source,
+pass unknown; do not create a Mission ledger, initialize an empty experiment
+store, assume zero usage, or sum overlapping telemetry. This implementation
+creates no accounting records and performs no paid execution. The existing CLI
+adapters do not supply Mission facts; when enabled they hold Mission packets
+until a trusted Controller supplies facts through the `advance` entry point.
+
+| Decision | Meaning |
+|---|---|
+| `START` | At least one bound slice has an eligible request; other gates still apply. |
+| `LOCAL_HOLD` | Only that slice/request lacks authority, a merged dependency or known slice budget; independent eligible work remains available. |
+| `MISSION_HOLD` | No new work under this Mission: missing/invalid/expired/revoked grant, unknown global HOLD state, global HOLD, or unknown/exhausted shared budget. |
+| `STOP` | None of the supplied bound slices has an eligible request; stop selecting work. |
+
+The report lists slice and request decisions with reasons and always reports
+`merge_authorized: false`. Simultaneous requests are checked together against
+both limits. The Controller serializes admission and refreshes the existing
+usage source after reservations/settlement; this check is neither a distributed
+scheduler nor an in-flight spending cap. Already-running work may settle and is
+reconciled; expiry/revocation prevents the next operation, without replaying an
+earlier reservation. A report covers the supplied packets, not an unlisted
+Mission inventory.
+
+The independent enablement switch belongs only in the Framework PLAN's
+`WIP 條件（Owner 核准，已啟用）` section, after explicit Owner authorization:
+
+```text
+- Mission grant：啟用；依據 YYYY-MM-DD Owner 裁決。
+```
+
+Use a valid calendar date and literal wording/punctuation. Absence, or `停用`
+instead of `啟用`, gives `mode=old`: all live dispatch results stay unchanged and
+only `mission_grant` shadow fields are added. Code-fenced examples do not enable
+anything. Malformed/duplicate declarations or an unreadable/ambiguous source give
+`mode=UNKNOWN` and prevent new Mission dispatches before reservation. `mode_basis`
+identifies the source or error. Enabling the dual queue does not enable grants.
+
+Rollback: change the single declaration to `停用`, or remove it, under Owner
+authority. The next observation returns to default-old dispatch; shadow checks
+remain. Rollback never edits Run State, discards attempts, retries work, changes
+WIP counts or supplies merge authority. Packets without a Mission section retain
+their separately authorized existing path in either mode. This implementation
+does not modify PLAN or activate enforcement.
+
 ## 2. Judge from the repository, not from the report
 
 When the run ends, check git and rerun the DONE check yourself. The agent's
