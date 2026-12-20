@@ -6207,3 +6207,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 324 passed (auto01c dual queue, dispatch integration, auto01b ready shadow; 28 of 77 new cases fail before fix); related -k set 1729 passed 2 skipped 1 failed, pre-existing environment failure test_selective_memory_blocker_uses_valid_base_for_each_event
 - Next action: Final independent re-review of AUTO-01c part 2 to exact-HEAD ACCEPT.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:69094b7967e785c2b622a07eeb690d89ec1616ee0b73420f8bab63a1b5aebba3 -->
+### Canonical memory checkpoint — cli-20261220-160526
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `69094b7967e785c2b622a07eeb690d89ec1616ee0b73420f8bab63a1b5aebba3`
+- Commit binding: `eba6e4f7` (bound)
+- Record: Re-review (Codex gpt-6.1-sol, read-only) of 5eb8fe97: same-name OR fix and memory pairing confirmed; new blocking: combined status query unpaged (default 30) without total_count check, so a pending same-name status on page 2 let a required check pass (Ready and --next-merge paths). Root cause: completeness check existed for check-runs but not statuses. Fix eba6e4f7 requests per_page=100 and refuses total_count above rows returned. Default-old reconfirmed (56 live pairs equal vs 7c17b77a).
+- Validation boundary: PASS: 338 passed (auto01c dual queue, dispatch integration, auto01b ready shadow; 14 new pagination cases); related -k set 1743 passed 2 skipped 1 failed, pre-existing environment failure test_selective_memory_blocker_uses_valid_base_for_each_event
+- Next action: Final independent re-review of AUTO-01c part 2 to exact-HEAD ACCEPT.
+- PLAN reconciliation: `not_applicable`

@@ -174,3 +174,5 @@ projection superseded them. History only; not current state.
 - AUTO-01c part 1 ACCEPT for HEAD 7c17b77a; part 2 abdbb11b (dual-queue switch default-old, rollback, merge dependency, restart) awaiting independent review. <!-- memory_record_projection:active-task-summary:01a71f74b6d1b97819b1b347ac2395ae56bd654bdd352f14127f5fd29be0c857 -->
 
 - AUTO-01c part 2: review of ca22dfab CHANGES_REQUESTED (2 blocking), fixed in 352a2190; re-review pending. <!-- memory_record_projection:active-task-summary:27b912ff76e905efc51fee47b7ab79569613a0f88eecc6cee293a0f3149316ab -->
+
+- AUTO-01c part 2: re-review of 707d16db CHANGES_REQUESTED (same-name check OR), fixed in f206caa7; final re-review pending. <!-- memory_record_projection:active-task-summary:f70b16d86227aff2e0f1530b880e9054ce33ddb31a84cc5040191607c8f67650 -->

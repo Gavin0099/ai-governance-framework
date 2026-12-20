@@ -849,6 +849,6 @@ mechanism checks another, with the green result read as evidence for the prose.
 ## CANDIDATE / UNREVIEWED: Shadow classifiers must be re-checked before they gate live decisions
 - Root cause: The AUTO-01b Ready shadow included GitHub `mergeable` and the whole `statusCheckRollup`; harmless while shadow-only, but once AUTO-01c dual mode fed it into live admission, base-only drift and advisory jobs held eligible work (contrary to #551 §1.3(4–5), §1.4). Removing the rollup then exposed an OR between same-name CheckRun and commit status, letting a failing required check pass.
 - Fix: Ready needs only the exact-HEAD required check set; mergeability is checked only in the next-merge refresh; an unbound required check needs at least one same-name source and all of them (each app's latest run and the latest status) to pass.
-- Fix commit: 352a2190, f206caa7
+- Fix commit: 352a2190, f206caa7, eba6e4f7 (combined status completeness)
 - Test evidence: 324 passed (auto01c dual queue, dispatch integration, auto01b ready shadow; 28 of 77 new cases fail before f206caa7).
 - Daily record: memory/2026-12-20.md (memory_record, commits 352a2190, f206caa7)
