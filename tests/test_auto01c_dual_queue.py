@@ -17,7 +17,7 @@ import pytest
 
 from governance_tools import orchestrator_status as status, plan_current_state as current
 from tests.test_auto01b_admission_scope import scope_plan
-from tests.test_auto01b_ready_shadow import HEAD, REPO, RUN, check_response, ready, row
+from tests.test_auto01b_ready_shadow import CHECK, HEAD, REPO, RUN, check_response, ready, row
 from tests.test_o300_wip import NOW, REQUEST
 from tests.test_orchestrator_batch_status import make_packet
 from tests.test_plan_current_state import plan
@@ -162,7 +162,7 @@ def test_false_ready_stays_active_and_return_freezes(scope_plan, failure):
     if failure == "review":
         fake.responses[f"repos/{REPO}/issues/comments/1"] = {"body": "", "issue_url": "wrong"}
     elif failure == "ci":
-        fake.rows[0]["statusCheckRollup"] = []
+        fake.responses[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"] = {"total_count": 0, "check_runs": []}
     elif failure == "head":
         fake.rows[0]["headRefOid"] = "f" * 40
     elif failure == "draft":
@@ -174,7 +174,8 @@ def test_false_ready_stays_active_and_return_freezes(scope_plan, failure):
     if failure == "api":
         assert result["active"] == "UNKNOWN"
     else:
-        assert result["active"] == 3 and result["ready"] == 2
+        assert result["active"] == (5 if failure == "ci" else 3)
+        assert result["ready"] == (0 if failure == "ci" else 2)
         assert ready(1)[0] in result["shadow"]["not_ready"]
 
 
@@ -215,25 +216,34 @@ def test_rollback_restores_all_old_rules_and_does_not_write(scope_plan, tmp_path
 
 
 @pytest.mark.parametrize("integration", ["contains", "merge"])
-def test_next_merge_refresh_positive_and_base_drift(scope_plan, integration):
+@pytest.mark.parametrize("mergeable", ["MERGEABLE", "UNKNOWN", "CONFLICTING"])
+def test_next_merge_refresh_positive_and_base_drift(scope_plan, integration, mergeable):
     switch(scope_plan)
     fake = T0(2)
     fake.integration = integration
     for item in fake.rows:
         item["mergeStateStatus"] = "BEHIND"
-    result = admit(scope_plan, fake, request(2, next_merge=ready(1)[0]))
-    assert result["allowed"] and result["ready"] == 2
+    req = request(2, units=("local",), next_merge=ready(1)[0])
+    before = admit(scope_plan, fake, req)
+    fake.rows[1]["mergeable"] = mergeable
+    fake.calls.clear()
+    result = admit(scope_plan, fake, req)
+    assert result == before
+    assert result["allowed"] and result["active"] == 1 and result["ready"] == 2
+    assert result["shadow"]["ready_prs"] == [ready(1)[0], ready(2)[0]]
     comparisons = [args[-1] for args in fake.calls if "/compare/" in args[-1]]
     assert len(comparisons) == 1
     assert not any("pull/2/merge" in args[-1] for args in fake.calls)
 
 
-@pytest.mark.parametrize("failure", ["missing_base", "compare_missing", "missing_ref", "wrong_parents", "ci_missing", "ci_failed", "base_changed"])
+@pytest.mark.parametrize("failure", ["conflicting", "unknown", "missing_base", "compare_missing", "missing_ref", "wrong_parents", "ci_missing", "ci_failed", "base_changed"])
 def test_next_merge_refresh_failure_returns_only_that_candidate(scope_plan, failure):
     switch(scope_plan)
     fake = T0(2)
     fake.integration = "merge"
-    if failure == "missing_base":
+    if failure in ("conflicting", "unknown"):
+        fake.rows[0]["mergeable"] = failure.upper()
+    elif failure == "missing_base":
         fake.rows[0].pop("baseRefOid")
     elif failure == "compare_missing":
         fake.responses[f"repos/{REPO}/compare/{BASE}...{HEAD}"] = {}
@@ -256,6 +266,83 @@ def test_next_merge_refresh_failure_returns_only_that_candidate(scope_plan, fail
     result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0]))
     assert result["active"] == 2 and result["ready"] == 1 and not result["allowed"]
     assert result["shadow"]["ready_prs"] == [ready(2)[0]]
+
+
+@pytest.mark.parametrize("advisory", [dict(CHECK, name="advisory", conclusion="FAILURE"),
+                                     dict(CHECK, name="advisory", status="IN_PROGRESS", conclusion=None)])
+def test_advisory_checks_do_not_veto_ready_or_start(scope_plan, advisory):
+    switch(scope_plan)
+    fake = T0(2)
+    for item in fake.rows:
+        item["statusCheckRollup"].append(advisory)
+    fake.responses[f"repos/{REPO}/branches/main/protection/required_status_checks"] = {
+        "checks": [{"context": "build", "app_id": 42}]}
+    fake.responses[f"repos/{REPO}/rules/branches/main"] = [{"type": "required_status_checks",
+        "parameters": {"required_status_checks": [{"context": "build", "integration_id": 42}]}}]
+    runs = [RUN, dict(RUN, id=2, name="advisory", status=advisory["status"].lower(),
+                      conclusion=advisory["conclusion"].lower() if advisory["conclusion"] else None)]
+    fake.responses[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"] = {"total_count": 2, "check_runs": runs}
+    result = admit(scope_plan, fake, request(2, units=("local",)))
+    assert result["allowed"] and result["active"] == 1 and result["ready"] == 2
+
+
+@pytest.mark.parametrize("failure", ["failed", "pending", "missing", "wrong_app", "empty_set",
+                                    "protection_unreadable", "rules_unreadable", "checks_unreadable"])
+def test_required_checks_fail_closed_despite_green_rollup(scope_plan, failure):
+    switch(scope_plan)
+    fake = T0(1)
+    protection = f"repos/{REPO}/branches/main/protection/required_status_checks"
+    rules = f"repos/{REPO}/rules/branches/main"
+    checks = f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"
+    fake.responses[protection] = {"checks": [{"context": "build", "app_id": 42}]}
+    if failure in ("failed", "pending", "missing", "wrong_app"):
+        run = dict(RUN)
+        if failure == "failed":
+            run["conclusion"] = "failure"
+        elif failure == "pending":
+            run.update(status="in_progress", conclusion=None)
+        elif failure == "wrong_app":
+            run["app"] = {"id": 99}
+        runs = [] if failure == "missing" else [run]
+        fake.responses[checks] = {"total_count": len(runs), "check_runs": runs}
+    elif failure == "empty_set":
+        fake.responses[protection] = {"checks": []}
+    else:
+        endpoint = {"protection_unreadable": protection, "rules_unreadable": rules,
+                    "checks_unreadable": checks}[failure]
+        fake.responses[endpoint] = RuntimeError("unavailable")
+    result = admit(scope_plan, fake, request(1, units=("local",)))
+    assert not result["allowed"] and result["active"] == 2 and result["ready"] == 0
+    assert ready(1)[0] in result["shadow"]["not_ready"]
+
+
+@pytest.mark.parametrize("change,allowed", [("unknown", True), ("conflicting", True),
+                                          ("advisory_failed", True), ("advisory_pending", True),
+                                          ("next_conflicting", False), ("required_failed", False)])
+def test_ready_semantics_at_actual_dispatch_boundary(dispatch_env, tmp_path, monkeypatch, change, allowed):
+    switch(dispatch_env)
+    fake = T0(2)
+    if change in ("unknown", "conflicting"):
+        fake.rows[1]["mergeable"] = change.upper()
+    elif change == "next_conflicting":
+        fake.rows[0]["mergeable"] = "CONFLICTING"
+    elif change == "required_failed":
+        fake.responses[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"] = {
+            "total_count": 1, "check_runs": [dict(RUN, conclusion="failure")]}
+    else:
+        advisory = dict(CHECK, name="advisory", conclusion="FAILURE" if change == "advisory_failed" else None,
+                        status="COMPLETED" if change == "advisory_failed" else "IN_PROGRESS")
+        fake.rows[1]["statusCheckRollup"].append(advisory)
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    packet = make_packet(tmp_path / "new", "O300-new")
+    before = (packet.parent / "run-state.md").read_bytes()
+    result, calls = invoke(packet, request(2, units=("local",), next_merge=ready(1)[0]))
+    assert result["wip"]["allowed"] is allowed
+    assert len(calls) == (2 if allowed else 0)
+    if allowed:
+        assert result["wip"]["active"] == 1 and result["wip"]["ready"] == 2
+    else:
+        assert result["status"] == "HOLD" and before == (packet.parent / "run-state.md").read_bytes()
 
 
 @pytest.mark.parametrize("next_merge", ["bad", f"{REPO}#99"])

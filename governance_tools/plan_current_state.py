@@ -169,6 +169,8 @@ def _checks_pass(required, head, repo, runner):
 
 def _refresh_merge(repo, number, row, required, runner):
     """Refresh only the next merge candidate, under the existing merge contract."""
+    if row.get("mergeable") != "MERGEABLE":
+        raise ValueError("mergeability not confirmed")
     head, base = row.get("headRefOid"), row.get("baseRefOid")
     if not isinstance(base, str) or not re.fullmatch(r"[a-f0-9]{40}", base):
         raise ValueError("missing merge-time base")
@@ -326,7 +328,7 @@ class O300:
         result = {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": 4,
                   "total_limit": 6, "start_allowed": False, "ready_prs": [],
                   "not_ready": {}, "reason": "",
-                  "verified": ["head", "draft", "required_checks", "review_binding", "mergeable", "scope"],
+                  "verified": ["head", "draft", "required_checks", "review_binding", "scope"],
                   "controller_attested": ["authorization_scope", "implementation_complete", "side_effects_known", "receipts", "only_owner_merge_remaining"]}
         try:
             candidates = {}
@@ -357,9 +359,9 @@ class O300:
             for key in sorted(candidates):
                 head, comment_id = candidates[key]
                 repo, _, number = key.partition("#")
-                fields = "number,state,isDraft,headRefOid,baseRefName,mergeable,statusCheckRollup"
+                fields = "number,state,isDraft,headRefOid,baseRefName"
                 if key == next_merge:
-                    fields += ",baseRefOid"
+                    fields += ",mergeable,baseRefOid"
                 row = json.loads(runner(["gh", "pr", "view", number, "--repo", repo, "--json", fields], timeout=15))
                 if not isinstance(row, dict) or row.get("number") != int(number) or row.get("state") != "OPEN" or not isinstance(row.get("isDraft"), bool):
                     raise ValueError("invalid PR view response")
@@ -412,33 +414,17 @@ class O300:
                         checks_passing = _checks_pass(required, head, repo, runner)
                     except Exception:
                         checks_unverifiable = True
-                rollup = row.get("statusCheckRollup")
-                passing_names = set()
-                all_passing = isinstance(rollup, list) and bool(rollup)
-                for check in rollup if isinstance(rollup, list) else []:
-                    if not isinstance(check, dict):
-                        all_passing = False
-                        continue
-                    if check.get("__typename") == "CheckRun":
-                        good = check.get("status") == "COMPLETED" and check.get("conclusion") in ("SUCCESS", "SKIPPED", "NEUTRAL")
-                        name = check.get("name")
-                    else:
-                        good = check.get("__typename") == "StatusContext" and check.get("state") == "SUCCESS"
-                        name = check.get("context")
-                    all_passing = all_passing and good
-                    if good and isinstance(name, str):
-                        passing_names.add(name)
+                # §1.3(4–5): only exact-HEAD required checks gate Ready.
+                # Mergeability belongs to the next candidate's merge-time refresh.
                 reason = ""
                 if (row.get("headRefOid") != head or observations[key].get("headRefOid") != head
                         or (key in link_heads and link_heads[key] != head)):
                     reason = "HEAD changed between observations"
                 elif row.get("isDraft"):
                     reason = "draft"
-                elif row.get("mergeable") != "MERGEABLE":
-                    reason = "mergeability not confirmed"
                 elif not required or checks_unverifiable:
                     reason = "required check set unverifiable"
-                elif not all_passing or not checks_passing:
+                elif not checks_passing:
                     reason = "checks missing or not passing"
                 elif not comment["issue_url"].casefold().endswith(f"/repos/{repo}/issues/{number}"):
                     reason = "review belongs to another PR"
@@ -529,7 +515,7 @@ class O300:
         return {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": 4,
                 "total_limit": 6, "start_allowed": False, "ready_prs": [],
                 "not_ready": {}, "reason": reason,
-                "verified": ["head", "draft", "required_checks", "review_binding", "mergeable", "scope"],
+                "verified": ["head", "draft", "required_checks", "review_binding", "scope"],
                 "controller_attested": ["authorization_scope", "implementation_complete", "side_effects_known", "receipts", "only_owner_merge_remaining"]}
 
     def admit(self, task_id, packet, *, now=None, runner=None, plan=None):

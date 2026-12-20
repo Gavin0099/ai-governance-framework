@@ -63,18 +63,31 @@ def test_default_old_and_restart(scope_plan):
     assert result["shadow"]["start_allowed"]
 
 
-@pytest.mark.parametrize("changes", [
-    {"statusCheckRollup": []}, {"statusCheckRollup": None},
-    {"statusCheckRollup": [dict(CHECK, conclusion="FAILURE")]},
-    {"statusCheckRollup": [dict(CHECK, status="IN_PROGRESS", conclusion=None)]},
-    {"headRefOid": "b" * 40}, {"isDraft": True}, {"mergeable": "CONFLICTING"},
-    {"mergeable": "UNKNOWN"},
-])
+@pytest.mark.parametrize("changes", [{"headRefOid": "b" * 40}, {"isDraft": True}])
 def test_not_ready(scope_plan, changes):
     item = row(1)
     item.update(changes)
     shadow = run(scope_plan, [item], [ready(1)])["shadow"]
     assert shadow["active"] == 1 and shadow["ready"] == 0 and shadow["not_ready"]
+
+
+@pytest.mark.parametrize("mergeable", ["UNKNOWN", "CONFLICTING"])
+def test_non_next_merge_readiness_does_not_require_mergeability(scope_plan, mergeable):
+    item = row(1)
+    item["mergeable"] = mergeable
+    result = run(scope_plan, [item], [ready(1)])
+    assert result["shadow"]["active"] == 0 and result["shadow"]["ready"] == 1
+    assert not result["shadow"]["not_ready"]
+
+
+@pytest.mark.parametrize("rollup", [[], None, [dict(CHECK, conclusion="FAILURE")],
+                                   [dict(CHECK, status="IN_PROGRESS", conclusion=None)]])
+def test_exact_head_required_checks_are_authoritative_over_rollup(scope_plan, rollup):
+    item = row(1)
+    item["statusCheckRollup"] = rollup
+    # The exact-commit check-runs API still proves the required build succeeded.
+    shadow = run(scope_plan, [item], [ready(1)])["shadow"]
+    assert shadow["active"] == 0 and shadow["ready"] == 1 and not shadow["not_ready"]
 
 
 @pytest.mark.parametrize("body,issue", [
@@ -143,7 +156,7 @@ def test_shadow_exception_cannot_change_admission_or_live_calls(scope_plan, fail
     assert result["shadow"]["active"] == "UNKNOWN"
 
 
-@pytest.mark.parametrize("mode", ["missing", "pending", "api_failure", "checks_format"])
+@pytest.mark.parametrize("mode", ["missing", "failed", "pending", "api_failure", "checks_format"])
 def test_required_checks(scope_plan, mode):
     item = row(1)
     if mode == "missing":
@@ -161,6 +174,10 @@ def test_required_checks(scope_plan, mode):
             return json.dumps({"checks": [{"context": "build"}]} if mode == "checks_format" else {"contexts": ["build"]})
         if mode == "missing" and "/check-runs?" in args[-1]:
             return json.dumps({"total_count": 0, "check_runs": []})
+        if mode in ("failed", "pending") and "/check-runs?" in args[-1]:
+            run = dict(RUN, conclusion="failure" if mode == "failed" else None,
+                       status="completed" if mode == "failed" else "in_progress")
+            return json.dumps({"total_count": 1, "check_runs": [run]})
         if check_response(args[-1]) is not None:
             return json.dumps(check_response(args[-1]))
         return json.dumps({"issue_url": f"https://api.github.com/repos/{REPO}/issues/1", "body": f"ACCEPT for HEAD {HEAD}"})
