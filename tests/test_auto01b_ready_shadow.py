@@ -45,13 +45,24 @@ UNBOUND_CHECK_CASES = [
 ]
 
 
+STATUS_COUNT_CASES = [
+    pytest.param(31, False, id="truncated"),
+    pytest.param(30, True, id="complete"),
+    pytest.param("missing", False, id="missing-total"),
+    pytest.param(None, False, id="null-total"),
+    pytest.param("30", False, id="string-total"),
+    pytest.param(30.0, False, id="float-total"),
+    pytest.param(True, False, id="bool-total"),
+]
+
+
 def check_response(endpoint):
     if "/rules/branches/" in endpoint:
         return []
     if "/check-runs?" in endpoint:
         return {"total_count": 1, "check_runs": [RUN]}
-    if endpoint.endswith("/status"):
-        return {"statuses": []}
+    if endpoint.endswith("/status?per_page=100"):
+        return {"total_count": 0, "statuses": []}
     return None
 
 
@@ -229,9 +240,9 @@ def test_unbound_required_check_requires_all_sources(scope_plan, app, runs, stat
             return json.dumps({"checks": [{"context": "build", "app_id": app}]})
         if "/check-runs?" in endpoint:
             return json.dumps({"total_count": len(runs), "check_runs": runs})
-        if endpoint.endswith("/status"):
+        if endpoint.endswith("/status?per_page=100"):
             # Combined statuses are newest first; an older state must not win.
-            return json.dumps({"statuses": statuses})
+            return json.dumps({"total_count": len(statuses), "statuses": statuses})
         checks = check_response(endpoint)
         if checks is not None:
             return json.dumps(checks)
@@ -241,6 +252,27 @@ def test_unbound_required_check_requires_all_sources(scope_plan, app, runs, stat
     assert shadow["ready"] == int(expected) and shadow["active"] == int(not expected)
     assert shadow["ready_prs"] == ([ready(1)[0]] if expected else [])
     assert shadow["not_ready"] == ({} if expected else {ready(1)[0]: "checks missing or not passing"})
+
+
+@pytest.mark.parametrize("total_count,expected", STATUS_COUNT_CASES)
+def test_ready_requires_complete_combined_statuses(scope_plan, total_count, expected, monkeypatch):
+    # A required pending build status on page 2 must veto the green check run.
+    payload = {"statuses": [{"context": f"optional-{i}", "state": "success"} for i in range(30)]}
+    if total_count != "missing":
+        payload["total_count"] = total_count
+    original = check_response
+    calls = []
+    def response(endpoint):
+        if "/status" in endpoint:
+            calls.append(endpoint)
+            return payload
+        return original(endpoint)
+    monkeypatch.setattr("tests.test_auto01b_ready_shadow.check_response", response)
+    shadow = run(scope_plan, [row(1)], [ready(1)])["shadow"]
+    assert set(calls) == {f"repos/{REPO}/commits/{HEAD}/status?per_page=100"}
+    assert shadow["ready"] == int(expected) and shadow["active"] == int(not expected)
+    assert shadow["ready_prs"] == ([ready(1)[0]] if expected else [])
+    assert shadow["not_ready"] == ({} if expected else {ready(1)[0]: "required check set unverifiable"})
 
 
 def test_incomplete_inventory_with_ready_is_unknown(scope_plan):

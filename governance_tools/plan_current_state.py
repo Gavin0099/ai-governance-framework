@@ -155,10 +155,12 @@ def _checks_pass(required, head, repo, runner):
             latest[identity] = run
     statuses = {}
     if any(app in (None, -1) for _, app in required):
-        status_data = json.loads(runner(["gh", "api", f"repos/{repo}/commits/{head}/status"], timeout=15))
-        if not isinstance(status_data["statuses"], list):
-            raise ValueError("invalid statuses")
-        for status in status_data["statuses"]:
+        status_data = json.loads(runner(["gh", "api", f"repos/{repo}/commits/{head}/status?per_page=100"], timeout=15))
+        status_rows = status_data["statuses"]
+        if (not isinstance(status_rows, list) or type(status_data["total_count"]) is not int
+                or status_data["total_count"] > len(status_rows)):
+            raise ValueError("incomplete statuses")
+        for status in status_rows:
             # Keep the first (latest) state for each context.
             statuses.setdefault(status["context"], status["state"])
     def passes(name, app):

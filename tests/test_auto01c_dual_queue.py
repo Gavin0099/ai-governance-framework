@@ -17,7 +17,7 @@ import pytest
 
 from governance_tools import orchestrator_status as status, plan_current_state as current
 from tests.test_auto01b_admission_scope import scope_plan
-from tests.test_auto01b_ready_shadow import CHECK, HEAD, REPO, RUN, UNBOUND_CHECK_CASES, check_response, ready, row
+from tests.test_auto01b_ready_shadow import CHECK, HEAD, REPO, RUN, STATUS_COUNT_CASES, UNBOUND_CHECK_CASES, check_response, ready, row
 from tests.test_o300_wip import NOW, REQUEST
 from tests.test_orchestrator_batch_status import make_packet
 from tests.test_plan_current_state import plan
@@ -279,24 +279,44 @@ def test_next_merge_unbound_required_check_requires_all_sources(scope_plan, app,
     # HEAD remains green: only the tested merge commit has these sources.
     fake.responses[f"repos/{REPO}/commits/{MERGE}/check-runs?per_page=100"] = {
         "total_count": len(runs), "check_runs": runs}
-    fake.responses[f"repos/{REPO}/commits/{MERGE}/status"] = {"statuses": statuses}
+    fake.responses[f"repos/{REPO}/commits/{MERGE}/status?per_page=100"] = {
+        "total_count": len(statuses), "statuses": statuses}
     result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0]))
     assert result["allowed"] is expected
     assert result["ready"] == (2 if expected else 1) and result["active"] == (1 if expected else 2)
     assert result["shadow"]["ready_prs"] == ([ready(1)[0], ready(2)[0]] if expected else [ready(2)[0]])
     assert result["shadow"]["not_ready"] == ({} if expected else {ready(1)[0]: "merge-time refresh failed or missing"})
-    assert any(args[-1] == f"repos/{REPO}/commits/{MERGE}/status" for args in fake.calls)
+    assert any(args[-1] == f"repos/{REPO}/commits/{MERGE}/status?per_page=100" for args in fake.calls)
+
+
+@pytest.mark.parametrize("total_count,expected", STATUS_COUNT_CASES)
+def test_next_merge_requires_complete_combined_statuses(scope_plan, total_count, expected):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.integration = "merge"
+    endpoint = f"repos/{REPO}/commits/{MERGE}/status?per_page=100"
+    # HEAD is green; only the tested merge commit has a potentially hidden build status.
+    payload = {"statuses": [{"context": f"optional-{i}", "state": "success"} for i in range(30)]}
+    if total_count != "missing":
+        payload["total_count"] = total_count
+    fake.responses[endpoint] = payload
+    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0]))
+    assert result["allowed"] is expected
+    assert result["ready"] == (2 if expected else 1) and result["active"] == (1 if expected else 2)
+    assert result["shadow"]["ready_prs"] == ([ready(1)[0], ready(2)[0]] if expected else [ready(2)[0]])
+    assert result["shadow"]["not_ready"] == ({} if expected else {ready(1)[0]: "merge-time refresh failed or missing"})
+    assert endpoint in [args[-1] for args in fake.calls]
 
 
 @pytest.mark.parametrize("next_merge", [False, True])
-@pytest.mark.parametrize("payload", [RuntimeError("offline"), {}, {"statuses": None},
-                                   {"statuses": [{"context": "build"}]}])
+@pytest.mark.parametrize("payload", [RuntimeError("offline"), {}, {"total_count": 0, "statuses": None},
+                                   {"total_count": 1, "statuses": [{"context": "build"}]}])
 def test_unbound_status_unverifiable_never_readies(scope_plan, next_merge, payload):
     switch(scope_plan)
     fake = T0(2)
     fake.integration = "merge"
     commit = MERGE if next_merge else HEAD
-    fake.responses[f"repos/{REPO}/commits/{commit}/status"] = payload
+    fake.responses[f"repos/{REPO}/commits/{commit}/status?per_page=100"] = payload
     result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
     assert not result["allowed"]
     assert result["ready"] == (1 if next_merge else 0) and result["active"] == (2 if next_merge else 3)
@@ -317,10 +337,10 @@ def test_bound_required_check_uses_only_bound_app(scope_plan, run_status, conclu
             dict(RUN, id=2, app={"id": 99}, conclusion="failure" if expected else "success")]
     fake.responses[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"] = {
         "total_count": len(runs), "check_runs": runs}
-    fake.responses[f"repos/{REPO}/commits/{HEAD}/status"] = RuntimeError("must not query unbound status")
+    fake.responses[f"repos/{REPO}/commits/{HEAD}/status?per_page=100"] = RuntimeError("must not query unbound status")
     result = admit(scope_plan, fake, request(1, units=("local",)))
     assert result["allowed"] is expected and result["ready"] == int(expected)
-    assert not any(args[-1].endswith("/status") for args in fake.calls)
+    assert not any("/status" in args[-1] for args in fake.calls)
 
 
 @pytest.mark.parametrize("advisory", [dict(CHECK, name="advisory", conclusion="FAILURE"),
