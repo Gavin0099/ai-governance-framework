@@ -101,15 +101,91 @@ start. Only the trusted controller that owns the Run State reconciles it.
 
 ### O300 WIP
 
-Use --ready OWNER/REPO#N HEAD REVIEW_REF to request a verified shadow
-Ready classification. The shadow output reports the counts and hypothetical
-start decision; live admission remains unchanged until Owner enablement.
+Use `--ready OWNER/REPO#N HEAD REVIEW_REF` to request a T0-verified
+Ready classification. The shadow output always reports the counts and hypothetical
+start decision. AUTO-01c part 2 (Refs #499) is **implemented, not enabled**:
+this slice does not change PLAN or its live admission rule.
+
+The only switch source is the `WIP 條件（Owner 核准，已啟用）` section of
+the Framework's PLAN, alongside the existing scope declaration. A later,
+separately authorized enablement must update PLAN's WIP prose and add exactly:
+
+```text
+- 雙佇列：啟用；依據 YYYY-MM-DD Owner 裁決。
+```
+
+Use a valid calendar date in place of `YYYY-MM-DD`. The terminal punctuation,
+spacing and wording are literal. `停用` in place of `啟用` explicitly disables
+the queue; removing the declaration also restores the old rule. Code-fenced
+examples are not declarations. Duplicate or malformed declarations, an unreadable
+PLAN or a missing/ambiguous WIP section produce `mode=UNKNOWN` and hold new starts.
+`mode_basis` identifies the PLAN line/decision, default-old absence, or error.
+
+* `mode=old`: live `active=global`, `ready=0`. Every unparked candidate, including
+  every would-be Ready candidate, counts against the existing limit of two.
+  Shadow failures cannot change the old admission verdict, count, reason or decision.
+* `mode=dual`: live counts reuse the verified shadow classification. A new start
+  requires Active < 2, Ready < 4 and the same complete, fresh inventory. A Ready
+  candidate beyond the four available slots stays Active. Unverifiable shadow
+  classification gives UNKNOWN; rejected Ready evidence leaves the candidate
+  Active. Neither case can free capacity. `global` retains the original total
+  count in both modes, for reconciliation rather than a second inventory.
+* Rollback reclassifies all Ready candidates as Active on the next observation.
+  Owner parking requirements and incomplete-inventory UNKNOWN are unchanged.
+  A restored Active count above two freezes new starts. The exact admitted
+  packet can still finish under the existing finish exception. Observation and
+  rollback never discard, re-dispatch or park candidates, or write Run State.
+
+Before merging the **next** Ready candidate, pass `--next-merge OWNER/REPO#N`.
+Only that declared Ready PR receives a current-base integration refresh. GitHub
+must show either that the exact, checked HEAD contains the current base, or that
+the current merge-ref commit has exactly that base and HEAD as parents and passes
+the same required checks (including app bindings). The PR's base and HEAD are
+read again after refresh. Missing, failed or changed evidence returns that
+candidate to Active; other Ready candidates keep their status after base-only
+advance. This is a read-only snapshot, not merge authority: the Controller still
+applies all five predicates of the existing Merge Authority Contract immediately
+before merge. Not selecting a next merge candidate does not claim integration
+freshness or merge eligibility.
+
 The output labels checks performed by the tool separately from Controller
 attestations: authorization and change scope, implementation completion, known
 side effects, receipts, and only the Owner merge decision remaining. Reviewer
 identity and independence are attested by the trusted Controller; review records
-use the same account. Dependencies on an unmerged Ready candidate are also a
-Controller rule: this tool has no dependency input and does not verify them.
+use the same account. For a linked local packet, persisted RESERVED or HOLD
+attempts, or a changed packet digest, prevent Ready classification. A receipt
+file by itself does not settle a reservation or prove no invocation is running.
+These checks supplement, rather than replace, the Controller's T0 reconciliation
+of all effects and receipts. Packetless units still require those attestations.
+
+For a dependency on another candidate's **merged result**, add one optional
+bullet in the Task Packet's `## identity` section:
+
+```text
+- depends_on_merged: OWNER/REPO#N
+```
+
+There is at most one such declaration per packet; a positive decimal PR number
+is required. Parsing follows `target_repository`: only bullets, with the same
+indentation, Markdown delimiters, whitespace and case-insensitive key handling.
+A malformed or repeated recognized field rejects the packet with zero dispatches.
+Paragraphs, comments, headings and routing JSON cannot declare this field.
+The existing route `depends_on` graph only connects stages in the same packet;
+it does not express a cross-candidate merge dependency. In **both modes**, the
+new dependency is checked through GitHub's exact PR endpoint before any reservation.
+Only a matching PR/repository with `merged=true`, closed state and a recorded
+merge time satisfies it. Ready, open, merely closed, missing or unreadable results
+hold dispatch without changing Run State. The finish exception supplies no
+dependency or route authority.
+
+Restart uses only the reconciled GitHub inventory, approved packets, Run State
+and receipts; no process-local queue or second scheduler is introduced. The
+Controller must restore the same complete inputs from those T0 sources. Existing
+Run State locking and reservations prevent duplicate dispatch. In dual mode,
+trying `--o300-start` again on a packet with existing attempts is held under that
+lock: include it in inventory and use the exact-packet `--o300-finish` path.
+An unresolved reservation remains Active after restart, including when a receipt
+exists or a HOLD reason was recorded; it is never automatically retried.
 
 Apply after explicit Owner activation and merge. Use the approved Mission
 inventory above across **all** sessions, worktrees and repositories. One
@@ -160,7 +236,8 @@ the controller's verified scope, value basis, budget, dependencies, environment
 and acceptance path. Keep the existing approved digest and route controls.
 
 * `--o300-start ID` for a qualified new packet outside the active list.
-  Requires a known global count under two.
+  Requires a known global count under two in old mode, or both dual queue
+  thresholds and a complete fresh inventory in dual mode.
 * `--o300-finish ID` only for the exact active `--unit ID=PACKET` and existing
   authorized scope (repair, test, review or delivery). This remains possible
   at capacity and when other sources fail. It cannot restart parked work.

@@ -13,7 +13,7 @@ import sys
 
 from governance_tools import t0_delivery_status as t0
 from governance_tools.governance_update_reporting import _markdown_table_cells
-from governance_tools.orchestrator_status import UNKNOWN, evaluate_many, inspect_inventory, unit_inventory
+from governance_tools.orchestrator_status import UNKNOWN, evaluate_many, inspect_inventory, unit_inventory, reconcile_report
 from governance_tools.plan_freshness import _project_date, check_freshness, parse_header_fields
 from governance_tools.state_generator import plan_source_lines
 from scripts.plan_summary import build_plan_summary
@@ -111,6 +111,87 @@ def wip_scope(path):
         raise ValueError(error) from exc
 
 
+def wip_mode(path):
+    """Only the single Owner declaration in PLAN can enable the dual queue."""
+    error = "missing or invalid dual queue source"
+    try:
+        raw = path.read_bytes()
+        summary = build_plan_summary(path, path.parent)
+        if summary["source"]["sha256"] != hashlib.sha256(raw).hexdigest() or path.read_bytes() != raw:
+            raise ValueError(error)
+        lines, code = plan_source_lines(raw.decode("utf-8"))
+        sections = [s for s in summary["section_index"] if s["heading"] == "WIP 條件（Owner 核准，已啟用）"]
+        if len(sections) != 1:
+            raise ValueError(error)
+        section = sections[0]
+        declarations = [(i, lines[i - 1]) for i in range(section["line"] + 1, section["end_line"] + 1)
+                        if i not in code and re.match(r"\s*(?:[-*+]\s*)?雙佇列", lines[i - 1])]
+        if not declarations:
+            return "old", f"PLAN.md:{section['line']} no dual queue declaration (default-old)"
+        if len(declarations) != 1:
+            raise ValueError("duplicate dual queue declaration")
+        number, line = declarations[0]
+        match = re.fullmatch(r"- 雙佇列：(啟用|停用)；依據 (\d{4}-\d{2}-\d{2}) Owner 裁決。", line)
+        if not match:
+            raise ValueError("invalid dual queue declaration")
+        date.fromisoformat(match[2])
+        return ("dual" if match[1] == "啟用" else "old"), f"PLAN.md:{number} {line[2:]}"
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise ValueError(str(exc) if type(exc) is ValueError else error) from exc
+
+
+def _checks_pass(required, head, repo, runner):
+    """Read exact-commit checks, including required app identities, from T0."""
+    runs_data = json.loads(runner(["gh", "api", f"repos/{repo}/commits/{head}/check-runs?per_page=100"], timeout=15))
+    runs = runs_data["check_runs"]
+    if not isinstance(runs, list) or type(runs_data["total_count"]) is not int or runs_data["total_count"] > len(runs):
+        raise ValueError("incomplete check runs")
+    latest = {}
+    for run in runs:
+        identity = (run["name"], run["app"]["id"])
+        if type(run["id"]) is not int:
+            raise ValueError("invalid check run")
+        if identity not in latest or run["id"] > latest[identity]["id"]:
+            latest[identity] = run
+    statuses = {}
+    if any(app in (None, -1) for _, app in required):
+        status_data = json.loads(runner(["gh", "api", f"repos/{repo}/commits/{head}/status"], timeout=15))
+        if not isinstance(status_data["statuses"], list):
+            raise ValueError("invalid statuses")
+        for status in status_data["statuses"]:
+            statuses.setdefault(status["context"], status["state"])
+    def passes(name, app):
+        return any(n == name and (app in (None, -1) or app == a)
+                   and run["status"] == "completed" and run["conclusion"] in ("success", "skipped", "neutral")
+                   for (n, a), run in latest.items()) or (app in (None, -1) and statuses.get(name) == "success")
+    return bool(required) and all(passes(name, app) for name, app in required)
+
+
+def _refresh_merge(repo, number, row, required, runner):
+    """Refresh only the next merge candidate, under the existing merge contract."""
+    head, base = row.get("headRefOid"), row.get("baseRefOid")
+    if not isinstance(base, str) or not re.fullmatch(r"[a-f0-9]{40}", base):
+        raise ValueError("missing merge-time base")
+    comparison = json.loads(runner(["gh", "api", f"repos/{repo}/compare/{base}...{head}"], timeout=15))
+    contains_base = (comparison["base_commit"]["sha"] == base
+                     and comparison["merge_base_commit"]["sha"] == base
+                     and comparison["status"] in ("ahead", "identical"))
+    if not contains_base:
+        ref = json.loads(runner(["gh", "api", f"repos/{repo}/git/ref/pull/{number}/merge"], timeout=15))
+        tested = ref["object"]["sha"]
+        if not isinstance(tested, str) or not re.fullmatch(r"[a-f0-9]{40}", tested):
+            raise ValueError("missing tested merge commit")
+        commit = json.loads(runner(["gh", "api", f"repos/{repo}/git/commits/{tested}"], timeout=15))
+        if (commit["sha"] != tested or [parent["sha"] for parent in commit["parents"]] != [base, head]
+                or not _checks_pass(required, tested, repo, runner)):
+            raise ValueError("merge candidate lacks current-base checks")
+    refreshed = json.loads(runner(["gh", "pr", "view", number, "--repo", repo, "--json",
+                                   "number,state,headRefOid,baseRefOid"], timeout=15))
+    if (refreshed.get("number") != int(number) or refreshed.get("state") != "OPEN"
+            or refreshed.get("headRefOid") != head or refreshed.get("baseRefOid") != base):
+        raise ValueError("merge candidate changed during refresh")
+
+
 def _open_prs(runner, repo=FRAMEWORK, observations=None):
     # One bounded T0 query includes drafts. A saturated page is not a complete count.
     args = ["gh", "pr", "list", "--repo", repo,
@@ -146,6 +227,7 @@ def add_o300_arguments(parser, *, dispatch=True):
     group.add_argument("--consumer", action="append", metavar="OWNER/REPO")
     group.add_argument("--complete-at", help="UTC timestamp attesting complete O300 inventory")
     group.add_argument("--ready", action="append", nargs=3, metavar=("OWNER/REPO#N", "HEAD", "REVIEW_REF"))
+    group.add_argument("--next-merge", metavar="OWNER/REPO#N", help="Refresh current-base integration for only this Ready candidate")
     group.add_argument("--unit-pr", action="append", nargs=3, metavar=("ID", "OWNER/REPO#N", "HEAD"))
     group.add_argument("--owner-park", action="append", nargs=4, metavar=("ID", "DECISION_REF", "REASON", "REVIEW_AT"))
     if dispatch:
@@ -160,6 +242,7 @@ def o300_request(args):
         units=tuple(args.unit or ()), consumers=tuple(args.consumer or ()), complete_at=args.complete_at,
         links=tuple(args.unit_pr or ()), parked=tuple(args.owner_park or ()),
         ready=tuple(getattr(args, "ready", None) or ()),
+        next_merge=getattr(args, "next_merge", None),
         start=getattr(args, "o300_start", None), finish=getattr(args, "o300_finish", None),
         qualified_by=getattr(args, "qualified_by", None),
     )
@@ -182,6 +265,7 @@ class O300:
     start: str | None = None
     finish: str | None = None
     qualified_by: str | None = None
+    next_merge: str | None = None
 
     def _active(self, now):
         expected = unit_inventory(dict.fromkeys(self.units))
@@ -238,8 +322,7 @@ class O300:
         # Unclassified PRs count individually, including identical heads.
         return len(expected.keys() - parked) + len(prs)
 
-    def _shadow(self, count, observations, repos, parked, runner):
-        # Shadow-only until separate Owner enablement changes PLAN WIP text (§3).
+    def _shadow(self, count, observations, repos, parked, runner, expected):
         result = {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": 4,
                   "total_limit": 6, "start_allowed": False, "ready_prs": [],
                   "not_ready": {}, "reason": "",
@@ -258,14 +341,26 @@ class O300:
                 if key in candidates or match.group(1).casefold() not in repos or key not in observations:
                     raise ValueError("duplicate, out of scope, or non-open ready PR")
                 candidates[key] = head, url.group(3)
+            next_merge = self.next_merge.casefold() if isinstance(self.next_merge, str) else self.next_merge
+            if next_merge is not None and next_merge not in candidates:
+                raise ValueError("next merge candidate must identify a declared Ready PR")
             links = {pr.casefold(): unit for unit, pr, _ in self.links}
             link_heads = {pr.casefold(): head for _, pr, head in self.links}
+            unknown_effects = set()
+            for unit, path in expected.items():
+                if path is not None:
+                    report = reconcile_report(path)
+                    if report["reserved_count"] or report["held_count"] or report["packet_matches_ledger"] is False:
+                        unknown_effects.add(unit)
             qualified = set()
             required_cache = {}
             for key in sorted(candidates):
                 head, comment_id = candidates[key]
                 repo, _, number = key.partition("#")
-                row = json.loads(runner(["gh", "pr", "view", number, "--repo", repo, "--json", "number,state,isDraft,headRefOid,baseRefName,mergeable,statusCheckRollup"], timeout=15))
+                fields = "number,state,isDraft,headRefOid,baseRefName,mergeable,statusCheckRollup"
+                if key == next_merge:
+                    fields += ",baseRefOid"
+                row = json.loads(runner(["gh", "pr", "view", number, "--repo", repo, "--json", fields], timeout=15))
                 if not isinstance(row, dict) or row.get("number") != int(number) or row.get("state") != "OPEN" or not isinstance(row.get("isDraft"), bool):
                     raise ValueError("invalid PR view response")
                 comment = json.loads(runner(["gh", "api", f"repos/{repo}/issues/comments/{comment_id}"], timeout=15))
@@ -314,30 +409,7 @@ class O300:
                 checks_unverifiable = False
                 if required:
                     try:
-                        runs_data = json.loads(runner(["gh", "api", f"repos/{repo}/commits/{head}/check-runs?per_page=100"], timeout=15))
-                        runs = runs_data["check_runs"]
-                        if not isinstance(runs, list) or type(runs_data["total_count"]) is not int or runs_data["total_count"] > len(runs):
-                            raise ValueError("incomplete check runs")
-                        latest = {}
-                        for run in runs:
-                            identity = (run["name"], run["app"]["id"])
-                            if type(run["id"]) is not int:
-                                raise ValueError("invalid check run")
-                            if identity not in latest or run["id"] > latest[identity]["id"]:
-                                latest[identity] = run
-                        statuses = {}
-                        if any(app in (None, -1) for _, app in required):
-                            status_data = json.loads(runner(["gh", "api", f"repos/{repo}/commits/{head}/status"], timeout=15))
-                            if not isinstance(status_data["statuses"], list):
-                                raise ValueError("invalid statuses")
-                            for status in status_data["statuses"]:
-                                statuses.setdefault(status["context"], status["state"])
-                        def passes(name, app):
-                            return any(n == name and (app in (None, -1) or app == a)
-                                       and run["status"] == "completed"
-                                       and run["conclusion"] in ("success", "skipped", "neutral")
-                                       for (n, a), run in latest.items()) or (app in (None, -1) and statuses.get(name) == "success")
-                        checks_passing = all(passes(name, app) for name, app in required)
+                        checks_passing = _checks_pass(required, head, repo, runner)
                     except Exception:
                         checks_unverifiable = True
                 rollup = row.get("statusCheckRollup")
@@ -375,6 +447,13 @@ class O300:
                              for line in comment["body"].splitlines()):
                     reason = "review does not accept HEAD"
                 unit = links.get(key)
+                if not reason and unit in unknown_effects:
+                    reason = "Run State has unresolved attempts or changed packet"
+                if not reason and key == next_merge:
+                    try:
+                        _refresh_merge(repo, number, row, required, runner)
+                    except Exception:
+                        reason = "merge-time refresh failed or missing"
                 if reason:
                     result["not_ready"][key] = reason
                 elif unit in parked:
@@ -409,8 +488,14 @@ class O300:
         now = now or datetime.now(timezone.utc)
         result = {"global": UNKNOWN, "limit": WIP_LIMIT, "reason": ""}
         observations = {}
+        plan = plan or Path(__file__).resolve().parents[1] / "PLAN.md"
+        source_raw = None
         try:
-            plan = plan or Path(__file__).resolve().parents[1] / "PLAN.md"
+            source_raw = plan.read_bytes()
+            result["mode"], result["mode_basis"] = wip_mode(plan)
+        except (OSError, ValueError) as exc:
+            result.update(mode=UNKNOWN, mode_basis=str(exc))
+        try:
             repos, review = wip_scope(plan)
             # The review date is a project calendar day, like the PLAN date.
             result.update(scope=sorted(repos), scope_review_due=_project_date(plan, now) > review)
@@ -422,11 +507,21 @@ class O300:
             result["reason"] = str(exc) if type(exc) is ValueError else type(exc).__name__
         if result["global"] != UNKNOWN:
             try:
-                result["shadow"] = self._shadow(count, observations, repos, parked, runner or t0._runner)
+                result["shadow"] = self._shadow(count, observations, repos, parked, runner or t0._runner, expected)
             except Exception as exc:
                 result["shadow"] = self._shadow_unknown(type(exc).__name__)
         if "shadow" not in result:
             result["shadow"] = self._shadow_unknown(result["reason"])
+        try:
+            if source_raw is not None and plan.read_bytes() != source_raw:
+                raise ValueError("PLAN changed during admission")
+        except (OSError, ValueError) as exc:
+            result.update({"global": UNKNOWN, "mode": UNKNOWN, "reason": str(exc), "mode_basis": str(exc),
+                           "shadow": self._shadow_unknown(str(exc))})
+        result.update(active=result["global"] if result["mode"] == "old" else result["shadow"]["active"],
+                      ready=0 if result["mode"] == "old" else result["shadow"]["ready"])
+        if result["mode"] == UNKNOWN:
+            result.update(active=UNKNOWN, ready=UNKNOWN)
         return result
 
     @staticmethod
@@ -457,7 +552,10 @@ class O300:
                 else:
                     result["decision"] = "not the active packet"
             elif self.start == task_id and self.finish is None and task_id not in expected:
-                if result["global"] != UNKNOWN and result["global"] < WIP_LIMIT:
+                capacity = (result["global"] != UNKNOWN and result["global"] < WIP_LIMIT
+                            if result["mode"] == "old" else
+                            result["mode"] == "dual" and result["shadow"]["start_allowed"])
+                if capacity:
                     result.update(allowed=True, decision="start")
                 else:
                     result["decision"] = "no confirmed capacity"

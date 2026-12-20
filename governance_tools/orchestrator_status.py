@@ -353,23 +353,48 @@ def _packet(document):
     task_ids = re.findall(r"^- task_id:[ \t]*(\S+)[ \t]*\r?$", identity, re.MULTILINE)
     if len(task_ids) != 1:
         raise ValueError("Task Packet identity must specify exactly one task_id")
-    target = None
+    declarations = {}
     for line in identity.splitlines():
         bullet = re.match(r"[ \t]*[-*+][ \t]+(.*)", line)
         if bullet is None:
             continue
         key = re.split(r"[:\s]", bullet[1], maxsplit=1)[0].strip("`*_")
-        if key.casefold() != "target_repository":
+        key = key.casefold()
+        if key not in {"target_repository", "depends_on_merged"}:
             continue
         field = re.fullmatch(r"[^:\s]+[ \t]*:[ \t]*(.*)", bullet[1])
-        if target is not None or field is None or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", field[1].strip()):
-            raise ValueError("Task Packet target_repository must be OWNER/REPO")
-        target = field[1].strip()
+        pattern = r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+" + (r"#[1-9][0-9]*" if key == "depends_on_merged" else "")
+        if key in declarations or field is None or not re.fullmatch(pattern, field[1].strip()):
+            raise ValueError(f"Task Packet {key} must be " + ("OWNER/REPO#N" if key == "depends_on_merged" else "OWNER/REPO"))
+        declarations[key] = field[1].strip()
     routing = _json_block(_section_match(document, "routing")[1])
-    routing.pop("target_repository", None)
-    if target is not None:
-        routing["target_repository"] = target
+    for key in ("target_repository", "depends_on_merged"):
+        routing.pop(key, None)
+    routing.update(declarations)
     return task_ids[0], routing
+
+
+def _merged_dependency(packet):
+    """A Ready/open/closed PR cannot substitute for a merged result (T0 only)."""
+    dependency = packet.get("depends_on_merged")
+    if dependency is None:
+        return None
+    from governance_tools import t0_delivery_status as t0
+    repo, _, number = dependency.casefold().partition("#")
+    result = {"pr": dependency, "satisfied": False, "reason": "merged dependency unknown"}
+    try:
+        row = json.loads(t0._runner(["gh", "api", f"repos/{repo}/pulls/{number}"], timeout=15))
+        if (not isinstance(row, dict) or type(row.get("number")) is not int
+                or row["number"] != int(number) or row.get("base", {}).get("repo", {}).get("full_name", "").casefold() != repo
+                or type(row.get("merged")) is not bool):
+            return result
+        if row["merged"] is True and row.get("state") == "closed" and _nonempty(row.get("merged_at")):
+            result.update(satisfied=True, reason="GitHub confirms merged result")
+        elif row["merged"] is False:
+            result["reason"] = "dependency has not merged"
+    except Exception:
+        pass
+    return result
 
 
 def _route_key(route):
@@ -873,6 +898,10 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     dependencies = _dependencies(packet["routes"])
     validate_test_repair_sources(packet["routes"], dependencies)
     route_inputs = {_route_key(route): route for route in packet["routes"]}
+    dependency = _merged_dependency(packet)
+    if dependency is not None and not dependency["satisfied"]:
+        return {"task_id": task_id, "status": "HOLD", "reason": dependency["reason"],
+                "dependency": dependency, "commit_authorized": False, "push_authorized": False}
     # Both dispatch adapters converge here. Check once per approved candidate,
     # before the first reservation, never once per worker or retry.
     admission = None
@@ -908,6 +937,7 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
             return {"task_id": task_id, "status": "HOLD", "wip": admission,
                     "commit_authorized": False, "push_authorized": False}
     jobs = {}
+    entered = False
     with ThreadPoolExecutor(max_workers=ADVANCE_PARALLELISM) as executor:
         while True:
             scheduled, outputs = [], {}
@@ -915,6 +945,12 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 source, section, state, evaluated, attempts = _advance_state(
                     state_path, task_id, packet, approved_packet_sha256, dependencies, authority_binding,
                 )
+                if (not entered and attempts and admission is not None and admission.get("mode") == "dual"
+                        and admission.get("decision") == "start"):
+                    return {"task_id": task_id, "status": "HOLD", "wip": {
+                        **admission, "allowed": False, "decision": "already admitted; use exact packet finish"},
+                        "commit_authorized": False, "push_authorized": False}
+                entered = True
                 observed = {_route_key(item) for item in evaluated["dispatches"]}
                 reserved = sum(attempt["status"] == "RESERVED" for attempt in attempts.values())
                 for route, selected in zip(packet["routes"], evaluated["routes"], strict=True):

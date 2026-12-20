@@ -1,0 +1,463 @@
+"""AUTO-01c part 2: #551 §§1.1–1.4, 1.9–1.10 and default-old §3.
+
+All external observations are fake T0; real PLAN is read, never edited.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+from threading import Event
+
+import pytest
+
+from governance_tools import orchestrator_status as status, plan_current_state as current
+from tests.test_auto01b_admission_scope import scope_plan
+from tests.test_auto01b_ready_shadow import HEAD, REPO, RUN, check_response, ready, row
+from tests.test_o300_wip import NOW, REQUEST
+from tests.test_orchestrator_batch_status import make_packet
+from tests.test_plan_current_state import plan
+
+
+ON = "- 雙佇列：啟用；依據 2026-12-18 Owner 裁決。"
+OFF = ON.replace("啟用", "停用")
+BASE = "b" * 40
+MERGE = "c" * 40
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class T0:
+    def __init__(self, count=0):
+        self.rows = [row(i, baseRefOid=BASE) for i in range(1, count + 1)]
+        self.calls = []
+        self.responses = {}
+        self.integration = "contains"
+        self.dependency = {"number": 99, "state": "open", "merged": False, "merged_at": None,
+                           "base": {"repo": {"full_name": REPO}}}
+
+    def __call__(self, args, *, timeout):
+        self.calls.append(args)
+        endpoint = args[-1]
+        if endpoint in self.responses:
+            value = self.responses[endpoint]
+            if isinstance(value, Exception):
+                raise value
+            return json.dumps(value)
+        if args[1:3] == ["pr", "list"]:
+            return json.dumps(self.rows)
+        if args[1:3] == ["pr", "view"]:
+            return json.dumps(next(r for r in self.rows if r["number"] == int(args[3])))
+        if "/pulls/" in endpoint:
+            return json.dumps(self.dependency)
+        if "/compare/" in endpoint:
+            return json.dumps({"base_commit": {"sha": BASE}, "merge_base_commit": {
+                "sha": BASE if self.integration == "contains" else "d" * 40},
+                "status": "ahead" if self.integration == "contains" else "diverged"})
+        if "/git/ref/pull/" in endpoint:
+            return json.dumps({"object": {"sha": MERGE}})
+        if "/git/commits/" in endpoint:
+            return json.dumps({"sha": MERGE, "parents": [{"sha": BASE}, {"sha": HEAD}]})
+        if "/protection/required_status_checks" in endpoint:
+            return json.dumps({"contexts": ["build"]})
+        checks = check_response(endpoint)
+        if checks is not None:
+            return json.dumps(checks)
+        if "/issues/comments/" in endpoint:
+            number = endpoint.rsplit("/", 1)[1]
+            return json.dumps({"issue_url": f"https://api.github.com/repos/{REPO}/issues/{number}",
+                               "body": f"ACCEPT for HEAD `{HEAD}`"})
+        raise AssertionError(f"unexpected T0 query: {args}")
+
+
+def switch(path, line=ON):
+    text = path.read_text(encoding="utf-8")
+    text = "\n".join(part for part in text.splitlines() if not part.startswith("- 雙佇列"))
+    path.write_text(text + "\n" + line + "\n", encoding="utf-8")
+
+
+def request(count=0, **changes):
+    values = dict(consumers=(), ready=tuple(ready(i) for i in range(1, count + 1)))
+    values.update(changes)
+    return replace(REQUEST, **values)
+
+
+def admit(path, fake, req=None):
+    return (req or request(len(fake.rows))).admit("O300-new", None, now=NOW, runner=fake, plan=path)
+
+
+@pytest.fixture
+def dispatch_env(scope_plan, monkeypatch):
+    originals = current._plan, current.wip_scope, current.wip_mode
+    monkeypatch.setattr(current, "_plan", lambda _, now: originals[0](scope_plan, now))
+    monkeypatch.setattr(current, "wip_scope", lambda _: originals[1](scope_plan))
+    monkeypatch.setattr(current, "wip_mode", lambda _: originals[2](scope_plan))
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return NOW
+    monkeypatch.setattr(current, "datetime", Clock)
+    return scope_plan
+
+
+def invoke(packet, req, calls=None):
+    calls = [] if calls is None else calls
+    def dispatch(*args):
+        calls.append(args)
+        return {"status": "COMPLETED", "evidence_ref": "fixture"}
+    result = status.advance(packet, approved_packet_sha256=hashlib.sha256(packet.read_bytes()).hexdigest(),
+                            authorize=lambda *_: True, dispatch=dispatch, o300=req)
+    return result, calls
+
+
+@pytest.mark.parametrize("line,mode,allowed", [("", "old", False), (OFF, "old", False), (ON, "dual", True)])
+def test_switch_controls_live_but_keeps_shadow(scope_plan, line, mode, allowed):
+    switch(scope_plan, line)
+    result = admit(scope_plan, T0(2))
+    assert result["mode"] == mode and "PLAN.md:" in result["mode_basis"]
+    assert result["global"] == 2 and result["allowed"] is allowed
+    assert result["shadow"]["active"] == 0 and result["shadow"]["ready"] == 2
+    assert result["active"] == (0 if mode == "dual" else 2)
+
+
+@pytest.mark.parametrize("line", ["- 雙佇列：啟用", ON + "\n" + ON, ON + "\n" + OFF,
+                                  ON.replace("2026-12-18", "2026-02-30"),
+                                  ON.replace("啟用", "yes"), ON.replace("- ", "  * "),
+                                  ON.replace("：", ":")])
+def test_invalid_switch_is_unknown_even_with_capacity(scope_plan, line):
+    switch(scope_plan, line)
+    result = admit(scope_plan, T0())
+    assert result["mode"] == "UNKNOWN" and result["active"] == "UNKNOWN" and not result["allowed"]
+    assert result["mode_basis"]
+
+
+def test_unreadable_plan_is_unknown(tmp_path):
+    result = admit(tmp_path / "absent", T0())
+    assert result["mode"] == result["global"] == "UNKNOWN" and not result["allowed"]
+
+
+def test_fenced_declaration_does_not_enable(scope_plan):
+    switch(scope_plan, "```text\n" + ON + "\n```")
+    assert admit(scope_plan, T0(2))["mode"] == "old"
+
+
+@pytest.mark.parametrize("active,ready_count,allowed", [(0, 0, True), (1, 2, True), (2, 0, False),
+                                                       (0, 3, True), (0, 4, False), (1, 4, False), (0, 5, False)])
+def test_dual_capacity_boundaries(scope_plan, active, ready_count, allowed):
+    switch(scope_plan)
+    req = request(ready_count, units=tuple(f"local-{i}" for i in range(active)))
+    result = admit(scope_plan, T0(ready_count), req)
+    assert result["allowed"] is allowed
+    assert result["active"] == active + max(0, ready_count - 4)
+    assert result["ready"] == min(ready_count, 4)
+
+
+@pytest.mark.parametrize("failure", ["review", "ci", "head", "api", "draft"])
+def test_false_ready_stays_active_and_return_freezes(scope_plan, failure):
+    switch(scope_plan)
+    fake = T0(3)
+    if failure == "review":
+        fake.responses[f"repos/{REPO}/issues/comments/1"] = {"body": "", "issue_url": "wrong"}
+    elif failure == "ci":
+        fake.rows[0]["statusCheckRollup"] = []
+    elif failure == "head":
+        fake.rows[0]["headRefOid"] = "f" * 40
+    elif failure == "draft":
+        fake.rows[0]["isDraft"] = True
+    else:
+        fake.responses[f"repos/{REPO}/issues/comments/1"] = RuntimeError("offline")
+    result = admit(scope_plan, fake, request(3, units=("local-1", "local-2")))
+    assert not result["allowed"]
+    if failure == "api":
+        assert result["active"] == "UNKNOWN"
+    else:
+        assert result["active"] == 3 and result["ready"] == 2
+        assert ready(1)[0] in result["shadow"]["not_ready"]
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("changes", [{"complete_at": None}, {"complete_at": "2026-12-14T02:54:59Z"},
+                                     {"units": ("same=a", "same=b")},
+                                     {"ready": (ready(1), ready(1))}])
+def test_unknown_inventory_and_duplicate_identity(scope_plan, mode, changes):
+    switch(scope_plan, ON if mode == "dual" else "")
+    result = admit(scope_plan, T0(2), request(2, **changes))
+    assert not result["allowed"]
+    if "ready" not in changes:
+        assert result["global"] == "UNKNOWN"
+    else:
+        assert result["shadow"]["active"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("line", ["", OFF])
+def test_rollback_restores_all_old_rules_and_does_not_write(scope_plan, tmp_path, line):
+    switch(scope_plan)
+    active = make_packet(tmp_path / "active", "old")
+    req = request(3, units=(f"old={active}", "parked"),
+                  parked=(("parked", "Owner decision", "paused", "2026-12-20T00:00Z"),))
+    before = (active.parent / "run-state.md").read_bytes()
+    dual = admit(scope_plan, T0(3), req)
+    assert dual["allowed"] and dual["active"] == 1
+    switch(scope_plan, line)
+    old = admit(scope_plan, T0(3), req)
+    assert old["mode"] == "old" and old["active"] == old["global"] == 4 and old["ready"] == 0
+    assert not old["allowed"]
+    finish = replace(req, start=None, finish="old")
+    result = finish.admit("old", active.resolve(), now=NOW, runner=T0(3), plan=scope_plan)
+    assert result["allowed"] and result["decision"] == "finish"
+    assert not replace(req, complete_at=None).admit("O300-new", None, now=NOW, runner=T0(3), plan=scope_plan)["allowed"]
+    expired = replace(req, parked=(("parked", "Owner", "paused", "2026-12-01T00:00Z"),))
+    assert admit(scope_plan, T0(3), expired)["global"] == "UNKNOWN"
+    assert before == (active.parent / "run-state.md").read_bytes()
+
+
+@pytest.mark.parametrize("integration", ["contains", "merge"])
+def test_next_merge_refresh_positive_and_base_drift(scope_plan, integration):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.integration = integration
+    for item in fake.rows:
+        item["mergeStateStatus"] = "BEHIND"
+    result = admit(scope_plan, fake, request(2, next_merge=ready(1)[0]))
+    assert result["allowed"] and result["ready"] == 2
+    comparisons = [args[-1] for args in fake.calls if "/compare/" in args[-1]]
+    assert len(comparisons) == 1
+    assert not any("pull/2/merge" in args[-1] for args in fake.calls)
+
+
+@pytest.mark.parametrize("failure", ["missing_base", "compare_missing", "missing_ref", "wrong_parents", "ci_missing", "ci_failed", "base_changed"])
+def test_next_merge_refresh_failure_returns_only_that_candidate(scope_plan, failure):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.integration = "merge"
+    if failure == "missing_base":
+        fake.rows[0].pop("baseRefOid")
+    elif failure == "compare_missing":
+        fake.responses[f"repos/{REPO}/compare/{BASE}...{HEAD}"] = {}
+    elif failure == "missing_ref":
+        fake.responses[f"repos/{REPO}/git/ref/pull/1/merge"] = FileNotFoundError("missing refresh")
+    elif failure == "wrong_parents":
+        fake.responses[f"repos/{REPO}/git/commits/{MERGE}"] = {"sha": MERGE, "parents": [{"sha": "e" * 40}, {"sha": HEAD}]}
+    elif failure.startswith("ci_"):
+        runs = [] if failure == "ci_missing" else [dict(RUN, conclusion="failure")]
+        fake.responses[f"repos/{REPO}/commits/{MERGE}/check-runs?per_page=100"] = {"total_count": len(runs), "check_runs": runs}
+    else:
+        source = fake
+        original = source.__call__
+        def changing(args, **kwargs):
+            result = original(args, **kwargs)
+            if args[1:3] == ["pr", "view"] and args[-1] == "number,state,headRefOid,baseRefOid":
+                return json.dumps(dict(source.rows[0], baseRefOid="e" * 40))
+            return result
+        fake = changing
+    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0]))
+    assert result["active"] == 2 and result["ready"] == 1 and not result["allowed"]
+    assert result["shadow"]["ready_prs"] == [ready(2)[0]]
+
+
+@pytest.mark.parametrize("next_merge", ["bad", f"{REPO}#99"])
+def test_unknown_next_merge_never_releases_capacity(scope_plan, next_merge):
+    switch(scope_plan)
+    result = admit(scope_plan, T0(2), request(2, next_merge=next_merge))
+    assert result["active"] == "UNKNOWN" and not result["allowed"]
+
+
+@pytest.mark.parametrize("mode", [ON, ""])
+@pytest.mark.parametrize("dep_state,allowed", [("merged", True), ("ready", False), ("closed", False), ("missing", False), ("wrong_pr", False)])
+def test_merged_dependency_at_actual_dispatch_boundary(dispatch_env, tmp_path, monkeypatch, mode, dep_state, allowed):
+    switch(dispatch_env, mode)
+    fake = T0(1)
+    if dep_state == "merged":
+        fake.dependency.update(state="closed", merged=True, merged_at="2026-12-14T02:00:00Z")
+    elif dep_state == "closed":
+        fake.dependency.update(state="closed")
+    elif dep_state == "missing":
+        fake.responses[f"repos/{REPO}/pulls/99"] = RuntimeError("offline")
+    elif dep_state == "wrong_pr":
+        fake.dependency.update(number=98, state="closed", merged=True, merged_at="2026-12-14T02:00:00Z")
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    packet = make_packet(tmp_path / "new", "O300-new")
+    packet.write_text(packet.read_text(encoding="utf-8").replace("## identity\n", f"## identity\n- depends_on_merged: {REPO}#99\n"), encoding="utf-8")
+    before = (packet.parent / "run-state.md").read_bytes()
+    # The depended-on PR is itself fully Ready and still cannot satisfy a merge dependency.
+    fake.rows[0]["number"] = 99
+    req = request(0, ready=(ready(99),))
+    result, calls = invoke(packet, req)
+    assert bool(calls) is allowed
+    if not allowed:
+        assert result["status"] == "HOLD" and before == (packet.parent / "run-state.md").read_bytes()
+
+
+@pytest.mark.parametrize("field", ["- depends_on_merged:", "  * DEPENDS_ON_MERGED:", "+ `depends_on_merged`:"])
+def test_dependency_bullet_forms(tmp_path, field):
+    packet = make_packet(tmp_path, "generic")
+    document = packet.read_text(encoding="utf-8").replace("## identity\n", f"## identity\n{field} {REPO}#99\n")
+    assert status._packet(document)[1]["depends_on_merged"] == f"{REPO}#99"
+
+
+@pytest.mark.parametrize("declaration", ["- depends_on_merged: bad", f"- depends_on_merged {REPO}#1",
+                                       f"- depends_on_merged: {REPO}#0", f"- depends_on_merged: {REPO}#1, other/repo#2",
+                                       f"- depends_on_merged: {REPO}#1\n+ DEPENDS_ON_MERGED: {REPO}#2"])
+def test_bad_dependency_rejected_without_state_or_dispatch(tmp_path, declaration):
+    packet = make_packet(tmp_path, "generic")
+    packet.write_text(packet.read_text(encoding="utf-8").replace("## identity\n", "## identity\n" + declaration + "\n"), encoding="utf-8")
+    before = (packet.parent / "run-state.md").read_bytes()
+    calls = []
+    with pytest.raises(ValueError, match="depends_on_merged"):
+        invoke(packet, None, calls)
+    assert not calls and before == (packet.parent / "run-state.md").read_bytes()
+
+
+def test_dependency_mentions_and_routing_json_are_not_declarations(tmp_path):
+    packet = make_packet(tmp_path, "generic")
+    document = packet.read_text(encoding="utf-8").replace("## identity\n", f"## identity\n<!-- depends_on_merged: {REPO}#1 -->\ndepends_on_merged: bad\n- purpose: depends_on_merged\n")
+    document = document.replace('"run_state":', '"depends_on_merged": "bad", "run_state":')
+    assert "depends_on_merged" not in status._packet(document)[1]
+
+
+@pytest.mark.parametrize("attempt_status", ["RESERVED", "HOLD"])
+def test_restart_unknown_effect_stays_active_and_never_redispatches(dispatch_env, tmp_path, monkeypatch, attempt_status):
+    switch(dispatch_env)
+    fake = T0(1)
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    active = make_packet(tmp_path / "active", "active", (("build", attempt_status),))
+    # Persisted ledger/receipt remain authoritative after a new Controller invocation.
+    receipt = active.parent / ("dispatch-" + f"{1:032x}" + ".json")
+    receipt.write_text(json.dumps({"attempt_id": f"{1:032x}", "status": "COMPLETED"}), encoding="utf-8")
+    req = request(1, units=(f"active={active}", "local"), links=(("active", ready(1)[0], HEAD),))
+    before = {p.name: p.read_bytes() for p in active.parent.iterdir()}
+    first = admit(dispatch_env, fake, req)
+    second = admit(dispatch_env, T0(1), replace(req))
+    assert first == second and first["active"] == 2 and first["ready"] == 0 and not first["allowed"]
+    finish = replace(req, start=None, finish="active")
+    result, calls = invoke(active, finish)
+    assert not calls and result["wip"]["decision"] == "finish"
+    assert all((active.parent / name).read_bytes() == value for name, value in before.items())
+
+
+def test_restart_completed_packet_does_not_admit_or_dispatch_again(dispatch_env, tmp_path, monkeypatch):
+    switch(dispatch_env)
+    monkeypatch.setattr(current.t0, "_runner", T0())
+    packet = make_packet(tmp_path / "new", "O300-new")
+    result, calls = invoke(packet, request())
+    assert len(calls) == 2 and result["wip"]["allowed"]
+    before = (packet.parent / "run-state.md").read_bytes()
+    again, calls = invoke(packet, replace(request()))
+    assert not calls and not again["wip"]["allowed"] and "already admitted" in again["wip"]["decision"]
+    finish = request(start=None, finish="O300-new", units=(f"O300-new={packet}",))
+    result, calls = invoke(packet, finish)
+    assert not calls and result["wip"]["decision"] == "finish"
+    assert before == (packet.parent / "run-state.md").read_bytes()
+
+
+def test_completed_local_packet_can_be_ready(scope_plan, tmp_path):
+    switch(scope_plan)
+    active = make_packet(tmp_path / "active", "active", (("build", "COMPLETED"), ("verify", "COMPLETED")))
+    req = request(1, units=(f"active={active}",), links=(("active", ready(1)[0], HEAD),))
+    result = admit(scope_plan, T0(1), req)
+    assert result["ready"] == 1 and result["active"] == 0 and result["allowed"]
+
+
+def test_concurrent_start_uses_existing_run_state_lock(dispatch_env, tmp_path, monkeypatch):
+    switch(dispatch_env)
+    monkeypatch.setattr(current.t0, "_runner", T0())
+    packet = make_packet(tmp_path / "new", "O300-new")
+    reserved, release = Event(), Event()
+    calls = []
+    def dispatch(*args):
+        calls.append(args)
+        reserved.set()
+        assert release.wait(20)
+        return {"status": "COMPLETED", "evidence_ref": "fixture"}
+    def start():
+        return status.advance(packet, approved_packet_sha256=hashlib.sha256(packet.read_bytes()).hexdigest(),
+                              authorize=lambda *_: True, dispatch=dispatch, o300=request())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(start)
+        try:
+            assert reserved.wait(20)
+            second, duplicate_calls = invoke(packet, request())
+            assert not duplicate_calls and not second["wip"]["allowed"]
+            assert "already admitted" in second["wip"]["decision"]
+        finally:
+            release.set()
+        assert pending.result(timeout=20)["wip"]["allowed"]
+    assert len(calls) == 2 and len({call[3] for call in calls}) == 2
+
+
+def test_fresh_controller_process_reconstructs_admission_and_dispatch(scope_plan, tmp_path):
+    switch(scope_plan)
+    packet = make_packet(tmp_path / "new", "O300-new")
+    script = """
+import json, sys
+from datetime import datetime
+from pathlib import Path
+from governance_tools import plan_current_state as current
+from tests.test_auto01c_dual_queue import T0, request, invoke, NOW
+plan, packet = map(Path, sys.argv[1:3])
+read_plan, read_scope, read_mode = current._plan, current.wip_scope, current.wip_mode
+current._plan = lambda _, now: read_plan(plan, now)
+current.wip_scope = lambda _: read_scope(plan)
+current.wip_mode = lambda _: read_mode(plan)
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz):
+        return NOW
+current.datetime = Clock
+current.t0._runner = T0()
+req = request() if sys.argv[3] == 'start' else request(start=None, finish='O300-new', units=(f'O300-new={packet}',))
+result, calls = invoke(packet, req)
+print(json.dumps({'result': result, 'dispatch_count': len(calls)}, sort_keys=True))
+"""
+    def fresh(action):
+        result = subprocess.run([sys.executable, "-c", script, str(scope_plan), str(packet), action],
+                                cwd=ROOT, capture_output=True, text=True, check=True, timeout=30)
+        return json.loads(result.stdout)
+    first = fresh("start")
+    assert first["dispatch_count"] == 2 and first["result"]["wip"]["allowed"]
+    before = (packet.parent / "run-state.md").read_bytes()
+    second, third = fresh("start"), fresh("start")
+    assert second == third and second["dispatch_count"] == 0 and not second["result"]["wip"]["allowed"]
+    finish = fresh("finish")
+    assert finish["dispatch_count"] == 0 and finish["result"]["wip"]["decision"] == "finish"
+    assert before == (packet.parent / "run-state.md").read_bytes()
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3])
+@pytest.mark.parametrize("shadow_failure", [False, True])
+def test_real_plan_default_old_matches_pre_shadow_rules(count, shadow_failure):
+    path = ROOT / "PLAN.md"
+    before = path.read_bytes()
+    instant = datetime(2026, 12, 20, 3, tzinfo=timezone.utc)
+    fake = T0(count)
+    req = replace(request(count), complete_at=instant.isoformat())
+    if shadow_failure and count:
+        fake.responses[f"repos/{REPO}/issues/comments/1"] = RuntimeError("shadow offline")
+    result = req.admit("O300-new", None, now=instant, runner=fake, plan=path)
+    assert result["mode"] == "old" and "default-old" in result["mode_basis"]
+    # Frozen old rule: complete inventory = each unmatched open PR; start iff count < 2.
+    assert (result["global"], result["reason"], result["allowed"], result["decision"]) == (
+        count, "", count < 2, "start" if count < 2 else "no confirmed capacity")
+    assert path.read_bytes() == before
+
+
+def test_cli_reuses_inventory_and_mode_source(scope_plan):
+    switch(scope_plan)
+    parser = argparse.ArgumentParser()
+    current.add_o300_arguments(parser)
+    args = parser.parse_args(["--next-merge", ready(1)[0], "--ready", *ready(1)])
+    req = current.o300_request(args)
+    assert req.next_merge == ready(1)[0] and req.ready == (list(ready(1)),)
+
+
+def test_snapshot_change_cannot_mix_mode_and_inventory(scope_plan):
+    switch(scope_plan)
+    fake = T0()
+    def runner(args, **kwargs):
+        switch(scope_plan, OFF)
+        return fake(args, **kwargs)
+    result = admit(scope_plan, runner, request())
+    assert not result["allowed"] and result["mode"] == result["global"] == "UNKNOWN"
