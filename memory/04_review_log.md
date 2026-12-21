@@ -6306,3 +6306,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 707 passed; 12 of 90 new cases fail on 4be1dc2d
 - Next action: Scoped re-review of 647d1c66 to exact-HEAD ACCEPT, then open PR.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:3adffa01a19b8fc7f1f49357a5c2cc70eac9d26fb5a3cbec519c9e0d744fbcae -->
+### Canonical memory checkpoint — cli-20261221-113850
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `3adffa01a19b8fc7f1f49357a5c2cc70eac9d26fb5a3cbec519c9e0d744fbcae`
+- Commit binding: `50260760` (bound)
+- Record: Final reviews and merges. AUTO-02b: ACCEPT_WITH_FIXES a3d8563b (KB wording) then ACCEPT for HEAD 3cd3b398; PR #558 merged 192b2735 under Owner exact-HEAD approval, CI green. AUTO-03a: ACCEPT for HEAD 01b4e68d; after #558, main merged into the branch with conflicts resolved by keeping both sides (68e239ee); scoped review found one duplicated archived memory line, removed in 9940ad76, ACCEPT for HEAD 9940ad76; PR #559 merged 50260760 under Owner approval of that new HEAD, CI green. Owner WIP4 decisions (#499 comment 7900257231): capacity 4/4/8; disabling dual restores old threshold 2, existing work finishes. Owner slice dispatch method recorded in memory/02_workflow.md.
+- Validation boundary: PASS: #558 CI at 3cd3b398 and #559 CI at 9940ad76 all required checks SUCCESS (CLEAN); merged tree 925 passed locally before 9940ad76
+- Next action: WIP4-01/02 in one PR from main@50260760 per the WIP4-00 specification.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:535663eafcc2755e7382883c2e36a94c2de8d4cfe2512fee4079e95e90645abb -->
+### Canonical memory checkpoint — cli-20261221-132710
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `535663eafcc2755e7382883c2e36a94c2de8d4cfe2512fee4079e95e90645abb`
+- Commit binding: `33d86edf` (bound)
+- Record: Review (Codex gpt-6.1-sol) of WIP4 c8981745: no blocking; admission 4/4/8 and old=2 correct; 216 observe/admit/finish and 54 CLI outputs byte-identical to 50260760; 2->3 and 3->4 controls fail on old code. Should-fix: hand-picked dual summary dropped blocking reasons and warnings. Fix 33d86edf keeps every blocking/warning class, separates queue capacity from the actual verdict, and keeps ordinary cases within 700/850. No KB entry (display issue).
+- Validation boundary: PASS: 1045 passed (dual queue, ready shadow, dispatch integration, o300 wip, plan_current_state, auto02b, auto03a)
+- Next action: Scoped re-review of 33d86edf to exact-HEAD ACCEPT, then open the WIP4 PR.
+- PLAN reconciliation: `not_applicable`

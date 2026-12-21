@@ -80,6 +80,16 @@ def _plan(path, now):
 
 FRAMEWORK = "Gavin0099/ai-governance-framework"
 WIP_LIMIT = 2
+DUAL_ACTIVE_LIMIT = 4
+DUAL_READY_LIMIT = 4
+DUAL_TOTAL_LIMIT = 8
+# Default-old includes the historical Ready shadow in its byte-level contract.
+_OLD_SHADOW_LIMITS = (WIP_LIMIT, 4, 6)
+
+
+def _queue_limits(mode):
+    return ((DUAL_ACTIVE_LIMIT, DUAL_READY_LIMIT, DUAL_TOTAL_LIMIT)
+            if mode == "dual" else _OLD_SHADOW_LIMITS)
 
 
 def wip_scope(path):
@@ -455,9 +465,10 @@ class O300:
         # Unclassified PRs count individually, including identical heads.
         return len(expected.keys() - parked) + len(prs)
 
-    def _shadow(self, count, observations, repos, parked, runner, expected, maintenance_exempt=()):
-        result = {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": 4,
-                  "total_limit": 6, "start_allowed": False, "ready_prs": [],
+    def _shadow(self, count, observations, repos, parked, runner, expected, maintenance_exempt=(), *, mode="old"):
+        active_limit, ready_limit, total_limit = _queue_limits(mode)
+        result = {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": ready_limit,
+                  "total_limit": total_limit, "start_allowed": False, "ready_prs": [],
                   "not_ready": {}, "reason": "",
                   "verified": ["head", "draft", "required_checks", "review_binding", "scope"],
                   "controller_attested": ["authorization_scope", "implementation_complete", "side_effects_known", "receipts", "only_owner_merge_remaining"]}
@@ -593,14 +604,16 @@ class O300:
                     groups.setdefault(("unit", unit) if unit is not None else ("pr", key), []).append(key)
             result["ready"] = 0
             for keys in groups.values():
-                if result["ready"] == 4:
+                if result["ready"] == ready_limit:
                     for key in keys:
                         result["not_ready"][key] = "ready limit reached"
                 else:
                     result["ready_prs"].extend(keys)
                     result["ready"] += 1
             result["active"] = count - result["ready"]
-            result["start_allowed"] = result["active"] < 2 and result["ready"] < 4
+            result["start_allowed"] = (result["active"] < active_limit
+                                       and result["ready"] < ready_limit
+                                       and result["active"] + result["ready"] + 1 <= total_limit)
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError,
                 KeyError, RecursionError, OverflowError, IndexError) as exc:
             result.update(active=UNKNOWN, ready=UNKNOWN, start_allowed=False,
@@ -652,13 +665,13 @@ class O300:
             try:
                 result["shadow"] = self._shadow(count - exempt_count, observations, repos, parked,
                                                runner or t0._runner, expected,
-                                               result["maintenance"]["exempt_prs"])
+                                               result["maintenance"]["exempt_prs"], mode=result["mode"])
             except Exception as exc:
                 # Ready shadow failures cannot invalidate known maintenance
                 # observations or change the default-old admission verdict.
-                result["shadow"] = self._shadow_unknown(type(exc).__name__)
+                result["shadow"] = self._shadow_unknown(type(exc).__name__, mode=result["mode"])
         if "shadow" not in result:
-            result["shadow"] = self._shadow_unknown(result["reason"])
+            result["shadow"] = self._shadow_unknown(result["reason"], mode=result["mode"])
         try:
             if source_raw is not None and plan.read_bytes() != source_raw:
                 raise ValueError("PLAN changed during admission")
@@ -672,12 +685,14 @@ class O300:
                       ready=0 if result["mode"] == "old" else result["shadow"]["ready"])
         if result["mode"] == UNKNOWN or result["maintenance"]["mode"] == UNKNOWN:
             result.update(active=UNKNOWN, ready=UNKNOWN)
+        result["limit"] = _queue_limits(result["mode"])[0]
         return result
 
     @staticmethod
-    def _shadow_unknown(reason):
-        return {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": 4,
-                "total_limit": 6, "start_allowed": False, "ready_prs": [],
+    def _shadow_unknown(reason, *, mode="old"):
+        _, ready_limit, total_limit = _queue_limits(mode)
+        return {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": ready_limit,
+                "total_limit": total_limit, "start_allowed": False, "ready_prs": [],
                 "not_ready": {}, "reason": reason,
                 "verified": ["head", "draft", "required_checks", "review_binding", "scope"],
                 "controller_attested": ["authorization_scope", "implementation_complete", "side_effects_known", "receipts", "only_owner_merge_remaining"]}
@@ -787,7 +802,65 @@ def build_state(path, packets=(), *, now=None, runner=None, maintenance_details=
     return state
 
 
-def format_human(state):
+def _wip_summary(observation):
+    """Project PR lists compactly while retaining admission diagnostics.
+
+    Ready publications/proofs stay in --maintenance-details; not_ready groups
+    PRs by reason. Maintenance selections/exemptions/overflow identify successful
+    classifications without repeating their proof or CI text. Only overflow's
+    routine capacity reason is replaced by its count/list; other capacity and
+    UNKNOWN/CI diagnostics, including future fields, remain visible.
+    A #number refers to the sole scope repository; multiple scopes retain full
+    PR references. Grant evidence belongs to dispatch, not this observation.
+    Neither this projection nor its formatting changes the full observation.
+    """
+    summary = dict(observation)
+    scope = observation.get("scope", [])
+
+    def pr_ref(key):
+        repo, separator, number = key.partition("#")
+        return f"#{number}" if separator and scope == [repo] else key
+
+    shadow = dict(observation["shadow"])
+    for key in ("ready_prs", "verified", "controller_attested"):
+        shadow.pop(key, None)
+    not_ready = {}
+    for key, reason in shadow["not_ready"].items():
+        not_ready.setdefault(reason, []).append(pr_ref(key))
+    shadow["not_ready"] = not_ready
+    for key in ("active", "ready"):
+        if shadow.get(key) == observation.get(key):
+            shadow.pop(key, None)
+    # This flag describes queue arithmetic, not eligibility or permission.
+    shadow["queue_capacity_available"] = shadow.pop("start_allowed")
+    maintenance = dict(observation["maintenance"])
+    diagnostics = {}
+    for key, row in maintenance["prs"].items():
+        fields = {field: value for field, value in row.items() if field != "head"}
+        if row.get("classification") == "ordinary" and not fields.keys() - {"classification", "reason"}:
+            continue
+        if row.get("classification") == "maintenance":
+            fields.pop("reason", None)
+            if fields.get("ci") in {"no_failure_observed", "absent"}:
+                fields.pop("ci")
+            if (key in maintenance["overflow_prs"] and fields.get("capacity_reason")
+                    == "maintenance cap exceeded or unknown; count normally"):
+                fields.pop("capacity_reason")
+            if fields.keys() == {"classification"}:
+                continue
+        diagnostics[pr_ref(key)] = fields
+    maintenance["prs"] = diagnostics
+    for key in ("shadow_exempt_prs", "exempt_prs", "overflow_prs"):
+        maintenance[key] = [pr_ref(pr) for pr in maintenance[key]]
+    if maintenance["overflow_prs"]:
+        maintenance["overflow_count"] = len(maintenance["overflow_prs"])
+    if maintenance.get("shadow_exempt_prs") == maintenance.get("exempt_prs"):
+        maintenance.pop("shadow_exempt_prs", None)
+    summary.update(shadow=shadow, maintenance=maintenance)
+    return summary
+
+
+def format_human(state, *, compact=False):
     lines = ["Current State"]
     maintenance_visible = "maint" in state.get("wip", {}) or "maintenance" in state
     for key, value in state.items():
@@ -799,7 +872,8 @@ def format_human(state):
         if isinstance(value, list):
             value = " / ".join(value) or UNKNOWN
         if isinstance(value, dict):
-            value = " ".join(f"{k}={v}" for k, v in value.items())
+            value = " ".join(f"{k}={json.dumps(v, ensure_ascii=False, separators=(',', ':')) if compact else v}"
+                             for k, v in value.items())
         label = "WIP" if key == "wip" else key.replace("_", " ").title()
         lines.append(f"{label}: {value}")
     return "\n".join(lines)
@@ -815,13 +889,21 @@ def main(argv=None):
     add_o300_arguments(parser, dispatch=False)
     args = parser.parse_args(argv)
     request = o300_request(args)
+    compact = False
     if request:
         if args.task_packet:
             parser.error("use --unit ID=PACKET for O300 active work")
-        state = {"wip": request.observe(plan=Path("PLAN.md"))}
+        observation = request.observe(plan=Path("PLAN.md"))
+        if observation["mode"] != "old" and not args.maintenance_details:
+            # UNKNOWN needs the same diagnostic visibility as enabled dual.
+            # Default-old's complete representation is a byte-level contract.
+            observation = _wip_summary(observation)
+            compact = True
+        state = {"wip": observation}
     else:
         state = build_state(Path("PLAN.md"), args.task_packet, maintenance_details=args.maintenance_details)
-    print(json.dumps(state, ensure_ascii=False) if args.format == "json" else format_human(state))
+    print(json.dumps(state, ensure_ascii=False, **({"separators": (",", ":")} if compact else {}))
+          if args.format == "json" else format_human(state, compact=compact))
 
 
 if __name__ == "__main__":

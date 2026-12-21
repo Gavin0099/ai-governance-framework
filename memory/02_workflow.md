@@ -1,7 +1,7 @@
 # 02_workflow.md — AI 協作工作流程
 
 > **適用範圍**: 使用 AI Governance Framework 的所有協作會話
-> **最後更新**: 2026-11-28
+> **最後更新**: 2026-12-21
 
 ---
 
@@ -53,6 +53,22 @@
 - `memory_janitor --check` — 記憶壓力（advisory；EMERGENCY 使該 job 失敗，CRITICAL 警告）
 
 詳見：`.github/workflows/governance.yml` / `.gitlab-ci.yml`
+
+---
+
+## Slice 派工方式（Owner 決定，2026-12-21）
+
+起因：AUTO-02b、AUTO-03a 各需 4 輪獨立審查，每輪多是同類缺陷的另一個案例（逐行文字 vs 解析後比對、按 route vs 按 slice 計數）。
+
+1. 高風險 Slice 實作前先定義核心 invariants、正控、負控與相容性要求；必要時由獨立 Reviewer 挑戰設計。
+2. 一般低風險任務不增加設計審查。
+3. Review 找到缺陷時，修正根因並檢查同類問題，不只修單一案例。
+4. 複審範圍依修改範圍與風險決定；保留必要 CI 與最終 exact-HEAD 驗證。
+5. 在記憶契約內減少重複的 Memory 與 KB 更新（一個根因一條 KB；最終 ACCEPT 可併入下一個分支記錄，避免為紀錄再移動受審 HEAD）。
+6. 沿用 #334、#499 的效益驗證方式，不新增 Hook、Validator、Schema 或 Gate。
+7. 以既有執行紀錄比較交付時間、Review 次數、AI 用量及品質，確認改善有效。
+
+改善前基準（同一 session 的實際紀錄）：AUTO-02b 4 輪審查（#558），AUTO-03a 4 輪審查加 1 次合併後範圍審查（#559）。
 
 ---
 
