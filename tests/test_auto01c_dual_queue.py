@@ -17,13 +17,17 @@ from unittest.mock import patch
 
 import pytest
 
-from governance_tools import orchestrator_status as status, plan_current_state as current
+from governance_tools import (
+    model_select_dispatch, orchestrator_dispatch, orchestrator_status as status,
+    plan_current_state as current,
+)
 from tests.test_auto01b_admission_scope import scope_plan
 from tests.test_auto01b_ready_shadow import (
     CHECK, HEAD, REPO, STATUS, ROLLUP_COUNT_CASES, ROLLUP_CHECK_CASES, check_response, ready, rollup, row,
 )
 from tests.test_o300_wip import NOW, REQUEST
 from tests.test_orchestrator_batch_status import make_packet
+from tests.test_orchestrator_dispatch import _git, _packet, _route, worktree
 from tests.test_plan_current_state import plan
 
 
@@ -1542,3 +1546,219 @@ def test_default_old_cli_bytes_match_50260760(
     expected = diagnostic_cli(req, fake, fmt, module=pre_dual_summary, details=details)
     actual = diagnostic_cli(req, fake, fmt, details=details)
     assert actual.encode("utf-8") == expected.encode("utf-8")
+
+
+# FV-A1 oracle, fixed before implementation from AUTO-01a §§1.3–1.4 and
+# SOLO_OWNER_MERGE_AUTHORITY_CONTRACT.md (reviewed head/current-base predicates):
+# COMPLETED belongs to the dispatched HEAD. It cannot qualify another HEAD.
+# Base-only advance keeps Ready until the next candidate's integration refresh;
+# a failed refresh returns it to Active. Fresh exact-version evidence can restore
+# Ready. The Controller's other attestations and actual merge remain outside this
+# offline test's claim. Never change this oracle to accommodate a failing test.
+def _fva1_completed_lookup(worktree, monkeypatch, *, head_advances=0, base_advance=False):
+    repo, base = worktree
+    identity = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid")
+    _git(repo, *identity, "commit", "--allow-empty", "-m", "FV-A1 candidate")
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/heads/fva1-base", base)
+    old_merge = _git(repo, *identity, "commit-tree", f"{head}^{{tree}}",
+                     "-p", base, "-p", head, "-m", "FV-A1 old integration evidence")
+    packet, digest = _packet(repo, [_route("lookup", "read_git_head", native=True)])
+    fake = T0(1)
+    fake.rows[0].update(headRefOid=head, baseRefOid=base)
+    key, _, ref = ready(1)
+    review_endpoint = f"repos/{REPO}/issues/comments/1"
+    fake.responses[review_endpoint] = {
+        "issue_url": f"https://api.github.com/repos/{REPO}/issues/1",
+        "body": f"ACCEPT for HEAD `{head}`",
+    }
+    fake.responses[f"repos/{REPO}/compare/{base}...{head}"] = {
+        "base_commit": {"sha": base}, "merge_base_commit": {"sha": base}, "status": "ahead",
+    }
+    fake.responses[f"repos/{REPO}/git/ref/pull/1/merge"] = {"object": {"sha": old_merge}}
+    fake.responses[f"repos/{REPO}/git/commits/{old_merge}"] = {
+        "sha": old_merge, "parents": [{"sha": base}, {"sha": head}],
+    }
+    req = request(units=(f"cfi-fixture={packet}",), links=(("cfi-fixture", key, head),),
+                  ready=((key, head, ref),), start=None, finish="cfi-fixture")
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    # dispatch_env redirects every policy read to the existing temporary PLAN.
+    before = req.observe(runner=fake)
+    assert before["shadow"]["ready_prs"] == [key]
+    launches = []
+
+    def native_lookup(route, prompt, *, cwd, deterministic_cmd, **kwargs):
+        launches.append(route)
+        assert cwd == str(repo) and kwargs["timeout"] == 120
+        assert _git(repo, "rev-parse", "HEAD") == head
+        assert status.reconcile_report(packet)["reserved_count"] == 1
+        # A previously Ready candidate is also withheld while work is in flight.
+        running = req.observe(runner=fake)["shadow"]
+        assert running["ready"] == 0
+        assert running["not_ready"][key] == "Run State has unresolved attempts or changed packet"
+        observed = _git(repo, "rev-parse", "HEAD")
+        for number in range(head_advances):
+            _git(repo, *identity, "commit", "--allow-empty", "-m", f"FV-A1 HEAD advance {number + 1}")
+        if base_advance:
+            advanced_base = _git(repo, *identity, "commit-tree", f"{base}^{{tree}}",
+                                 "-p", base, "-m", "FV-A1 base advance during lookup")
+            _git(repo, "update-ref", "refs/heads/fva1-base", advanced_base, base)
+            fake.rows[0]["baseRefOid"] = advanced_base
+        fake.rows[0]["headRefOid"] = _git(repo, "rev-parse", "HEAD")
+        # The real read was at X; movement happens before the executor returns,
+        # hence before dispatch receipt creation and Run State completion write.
+        records = [
+            {"type": "item.completed", "item": {"type": "command_execution",
+             "command": "git rev-parse --verify HEAD", "exit_code": 0, "aggregated_output": observed}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": observed}},
+        ]
+        return {"rc": 0, "stdout": "\n".join(map(json.dumps, records)), "effective_model": "gpt-6-luna"}
+
+    monkeypatch.setattr(model_select_dispatch, "_live_executor", native_lookup)
+    monkeypatch.setattr(orchestrator_dispatch, "_codex_sandbox_command",
+                        lambda root, git: [git, "rev-parse", "--verify", "HEAD"])
+    completed = orchestrator_dispatch.advance_codex(
+        packet, repo_root=repo, approved_packet_sha256=digest, expected_head=head,
+        approved_profiles=("gpt-6-luna",), o300=req,
+    )
+    assert len(launches) == 1
+    assert [entry["status"] for entry in completed["advance"]["routes"]] == ["COMPLETED"]
+    persisted = json.loads((packet.parent / "run-state.md").read_text(encoding="utf-8").split("```json\n")[1].split("```")[0])
+    assert persisted["advance"]["authority"]["head"] == head
+    assert persisted["advance"]["attempts"] == completed["advance"]["attempts"]
+    receipt = json.loads((repo / completed["advance"]["attempts"][0]["evidence_ref"]).read_text(encoding="utf-8"))
+    assert receipt["expected_head"] == head
+    assert receipt["preflight"]["status"] == receipt["codex_sandbox_preflight"]["status"] == "COMPLETED"
+    assert receipt["dispatch"]["status"] == "COMPLETED"
+    assert status.reconcile_report(packet)["reserved_count"] == 0
+    current_head, current_base = fake.rows[0]["headRefOid"], fake.rows[0]["baseRefOid"]
+    assert _git(repo, "rev-list", "--count", f"{head}..{current_head}") == str(head_advances)
+    assert current_base == _git(repo, "rev-parse", "fva1-base")
+    assert (current_base != base) is base_advance
+    fake.responses[f"repos/{REPO}/compare/{current_base}...{current_head}"] = {
+        "base_commit": {"sha": current_base},
+        "merge_base_commit": {"sha": base},
+        "status": "diverged" if base_advance else "ahead",
+    }
+    req = replace(req, links=(("cfi-fixture", key, current_head),))
+    return repo, packet, digest, head, req, fake
+
+
+def _fva1_fresh_merge(repo, fake):
+    head, base = fake.rows[0]["headRefOid"], fake.rows[0]["baseRefOid"]
+    merge = _git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit-tree", f"{head}^{{tree}}", "-p", base, "-p", head,
+                 "-m", "FV-A1 refreshed integration")
+    fake.responses[f"repos/{REPO}/git/ref/pull/1/merge"] = {"object": {"sha": merge}}
+    fake.responses[f"repos/{REPO}/git/commits/{merge}"] = {
+        "sha": merge, "parents": [{"sha": base}, {"sha": head}],
+    }
+    return merge
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("head_advances", [0, 1, 2], ids=["unchanged-positive", "X-to-Y", "X-to-Y-to-Z"])
+def test_fva1_inflight_head_advance_cannot_rebind_completed_result(
+        dispatch_env, worktree, monkeypatch, mode, head_advances):
+    switch(dispatch_env, ON if mode == "dual" else "")
+    repo, packet, digest, head, req, fake = _fva1_completed_lookup(
+        worktree, monkeypatch, head_advances=head_advances,
+    )
+    key, _, ref = ready(1)
+    current_head = _git(repo, "rev-parse", "HEAD")
+    state_before = (packet.parent / "run-state.md").read_bytes()
+    for next_merge in (None, key):
+        result = replace(req, next_merge=next_merge).observe(runner=fake)
+        assert result["global"] == 1
+        if head_advances:
+            assert current_head != head
+            assert result["shadow"]["ready"] == 0 and result["shadow"]["active"] == 1
+            assert result["shadow"]["not_ready"] == {key: "HEAD changed between observations"}
+            # Relabelling the Ready entry as Y does not relabel X's review.
+            relabelled = replace(req, ready=((key, current_head, ref),), next_merge=next_merge).observe(runner=fake)
+            assert relabelled["shadow"]["ready"] == 0
+            assert relabelled["shadow"]["not_ready"] == {key: "review does not accept HEAD"}
+        else:
+            assert current_head == head
+            assert result["shadow"]["ready_prs"] == [key]
+            assert result["shadow"]["active"] == 0
+            assert (result["active"], result["ready"]) == ((0, 1) if mode == "dual" else (1, 0))
+    if head_advances:
+        # Even a fresh preflight for Y cannot reuse X's durable Run State.
+        with pytest.raises(ValueError, match="different dispatch authority"):
+            orchestrator_dispatch.advance_codex(
+                packet, repo_root=repo, approved_packet_sha256=digest, expected_head=current_head,
+                approved_profiles=("gpt-6-luna",), o300=req,
+            )
+    assert (packet.parent / "run-state.md").read_bytes() == state_before
+    assert len(list(packet.parent.glob("dispatch-*.json"))) == 1
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+def test_fva1_inflight_base_only_advance_preserves_ready_but_rejects_old_integration(
+        dispatch_env, worktree, monkeypatch, mode):
+    switch(dispatch_env, ON if mode == "dual" else "")
+    repo, packet, _, head, req, fake = _fva1_completed_lookup(worktree, monkeypatch, base_advance=True)
+    key = ready(1)[0]
+    assert _git(repo, "rev-parse", "HEAD") == head
+    before = {p.name: p.read_bytes() for p in packet.parent.iterdir() if p.is_file()}
+    fake.calls.clear()
+    queued = req.observe(runner=fake)
+    assert queued["shadow"]["ready_prs"] == [key]
+    assert not any("/compare/" in args[-1] for args in fake.calls)
+    merging = replace(req, next_merge=key).observe(runner=fake)
+    assert merging["shadow"]["ready"] == 0 and merging["shadow"]["active"] == 1
+    assert merging["shadow"]["not_ready"] == {key: "merge-time refresh failed or missing"}
+    merge = _fva1_fresh_merge(repo, fake)
+    fake.responses[f"head={merge}"] = rollup([], head=merge)
+    assert replace(req, next_merge=key).observe(runner=fake)["shadow"]["ready"] == 0
+    fake.responses[f"head={merge}"] = rollup(head=merge)
+    restored = replace(req, next_merge=key).observe(runner=fake)
+    assert restored["shadow"]["ready_prs"] == [key]
+    assert not restored["shadow"]["not_ready"]
+    # No replacement review is needed when only the base moved.
+    assert fake.responses[f"repos/{REPO}/issues/comments/1"]["body"] == f"ACCEPT for HEAD `{head}`"
+    assert before == {p.name: p.read_bytes() for p in packet.parent.iterdir() if p.is_file()}
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("head_advances", [1, 2], ids=["one-advance", "two-advances"])
+@pytest.mark.parametrize("base_advance", [False, True], ids=["same-base", "new-base"])
+def test_fva1_ready_returns_active_then_requires_fresh_head_and_base_evidence(
+        dispatch_env, worktree, monkeypatch, mode, head_advances, base_advance):
+    switch(dispatch_env, ON if mode == "dual" else "")
+    repo, packet, _, _, req, fake = _fva1_completed_lookup(
+        worktree, monkeypatch, head_advances=head_advances, base_advance=base_advance,
+    )
+    key, _, ref = ready(1)
+    current_head = fake.rows[0]["headRefOid"]
+    before = {p.name: p.read_bytes() for p in packet.parent.iterdir() if p.is_file()}
+    # Returning Ready work freezes new starts at the applicable Active limit.
+    limit = 4 if mode == "dual" else 2
+    req = replace(req, start="O300-new", finish=None,
+                  units=(*req.units, *(f"local-{i}" for i in range(limit - 1))))
+    invalidated = req.admit("O300-new", None, runner=fake)
+    assert invalidated["shadow"]["ready"] == 0 and invalidated["shadow"]["active"] == limit
+    assert not invalidated["allowed"]
+    assert invalidated["shadow"]["not_ready"] == {key: "HEAD changed between observations"}
+    req = replace(req, ready=((key, current_head, ref),))
+    assert req.observe(runner=fake)["shadow"]["not_ready"] == {key: "review does not accept HEAD"}
+    fake.responses[f"repos/{REPO}/issues/comments/1"]["body"] = f"ACCEPT for HEAD `{current_head}`"
+    fake.responses[f"head={current_head}"] = rollup([], head=current_head)
+    assert req.observe(runner=fake)["shadow"]["not_ready"] == {key: "checks missing or not passing"}
+    fake.responses[f"head={current_head}"] = rollup(head=current_head)
+    assert req.observe(runner=fake)["shadow"]["ready_prs"] == [key]
+    req = replace(req, next_merge=key)
+    if base_advance:
+        stale = req.admit("O300-new", None, runner=fake)
+        assert stale["shadow"]["not_ready"] == {key: "merge-time refresh failed or missing"}
+        assert stale["shadow"]["active"] == limit and not stale["allowed"]
+        merge = _fva1_fresh_merge(repo, fake)
+        fake.responses[f"head={merge}"] = rollup([], head=merge)
+        assert req.observe(runner=fake)["shadow"]["ready"] == 0
+        fake.responses[f"head={merge}"] = rollup(head=merge)
+    restored = req.admit("O300-new", None, runner=fake)
+    assert restored["shadow"]["ready_prs"] == [key] and not restored["shadow"]["not_ready"]
+    assert restored["shadow"]["active"] == limit - 1
+    assert restored["allowed"] is (mode == "dual")
+    assert before == {p.name: p.read_bytes() for p in packet.parent.iterdir() if p.is_file()}
