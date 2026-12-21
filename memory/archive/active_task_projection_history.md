@@ -189,7 +189,6 @@ projection superseded them. History only; not current state.
 
 - AUTO-02b: review of 2113a85b CHANGES_REQUESTED (4 blocking); fixed in f42d5bee; re-review pending. <!-- memory_record_projection:active-task-summary:9af4c7692d0743bf0dfa57525d00ed2d55b1dc47b33fcea88ffdaf965d1bda9e -->
 
-- AUTO-01c part 2: independent re-review ACCEPT for HEAD b647e938 (fix d17e8a15); default-old reconfirmed; no PR merge without owner approval. <!-- memory_record_projection:active-task-summary:2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a -->
 
 - AUTO-03a: review of c9e92d3d CHANGES_REQUESTED (3 blocking, 1 should-fix); fixed in bc7f4fa6; re-review pending. <!-- memory_record_projection:active-task-summary:68eb0a7e8c1ad217a86eed85b247228071db53f1996217e013233e47d6817fa4 -->
 
