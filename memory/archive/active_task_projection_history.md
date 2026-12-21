@@ -185,6 +185,12 @@ projection superseded them. History only; not current state.
 
 - AUTO-01c part 2: independent re-review ACCEPT for HEAD b647e938 (fix d17e8a15); default-old reconfirmed; no PR merge without owner approval. <!-- memory_record_projection:active-task-summary:2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a -->
 
+- Milestone: AUTO-01c merged (#555, head 01ed473b, merge fd7e6d01) under Owner exact-HEAD authorization; dual queue implemented default-old, not enabled. Next: AUTO-02b. <!-- memory_record_projection:active-task-summary:b04d9eafd6d7bcf57ff3e6d09b29da4f76901d9aaa5265e3b59dc39abc81b871 -->
+
+- AUTO-02b: review of 2113a85b CHANGES_REQUESTED (4 blocking); fixed in f42d5bee; re-review pending. <!-- memory_record_projection:active-task-summary:9af4c7692d0743bf0dfa57525d00ed2d55b1dc47b33fcea88ffdaf965d1bda9e -->
+
+- AUTO-01c part 2: independent re-review ACCEPT for HEAD b647e938 (fix d17e8a15); default-old reconfirmed; no PR merge without owner approval. <!-- memory_record_projection:active-task-summary:2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a -->
+
 - AUTO-03a: review of c9e92d3d CHANGES_REQUESTED (3 blocking, 1 should-fix); fixed in bc7f4fa6; re-review pending. <!-- memory_record_projection:active-task-summary:68eb0a7e8c1ad217a86eed85b247228071db53f1996217e013233e47d6817fa4 -->
 
 - AUTO-03a: re-review of f8f9eebb CHANGES_REQUESTED (1 blocking, 2 should-fix); fixed in d2d651de; re-review pending. <!-- memory_record_projection:active-task-summary:91dbe293ceaddc9160b5fa5889c68e2a09024d79f185e486ceba27ba0b78fb6f -->

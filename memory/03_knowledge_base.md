@@ -860,6 +860,13 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Test evidence: 425 passed (dispatch integration, dual queue, ready shadow); live read-only check on #553 showed isRequired marking exactly the 3 branch-protection checks, also on non-head merge commit 86fab1a6.
 - Daily record: memory/2026-12-20.md (memory_record, commits 412a913c, d17e8a15)
 
+## CANDIDATE / UNREVIEWED: A shadow-first check must not let its own failures reach live decisions
+- Root cause: AUTO-02b wired the Mission grant result into advance() ahead of the existing route checks and read absent inputs as neutral: a PLAN read failure became UNKNOWN and blocked live dispatch while the feature was off, a missing retry count became zero, and budget was reserved for routes the caller later refused.
+- Fix: A malformed or duplicate enablement declaration is UNKNOWN. A PLAN read failure stays shadow-only only while the advance has never observed enablement or UNKNOWN; after that observation it is UNKNOWN and holds Mission dispatch. Missing counts hold. Hold whole slices (§2.3, §2.5). Allocate budget only after authorization, route status and capacity.
+- Fix commit: f42d5bee, f5bd62cb (observed enablement survives read failures; retries capped per slice)
+- Test evidence: 631 passed; 33 of 45 new cases fail on 2113a85b.
+- Daily record: memory/2026-12-21.md (memory_record, commits f42d5bee, f5bd62cb)
+
 ## CANDIDATE / UNREVIEWED: Classify structured files by parsing them, not by line text
 - Root cause: AUTO-03a decided whether a Dependabot workflow diff only changed action pins by matching lines as text, so a uses-like line inside a run heredoc and a YAML-breaking indentation change both passed; it also trusted the commit author alone, so a human committer could add commits.
 - Fix: Fetch each workflow at exact base and head SHAs, parse both with yaml.safe_load, require equality after removing step uses values, and require Dependabot author, committer and a valid signature on every commit; anything unverifiable counts as ordinary WIP.

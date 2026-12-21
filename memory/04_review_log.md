@@ -6252,6 +6252,28 @@ boundary from which future accepted-design edits can be diffed.
 - Next action: Exact-HEAD confirmation that this record commit changes only memory; then AUTO-01c awaits owner merge decision for PR #555.
 - PLAN reconciliation: `not_applicable`
 
+<!-- memory_record_projection:review-log:9af4c7692d0743bf0dfa57525d00ed2d55b1dc47b33fcea88ffdaf965d1bda9e -->
+### Canonical memory checkpoint — cli-20261221-091802
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `9af4c7692d0743bf0dfa57525d00ed2d55b1dc47b33fcea88ffdaf965d1bda9e`
+- Commit binding: `f42d5bee` (bound)
+- Record: Review (Codex gpt-6.1-sol) of AUTO-02b 2113a85b: 4 blocking: PLAN read failure blocked live dispatch while disabled; missing retry count treated as zero; local HOLD did not hold the whole slice; budget allocated before caller authorization. A 5th item (docs changed) came from an ambiguous review prompt and needs no fix. Fix f42d5bee: read failures shadow-only (live equal to fd7e6d01), retry uses Run State attempts with missing count holding, slice-level HOLD with independent slices continuing, budget after authorization. WIP note: open PRs 0 at start; cross-machine unopened candidates UNKNOWN; Owner instructed start.
+- Validation boundary: PASS: 631 passed (auto02b, auto01b/01c, plan_current_state); verify_grant_section V1-V3; 33 of 45 new cases fail on 2113a85b
+- Next action: Independent re-review of AUTO-02b to exact-HEAD ACCEPT, then open PR; merge and enablement need Owner.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:b0e8b5188627207ccc24a0fefeec449818cf87d87a26f34e53e8ee5efcc7c5e2 -->
+### Canonical memory checkpoint — cli-20261221-095950
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `b0e8b5188627207ccc24a0fefeec449818cf87d87a26f34e53e8ee5efcc7c5e2`
+- Commit binding: `f5bd62cb` (bound)
+- Record: Re-review (Codex gpt-6.1-sol) of AUTO-02b 1724ef24: prior items 1 (disabled case), 3, 4 fixed; 128 default-old differential pairs equal to fd7e6d01. New blocking: after observed enablement a later PLAN read failure fell back to old and bypassed revocation; retry/repair counted per route so serial retries across stages exceeded the slice limit. Fix f5bd62cb: observed enablement makes later read failures UNKNOWN; retries summed per slice with in-cycle ordering; cross-packet slices need a Controller count or hold.
+- Validation boundary: PASS: 669 passed (auto02b, auto01b/01c, plan_current_state); verify_grant_section V1-V3; 26 of 38 new cases fail on 1724ef24
+- Next action: Independent re-review of AUTO-02b to exact-HEAD ACCEPT, then open PR.
+- PLAN reconciliation: `not_applicable`
+
 <!-- memory_record_projection:review-log:68eb0a7e8c1ad217a86eed85b247228071db53f1996217e013233e47d6817fa4 -->
 ### Canonical memory checkpoint — cli-20261221-093336
 
