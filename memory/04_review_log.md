@@ -6262,3 +6262,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 598 passed (auto03a, plan_current_state, auto01b/01c suites); 39 of 42 new cases fail on c9e92d3d
 - Next action: Independent re-review of AUTO-03a to exact-HEAD ACCEPT, then open PR; adoption, cap value and enablement are Owner decisions.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:91dbe293ceaddc9160b5fa5889c68e2a09024d79f185e486ceba27ba0b78fb6f -->
+### Canonical memory checkpoint — cli-20261221-101006
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `91dbe293ceaddc9160b5fa5889c68e2a09024d79f185e486ceba27ba0b78fb6f`
+- Commit binding: `d2d651de` (bound)
+- Record: Re-review (Codex gpt-6.1-sol) of AUTO-03a f8f9eebb: prior 4 items fixed; new blocking: yaml.safe_load silently overwrote duplicate keys, letting an edited run heredoc escape comparison; should-fix: comparison used base tip not merge-base (false rejection); enabled/malformed modes overflowed the default summary. Fix d2d651de: strict SafeLoader (duplicate keys, anchors, aliases, merge keys, multi-document rejected), merge-base comparison, count-only default summary in all modes.
+- Validation boundary: PASS: 616 passed (auto03a, plan_current_state, auto01b/01c suites); 16 of 18 new cases fail on f8f9eebb
+- Next action: Independent re-review of AUTO-03a to exact-HEAD ACCEPT, then open PR.
+- PLAN reconciliation: `not_applicable`

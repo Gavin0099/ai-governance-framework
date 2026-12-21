@@ -863,6 +863,6 @@ mechanism checks another, with the green result read as evidence for the prose.
 ## CANDIDATE / UNREVIEWED: Classify structured files by parsing them, not by line text
 - Root cause: AUTO-03a decided whether a Dependabot workflow diff only changed action pins by matching lines as text, so a uses-like line inside a run heredoc and a YAML-breaking indentation change both passed; it also trusted the commit author alone, so a human committer could add commits.
 - Fix: Fetch each workflow at exact base and head SHAs, parse both with yaml.safe_load, require equality after removing step uses values, and require Dependabot author, committer and a valid signature on every commit; anything unverifiable counts as ordinary WIP.
-- Fix commit: bc7f4fa6
+- Fix commit: bc7f4fa6, d2d651de (strict loader rejects duplicate keys, aliases and multi-document; compare from merge-base)
 - Test evidence: 598 passed; 39 of 42 new cases fail on c9e92d3d.
-- Daily record: memory/2026-12-21.md (memory_record, commit bc7f4fa6)
+- Daily record: memory/2026-12-21.md (memory_record, commits bc7f4fa6, d2d651de)

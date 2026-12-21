@@ -184,3 +184,5 @@ projection superseded them. History only; not current state.
 - AUTO-01c: review of cfe5c8c5 CHANGES_REQUESTED (2 blocking: Ready dropped app identity; merge fallback let other-source statuses satisfy app-bound checks); fixed in d17e8a15. <!-- memory_record_projection:active-task-summary:24057e08ded6ad5b5a59d834e03989b75ad77e12db76b90e46fa4c5053de6ce9 -->
 
 - AUTO-01c part 2: independent re-review ACCEPT for HEAD b647e938 (fix d17e8a15); default-old reconfirmed; no PR merge without owner approval. <!-- memory_record_projection:active-task-summary:2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a -->
+
+- AUTO-03a: review of c9e92d3d CHANGES_REQUESTED (3 blocking, 1 should-fix); fixed in bc7f4fa6; re-review pending. <!-- memory_record_projection:active-task-summary:68eb0a7e8c1ad217a86eed85b247228071db53f1996217e013233e47d6817fa4 -->
