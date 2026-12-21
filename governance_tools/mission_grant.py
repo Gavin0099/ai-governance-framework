@@ -241,10 +241,11 @@ def _request_reason(grant, item, request, dependencies_merged, usage):
         return "unapproved dependency"
     if any(dependencies_merged.get(dep) is not True for dep in item["dependencies"]):
         return "approved dependency has not verifiably merged"
-    retry = request.get("retry", 0)
-    if (type(retry) is not int or retry < 0 or retry > item["repairs"]["max_retries"]
-            or ((retry or request.get("repair") is True or operation in {"repair", "retry"})
-                and item["repairs"]["allowed"] is not True)):
+    retry = request.get("retry")
+    retrying = request.get("repair") is True or operation in {"repair", "retry"} or bool(retry)
+    if (("retry" in request and (type(retry) is not int or retry < 0))
+            or (retrying and (type(retry) is not int or retry >= item["repairs"]["max_retries"]
+                             or item["repairs"]["allowed"] is not True))):
         return "repair or retry outside grant"
     if request.get("conditions_satisfied") is not True:
         return "slice conditions or lifecycle not verified by Controller"
@@ -308,6 +309,7 @@ def evaluate_grant(grant_bytes, packet_missions, *, now, approved_grant_sha256=N
             item = approved[slice_id]
             outcomes = []
             slice_estimate = 0
+            slice_shared_estimate = 0
             for request in (row for row in requests if row["slice_id"] == slice_id):
                 try:
                     reason = _request_reason(grant, item, request, dependencies_merged or {}, (slice_usage or {}).get(slice_id))
@@ -320,16 +322,24 @@ def evaluate_grant(grant_bytes, packet_missions, *, now, approved_grant_sha256=N
                     reason = "requested shared budget usage unknown"
                 if not reason and (_amount(slice_usage[slice_id]["used"]) + slice_estimate + _amount(local) > _amount(item["budget"]["limit"])):
                     reason = "slice budget would be exceeded by simultaneous requests"
-                if not reason and _amount(mission_usage["used"]) + shared_estimate + _amount(shared) > _amount(grant["mission_budget"]["limit"]):
+                if not reason and (_amount(mission_usage["used"]) + shared_estimate + slice_shared_estimate
+                                   + _amount(shared) > _amount(grant["mission_budget"]["limit"])):
                     reason = "shared Mission budget would be exceeded"
                 if not reason:
-                    shared_estimate += _amount(shared)
+                    slice_shared_estimate += _amount(shared)
                     slice_estimate += _amount(local)
                 outcomes.append({"request_id": request["request_id"], "decision": "LOCAL_HOLD" if reason else "START",
                                  "reason": reason or "within current grant"})
-            eligible = any(row["decision"] == "START" for row in outcomes)
+            held = next((row["reason"] for row in outcomes if row["decision"] == "LOCAL_HOLD"), None)
+            eligible = bool(outcomes) and held is None
+            if eligible:
+                shared_estimate += slice_shared_estimate
+            elif held:
+                for row in outcomes:
+                    if row["decision"] == "START":
+                        row.update(decision="LOCAL_HOLD", reason="slice held: " + held)
             result["slices"].append({"slice_id": slice_id, "decision": "START" if eligible else "LOCAL_HOLD",
-                                     "reason": "eligible request" if eligible else "no eligible request", "requests": outcomes})
+                                     "reason": "eligible requests" if eligible else held or "no eligible request", "requests": outcomes})
         result.update(decision="START" if any(row["decision"] == "START" for row in result["slices"]) else "STOP",
                       reason="eligible slice available" if any(row["decision"] == "START" for row in result["slices"]) else "no eligible slice; stop")
     except (ValueError, KeyError, TypeError, AttributeError, UnicodeError, OverflowError, RecursionError) as error:

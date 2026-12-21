@@ -442,7 +442,11 @@ The request's repository comes from packet identity, paths from route
 and tools/capabilities from explicit route `tools` and `required_capabilities`
 lists. Fallback must name an allowed model/tool combination. Repair lanes also
 need the grant's repair permission. The checker does not infer these values from
-prompts. General-grant operation names are limited to `implement_patch`,
+prompts. A repair/retry also requires a known nonnegative count of prior attempts,
+strictly below `repairs.max_retries`; zero as the limit allows none. A missing
+count grants no repair/retry authority. `advance` counts that route's entries in
+the existing trusted Run State `advance.attempts`, without a second counter or
+trusting a packet's retry claim. General-grant operation names are limited to `implement_patch`,
 `test_candidate`, `review_candidate`, `read_git_head`, `repair`, `retry`, `commit`,
 `push_own_branch`, `create_pr` and `move_to_ready`. Delivery permissions must also
 be true; all other operations, including merge, safety relaxation, credentials,
@@ -461,14 +465,18 @@ until a trusted Controller supplies facts through the `advance` entry point.
 
 | Decision | Meaning |
 |---|---|
-| `START` | At least one bound slice has an eligible request; other gates still apply. |
-| `LOCAL_HOLD` | Only that slice/request lacks authority, a merged dependency or known slice budget; independent eligible work remains available. |
+| `START` | At least one bound slice has requests and all of its supplied requests qualify; other gates still apply. |
+| `LOCAL_HOLD` | A request lacks authority, a merged dependency or known slice budget, so all supplied requests in that slice are held; independent eligible slices remain available. |
 | `MISSION_HOLD` | No new work under this Mission: missing/invalid/expired/revoked grant, unknown global HOLD state, global HOLD, or unknown/exhausted shared budget. |
 | `STOP` | None of the supplied bound slices has an eligible request; stop selecting work. |
 
 The report lists slice and request decisions with reasons and always reports
 `merge_authorized: false`. Simultaneous requests are checked together against
-both limits. The Controller serializes admission and refreshes the existing
+both limits. Enabled dispatch applies caller authorization, route readiness and
+available reservation capacity before allocating estimates. A denied route or a
+route that cannot reserve takes no estimated budget. If any request fails, its
+whole slice is held and its provisional estimates are released before evaluating
+the next independent slice. The Controller serializes admission and refreshes the existing
 usage source after reservations/settlement; this check is neither a distributed
 scheduler nor an in-flight spending cap. Already-running work may settle and is
 reconciled; expiry/revocation prevents the next operation, without replaying an
@@ -485,9 +493,13 @@ The independent enablement switch belongs only in the Framework PLAN's
 Use a valid calendar date and literal wording/punctuation. Absence, or `停用`
 instead of `啟用`, gives `mode=old`: all live dispatch results stay unchanged and
 only `mission_grant` shadow fields are added. Code-fenced examples do not enable
-anything. Malformed/duplicate declarations or an unreadable/ambiguous source give
-`mode=UNKNOWN` and prevent new Mission dispatches before reservation. `mode_basis`
-identifies the source or error. Enabling the dual queue does not enable grants.
+anything. An observed malformed/duplicate declaration (including a declaration
+outside a single unambiguous WIP section) gives `mode=UNKNOWN` and prevents new
+Mission dispatches before reservation. A source read/decode failure or a source
+that changes during the query supplies no enablement evidence: live dispatch
+stays default-old, and `mode_basis` reports the source error only in shadow.
+Absence of a Mission declaration stays default-old even without a WIP section.
+Enabling the dual queue does not enable grants.
 
 Rollback: change the single declaration to `停用`, or remove it, under Owner
 authority. The next observation returns to default-old dispatch; shadow checks

@@ -209,7 +209,7 @@ def test_delivery_permission_must_be_explicit(permission):
 
 def test_allowed_fallback_repair_and_retry_are_not_overblocked():
     assert evaluate(requests=[request(model="fallback", fallback=True)])["decision"] == "START"
-    assert evaluate(requests=[request(operation="repair", retry=2)])["decision"] == "START"
+    assert evaluate(requests=[request(operation="repair", retry=1)])["decision"] == "START"
     spec = specification()
     spec["slices"][0]["repairs"]["allowed"] = False
     assert evaluate(spec, requests=[request(repair=True)])["decision"] == "STOP"
@@ -224,9 +224,9 @@ def test_budget_boundary_and_combined_reservations():
     assert evaluate(slice_usage={"a": usage(16)})["decision"] == "START"
     assert evaluate(slice_usage={"a": usage(20)})["decision"] == "STOP"
     result = evaluate(slice_usage={"a": usage(16)}, requests=[request(), request(identifier="check/worker")])
-    assert [row["decision"] for row in result["slices"][0]["requests"]] == ["START", "LOCAL_HOLD"]
+    assert [row["decision"] for row in result["slices"][0]["requests"]] == ["LOCAL_HOLD", "LOCAL_HOLD"]
     result = evaluate(mission_usage=usage(96), requests=[request(), request(identifier="check/worker")])
-    assert [row["decision"] for row in result["slices"][0]["requests"]] == ["START", "LOCAL_HOLD"]
+    assert [row["decision"] for row in result["slices"][0]["requests"]] == ["LOCAL_HOLD", "LOCAL_HOLD"]
 
 
 def test_different_slice_and_mission_units_require_both_estimates():
@@ -313,14 +313,14 @@ def packet(directory, section=None, *, outside=False):
     return path
 
 
-def invoke(path, context=None):
+def invoke(path, context=None, *, authorize=lambda *_: True):
     calls = []
     before = (path.parent / "run-state.md").read_bytes()
     def dispatch(*args):
         calls.append(args)
         return {"status": "COMPLETED", "evidence_ref": "fixture:adapter"}
     result = status.advance(path, approved_packet_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                            authorize=lambda *_: True, dispatch=dispatch, mission_context=context)
+                            authorize=authorize, dispatch=dispatch, mission_context=context)
     return result, calls, before == (path.parent / "run-state.md").read_bytes()
 
 
@@ -348,11 +348,11 @@ def test_default_old_preserves_complete_live_result_calls_and_state(tmp_path, mo
     assert results[0] == results[1] and calls[0] == calls[1] and states[0] == states[1]
 
 
-def test_enabled_valid_grant_dispatches_through_existing_route_hold_isolation(tmp_path, enabled):
+def test_enabled_local_hold_stops_all_routes_in_same_slice(tmp_path, enabled):
     payload = encode(specification())
-    result, calls, _ = invoke(packet(tmp_path / "p", reference(payload), outside=True), lambda: facts(payload))
-    assert [call[1]["stage"] for call in calls] == ["check"]
-    assert [row["status"] for row in result["advance"]["routes"]] == ["HOLD", "COMPLETED"]
+    result, calls, unchanged = invoke(packet(tmp_path / "p", reference(payload), outside=True), lambda: facts(payload))
+    assert not calls and unchanged and not result["advance"]["attempts"]
+    assert [row["status"] for row in result["advance"]["routes"]] == ["HOLD", "HOLD"]
     assert not result["commit_authorized"] and not result["push_authorized"]
 
 
@@ -447,3 +447,183 @@ def test_invalid_or_duplicate_enablement_is_unknown_and_cannot_dispatch(tmp_path
     payload = encode(specification())
     result, calls, unchanged = invoke(packet(tmp_path / "p", reference(payload)), lambda: facts(payload))
     assert result["mission_grant"]["mode"] == "UNKNOWN" and not calls and unchanged
+
+
+@pytest.mark.parametrize("source", ["missing", "directory", "permission", "decode", "changed"])
+def test_plan_read_failure_preserves_default_old_live_result_calls_and_state(tmp_path, monkeypatch, source):
+    plan = tmp_path / "source.md"
+    if source == "directory":
+        plan.mkdir()
+    elif source == "decode":
+        plan.write_bytes(b"\xff")
+    elif source in {"permission", "changed"}:
+        plan.write_text("# PLAN\n", encoding="utf-8")
+    if source == "permission":
+        read = type(plan).read_bytes
+        def denied(path):
+            if path == plan:
+                raise PermissionError("fixture:PLAN unreadable")
+            return read(path)
+        monkeypatch.setattr(type(plan), "read_bytes", denied)
+    read_mode = current.mission_grant_mode
+    build = current.build_plan_summary
+    def query(_):
+        if source != "changed":
+            return read_mode(plan)
+        def changed(path, root):
+            result = build(path, root)
+            result["source"]["sha256"] = "0" * 64
+            return result
+        with monkeypatch.context() as scoped:
+            scoped.setattr(current, "build_plan_summary", changed)
+            return read_mode(plan)
+    monkeypatch.setattr(current, "mission_grant_mode", query)
+    monkeypatch.setattr(status, "_current_time", lambda _: NOW.isoformat())
+    payload = encode(specification())
+    snapshots = []
+    for name, section in (("legacy", None), ("shadow", reference(payload))):
+        ids = iter([UUID(int=1), UUID(int=2)])
+        monkeypatch.setattr(status, "uuid4", lambda: next(ids))
+        path = packet(tmp_path / name, section)
+        result, calls, _ = invoke(path)
+        if section:
+            report = result.pop("mission_grant")
+            assert report["mode"] == "old" and "source unavailable" in report["mode_basis"]
+        state = status._json_block(status._section(path.parent / "run-state.md", "routing observations"))
+        state["advance"].pop("packet_sha256")
+        snapshots.append((result, sorted(calls, key=lambda row: row[1]["stage"]), state))
+    assert snapshots[0] == snapshots[1] and len(snapshots[1][1]) == 2
+
+
+@pytest.mark.parametrize("declaration,mode,starts", [
+    ("", "old", 2),
+    ("- Mission grant: enabled", "UNKNOWN", 0),
+    ("- Mission grant：啟用；依據 2026-12-20 Owner 裁決。\n" * 2, "UNKNOWN", 0),
+    ("- Mission grant：啟用；依據 2026-12-20 Owner 裁決。", "enabled", 0),
+    ("- Mission grant：停用；依據 2026-12-20 Owner 裁決。", "old", 2),
+])
+def test_plan_declaration_live_semantics(tmp_path, monkeypatch, declaration, mode, starts):
+    plan = plan_file(tmp_path, declaration)
+    read_mode = current.mission_grant_mode
+    monkeypatch.setattr(current, "mission_grant_mode", lambda _: read_mode(plan))
+    result, calls, unchanged = invoke(packet(tmp_path / "p", "- mission_id: broken\n"))
+    assert result["mission_grant"]["mode"] == mode and len(calls) == starts
+    assert unchanged == (starts == 0)
+
+
+def test_plan_without_wip_or_mission_declaration_is_default_old(tmp_path):
+    plan = tmp_path / "PLAN.md"
+    plan.write_text("# PLAN\n", encoding="utf-8")
+    assert current.mission_grant_mode(plan)[0] == "old"
+
+
+@pytest.mark.parametrize("operation", ["retry", "repair"])
+@pytest.mark.parametrize("limit,count,expected", [
+    (0, "missing", "STOP"), (0, 0, "STOP"), (2, "missing", "STOP"),
+    (2, None, "STOP"), (2, 2, "STOP"), (2, 1, "START"), (2, 0, "START"),
+])
+def test_retry_requires_known_count_below_limit(operation, limit, count, expected):
+    spec = specification()
+    spec["slices"][0]["repairs"]["max_retries"] = limit
+    changes = {} if count == "missing" else {"retry": count}
+    result = evaluate(spec, requests=[request(operation=operation, **changes)])
+    assert result["decision"] == expected
+    if expected == "STOP":
+        assert "retry" in first_reason(result)
+
+
+@pytest.mark.parametrize("changes", [
+    {"paths": ["outside/file"]}, {"model": "other"}, {"operation": "merge"},
+    {"estimated_usage": {}}, {"operation": "retry"},
+])
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_local_hold_is_atomic_for_slice_and_releases_shared_estimates(changes, bad_first):
+    spec = specification()
+    spec["slices"].append(slice_spec("b"))
+    spec["mission_budget"] = budget(4)
+    payload = encode(spec)
+    same_slice = [request(**changes), request(identifier="check/worker")]
+    if not bad_first:
+        same_slice.reverse()
+    result = evaluate(payload=payload, sections=[reference(payload), reference(payload, "b")],
+                      requests=same_slice + [request("b", "other/worker")])
+    assert [row["decision"] for row in result["slices"]] == ["LOCAL_HOLD", "START"]
+    assert [row["decision"] for row in result["slices"][0]["requests"]] == ["LOCAL_HOLD"] * 2
+    assert result["slices"][1]["requests"][0]["decision"] == "START"
+
+
+def rewrite_routes(path, edit):
+    document = path.read_text(encoding="utf-8")
+    _, routing = status._packet(document)
+    edit(routing["routes"])
+    match = status._section_match(document, "routing")
+    block = status._json_block_match(match[1])
+    offset = match.start(1)
+    path.write_text(document[:offset + block.start(1)] + json.dumps(routing) + "\n"
+                    + document[offset + block.end(1):], encoding="utf-8")
+
+
+@pytest.mark.parametrize("count,limit,expected", [(0, 0, "LOCAL_HOLD"), (2, 2, "LOCAL_HOLD"),
+                                                  (1, 2, "START"), (None, 2, "LOCAL_HOLD")])
+def test_grant_report_uses_existing_run_state_route_attempt_count(tmp_path, enabled, count, limit, expected):
+    spec = specification()
+    spec["slices"][0]["repairs"]["max_retries"] = limit
+    payload = encode(spec)
+    path = packet(tmp_path / "p", reference(payload))
+    rewrite_routes(path, lambda routes: routes[0].update(operation="retry", retry=0))
+    document = path.read_text(encoding="utf-8")
+    _, routing = status._packet(document)
+    state = {} if count is None else {"advance": {"attempts": [
+        {"stage": "build", "role": "worker", "attempt_id": str(index)} for index in range(count)
+    ] + [{"stage": "other", "role": "worker"}]}}
+    report = status._mission_grant_report(document, routing, lambda: facts(payload),
+                                          {("build", "worker")}, state=state)
+    assert report["shadow"]["slices"][0]["requests"][0]["decision"] == expected
+
+
+def test_enabled_retry_zero_limit_holds_before_reservation(tmp_path, enabled):
+    spec = specification()
+    spec["slices"][0]["repairs"]["max_retries"] = 0
+    payload = encode(spec)
+    path = packet(tmp_path / "p", reference(payload))
+    rewrite_routes(path, lambda routes: routes[0].update(operation="retry"))
+    result, calls, unchanged = invoke(path, lambda: facts(payload))
+    assert not calls and unchanged and not result["advance"]["attempts"]
+
+
+@pytest.mark.parametrize("denial", ["false", "raises"])
+@pytest.mark.parametrize("remaining", ["slice", "mission"])
+def test_budget_only_counts_caller_authorized_reservations(tmp_path, enabled, denial, remaining):
+    payload = encode(specification())
+    path = packet(tmp_path / "p", reference(payload))
+    def authorize(task_id, route, profile):
+        if route["stage"] == "build":
+            if denial == "raises":
+                raise ValueError("fixture:caller policy unavailable")
+            return False
+        return True
+    inputs = facts(payload)
+    if remaining == "slice":
+        inputs["slice_usage"] = {"a": usage(16)}
+    else:
+        inputs["mission_usage"] = usage(96)
+    result, calls, _ = invoke(path, lambda: inputs, authorize=authorize)
+    assert [call[1]["stage"] for call in calls] == ["check"]
+    assert [row["status"] for row in result["advance"]["routes"]] == ["HOLD", "COMPLETED"]
+    assert len(result["advance"]["attempts"]) == 1
+
+
+def test_budget_excludes_routes_waiting_for_reservation_capacity(tmp_path, enabled):
+    spec = specification()
+    spec["slices"][0]["budget"] = budget(8)
+    payload = encode(spec)
+    path = packet(tmp_path / "p", reference(payload))
+    def add_third(routes):
+        routes.append(dict(routes[1], stage="third", write_paths=["out/third"]))
+    rewrite_routes(path, add_third)
+    inputs = facts(payload)
+    inputs["estimated_usage"]["third/worker"] = {"tokens": 4}
+    snapshots = iter([inputs, dict(inputs, global_hold=True), dict(inputs, global_hold=True)])
+    result, calls, _ = invoke(path, lambda: next(snapshots))
+    assert sorted(call[1]["stage"] for call in calls) == ["build", "check"]
+    assert [row["status"] for row in result["advance"]["routes"]] == ["COMPLETED", "COMPLETED", "HOLD"]
