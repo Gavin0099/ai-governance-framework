@@ -748,14 +748,19 @@ def build_state(path, packets=(), *, now=None, runner=None, maintenance_details=
     if maintenance_details:
         state["maintenance"] = maintenance
     elif maintenance_count or mode != "off":
-        state["maintenance"] = f"{maintenance_count} mode={mode}"
+        # Keep the default summary within its shared budget: a bare count is
+        # off, '+' is on, '?' is an invalid/duplicate declaration. Full mode
+        # names, reasons and PR evidence remain in --maintenance-details.
+        suffix = {"off": "", "on": "+", UNKNOWN: "?"}[mode]
+        state["wip"]["maint"] = f"{maintenance_count}{suffix}" if suffix else maintenance_count
     return state
 
 
 def format_human(state):
     lines = ["Current State"]
+    maintenance_visible = "maint" in state.get("wip", {}) or "maintenance" in state
     for key, value in state.items():
-        if key == "source" and isinstance(value, dict):
+        if maintenance_visible and key == "source" and isinstance(value, dict):
             digest = value.get("sha256")
             if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
                 # The full fingerprint remains in the state/JSON evidence.

@@ -1,0 +1,118 @@
+{
+  "commit": "fd7e6d011cafb7b41acefea397f472094547c07b",
+  "plan_blob": "f18e6ad5a09436e4206e902724ff12e2da305583",
+  "queried_at": "2026-12-21T03:00:00+00:00",
+  "note": "Captured offline from the named commit with T0(0..4), including the CLI trailing newline. Only the PLAN byte fingerprint is replaced by <PLAN_SHA256> for checkout newline portability.",
+  "disabled_outputs": [
+    {
+      "human": "Current State\nNorth Star: M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。\nPriority: #334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。\nMode: F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。\nActive Work: UNKNOWN\nWIP: global=UNKNOWN open_prs=0 reason=跨庫及未開 PR 候選未完整去重\nNext Action: 先核對未開 PR 的候選與授權。核對 Framework 候選並去重；未知時不放行新工作。\nRestrictions: Owner 決定方向與授權。只限原範圍與預算，達上限即停。 Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。\nSource: sha256=<PLAN_SHA256> queried_at=2026-12-21T03:00:00+00:00 freshness=FRESH capability_ref=PLAN.md:112\n",
+      "json": "{\"north_star\": \"M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。\", \"priority\": \"#334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。\", \"mode\": \"F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。\", \"active_work\": [], \"wip\": {\"global\": \"UNKNOWN\", \"open_prs\": 0, \"reason\": \"跨庫及未開 PR 候選未完整去重\"}, \"next_action\": \"先核對未開 PR 的候選與授權。核對 Framework 候選並去重；未知時不放行新工作。\", \"restrictions\": \"Owner 決定方向與授權。只限原範圍與預算，達上限即停。 Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。\", \"source\": {\"sha256\": \"<PLAN_SHA256>\", \"queried_at\": \"2026-12-21T03:00:00+00:00\", \"freshness\": \"FRESH\", \"capability_ref\": \"PLAN.md:112\"}}\n"
+    },
+    {
+      "human": "Current State\nNorth Star: M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。\nPriority: #334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。\nMode: F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。\nActive Work: #547 Open aaaaaaaa CI=SUCCESS:1\nWIP: global=UNKNOWN open_prs=1 reason=跨庫及未開 PR 候選未完整去重\nNext Action: 先核對現有 PR。核對 Framework 候選並去重；未知時不放行新工作。\nRestrictions: Owner 決定方向與授權。只限原範圍與預算，達上限即停。 Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。\nSource: sha256=<PLAN_SHA256> queried_at=2026-12-21T03:00:00+00:00 freshness=FRESH capability_ref=PLAN.md:112\n",
+      "json": "{\"north_star\": \"M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。\", \"priority\": \"#334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。\", \"mode\": \"F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。\", \"active_work\": [\"#547 Open aaaaaaaa CI=SUCCESS:1\"], \"wip\": {\"global\": \"UNKNOWN\", \"open_prs\": 1, \"reason\": \"跨庫及未開 PR 候選未完整去重\"}, \"next_action\": \"先核對現有 PR。核對 Framework 候選並去重；未知時不放行新工作。\", \"restrictions\": \"Owner 決定方向與授權。只限原範圍與預算，達上限即停。 Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。\", \"source\": {\"sha256\": \"<PLAN_SHA256>\", \"queried_at\": \"2026-12-21T03:00:00+00:00\", \"freshness\": \"FRESH\", \"capability_ref\": \"PLAN.md:112\"}}\n"
+    },
+    {
+      "human": "Current State\nNorth Star: M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。\nPriority: #334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。\nMode: F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。\nActive Work: #547 Open aaaaaaaa CI=SUCCESS:1 / #548 Open aaaaaaaa CI=SUCCESS:1\nWIP: global=UNKNOWN open_prs=2 reason=跨庫及未開 PR 候選未完整去重\nNext Action: 先核對現有 PR。核對 Framework 候選並去重；未知時不放行新工作。\nRestrictions: Owner 決定方向與授權。只限原範圍與預算，達上限即停。 Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。\nSource: sha256=<PLAN_SHA256> queried_at=2026-12-21T03:00:00+00:00 freshness=FRESH capability_ref=PLAN.md:112\n",
+      "json": "{\"north_star\": \"M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。\", \"priority\": \"#334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。\", \"mode\": \"F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。\", \"active_work\": [\"#547 Open aaaaaaaa CI=SUCCESS:1\", \"#548 Open aaaaaaaa CI=SUCCESS:1\"], \"wip\": {\"global\": \"UNKNOWN\", \"open_prs\": 2, \"reason\": \"跨庫及未開 PR 候選未完整去重\"}, \"next_action\": \"先核對現有 PR。核對 Framework 候選並去重；未知時不放行新工作。\", \"restrictions\": \"Owner 決定方向與授權。只限原範圍與預算，達上限即停。 Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。\", \"source\": {\"sha256\": \"<PLAN_SHA256>\", \"queried_at\": \"2026-12-21T03:00:00+00:00\", \"freshness\": \"FRESH\", \"capability_ref\": \"PLAN.md:112\"}}\n"
+    },
+    {
+      "human": "Current State\nNorth Star: M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。\nPriority: #334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。\nMode: F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。\nActive Work: #547 Open aaaaaaaa CI=SUCCESS:1 / #548 Open aaaaaaaa CI=SUCCESS:1 / #549 Open aaaaaaaa CI=SUCCESS:1\nWIP: global=UNKNOWN open_prs=3 reason=跨庫及未開 PR 候選未完整去重\nNext Action: 先核對現有 PR。核對 Framework 候選並去重；未知時不放行新工作。\nRestrictions: Owner 決定方向與授權。只限原範圍與預算，達上限即停。 Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。\nSource: sha256=<PLAN_SHA256> queried_at=2026-12-21T03:00:00+00:00 freshness=FRESH capability_ref=PLAN.md:112\n",
+      "json": "{\"north_star\": \"M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。\", \"priority\": \"#334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。\", \"mode\": \"F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。\", \"active_work\": [\"#547 Open aaaaaaaa CI=SUCCESS:1\", \"#548 Open aaaaaaaa CI=SUCCESS:1\", \"#549 Open aaaaaaaa CI=SUCCESS:1\"], \"wip\": {\"global\": \"UNKNOWN\", \"open_prs\": 3, \"reason\": \"跨庫及未開 PR 候選未完整去重\"}, \"next_action\": \"先核對現有 PR。核對 Framework 候選並去重；未知時不放行新工作。\", \"restrictions\": \"Owner 決定方向與授權。只限原範圍與預算，達上限即停。 Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。\", \"source\": {\"sha256\": \"<PLAN_SHA256>\", \"queried_at\": \"2026-12-21T03:00:00+00:00\", \"freshness\": \"FRESH\", \"capability_ref\": \"PLAN.md:112\"}}\n"
+    },
+    {
+      "human": "Current State\nNorth Star: M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。\nPriority: #334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。\nMode: F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。\nActive Work: #547 Open aaaaaaaa CI=SUCCESS:1 / #548 Open aaaaaaaa CI=SUCCESS:1 / #549 Open aaaaaaaa CI=SUCCESS:1 / #550 Open aaaaaaaa CI=SUCCESS:1\nWIP: global=UNKNOWN open_prs=4 reason=跨庫及未開 PR 候選未完整去重\nNext Action: 先核對現有 PR。核對 Framework 候選並去重；未知時不放行新工作。\nRestrictions: Owner 決定方向與授權。只限原範圍與預算，達上限即停。 Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。\nSource: sha256=<PLAN_SHA256> queried_at=2026-12-21T03:00:00+00:00 freshness=FRESH capability_ref=PLAN.md:112\n",
+      "json": "{\"north_star\": \"M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。\", \"priority\": \"#334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。\", \"mode\": \"F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。\", \"active_work\": [\"#547 Open aaaaaaaa CI=SUCCESS:1\", \"#548 Open aaaaaaaa CI=SUCCESS:1\", \"#549 Open aaaaaaaa CI=SUCCESS:1\", \"#550 Open aaaaaaaa CI=SUCCESS:1\"], \"wip\": {\"global\": \"UNKNOWN\", \"open_prs\": 4, \"reason\": \"跨庫及未開 PR 候選未完整去重\"}, \"next_action\": \"先核對現有 PR。核對 Framework 候選並去重；未知時不放行新工作。\", \"restrictions\": \"Owner 決定方向與授權。只限原範圍與預算，達上限即停。 Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。\", \"source\": {\"sha256\": \"<PLAN_SHA256>\", \"queried_at\": \"2026-12-21T03:00:00+00:00\", \"freshness\": \"FRESH\", \"capability_ref\": \"PLAN.md:112\"}}\n"
+    }
+  ],
+  "lengths": {
+    "disabled": [
+      {
+        "human": 680,
+        "json": 738
+      },
+      {
+        "human": 697,
+        "json": 764
+      },
+      {
+        "human": 731,
+        "json": 799
+      },
+      {
+        "human": 765,
+        "json": 834
+      },
+      {
+        "human": 799,
+        "json": 869
+      }
+    ],
+    "enabled": [
+      {
+        "human": 680,
+        "json": 738
+      },
+      {
+        "human": 697,
+        "json": 764
+      },
+      {
+        "human": 731,
+        "json": 799
+      },
+      {
+        "human": 765,
+        "json": 834
+      },
+      {
+        "human": 799,
+        "json": 869
+      }
+    ],
+    "malformed": [
+      {
+        "human": 680,
+        "json": 738
+      },
+      {
+        "human": 697,
+        "json": 764
+      },
+      {
+        "human": 731,
+        "json": 799
+      },
+      {
+        "human": 765,
+        "json": 834
+      },
+      {
+        "human": 799,
+        "json": 869
+      }
+    ],
+    "duplicate": [
+      {
+        "human": 680,
+        "json": 738
+      },
+      {
+        "human": 697,
+        "json": 764
+      },
+      {
+        "human": 731,
+        "json": 799
+      },
+      {
+        "human": 765,
+        "json": 834
+      },
+      {
+        "human": 799,
+        "json": 869
+      }
+    ]
+  }
+}

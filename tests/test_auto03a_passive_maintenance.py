@@ -7,7 +7,9 @@ from copy import deepcopy
 from dataclasses import replace
 import base64
 import difflib
+import hashlib
 import json
+from pathlib import Path
 import subprocess
 
 import pytest
@@ -369,11 +371,13 @@ def test_default_presentation_omits_inactive_maintenance_without_candidates(scop
     assert scope_plan.read_bytes() == before
 
 
-@pytest.mark.parametrize("declaration,mode", [(ON, "on"), ("- 被動維護：啟用", "UNKNOWN")])
-def test_presentation_keeps_enabled_or_invalid_mode_without_candidates(scope_plan, declaration, mode):
+@pytest.mark.parametrize("declaration,marker", [(ON, "0+"), ("- 被動維護：啟用", "0?"),
+                                               (ON + "\n" + ON, "0?")])
+def test_presentation_keeps_enabled_or_invalid_mode_without_candidates(scope_plan, declaration, marker):
     switch(scope_plan, declaration)
     state = current.build_state(scope_plan, now=NOW, runner=T0(0))
-    assert state["maintenance"] == f"0 mode={mode}"
+    assert state["wip"]["maint"] == marker
+    assert "maintenance" not in state
     assert state["wip"]["global"] == "UNKNOWN"
 
 
@@ -725,10 +729,15 @@ def test_rereview_all_summary_modes_stay_compact(tmp_path, monkeypatch, capsys, 
         current.main(["--format", fmt])
         compact = capsys.readouterr().out
         assert len(compact) <= budget
-        assert f"1 mode={mode}" in compact
+        marker = {"off": 1, "on": "1+", "UNKNOWN": "1?"}[mode]
+        if fmt == "human":
+            assert f"maint={marker}" in compact
+            assert "Maintenance:" not in compact
         assert "verified Dependabot" not in compact and "shadow_exempt_prs" not in compact
         if fmt == "json":
-            assert len(json.loads(compact)["source"]["sha256"]) == 64
+            state = json.loads(compact)
+            assert state["wip"]["maint"] == marker and "maintenance" not in state
+            assert len(state["source"]["sha256"]) == 64
     current.main(["--format", "json", "--maintenance-details"])
     detailed = json.loads(capsys.readouterr().out)
     assert detailed["maintenance"]["mode"] == mode
@@ -736,4 +745,81 @@ def test_rereview_all_summary_modes_stay_compact(tmp_path, monkeypatch, capsys, 
     assert detailed["maintenance"]["exempt_prs"] == []
     current.main(["--format", "human", "--maintenance-details"])
     assert "verified Dependabot" in capsys.readouterr().out
+    assert path.read_bytes() == original
+
+
+@pytest.fixture
+def fd7_summary():
+    # Frozen outputs and lengths from the pre-maintenance implementation, not
+    # expectations reconstructed with the current summary algorithm.
+    path = Path(__file__).parent / "fixtures" / "plan_current_state_fd7e6d01.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def real_summary_plan(tmp_path, monkeypatch, declaration=""):
+    from tests.test_plan_current_state import ROOT
+    path = tmp_path / "PLAN.md"
+    raw = (ROOT / "PLAN.md").read_bytes()
+    if declaration:
+        text = raw.decode("utf-8").replace("\r\n", "\n")
+        heading = "### WIP 條件（Owner 核准，已啟用）\n"
+        assert text.count(heading) == 1
+        raw = text.replace(heading, heading + declaration + "\n").encode("utf-8")
+    path.write_bytes(raw)
+
+    class FixedDateTime(current.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.replace(day=21)
+
+    monkeypatch.setattr(current, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+    return path
+
+
+@pytest.mark.parametrize("count", range(5))
+@pytest.mark.parametrize("fmt", ["human", "json"])
+def test_f4_disabled_without_candidates_matches_fd7e6d01(
+        tmp_path, monkeypatch, capsys, fd7_summary, count, fmt):
+    path = real_summary_plan(tmp_path, monkeypatch)
+    original = path.read_bytes()
+    fake = T0(count)
+    for row in fake.rows:
+        row["author"] = {"login": "human", "is_bot": False}
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    current.main(["--format", fmt])
+    actual = capsys.readouterr().out.encode("utf-8")
+    expected = fd7_summary["disabled_outputs"][count][fmt].replace(
+        "<PLAN_SHA256>", hashlib.sha256(original).hexdigest()).encode("utf-8")
+    assert actual == expected
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("mode,declaration", [
+    ("disabled", ""), ("enabled", ON), ("malformed", "- 被動維護：啟用"),
+    ("duplicate", ON + "\n" + ON)])
+@pytest.mark.parametrize("count", range(5))
+@pytest.mark.parametrize("fmt,budget", [("human", 700), ("json", 850)])
+@pytest.mark.parametrize("candidates", [False, True], ids=["ordinary", "maintenance"])
+def test_f4_summary_budget_matches_fd7e6d01(
+        tmp_path, monkeypatch, capsys, fd7_summary, mode, declaration, count, fmt, budget, candidates):
+    path = real_summary_plan(tmp_path, monkeypatch, declaration)
+    original = path.read_bytes()
+    fake = T0(count)
+    if not candidates:
+        for row in fake.rows:
+            row["author"] = {"login": "human", "is_bot": False}
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    current.main(["--format", fmt])
+    output = capsys.readouterr().out
+    # The old human output already exceeds 700 for 2..4 PRs; old JSON exceeds
+    # 850 for 4 PRs. Those rows are explicitly outside this repair's budget.
+    previous_length = fd7_summary["lengths"][mode][count][fmt]
+    if previous_length <= budget:
+        assert len(output) <= budget, (previous_length, len(output), budget)
+    assert "verified Dependabot" not in output and "shadow_exempt_prs" not in output
+    if fmt == "json":
+        state = json.loads(output)
+        assert state["wip"]["global"] == "UNKNOWN"
+        assert len(state["source"]["sha256"]) == 64
     assert path.read_bytes() == original
