@@ -6317,3 +6317,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: #558 CI at 3cd3b398 and #559 CI at 9940ad76 all required checks SUCCESS (CLEAN); merged tree 925 passed locally before 9940ad76
 - Next action: WIP4-01/02 in one PR from main@50260760 per the WIP4-00 specification.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:535663eafcc2755e7382883c2e36a94c2de8d4cfe2512fee4079e95e90645abb -->
+### Canonical memory checkpoint — cli-20261221-132710
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `535663eafcc2755e7382883c2e36a94c2de8d4cfe2512fee4079e95e90645abb`
+- Commit binding: `33d86edf` (bound)
+- Record: Review (Codex gpt-6.1-sol) of WIP4 c8981745: no blocking; admission 4/4/8 and old=2 correct; 216 observe/admit/finish and 54 CLI outputs byte-identical to 50260760; 2->3 and 3->4 controls fail on old code. Should-fix: hand-picked dual summary dropped blocking reasons and warnings. Fix 33d86edf keeps every blocking/warning class, separates queue capacity from the actual verdict, and keeps ordinary cases within 700/850. No KB entry (display issue).
+- Validation boundary: PASS: 1045 passed (dual queue, ready shadow, dispatch integration, o300 wip, plan_current_state, auto02b, auto03a)
+- Next action: Scoped re-review of 33d86edf to exact-HEAD ACCEPT, then open the WIP4 PR.
+- PLAN reconciliation: `not_applicable`
