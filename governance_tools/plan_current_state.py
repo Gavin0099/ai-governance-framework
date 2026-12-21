@@ -742,17 +742,24 @@ def build_state(path, packets=(), *, now=None, runner=None, maintenance_details=
         "restrictions": fields.get("權限", UNKNOWN),
         "source": source,
     }
-    # Inactive observations are opt-in; a passive PR must not enlarge the default
-    # short summary while the exception is disabled. Admission keeps its own
-    # complete shadow independently of this presentation-only view.
-    if maintenance_details or mode != "off":
+    # Full evidence is opt-in in every mode. Admission keeps its own complete
+    # shadow independently of this presentation-only view.
+    maintenance_count = sum(row["classification"] == "maintenance" for row in maintenance["prs"].values())
+    if maintenance_details:
         state["maintenance"] = maintenance
+    elif maintenance_count or mode != "off":
+        state["maintenance"] = f"{maintenance_count} mode={mode}"
     return state
 
 
 def format_human(state):
     lines = ["Current State"]
     for key, value in state.items():
+        if key == "source" and isinstance(value, dict):
+            digest = value.get("sha256")
+            if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+                # The full fingerprint remains in the state/JSON evidence.
+                value = dict(value, sha256=digest[:12] + "…")
         if isinstance(value, list):
             value = " / ".join(value) or UNKNOWN
         if isinstance(value, dict):
@@ -766,7 +773,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=("human", "json"), default="human")
     parser.add_argument("--maintenance-details", action="store_true",
-                        help="Include full passive-maintenance observations even when disabled")
+                        help="Include full passive-maintenance observations in any mode")
     parser.add_argument("--task-packet", action="append", type=Path, default=[],
                         help="Include a known packet and linked Run State (repeatable)")
     add_o300_arguments(parser, dispatch=False)

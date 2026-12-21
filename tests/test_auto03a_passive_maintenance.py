@@ -102,6 +102,8 @@ class T0:
             value = next(row for row in self.rows if row["number"] == int(args[3]))
         elif endpoint.startswith("head="):
             value = self.ci
+        elif "/compare/" in endpoint:
+            value = {"merge_base_commit": {"sha": BASE}}
         elif "/contents/" in endpoint:
             name, ref = endpoint.split("/contents/", 1)[1].split("?ref=")
             value = self.contents.get((name, ref), content(
@@ -371,8 +373,7 @@ def test_default_presentation_omits_inactive_maintenance_without_candidates(scop
 def test_presentation_keeps_enabled_or_invalid_mode_without_candidates(scope_plan, declaration, mode):
     switch(scope_plan, declaration)
     state = current.build_state(scope_plan, now=NOW, runner=T0(0))
-    assert state["maintenance"]["mode"] == mode
-    assert state["maintenance"]["exempt_prs"] == []
+    assert state["maintenance"] == f"0 mode={mode}"
     assert state["wip"]["global"] == "UNKNOWN"
 
 
@@ -628,3 +629,111 @@ def test_review_summary_details_are_explicit_and_read_only(scope_plan, monkeypat
     assert detailed["maintenance"]["prs"][f"{REPO}#547"]["classification"] == "maintenance"
     assert not detailed["maintenance"]["exempt_prs"]
     assert scope_plan.read_bytes() == original
+
+
+@pytest.mark.parametrize("defect", ["duplicate-jobs", "duplicate-steps", "anchor", "alias",
+                                    "merge-key", "multiple-documents", "empty-second-document"])
+def test_rereview_ambiguous_yaml_never_releases_capacity(scope_plan, defect):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.rows[1]["author"] = {"login": "human", "is_bot": False}
+    fake.ci = rollup([])  # Absent CI cannot rescue ambiguous workflow evidence.
+    heredoc = ("      - run: |\n          cat <<'EOF'\n"
+               + BEFORE.replace("      - ", "          ") + "\n          EOF\n")
+    if defect == "duplicate-jobs":
+        before = ("jobs:\n  hidden:\n    runs-on: ubuntu-latest\n    steps:\n"
+                  + heredoc + WORKFLOW)
+    elif defect == "duplicate-steps":
+        before = WORKFLOW.replace("    steps:\n", "    steps:\n" + heredoc + "    steps:\n")
+    elif defect == "anchor":
+        before = WORKFLOW.replace("  build:\n", "  build: &build\n")
+    elif defect == "alias":
+        before = (WORKFLOW.replace("run: echo checked", "run: &command echo checked")
+                  + "      - run: *command\n")
+    elif defect == "merge-key":
+        before = WORKFLOW.replace("runs-on: ubuntu-latest", "<<: {runs-on: ubuntu-latest}")
+    else:
+        before = WORKFLOW + "---\n" + (WORKFLOW if defect == "multiple-documents" else "")
+    fake.workflow(before, before.replace("c" * 40 + " # v4.2.2", "d" * 40 + " # v6.0.1"))
+    result = observe(scope_plan, fake)
+    pr = result["maintenance"]["prs"][f"{REPO}#547"]
+    assert pr["classification"] != "maintenance" and pr["reason"]
+    assert result["maintenance"]["exempt_prs"] == []
+    assert (result["active"], result["allowed"]) == (2, False)
+
+
+@pytest.mark.parametrize("branch_changes_run", [False, True], ids=["pin-only", "branch-run-change"])
+def test_rereview_workflow_comparison_uses_merge_base(scope_plan, branch_changes_run):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.rows[1]["author"] = {"login": "human", "is_bot": False}
+    tip = "f" * 40
+    fake.meta[547]["base"]["sha"] = tip
+    # Main and the PR independently reach the same run text. Comparing against
+    # tip would both reject the pin-only branch and hide the branch's run change.
+    for file in fake.files[547]:
+        fake.contents[(file["filename"], tip)] = content(WORKFLOW.replace("echo checked", "echo main"))
+        if branch_changes_run:
+            fake.contents[(file["filename"], HEAD)] = content(
+                WORKFLOW.replace(BEFORE, AFTER).replace("echo checked", "echo main"))
+    result = observe(scope_plan, fake)
+    pr = result["maintenance"]["prs"][f"{REPO}#547"]
+    assert pr["classification"] == ("ordinary" if branch_changes_run else "maintenance")
+    assert (result["active"], result["allowed"]) == ((2, False) if branch_changes_run else (1, True))
+    assert [call[-1] for call in fake.calls if "/compare/" in call[-1]] == [
+        f"repos/{REPO}/compare/{tip}...{HEAD}"]
+    assert not any(call[-1].endswith(f"?ref={tip}") for call in fake.calls)
+
+
+@pytest.mark.parametrize("response", [subprocess.TimeoutExpired("fixture", 15), {},
+                                     {"merge_base_commit": None},
+                                     {"merge_base_commit": {"sha": "main"}},
+                                     {"merge_base_commit": {"sha": None}}],
+                         ids=["unavailable", "missing", "null", "mutable-ref", "invalid-sha"])
+def test_rereview_missing_merge_base_never_releases_capacity(scope_plan, response):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.rows[1]["author"] = {"login": "human", "is_bot": False}
+    fake.overrides[f"repos/{REPO}/compare/{BASE}...{HEAD}"] = response
+    result = observe(scope_plan, fake)
+    assert result["maintenance"]["prs"][f"{REPO}#547"]["classification"] != "maintenance"
+    assert not result["maintenance"]["exempt_prs"]
+    assert (result["active"], result["allowed"]) == (2, False)
+
+
+@pytest.mark.parametrize("declaration,mode", [
+    ("", "off"), (ON, "on"), ("- 被動維護：啟用", "UNKNOWN"), (ON + "\n" + ON, "UNKNOWN")],
+    ids=["disabled", "enabled", "malformed", "duplicate"])
+def test_rereview_all_summary_modes_stay_compact(tmp_path, monkeypatch, capsys, declaration, mode):
+    from tests.test_plan_current_state import ROOT
+    path = tmp_path / "PLAN.md"
+    # Preserve the real PLAN's size; insert only into its governed WIP section.
+    text = (ROOT / "PLAN.md").read_text(encoding="utf-8")
+    heading = "### WIP 條件（Owner 核准，已啟用）\n"
+    path.write_text(text.replace(heading, heading + declaration + "\n"), encoding="utf-8")
+    original = path.read_bytes()
+
+    class FixedDateTime(current.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.replace(day=21)  # The real PLAN is fresh, not future-dated.
+
+    monkeypatch.setattr(current, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(current.t0, "_runner", T0())
+    for fmt, budget in (("human", 700), ("json", 850)):
+        current.main(["--format", fmt])
+        compact = capsys.readouterr().out
+        assert len(compact) <= budget
+        assert f"1 mode={mode}" in compact
+        assert "verified Dependabot" not in compact and "shadow_exempt_prs" not in compact
+        if fmt == "json":
+            assert len(json.loads(compact)["source"]["sha256"]) == 64
+    current.main(["--format", "json", "--maintenance-details"])
+    detailed = json.loads(capsys.readouterr().out)
+    assert detailed["maintenance"]["mode"] == mode
+    assert detailed["maintenance"]["prs"][f"{REPO}#547"]["classification"] == "maintenance"
+    assert detailed["maintenance"]["exempt_prs"] == []
+    current.main(["--format", "human", "--maintenance-details"])
+    assert "verified Dependabot" in capsys.readouterr().out
+    assert path.read_bytes() == original

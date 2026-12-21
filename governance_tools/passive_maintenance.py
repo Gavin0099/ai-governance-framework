@@ -28,6 +28,38 @@ MAX_WORKFLOW_BYTES = 1_000_000  # Contents API's complete base64 representation.
 PIN = re.compile(rf"(?P<action>{ACTION})@(?P<sha>{SHA})")
 
 
+class _WorkflowLoader(yaml.SafeLoader):
+    """Require a single, unambiguous tree before comparing workflow content."""
+
+    def compose_node(self, parent, index):
+        event = self.peek_event()
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+            raise yaml.composer.ComposerError(
+                None, None, "workflow anchors and aliases are unsupported", event.start_mark)
+        return super().compose_node(parent, index)
+
+    def construct_mapping(self, node, deep=False):
+        keys = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                raise yaml.constructor.ConstructorError(
+                    None, None, "workflow merge keys are unsupported", key_node.start_mark)
+            key = self.construct_object(key_node, deep=deep)
+            if key == "<<":
+                raise yaml.constructor.ConstructorError(
+                    None, None, "workflow merge keys are unsupported", key_node.start_mark)
+            try:
+                duplicate = key in keys
+                keys.add(key)
+            except TypeError as exc:
+                raise yaml.constructor.ConstructorError(
+                    None, None, "unhashable workflow mapping key", key_node.start_mark) from exc
+            if duplicate:
+                raise yaml.constructor.ConstructorError(
+                    None, None, "duplicate workflow mapping key", key_node.start_mark)
+        return super().construct_mapping(node, deep=deep)
+
+
 def _bot(author, *, rest=False):
     if not isinstance(author, dict):
         raise ValueError("missing author identity")
@@ -147,13 +179,15 @@ def _workflow(runner, repo, path, ref):
     raw = base64.b64decode(encoded.replace("\n", "").replace("\r", ""), validate=True)
     if len(raw) != size:
         raise ValueError("truncated workflow content or size mismatch")
-    return yaml.safe_load(raw.decode("utf-8"))
+    # yaml.load also requires a single document; the loader rejects ambiguity
+    # before SafeLoader can overwrite duplicate keys or flatten merge keys.
+    return yaml.load(raw.decode("utf-8"), Loader=_WorkflowLoader)
 
 
 def _without_pins(document):
     """Copy only the actual jobs.*.steps[*].uses fields out of the structure.
 
-    Fresh mappings avoid mutating YAML aliases also used in run/with/etc.
+    The loader has already rejected aliases and ambiguous mappings.
     Reusable job workflows deliberately stay ordinary in this bounded class.
     """
     if not isinstance(document, dict) or not isinstance(document.get("jobs"), dict):
@@ -342,6 +376,10 @@ def classify(repo, number, row, runner):
                 return ordinary("non-Dependabot commit author or committer (human appended or authored)")
             if commit["commit"]["verification"]["verified"] is not True:
                 return ordinary("commit lacks verified GitHub App signature")
+        comparison = _get(runner, f"repos/{repo}/compare/{pr['base']['sha']}...{head}")
+        merge_base = comparison["merge_base_commit"]["sha"]
+        if not isinstance(merge_base, str) or not re.fullmatch(SHA, merge_base):
+            raise ValueError("missing or invalid PR merge base")
         names, added, removed = set(), 0, 0
         pin_only = True
         for file in files:
@@ -359,7 +397,7 @@ def classify(repo, number, row, runner):
             added += additions
             removed += deletions
             patch_only = _patch(file.get("patch"), additions, deletions)
-            before = _workflow(runner, repo, name, pr["base"]["sha"])
+            before = _workflow(runner, repo, name, merge_base)
             head_repo = pr["head"].get("repo")
             after = _workflow(runner, head_repo["full_name"] if head_repo else repo, name, head)
             pin_only = _workflow_pins_only(before, after) and patch_only and pin_only
