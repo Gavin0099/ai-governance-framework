@@ -33,7 +33,7 @@ def _route(stage, operation="verify_git_head", *, prerequisite=None, native=Fals
 
 
 @pytest.fixture
-def worktree(tmp_path):
+def worktree(tmp_path, plan_policy):
     _git(tmp_path, "init")
     _git(tmp_path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
          "commit", "--allow-empty", "-m", "Fixture")

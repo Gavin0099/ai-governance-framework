@@ -689,7 +689,7 @@ def prior_session_closeout(repo, monkeypatch):
 
 
 @pytest.mark.parametrize("source", ["startup", "resume", "compact"])
-def test_plan_preserves_memory(repo, monkeypatch, capsys, prior_session_closeout, source):
+def test_plan_preserves_memory(repo, monkeypatch, capsys, prior_session_closeout, source, fd7_plan):
     def deliver(trigger):
         payload = json.dumps(event(repo, source=trigger, sid="session-b"))
         assert _invoke_main(repo, monkeypatch, "--enable-memory-delivery", raw_payload=payload) == 0
@@ -700,7 +700,7 @@ def test_plan_preserves_memory(repo, monkeypatch, capsys, prior_session_closeout
         )
 
     memory, baseline = deliver("startup")
-    shutil.copyfile(Path(__file__).resolve().parents[1] / "PLAN.md", repo / "PLAN.md")
+    shutil.copyfile(fd7_plan, repo / "PLAN.md")
     combined, audit = deliver(source)
     assert combined.startswith(memory + "\n\nCurrent State\n")
     assert combined.count("Current State\n") == 1

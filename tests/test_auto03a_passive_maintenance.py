@@ -721,7 +721,7 @@ def test_rereview_all_summary_modes_stay_compact(fd7_plan, tmp_path, monkeypatch
             return NOW.replace(day=21)
 
     monkeypatch.setattr(current, "datetime", FixedDateTime)
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.chdir(path.parent)
     monkeypatch.setattr(current.t0, "_runner", T0())
     for fmt, budget in (("human", 700), ("json", 850)):
         current.main(["--format", fmt])

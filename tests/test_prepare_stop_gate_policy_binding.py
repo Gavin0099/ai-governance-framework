@@ -72,9 +72,10 @@ def framework_src(tmp_path_factory):
     _git(src, "init", "--quiet")
     for rel_dir in ("governance_tools", "runtime_hooks", "memory_pipeline", "governance", "schemas"):
         shutil.copytree(FRAMEWORK / rel_dir, src / rel_dir)
-    for rel_file in ("AGENTS.md", "AGENTS.base.md", "PLAN.md", "contract.yaml"):
+    for rel_file in ("AGENTS.md", "AGENTS.base.md", "contract.yaml"):
         if (FRAMEWORK / rel_file).is_file():
             shutil.copyfile(FRAMEWORK / rel_file, src / rel_file)
+    shutil.copyfile(Path(__file__).parent / "fixtures/plan_current_state_fd7e6d01.md", src / "PLAN.md")
     (src / ".gitignore").write_text("__pycache__/\n*.pyc\n", encoding="utf-8")
     _git(src, "add", ".")
     _git(src, "commit", "-qm", "framework snapshot")

@@ -100,13 +100,8 @@ def admit(path, fake, req=None):
 
 
 @pytest.fixture
-def dispatch_env(scope_plan, monkeypatch):
-    originals = current._plan, current.wip_scope, current.wip_mode, current.maintenance_mode, current.mission_grant_mode
-    monkeypatch.setattr(current, "_plan", lambda _, now: originals[0](scope_plan, now))
-    monkeypatch.setattr(current, "wip_scope", lambda _: originals[1](scope_plan))
-    monkeypatch.setattr(current, "wip_mode", lambda _: originals[2](scope_plan))
-    monkeypatch.setattr(current, "maintenance_mode", lambda _: originals[3](scope_plan))
-    monkeypatch.setattr(current, "mission_grant_mode", lambda _: originals[4](scope_plan))
+def dispatch_env(scope_plan, monkeypatch, plan_policy):
+    plan_policy(scope_plan)
     class Clock(datetime):
         @classmethod
         def now(cls, tz):
@@ -947,10 +942,9 @@ from pathlib import Path
 from governance_tools import plan_current_state as current
 from tests.test_auto01c_dual_queue import T0, request, invoke, NOW
 plan, packet = map(Path, sys.argv[1:3])
-read_plan, read_scope, read_mode = current._plan, current.wip_scope, current.wip_mode
-current._plan = lambda _, now: read_plan(plan, now)
+observe, read_scope = current.O300.observe, current.wip_scope
+current.O300.observe = lambda self, **kwargs: observe(self, **dict(kwargs, plan=plan))
 current.wip_scope = lambda _: read_scope(plan)
-current.wip_mode = lambda _: read_mode(plan)
 class Clock(datetime):
     @classmethod
     def now(cls, tz):

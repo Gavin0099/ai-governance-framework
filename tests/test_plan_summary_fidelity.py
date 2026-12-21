@@ -312,8 +312,9 @@ def test_real_plan_legacy_keys_keep_types_and_phase_e_uses_current_sprint(real_s
     assert real_summary["open_phase_e_tasks"] == expected_sprint
 
 
-def test_current_summary_retains_original_limits_and_pending_sources():
-    human = plan_summary.format_human(plan_summary.build_plan_summary(PLAN, ROOT))
+def test_current_summary_retains_original_limits_and_pending_sources(fd7_plan):
+    # Historical limits and pending IDs are a frozen compatibility oracle.
+    human = plan_summary.format_human(plan_summary.build_plan_summary(fd7_plan, ROOT))
     units = re.findall(r"^\| (F\d+) ", human, re.MULTILINE)
     assert units == [f"F{n:02d}" for n in range(1, 31)]
     # The ten-line archive header shifts the reviewed source coordinates.

@@ -105,11 +105,30 @@ def test_real_plan_is_short_and_contains_limits_not_index_or_history():
     assert f"capability_ref=PLAN.md:{capability_line}" in human
     assert "M6" in state["north_star"]
     assert state["priority"] and state["mode"]
-    for term in ("Owner", "600 Credits", "凍結"):
-        assert term in state["restrictions"]
+    batch_limit, = [line[2:] for line in lines if line.startswith("- Batch 2 原 Codex 上限 ")]
+    assert "Owner" in state["restrictions"] and batch_limit in state["restrictions"]
     assert len(human) < 700 and len(json.dumps(state, ensure_ascii=False)) < 850
     for marker in ("Current Capability", "plan-history-", "F30 ", "Authorized R0", "section_index"):
         assert marker not in human and marker not in json.dumps(state)
+
+
+def test_real_plan_default_observation_follows_declared_queue_mode():
+    # This acceptance check intentionally exercises the repository default.
+    # The PLAN's declaration and date are inputs, not frozen behavior oracles.
+    lines = (ROOT / "PLAN.md").read_text(encoding="utf-8").splitlines()
+    updated, = [line.removeprefix("> **最後更新**: ") for line in lines
+                if line.startswith("> **最後更新**: ")]
+    declarations = [line for line in lines if line.startswith("- 雙佇列：")]
+    assert len(declarations) <= 1
+    expected = "old"
+    if declarations:
+        declaration = re.fullmatch(r"- 雙佇列：(啟用|停用)；依據 .+。", declarations[0])
+        assert declaration is not None
+        expected = "dual" if declaration[1] == "啟用" else "old"
+    now = datetime.fromisoformat(updated).replace(hour=12, tzinfo=timezone.utc)
+    result = current.O300(complete_at=now.isoformat()).observe(now=now, runner=lambda *a, **k: "[]")
+    assert result["mode"] == expected
+    assert result["limit"] == {"old": 2, "dual": 4}[expected]
 
 
 @pytest.mark.parametrize("data,reason", [
