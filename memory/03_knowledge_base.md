@@ -859,3 +859,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 412a913c, d17e8a15 (each requirement matched by name and app; app-bound requirements need that app's CheckRun, statuses cannot satisfy them)
 - Test evidence: 425 passed (dispatch integration, dual queue, ready shadow); live read-only check on #553 showed isRequired marking exactly the 3 branch-protection checks, also on non-head merge commit 86fab1a6.
 - Daily record: memory/2026-12-20.md (memory_record, commits 412a913c, d17e8a15)
+
+## CANDIDATE / UNREVIEWED: Classify structured files by parsing them, not by line text
+- Root cause: AUTO-03a decided whether a Dependabot workflow diff only changed action pins by matching lines as text, so a uses-like line inside a run heredoc and a YAML-breaking indentation change both passed; it also trusted the commit author alone, so a human committer could add commits.
+- Fix: Fetch each workflow at exact base and head SHAs, parse both with yaml.safe_load, require equality after removing step uses values, and require Dependabot author, committer and a valid signature on every commit; anything unverifiable counts as ordinary WIP.
+- Fix commit: bc7f4fa6
+- Test evidence: 598 passed; 39 of 42 new cases fail on c9e92d3d.
+- Daily record: memory/2026-12-21.md (memory_record, commit bc7f4fa6)
