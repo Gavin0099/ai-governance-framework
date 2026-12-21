@@ -7,6 +7,8 @@ from uuid import UUID
 import pytest
 
 from governance_tools import mission_grant as grant, orchestrator_status as status, plan_current_state as current
+from tests.test_auto01b_admission_scope import scope_plan
+from tests.test_plan_current_state import plan
 
 
 NOW = datetime(2026, 12, 20, tzinfo=timezone.utc)
@@ -563,6 +565,53 @@ def rewrite_routes(path, edit):
     offset = match.start(1)
     path.write_text(document[:offset + block.start(1)] + json.dumps(routing) + "\n"
                     + document[offset + block.end(1):], encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("settled_at,stages", [
+    ("2026-12-20T00:00:09+00:00", ("build", "check")),
+    ("2026-12-20T00:00:10+00:00", ("build",)),
+    ("2026-12-20T00:00:11+00:00", ("build",)),
+], ids=["before-expiry", "at-expiry", "after-expiry"])
+def test_auto04_k19_running_invocation_settles_but_expiry_blocks_next_cycle(
+        tmp_path, scope_plan, monkeypatch, plan_policy, mode, settled_at, stages):
+    # Frozen oracle 4a114b5bfc460b3b (revised K19); no sleep or wall clock.
+    from tests.test_auto01c_dual_queue import _auto04_enable, _auto04_advance
+    path_plan = scope_plan
+    _auto04_enable(path_plan, mode)
+    plan_policy(path_plan)
+    spec = specification()
+    spec["expires_at"] = "2026-12-20T00:00:10Z"
+    payload = encode(spec)
+    path = packet(tmp_path / "p", reference(payload))
+    rewrite_routes(path, lambda routes: routes[1].update(
+        depends_on=[{"stage": "build", "role": "worker"}]))
+
+    class Clock(datetime):
+        instant = NOW
+
+        @classmethod
+        def now(cls, tz):
+            return cls.instant
+
+    monkeypatch.setattr(status, "datetime", Clock)
+    monkeypatch.setattr(current, "datetime", Clock)
+    observations = []
+    context = facts(payload)
+
+    def advance_clock():
+        observations.append(Clock.instant)
+        Clock.instant = datetime.fromisoformat(settled_at)
+
+    req = current.O300(start="generic", qualified_by="Owner: frozen AUTO-04a fixture",
+                       complete_at=NOW.isoformat(), consumers=())
+    result, effects = _auto04_advance(path, req, context, stages=stages, after_dispatch=advance_clock)
+    assert result["wip"]["allowed"] and result["wip"]["mode"] == mode
+    assert observations[0] == NOW and len(effects["reservations"]) == len(stages)
+    assert result["advance"]["routes"][0]["status"] == "COMPLETED"
+    assert result["advance"]["routes"][1]["status"] == ("COMPLETED" if len(stages) == 2 else "HOLD")
+    if len(stages) == 1:
+        assert "expired" in result["mission_grant"]["shadow"]["reason"]
 
 
 @pytest.mark.parametrize("count,limit,expected", [(0, 0, "LOCAL_HOLD"), (2, 2, "LOCAL_HOLD"),

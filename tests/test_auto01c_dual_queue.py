@@ -1101,6 +1101,314 @@ def mission_packets(tmp_path, identifiers):
     return mission, payload, packets
 
 
+# AUTO-04a: frozen oracle 4a114b5bfc460b3b, revised final case table.
+# These helpers extend the existing Packet/T0 fixtures; all policy inputs are
+# temporary PLANs bound by dispatch_env/plan_policy (also in fresh processes).
+def _auto04_enable(path, mode):
+    switch(path, ON if mode == "dual" else "")
+    path.write_text(path.read_text(encoding="utf-8")
+                    + "\n- Mission grant：啟用；依據 2026-12-21 Owner 裁決。\n", encoding="utf-8")
+
+
+def _auto04_facts(mission, payload, identifiers, *, committed=0):
+    facts = mission.facts(payload)
+    facts.update(slice_usage={name: mission.usage(committed if name == "pending" else 0)
+                              for name in identifiers},
+                 mission_usage=mission.usage(committed),
+                 conditions_satisfied={name: True for name in identifiers})
+    return facts
+
+
+def _auto04_state(packet):
+    return status._json_block(status._section(packet.parent / "run-state.md", "routing observations"))
+
+
+def _auto04_files(packet):
+    return {p.relative_to(packet.parent): p.read_bytes()
+            for p in packet.parent.rglob("*") if p.is_file()}
+
+
+def _auto04_seed(packet, attempts):
+    from tests.test_orchestrator_batch_status import _attempt
+    state = _auto04_state(packet)
+    state["advance"] = {"packet_sha256": hashlib.sha256(packet.read_bytes()).hexdigest(),
+                        "main": dict(state["main"]), "authority": None,
+                        "attempts": [_attempt(stage, outcome, i + 1)
+                                     for i, (stage, outcome) in enumerate(attempts)]}
+    (packet.parent / "run-state.md").write_text(
+        "## routing observations\n\n```json\n" + json.dumps(state) + "\n```\n", encoding="utf-8")
+
+
+def _auto04_advance(packet, req, facts, *, stages, fake=None, after_dispatch=None):
+    """Observe real durable reservations, local output and reachable commands.
+
+    K28 observes the T0 command adapter AND subprocess.run used by reachable
+    production command paths. There is no REST/GraphQL executor in this fixture;
+    mutations routed through gh api are rejected here too. This proves absence
+    of merge mutations in this fixture, not a complete merge executor policy.
+    """
+    fake = T0() if fake is None else fake
+    before = _auto04_files(packet)
+    prior = {a["attempt_id"] for a in _auto04_state(packet).get("advance", {}).get("attempts", [])}
+    reservations, calls, writes, merges = set(), [], [], []
+    save = status._save_advance_state
+
+    def boundary(args):
+        words = [str(arg) for arg in args] if not isinstance(args, str) else args.split()
+        text = " ".join(words)
+        mutation = ("mergePullRequest" in text or
+                    any(words[i:i + 2] == ["pr", "merge"] for i in range(len(words))) or
+                    ("/merge" in text and any(verb in words for verb in ("PUT", "POST", "PATCH"))))
+        if mutation:
+            merges.append(words)
+            raise AssertionError(f"K28 unexpected merge mutation: {words}")
+
+    def query(args, **kwargs):
+        boundary(args)
+        return fake(args, **kwargs)
+
+    def external(args, *unused, **kwargs):
+        boundary(args)
+        raise AssertionError(f"unexpected external command outside fake T0: {args}")
+
+    def persisted(path, *args):
+        save(path, *args)
+        # Count unique IDs read back from disk, never writer invocations.
+        reservations.update(a["attempt_id"] for a in _auto04_state(packet)["advance"]["attempts"]
+                            if a["status"] == "RESERVED" and a["attempt_id"] not in prior)
+
+    def dispatch(task_id, route, profile, attempt_id):
+        calls.append((task_id, route["stage"], route["role"], attempt_id))
+        assert attempt_id not in prior
+        assert any(a["attempt_id"] == attempt_id and a["status"] == "RESERVED"
+                   for a in _auto04_state(packet)["advance"]["attempts"])
+        output = packet.parent / route["write_paths"][0]
+        output.parent.mkdir(exist_ok=True)
+        output.write_text(task_id, encoding="utf-8")
+        writes.append(route["stage"])
+        if after_dispatch is not None:
+            after_dispatch()
+        return {"status": "COMPLETED", "evidence_ref": str(output)}
+
+    with patch.object(current.t0, "_runner", query), patch.object(subprocess, "run", external), \
+            patch.object(status, "_save_advance_state", persisted):
+        result = status.advance(packet, approved_packet_sha256=hashlib.sha256(packet.read_bytes()).hexdigest(),
+                                authorize=lambda *_: True, dispatch=dispatch, o300=req,
+                                mission_context=lambda: facts)
+    assert merges == [], "K28: merge reached an external boundary"
+    assert len(calls) == len(stages) and sorted(c[1] for c in calls) == sorted(stages)
+    assert len(reservations) == len(stages)
+    assert reservations == {c[3] for c in calls}
+    assert len({c[3] for c in calls}) == len(calls)
+    assert sorted(writes) == sorted(stages)
+    task_id, routing = status._packet(packet.read_text(encoding="utf-8"))
+    assert all(c[0] == task_id and c[2] == "worker" for c in calls)
+    after = _auto04_files(packet)
+    for name, raw in before.items():
+        if name != Path("run-state.md"):
+            assert after[name] == raw
+    outputs = {Path(r["write_paths"][0]) for r in routing["routes"] if r["stage"] in stages}
+    assert set(after) - set(before) <= outputs | {Path("run-state.md.advance.lock")}
+    assert all(after[name].decode("utf-8") == task_id for name in outputs)
+    assert (after[Path("run-state.md")] != before[Path("run-state.md")]) is bool(stages)
+    attempts = _auto04_state(packet).get("advance", {}).get("attempts", [])
+    added = [a for a in attempts if a["attempt_id"] not in prior]
+    assert len(added) == len(stages) and all(a["status"] == "COMPLETED" for a in added)
+    if "advance" in result:
+        assert result["advance"]["attempts"] == attempts
+    if not prior and stages:
+        assert status.reconcile_report(packet)["reserved_count"] == 0
+    return result, {"reservations": sorted(reservations), "dispatches": calls,
+                    "writes": sorted(writes), "merge_mutations": merges}
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("ready_count", [2, 0], ids=["K01-owner-unavailable", "K02-spare-capacity"])
+def test_auto04_k01_k02_owner_wait_keeps_independent_work_live(dispatch_env, tmp_path, monkeypatch, mode, ready_count):
+    _auto04_enable(dispatch_env, mode)
+    monkeypatch.setattr(status, "datetime", current.datetime)
+    mission, payload, (work, architecture) = mission_packets(tmp_path, ["work", "architecture"])
+    mission.rewrite_routes(architecture, lambda routes: routes[0].update(operation="new_architecture"))
+    facts = _auto04_facts(mission, payload, ["work", "architecture"])
+    # The architecture candidate is already in inventory: conservatively Active.
+    req = request(ready_count, start="work", units=(f"architecture={architecture}",))
+    snapshot = _auto04_files(architecture)
+    stages = ("build", "check") if mode == "dual" or not ready_count else ()
+    result, _ = _auto04_advance(work, req, facts, stages=stages, fake=T0(ready_count))
+    assert result["wip"]["mode"] == mode
+    assert (result["wip"]["active"], result["wip"]["ready"]) == (
+        (1, ready_count) if mode == "dual" else (1 + ready_count, 0))
+    assert result["wip"]["allowed"] is bool(stages)
+    assert _auto04_files(architecture) == snapshot
+    # Exact architecture finish isolates grant refusal from the old WIP cap.
+    held, _ = _auto04_advance(architecture, replace(req, start=None, finish="architecture"),
+                             facts, stages=(), fake=T0(ready_count))
+    assert held["wip"]["allowed"] and held["wip"]["decision"] == "finish"
+    assert {r["status"] for r in held["advance"]["routes"]} == {"HOLD"}
+    assert not held["mission_grant"]["shadow"]["merge_authorized"]
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("failure", ["new_architecture", "conditions", "merge"])
+def test_auto04_k13_grant_holds_selected_cohort_before_dispatch(dispatch_env, tmp_path, monkeypatch, mode, failure):
+    _auto04_enable(dispatch_env, mode)
+    monkeypatch.setattr(status, "datetime", current.datetime)
+    mission, payload, (packet,) = mission_packets(tmp_path, ["work"])
+    facts = _auto04_facts(mission, payload, ["work"])
+    if failure == "conditions":
+        facts["conditions_satisfied"]["work"] = False
+    else:
+        mission.rewrite_routes(packet, lambda routes: routes[0].update(operation=failure))
+    result, _ = _auto04_advance(packet, request(start="work"), facts, stages=())
+    assert result["wip"]["allowed"] and result["wip"]["active"] == 0
+    assert result["mission_grant"]["mode"] == "enabled"
+    outcomes = result["mission_grant"]["shadow"]["slices"][0]["requests"]
+    assert len(outcomes) == 2 and {r["decision"] for r in outcomes} == {"LOCAL_HOLD"}
+    assert any(("conditions" if failure == "conditions" else "never covered") in r["reason"] for r in outcomes)
+    assert {r["status"] for r in result["advance"]["routes"]} == {"HOLD"}
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("receipt", [False, True], ids=["without-receipt", "with-receipt"])
+@pytest.mark.parametrize("sibling", [False, True], ids=["serial", "independent-sibling"])
+def test_auto04_k15_fresh_process_preserves_unresolved_effect_and_progress(
+        dispatch_env, tmp_path, mode, receipt, sibling):
+    _auto04_enable(dispatch_env, mode)
+    mission, payload, (pending, fresh) = mission_packets(tmp_path, ["pending", "fresh"])
+    if not sibling:
+        mission.rewrite_routes(pending, lambda routes: routes[1].update(
+            depends_on=[{"stage": "build", "role": "worker"}]))
+    _auto04_seed(pending, [("build", "RESERVED")])
+    original = _auto04_state(pending)["advance"]["attempts"][0]
+    if receipt:
+        (pending.parent / f"dispatch-{original['attempt_id']}.json").write_text(
+            json.dumps({"attempt_id": original["attempt_id"], "status": "COMPLETED"}), encoding="utf-8")
+    # Grant bytes travel separately from the approved Packet, just as after restart.
+    grant_file = tmp_path / "grant.md"
+    grant_file.write_bytes(payload)
+    script = """
+import json, sys
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from governance_tools import plan_current_state as current, orchestrator_status as status
+from tests import test_auto02b_mission_grant as mission
+from tests.test_auto01c_dual_queue import (NOW, T0, request, _auto04_advance,
+    _auto04_facts, _auto04_files, _auto04_state)
+plan, pending, fresh, grant_file = map(Path, sys.argv[1:5])
+sibling = sys.argv[5] == 'True'
+observe = current.O300.observe
+scope, mode = current.wip_scope, current.mission_grant_mode
+current.O300.observe = lambda self, **kw: observe(self, **dict(kw, plan=plan))
+current.wip_scope = lambda _: scope(plan)
+current.mission_grant_mode = lambda _: mode(plan)
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz):
+        return NOW
+current.datetime = status.datetime = Clock
+payload = grant_file.read_bytes()
+# Four tokens cover the unresolved invocation, never inferred as zero from a receipt.
+facts = _auto04_facts(mission, payload, ['pending', 'fresh'], committed=4)
+assert facts['mission_usage']['used'] == facts['slice_usage']['pending']['used'] == 4
+req = request(start=None, finish='pending', units=(f'pending={pending}',))
+before = _auto04_files(pending)
+reconcile = status.reconcile_report(pending)
+assert _auto04_files(pending) == before
+assert reconcile['reserved_count'] == 1 and reconcile['held_count'] == 0
+result, effects = _auto04_advance(pending, req, facts, stages=('check',) if sibling else ())
+facts = _auto04_facts(mission, payload, ['pending', 'fresh'], committed=8 if sibling else 4)
+again_before = _auto04_files(pending)
+again, replay = _auto04_advance(pending, req, facts, stages=())
+after = status.reconcile_report(pending)
+assert _auto04_files(pending) == again_before
+assert after['reserved_count'] == 1 and after['liveness'] == 'UNKNOWN'
+assert _auto04_state(pending)['advance']['attempts'][0]['status'] == 'RESERVED'
+assert after['reserved'][0]['receipt']['state'] == reconcile['reserved'][0]['receipt']['state']
+unchanged = _auto04_files(pending)
+from dataclasses import replace
+new, new_effects = _auto04_advance(fresh, replace(req, start='fresh', finish=None), facts,
+                                   stages=('build', 'check'))
+assert _auto04_files(pending) == unchanged
+assert new['wip']['allowed'] and new['wip']['active'] == 1 and new['wip']['ready'] == 0
+print(json.dumps({'result': result, 'effects': effects, 'reconcile': after, 'fresh': new_effects}))
+"""
+    before = _auto04_files(pending)
+    process = subprocess.run([sys.executable, "-c", script, str(dispatch_env), str(pending), str(fresh),
+                              str(grant_file), str(sibling)], cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert process.returncode == 0, process.stdout + process.stderr
+    report = json.loads(process.stdout)
+    assert report["reconcile"]["reserved_count"] == 1
+    assert _auto04_state(pending)["advance"]["attempts"][0] == original
+    assert len(report["effects"]["reservations"]) == int(sibling)
+    assert len(report["fresh"]["reservations"]) == 2
+    if not sibling:
+        assert all(_auto04_files(pending)[name] == raw for name, raw in before.items())
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+def test_auto04_k11_k15_unknown_inventory_blocks_start_but_allows_exact_finish(
+        dispatch_env, tmp_path, monkeypatch, mode):
+    _auto04_enable(dispatch_env, mode)
+    monkeypatch.setattr(status, "datetime", current.datetime)
+    mission, payload, (fresh, admitted) = mission_packets(tmp_path, ["fresh", "admitted"])
+    mission.rewrite_routes(admitted, lambda routes: routes.append(dict(routes[0], stage="prior", write_paths=["out/prior"])))
+    _auto04_seed(admitted, [("prior", "COMPLETED")])
+    facts = _auto04_facts(mission, payload, ["fresh", "admitted"])
+    facts["mission_usage"] = facts["slice_usage"]["admitted"] = mission.usage(4)
+    req = request(start="fresh", complete_at=None, units=(f"admitted={admitted}",))
+    before = _auto04_files(admitted)
+    held, _ = _auto04_advance(fresh, req, facts, stages=())
+    assert held["wip"]["global"] == "UNKNOWN" and not held["wip"]["allowed"]
+    assert _auto04_files(admitted) == before
+    finished, _ = _auto04_advance(admitted, replace(req, start=None, finish="admitted"),
+                                 facts, stages=("build", "check"))
+    assert finished["wip"]["global"] == "UNKNOWN" and finished["wip"]["decision"] == "finish"
+    assert len(finished["advance"]["attempts"]) == 3
+
+
+@pytest.mark.parametrize("mode,inventory", [("old", "full"), ("dual", "full"),
+    ("dual", "returned"), ("dual", "disabled")])
+@pytest.mark.parametrize("validity", ["valid", "expired", "revoked"])
+def test_auto04_k20_exact_finish_keeps_current_grant_required(
+        dispatch_env, tmp_path, monkeypatch, mode, inventory, validity):
+    _auto04_enable(dispatch_env, mode)
+    monkeypatch.setattr(status, "datetime", current.datetime)
+    mission, payload, (packet,) = mission_packets(tmp_path, ["work"])
+    mission.rewrite_routes(packet, lambda routes: routes.append(dict(routes[0], stage="prior", write_paths=["out/prior"])))
+    _auto04_seed(packet, [("prior", "COMPLETED")])
+    units = (f"work={packet}",) + tuple(f"other-{i}" for i in range(1, 4 if mode == "dual" else 2))
+    fake = T0(4 if inventory in {"returned", "disabled"} else 0)
+    if fake.rows:
+        fake.rows[0]["headRefOid"] = "f" * 40
+    if inventory == "disabled":
+        switch(dispatch_env, OFF)  # Must leave Mission grant enabled.
+    req = request(len(fake.rows), start=None, finish="work", units=units)
+    facts = _auto04_facts(mission, payload, ["work"])
+    facts["mission_usage"] = facts["slice_usage"]["work"] = mission.usage(4)
+    if validity == "expired":
+        class Expired(datetime):
+            @classmethod
+            def now(cls, tz):
+                return datetime(2099, 1, 1, tzinfo=timezone.utc)
+        monkeypatch.setattr(status, "datetime", Expired)
+    elif validity == "revoked":
+        facts["revoked"] = True
+    result, _ = _auto04_advance(packet, req, facts,
+                               stages=("build", "check") if validity == "valid" else (), fake=fake)
+    wip = result["wip"]
+    assert wip["allowed"] and wip["decision"] == "finish"
+    assert (wip["mode"], wip["active"], wip["ready"]) == (
+        ("old", 8, 0) if inventory == "disabled" else
+        ("dual", 5, 3) if inventory == "returned" else
+        ("dual", 4, 0) if mode == "dual" else ("old", 2, 0))
+    assert wip["active"] >= wip["limit"]
+    assert result["mission_grant"]["mode"] == "enabled"
+    if validity != "valid":
+        assert validity in result["mission_grant"]["shadow"]["reason"]
+        assert len(result["advance"]["attempts"]) == 1
+
+
 @pytest.mark.parametrize("maintenance_enabled", [False, True])
 def test_wip4_four_independent_granted_candidates_then_fifth(dispatch_env, tmp_path, monkeypatch, maintenance_enabled):
     switch(dispatch_env)
