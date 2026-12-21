@@ -1130,27 +1130,32 @@ def test_wip4_return_and_disable_drain_exact_packets(dispatch_env, tmp_path, mon
     assert len(calls) == 2 and result["wip"]["limit"] == (2 if old else 4)
 
 
-@pytest.mark.parametrize("count,unknown", [(count, False) for count in range(6)] + [(0, True)])
+@pytest.mark.parametrize("count", range(6))
+@pytest.mark.parametrize("maintenance_count", range(3))
+@pytest.mark.parametrize("maintenance_enabled", [False, True], ids=["maintenance-off", "maintenance-on"])
 @pytest.mark.parametrize("ready_candidates", [False, True])
 @pytest.mark.parametrize("fmt,budget", [("human", 700), ("json", 850)])
 def test_wip4_dual_cli_summary_and_full_evidence(
-        scope_plan, tmp_path, monkeypatch, capsys, count, unknown, ready_candidates, fmt, budget):
+        scope_plan, monkeypatch, capsys, count, maintenance_count, maintenance_enabled, ready_candidates, fmt, budget):
+    from tests import test_auto03a_passive_maintenance as maintenance
     switch(scope_plan)
+    if maintenance_enabled:
+        maintenance.switch(scope_plan)
     monkeypatch.chdir(scope_plan.parent)
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
             return NOW
     monkeypatch.setattr(current, "datetime", Clock)
-    fake = T0(count)
+    ordinary = T0(count)
     # Normal PRs have a known non-bot identity. Missing identity is UNKNOWN,
     # a separate warning case, not an excuse to waive the normal budget.
-    for pr in fake.rows:
+    for pr in ordinary.rows:
         pr["author"] = {"login": "fixture-owner", "is_bot": False}
+    fake = maintenance.T0(maintenance_count)
+    fake.rows.extend(ordinary.rows)
     monkeypatch.setattr(current.t0, "_runner", fake)
-    argv = ["--format", fmt, "--unit", "local"]
-    if not unknown:
-        argv += ["--complete-at", NOW.isoformat()]
+    argv = ["--format", fmt, "--unit", "local", "--complete-at", NOW.isoformat()]
     for number in range(1, count + 1) if ready_candidates else ():
         argv += ["--ready", *ready(number)]
     current.main(argv)
@@ -1158,6 +1163,12 @@ def test_wip4_dual_cli_summary_and_full_evidence(
     assert len(output) <= budget, (fmt, len(output), output)
     assert "author is not the Dependabot App" not in output
     assert "missing author identity" not in output
+    assert "verified Dependabot commits" not in output
+    assert "no_failure_observed" not in output
+    assert "maintenance cap exceeded or unknown; count normally" not in output
+    assert "controller_attested" not in output and "ready_prs" not in output
+    for number in range(547, 547 + maintenance_count):
+        assert f"#{number}" in output
     if ready_candidates and count > 4:
         # Even the single Ready-cap warning still fits the frozen budget.
         assert "ready limit reached" in output
@@ -1166,18 +1177,26 @@ def test_wip4_dual_cli_summary_and_full_evidence(
         assert observation["limit"] == 4
         assert (observation["shadow"]["ready_limit"], observation["shadow"]["total_limit"]) == (4, 8)
         assert observation["active"] == (
-            "UNKNOWN" if unknown else 1 + (max(0, count - 4) if ready_candidates else count))
+            1 + (max(0, count - 4) if ready_candidates else count)
+            + maintenance_count - (maintenance_enabled and maintenance_count > 0))
         assert observation["maintenance"]["prs"] == {}
+        assert observation["maintenance"]["exempt_prs"] == (
+            ["#547"] if maintenance_enabled and maintenance_count else [])
+        assert observation["maintenance"]["overflow_prs"] == (["#548"] if maintenance_count == 2 else [])
+        if maintenance_count == 2:
+            assert observation["maintenance"]["overflow_count"] == 1
     current.main(argv + ["--maintenance-details"])
     full = capsys.readouterr().out
     assert len(output) < len(full)
     assert "controller_attested" in full and "shadow_exempt_prs" in full
     if count:
         assert "author is not the Dependabot App" in full
+    if maintenance_count:
+        assert "verified Dependabot commits" in full and "no_failure_observed" in full
     if fmt == "json":
         observation = json.loads(full)["wip"]
         assert len(observation["shadow"]["ready_prs"]) == (
-            0 if unknown or not ready_candidates else min(count, 4))
+            0 if not ready_candidates else min(count, 4))
 
 
 @pytest.fixture
@@ -1211,16 +1230,21 @@ def diagnostic_cli(scope_plan, monkeypatch, capsys):
     ("scope", "missing or invalid WIP scope declaration"),
     ("inventory", "missing or stale complete inventory"),
     ("ready", "draft"),
+    ("ready-head", "HEAD changed between observations"),
+    ("ready-unverifiable", "required check set unverifiable"),
     ("ready-checks", "checks missing or not passing"),
+    ("ready-other-pr", "review belongs to another PR"),
     ("ready-review", "review does not accept HEAD"),
+    ("ready-merge", "merge-time refresh failed or missing"),
     ("shadow", "RuntimeError"),
     ("ordinary-unknown", "missing author identity"),
     ("maintenance-pr", "maintenance files unavailable"),
-    ("maintenance-cap", "maintenance cap exceeded or unknown; count normally"),
+    ("maintenance-cap", "overflow_prs"),
     ("maintenance-ci", "CI failed; general candidate requiring attention"),
+    ("maintenance-linked", "linked development Packet or Owner-parked unit remains counted by existing rules"),
 ])
 def test_dual_summary_preserves_admission_diagnostics(
-        scope_plan, diagnostic_cli, monkeypatch, fmt, case, reason):
+        scope_plan, tmp_path, diagnostic_cli, monkeypatch, fmt, case, reason):
     from tests import test_auto03a_passive_maintenance as maintenance
     req, fake = request(), T0()
     if case == "maintenance-mode":
@@ -1237,12 +1261,19 @@ def test_dual_summary_preserves_admission_diagnostics(
         fake.rows[0]["author"] = {"login": "fixture-owner", "is_bot": False}
         if case == "ready":
             fake.rows[0]["isDraft"] = True
+        elif case == "ready-head":
+            fake.rows[0]["headRefOid"] = "f" * 40
+        elif case == "ready-unverifiable":
+            fake.responses[f"head={HEAD}"] = RuntimeError("rollup unavailable")
         elif case == "ready-checks":
             fake.responses[f"head={HEAD}"] = rollup([dict(CHECK, conclusion="FAILURE")])
+        elif case == "ready-merge":
+            req = replace(req, next_merge=ready(1)[0])
+            fake.rows[0]["mergeable"] = "CONFLICTING"
         else:
             fake.responses[f"repos/{REPO}/issues/comments/1"] = {
-                "issue_url": f"https://api.github.com/repos/{REPO}/issues/1",
-                "body": "review pending"}
+                "issue_url": f"https://api.github.com/repos/{REPO}/issues/{2 if case == 'ready-other-pr' else 1}",
+                "body": f"ACCEPT for HEAD `{HEAD}`" if case == "ready-other-pr" else "review pending"}
     elif case == "shadow":
         def failed_shadow(*args, **kwargs):
             raise RuntimeError("shadow unavailable")
@@ -1256,10 +1287,14 @@ def test_dual_summary_preserves_admission_diagnostics(
             fake.overrides[f"repos/{REPO}/pulls/547/files?per_page=100&page=1"] = RuntimeError(reason)
         elif case == "maintenance-ci":
             fake.ci = rollup([dict(CHECK, conclusion="FAILURE")])
+        elif case == "maintenance-linked":
+            packet = make_packet(tmp_path / "development", "development")
+            req = replace(req, units=(f"development={packet}",), links=(("development", f"{REPO}#547", HEAD),))
 
     actual = req.admit("O300-new", None, now=NOW, runner=fake, plan=scope_plan)
     output = diagnostic_cli(req, fake, fmt)
     assert reason in output
+    assert len(output) <= (700 if fmt == "human" else 850), (case, fmt, len(output), output)
     # Capacity alone is never labelled as the permission to start work.
     assert "start_allowed" not in output
     assert "queue_capacity_available" in output
@@ -1270,14 +1305,18 @@ def test_dual_summary_preserves_admission_diagnostics(
         assert observed["active"] == actual["active"]
         assert observed["maintenance"]["mode_basis"] == actual["maintenance"]["mode_basis"]
         if case.startswith("ready"):
-            assert observed["shadow"]["not_ready"] == {f"{REPO}#1": reason}
+            assert observed["shadow"]["not_ready"] == {reason: ["#1"]}
         elif case in {"maintenance-pr", "ordinary-unknown"}:
             number = 547 if case == "maintenance-pr" else 1
-            assert observed["maintenance"]["prs"][f"{REPO}#{number}"]["classification"] == "UNKNOWN"
+            assert observed["maintenance"]["prs"][f"#{number}"]["classification"] == "UNKNOWN"
         elif case == "maintenance-ci":
-            assert observed["maintenance"]["prs"][f"{REPO}#547"]["ci"] == "failed"
+            assert observed["maintenance"]["prs"]["#547"]["ci"] == "failed"
         elif case == "maintenance-cap":
-            assert observed["maintenance"]["overflow_prs"] == [f"{REPO}#548"]
+            assert observed["maintenance"]["overflow_prs"] == ["#548"]
+            assert observed["maintenance"]["overflow_count"] == 1
+        elif case == "maintenance-linked":
+            assert observed["maintenance"]["prs"]["#547"]["capacity_reason"] == reason
+            assert observed["maintenance"]["exempt_prs"] == []
     if case in {"maintenance-mode", "mode", "scope", "inventory", "shadow"}:
         assert not actual["allowed"]
     else:
@@ -1294,6 +1333,7 @@ def test_dual_summary_distinguishes_scope_review_due(scope_plan, diagnostic_cli,
         "複查 2026-12-28", "複查 2026-12-13"), encoding="utf-8")
     due = diagnostic_cli(req, fake, fmt)
     assert due != not_due
+    assert max(len(not_due), len(due)) <= (700 if fmt == "human" else 850)
     assert "scope_review_due" in due and REPO in due
     if fmt == "json":
         assert json.loads(not_due)["wip"]["scope_review_due"] is False
@@ -1303,7 +1343,7 @@ def test_dual_summary_distinguishes_scope_review_due(scope_plan, diagnostic_cli,
 
 
 @pytest.mark.parametrize("fmt,budget", [("human", 700), ("json", 850)])
-def test_dual_summary_exceeds_budget_only_with_real_warnings(
+def test_dual_summary_multiple_warnings_fit_after_success_evidence_is_compacted(
         scope_plan, diagnostic_cli, fmt, budget):
     from tests import test_auto03a_passive_maintenance as maintenance
     maintenance.switch(scope_plan)
@@ -1319,13 +1359,13 @@ def test_dual_summary_exceeds_budget_only_with_real_warnings(
     scope_plan.write_text(scope_plan.read_text(encoding="utf-8").replace(
         "複查 2026-12-28", "複查 2026-12-13"), encoding="utf-8")
     output = diagnostic_cli(req, fake, fmt)
-    # The exception is justified by an overdue scope review, a failed
-    # maintenance files query, a failed commits query, and a verified
-    # maintenance exemption, not PR count.
-    assert len(output) > budget
+    # Formerly an oversized exception; neither these warnings nor the third
+    # PR's successful maintenance proof now justify exceeding the budget.
+    assert len(output) <= budget
     assert "scope_review_due" in output and "maintenance files unavailable" in output
     assert "maintenance commits unavailable" in output
-    assert "verified Dependabot commits" in output
+    assert "verified Dependabot commits" not in output
+    assert "#549" in output
     assert "author is not the Dependabot App" not in output
     actual = req.admit("O300-new", None, now=NOW, runner=fake, plan=scope_plan)
     assert actual["maintenance"]["exempt_prs"] == [f"{REPO}#549"]
@@ -1333,7 +1373,74 @@ def test_dual_summary_exceeds_budget_only_with_real_warnings(
         observed = json.loads(output)["wip"]
         assert observed["scope_review_due"] is True
         assert set(observed["maintenance"]["prs"]) == {
-            f"{REPO}#547", f"{REPO}#548", f"{REPO}#549"}
+            "#547", "#548"}
+
+
+@pytest.mark.parametrize("fmt,budget", [("human", 700), ("json", 850)])
+def test_dual_summary_five_ready_blockers_share_one_reason(
+        diagnostic_cli, fmt, budget):
+    fake = T0(5)
+    for pr in fake.rows:
+        pr["author"] = {"login": "fixture-owner", "is_bot": False}
+    fake.responses[f"head={HEAD}"] = rollup([dict(CHECK, conclusion="FAILURE")])
+    output = diagnostic_cli(request(5), fake, fmt)
+    reason = "checks missing or not passing"
+    assert len(output) <= budget
+    assert output.count(reason) == 1
+    for number in range(1, 6):
+        assert f"#{number}" in output
+    if fmt == "json":
+        assert json.loads(output)["wip"]["shadow"]["not_ready"] == {
+            reason: [f"#{number}" for number in range(1, 6)]}
+    full = diagnostic_cli(request(5), fake, fmt, details=True)
+    assert full.count(reason) == 5
+
+
+@pytest.mark.parametrize("fmt,budget", [("human", 700), ("json", 850)])
+def test_dual_summary_five_independent_query_failures_exceed_budget_without_losing_reasons(
+        scope_plan, diagnostic_cli, fmt, budget):
+    from tests import test_auto03a_passive_maintenance as maintenance
+    maintenance.switch(scope_plan)
+    fake = maintenance.T0(5)
+    reasons = {}
+    for number in range(547, 552):
+        # Five independently failed API queries with source-specific details
+        # cannot all fit 700/850. Preserve every reason; this explicit exception
+        # does not loosen the normal or single-warning budgets above.
+        reason = f"maintenance files unavailable for PR #{number}: HTTP 503 Service Unavailable; retry-after=60"
+        fake.overrides[f"repos/{REPO}/pulls/{number}/files?per_page=100&page=1"] = RuntimeError(reason)
+        reasons[f"#{number}"] = reason
+    output = diagnostic_cli(request(), fake, fmt)
+    assert len(output) > budget
+    for reason in reasons.values():
+        assert reason in output
+    if fmt == "json":
+        observed = json.loads(output)["wip"]["maintenance"]["prs"]
+        assert {key: row["reason"] for key, row in observed.items()} == reasons
+        assert all(row["classification"] == "UNKNOWN" for row in observed.values())
+
+
+def test_dual_summary_multiple_repositories_keep_pr_identity_and_all_diagnostics():
+    # A shared PR number across repositories must never become ambiguous.
+    other = "other/repository"
+    first, second = f"{REPO}#547", f"{other}#547"
+    observation = {
+        "scope": [REPO, other], "active": 2, "ready": 0,
+        "shadow": {"active": 2, "ready": 0, "ready_prs": [], "start_allowed": False,
+                   "not_ready": {first: "draft", second: "draft"}},
+        "maintenance": {"prs": {
+            first: {"classification": "maintenance", "reason": "successful proof", "ci": "absent",
+                    "head": HEAD, "warning": "new warning"},
+            second: {"classification": "UNKNOWN", "reason": "query failed", "head": HEAD}},
+            "exempt_prs": [], "shadow_exempt_prs": [first], "overflow_prs": []}}
+    before = json.dumps(observation, sort_keys=True)
+    summary = current._wip_summary(observation)
+    assert summary["shadow"]["not_ready"] == {"draft": [first, second]}
+    assert summary["maintenance"]["shadow_exempt_prs"] == [first]
+    assert summary["maintenance"]["prs"] == {
+        first: {"classification": "maintenance", "warning": "new warning"},
+        second: {"classification": "UNKNOWN", "reason": "query failed"}}
+    assert json.dumps(observation, sort_keys=True) == before
 
 
 @pytest.mark.parametrize("fmt", ["human", "json"])
@@ -1408,7 +1515,8 @@ def pre_dual_summary():
 
 @pytest.mark.parametrize("fmt", ["human", "json"])
 @pytest.mark.parametrize("details", [False, True])
-@pytest.mark.parametrize("case", ["default", "inventory-unknown", "ready", "maintenance-unknown"])
+@pytest.mark.parametrize("case", ["default", "inventory-unknown", "ready", "maintenance-unknown",
+                                  "maintenance-off", "maintenance-on", "maintenance-overflow", "mixed"])
 def test_default_old_cli_bytes_match_50260760(
         scope_plan, diagnostic_cli, pre_dual_summary, fmt, details, case):
     switch(scope_plan, "")
@@ -1420,6 +1528,17 @@ def test_default_old_cli_bytes_match_50260760(
     elif case == "maintenance-unknown":
         from tests.test_auto03a_passive_maintenance import switch as maintenance_switch
         maintenance_switch(scope_plan, "- 被動維護：啟用")
+    elif case.startswith("maintenance-") or case == "mixed":
+        from tests import test_auto03a_passive_maintenance as maintenance
+        fake = maintenance.T0(2 if case == "maintenance-overflow" else 1)
+        if case != "maintenance-off":
+            maintenance.switch(scope_plan)
+        if case == "mixed":
+            ordinary = T0(5)
+            for pr in ordinary.rows:
+                pr["author"] = {"login": "fixture-owner", "is_bot": False}
+            fake.rows.extend(ordinary.rows)
+            req = request(5)
     expected = diagnostic_cli(req, fake, fmt, module=pre_dual_summary, details=details)
     actual = diagnostic_cli(req, fake, fmt, details=details)
     assert actual.encode("utf-8") == expected.encode("utf-8")

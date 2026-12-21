@@ -803,32 +803,57 @@ def build_state(path, packets=(), *, now=None, runner=None, maintenance_details=
 
 
 def _wip_summary(observation):
-    """Omit audit evidence and routine ordinary-PR classifications.
+    """Project PR lists compactly while retaining admission diagnostics.
 
-    Admission explanations include the inventory reason, mode/basis, scope
-    and review warning, Ready reason/not_ready, and maintenance mode/basis,
-    per-PR UNKNOWN/CI/capacity_reason and exemption/overflow. Keep those (and
-    future diagnostic fields) even when they exceed the display budget.
-    Ordinary classification alone just means "count normally"; its reason
-    belongs in --maintenance-details, not the summary. UNKNOWN remains a
-    warning, even when the PR still counts normally.
-    Ready proof checklists/publications and maintenance HEADs remain available
-    through --maintenance-details; duplicate counts/lists add no information.
+    Ready publications/proofs stay in --maintenance-details; not_ready groups
+    PRs by reason. Maintenance selections/exemptions/overflow identify successful
+    classifications without repeating their proof or CI text. Only overflow's
+    routine capacity reason is replaced by its count/list; other capacity and
+    UNKNOWN/CI diagnostics, including future fields, remain visible.
+    A #number refers to the sole scope repository; multiple scopes retain full
+    PR references. Grant evidence belongs to dispatch, not this observation.
+    Neither this projection nor its formatting changes the full observation.
     """
     summary = dict(observation)
+    scope = observation.get("scope", [])
+
+    def pr_ref(key):
+        repo, separator, number = key.partition("#")
+        return f"#{number}" if separator and scope == [repo] else key
+
     shadow = dict(observation["shadow"])
     for key in ("ready_prs", "verified", "controller_attested"):
         shadow.pop(key, None)
+    not_ready = {}
+    for key, reason in shadow["not_ready"].items():
+        not_ready.setdefault(reason, []).append(pr_ref(key))
+    shadow["not_ready"] = not_ready
     for key in ("active", "ready"):
         if shadow.get(key) == observation.get(key):
             shadow.pop(key, None)
     # This flag describes queue arithmetic, not eligibility or permission.
     shadow["queue_capacity_available"] = shadow.pop("start_allowed")
     maintenance = dict(observation["maintenance"])
-    maintenance["prs"] = {key: {field: value for field, value in row.items() if field != "head"}
-                          for key, row in maintenance["prs"].items()
-                          if row.get("classification") != "ordinary"
-                          or row.keys() - {"classification", "reason", "head"}}
+    diagnostics = {}
+    for key, row in maintenance["prs"].items():
+        fields = {field: value for field, value in row.items() if field != "head"}
+        if row.get("classification") == "ordinary" and not fields.keys() - {"classification", "reason"}:
+            continue
+        if row.get("classification") == "maintenance":
+            fields.pop("reason", None)
+            if fields.get("ci") in {"no_failure_observed", "absent"}:
+                fields.pop("ci")
+            if (key in maintenance["overflow_prs"] and fields.get("capacity_reason")
+                    == "maintenance cap exceeded or unknown; count normally"):
+                fields.pop("capacity_reason")
+            if fields.keys() == {"classification"}:
+                continue
+        diagnostics[pr_ref(key)] = fields
+    maintenance["prs"] = diagnostics
+    for key in ("shadow_exempt_prs", "exempt_prs", "overflow_prs"):
+        maintenance[key] = [pr_ref(pr) for pr in maintenance[key]]
+    if maintenance["overflow_prs"]:
+        maintenance["overflow_count"] = len(maintenance["overflow_prs"])
     if maintenance.get("shadow_exempt_prs") == maintenance.get("exempt_prs"):
         maintenance.pop("shadow_exempt_prs", None)
     summary.update(shadow=shadow, maintenance=maintenance)
