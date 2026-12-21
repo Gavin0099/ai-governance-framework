@@ -327,6 +327,144 @@ def test_next_merge_refresh_failure_returns_only_that_candidate(scope_plan, fail
     assert result["shadow"]["ready_prs"] == [ready(2)[0]]
 
 
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("binding", ["base-parent", "head-parent", "commit-identity",
+                                     "parent-order", "parent-count"])
+def test_next_merge_rejects_one_unbound_integration_field(scope_plan, mode, binding):
+    switch(scope_plan, ON if mode == "dual" else "")
+    fake = T0(2)
+    fake.integration = "merge"
+    req = request(2, next_merge=ready(1)[0])
+    assert admit(scope_plan, fake, req)["shadow"]["ready_prs"] == [ready(1)[0], ready(2)[0]]
+    commit = {"sha": MERGE, "parents": [{"sha": BASE}, {"sha": HEAD}]}
+    if binding == "base-parent":
+        commit["parents"][0]["sha"] = "e" * 40
+    elif binding == "head-parent":
+        # Current base, old HEAD, same merge ref, green exact-merge checks.
+        commit["parents"][1]["sha"] = "e" * 40
+    elif binding == "commit-identity":
+        commit["sha"] = "e" * 40
+    elif binding == "parent-order":
+        commit["parents"].reverse()
+    else:
+        commit["parents"].append({"sha": "e" * 40})
+    fake.responses[f"repos/{REPO}/git/commits/{MERGE}"] = commit
+    fake.calls.clear()
+    result = admit(scope_plan, fake, req)
+    assert result["mode"] == mode
+    assert result["shadow"]["ready_prs"] == [ready(2)[0]]
+    assert (result["shadow"]["active"], result["shadow"]["ready"]) == (1, 1)
+    assert result["shadow"]["not_ready"] == {ready(1)[0]: "merge-time refresh failed or missing"}
+    assert f"repos/{REPO}/git/commits/{MERGE}" in [args[-1] for args in fake.calls]
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("integration", ["contains", "merge"])
+@pytest.mark.parametrize("field", ["headRefOid", "baseRefOid"], ids=["head", "base"])
+def test_next_merge_rejects_one_version_change_during_refresh(scope_plan, mode, integration, field):
+    switch(scope_plan, ON if mode == "dual" else "")
+    source = T0(2)
+    source.integration = integration
+    req = request(2, next_merge=ready(1)[0])
+    assert admit(scope_plan, source, req)["shadow"]["ready_prs"] == [ready(1)[0], ready(2)[0]]
+    before = dict(source.rows[0])
+    source.calls.clear()
+    evidence = f"head={MERGE}" if integration == "merge" else f"repos/{REPO}/compare/{BASE}...{HEAD}"
+    changes = []
+
+    def changing(args, **kwargs):
+        result = source(args, **kwargs)
+        if args[-1] == evidence:
+            # Read valid evidence first, then move just one version before the
+            # final PR view; all initial observations and evidence stay bound.
+            source.rows[0][field] = "e" * 40
+            changes.append(field)
+        return result
+
+    result = admit(scope_plan, changing, req)
+    assert changes == [field]
+    assert source.rows[0] == dict(before, **{field: "e" * 40})
+    assert result["shadow"]["ready_prs"] == [ready(2)[0]]
+    assert (result["shadow"]["active"], result["shadow"]["ready"]) == (1, 1)
+    assert result["shadow"]["not_ready"] == {ready(1)[0]: "merge-time refresh failed or missing"}
+    endpoints = [args[-1] for args in source.calls]
+    assert endpoints.index(evidence) < endpoints.index("number,state,headRefOid,baseRefOid")
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("field", ["base_commit", "merge_base_commit", "status"])
+def test_next_merge_requires_each_contains_base_binding(scope_plan, mode, field):
+    switch(scope_plan, ON if mode == "dual" else "")
+    fake = T0(2)
+    # No alternate integration evidence exists, even for the positive control.
+    ref = f"repos/{REPO}/git/ref/pull/1/merge"
+    fake.responses[ref] = FileNotFoundError("no tested merge ref")
+    req = request(2, next_merge=ready(1)[0])
+    assert admit(scope_plan, fake, req)["shadow"]["ready_prs"] == [ready(1)[0], ready(2)[0]]
+    assert ref not in [args[-1] for args in fake.calls]
+    comparison = {"base_commit": {"sha": BASE}, "merge_base_commit": {"sha": BASE}, "status": "ahead"}
+    comparison[field] = "diverged" if field == "status" else {"sha": "e" * 40}
+    fake.responses[f"repos/{REPO}/compare/{BASE}...{HEAD}"] = comparison
+    fake.calls.clear()
+    result = admit(scope_plan, fake, req)
+    assert result["shadow"]["ready_prs"] == [ready(2)[0]]
+    assert (result["shadow"]["active"], result["shadow"]["ready"]) == (1, 1)
+    assert result["shadow"]["not_ready"] == {ready(1)[0]: "merge-time refresh failed or missing"}
+    assert ref in [args[-1] for args in fake.calls]
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("next_merge", [False, True], ids=["ready", "tested-merge"])
+def test_green_checks_must_identify_the_requested_commit(scope_plan, mode, next_merge):
+    switch(scope_plan, ON if mode == "dual" else "")
+    fake = T0(1)
+    fake.integration = "merge"
+    key = ready(1)[0]
+    req = request(1, next_merge=key if next_merge else None)
+    assert admit(scope_plan, fake, req)["shadow"]["ready_prs"] == [key]
+    tested = MERGE if next_merge else HEAD
+    # Only the returned commit identity changes; contexts remain green.
+    fake.responses[f"head={tested}"] = rollup(head="e" * 40)
+    fake.calls.clear()
+    result = admit(scope_plan, fake, req)
+    assert (result["shadow"]["active"], result["shadow"]["ready"]) == (1, 0)
+    assert not result["shadow"]["ready_prs"]
+    assert result["shadow"]["not_ready"] == {key: (
+        "merge-time refresh failed or missing" if next_merge else "required check set unverifiable")}
+    assert f"head={tested}" in [args[-1] for args in fake.calls]
+
+
+@pytest.mark.parametrize("mode", ["old", "dual"])
+@pytest.mark.parametrize("next_merge", [False, True], ids=["ready", "next-merge"])
+@pytest.mark.parametrize("observation", ["list", "view"])
+def test_ready_requires_each_head_observation_binding(scope_plan, mode, next_merge, observation):
+    switch(scope_plan, ON if mode == "dual" else "")
+    source = T0(1)
+    key = ready(1)[0]
+    req = request(1, next_merge=key if next_merge else None)
+    assert admit(scope_plan, source, req)["shadow"]["ready_prs"] == [key]
+    source.calls.clear()
+    changes = []
+
+    def changing(args, **kwargs):
+        result = source(args, **kwargs)
+        if (args[1:3] == ["pr", observation]
+                and args[-1] != "number,state,headRefOid,baseRefOid"):
+            payload = json.loads(result)
+            row = payload[0] if observation == "list" else payload
+            row["headRefOid"] = "e" * 40
+            changes.append(observation)
+            return json.dumps(payload)
+        return result
+
+    result = admit(scope_plan, changing, req)
+    assert changes == [observation]
+    assert source.rows[0]["headRefOid"] == HEAD
+    assert (result["shadow"]["active"], result["shadow"]["ready"]) == (1, 0)
+    assert not result["shadow"]["ready_prs"]
+    assert result["shadow"]["not_ready"] == {key: "HEAD changed between observations"}
+
+
 @pytest.mark.parametrize("app", [None, -1])
 @pytest.mark.parametrize("contexts,expected", ROLLUP_CHECK_CASES)
 def test_next_merge_unbound_required_check_requires_all_sources(scope_plan, app, contexts, expected):
