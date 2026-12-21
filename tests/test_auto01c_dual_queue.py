@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 from threading import Event
+from types import ModuleType
 from unittest.mock import patch
 
 import pytest
@@ -1129,9 +1130,11 @@ def test_wip4_return_and_disable_drain_exact_packets(dispatch_env, tmp_path, mon
     assert len(calls) == 2 and result["wip"]["limit"] == (2 if old else 4)
 
 
-@pytest.mark.parametrize("count,unknown", [(0, False), (3, False), (4, False), (5, False), (0, True)])
+@pytest.mark.parametrize("count,unknown", [(count, False) for count in range(6)] + [(0, True)])
+@pytest.mark.parametrize("ready_candidates", [False, True])
 @pytest.mark.parametrize("fmt,budget", [("human", 700), ("json", 850)])
-def test_wip4_dual_cli_summary_and_full_evidence(scope_plan, tmp_path, monkeypatch, capsys, count, unknown, fmt, budget):
+def test_wip4_dual_cli_summary_and_full_evidence(
+        scope_plan, tmp_path, monkeypatch, capsys, count, unknown, ready_candidates, fmt, budget):
     switch(scope_plan)
     monkeypatch.chdir(scope_plan.parent)
     class Clock(datetime):
@@ -1139,23 +1142,284 @@ def test_wip4_dual_cli_summary_and_full_evidence(scope_plan, tmp_path, monkeypat
         def now(cls, tz=None):
             return NOW
     monkeypatch.setattr(current, "datetime", Clock)
-    monkeypatch.setattr(current.t0, "_runner", T0(count))
+    fake = T0(count)
+    # Normal PRs have a known non-bot identity. Missing identity is UNKNOWN,
+    # a separate warning case, not an excuse to waive the normal budget.
+    for pr in fake.rows:
+        pr["author"] = {"login": "fixture-owner", "is_bot": False}
+    monkeypatch.setattr(current.t0, "_runner", fake)
     argv = ["--format", fmt, "--unit", "local"]
     if not unknown:
         argv += ["--complete-at", NOW.isoformat()]
-    for number in range(1, count + 1):
+    for number in range(1, count + 1) if ready_candidates else ():
         argv += ["--ready", *ready(number)]
     current.main(argv)
     output = capsys.readouterr().out
     assert len(output) <= budget, (fmt, len(output), output)
+    assert "author is not the Dependabot App" not in output
+    assert "missing author identity" not in output
+    if ready_candidates and count > 4:
+        # Even the single Ready-cap warning still fits the frozen budget.
+        assert "ready limit reached" in output
     if fmt == "json":
         observation = json.loads(output)["wip"]
         assert observation["limit"] == 4
         assert (observation["shadow"]["ready_limit"], observation["shadow"]["total_limit"]) == (4, 8)
-        assert observation["active"] == ("UNKNOWN" if unknown else 1 + max(0, count - 4))
+        assert observation["active"] == (
+            "UNKNOWN" if unknown else 1 + (max(0, count - 4) if ready_candidates else count))
+        assert observation["maintenance"]["prs"] == {}
     current.main(argv + ["--maintenance-details"])
     full = capsys.readouterr().out
+    assert len(output) < len(full)
     assert "controller_attested" in full and "shadow_exempt_prs" in full
+    if count:
+        assert "author is not the Dependabot App" in full
     if fmt == "json":
         observation = json.loads(full)["wip"]
-        assert len(observation["shadow"]["ready_prs"]) == (0 if unknown else min(count, 4))
+        assert len(observation["shadow"]["ready_prs"]) == (
+            0 if unknown or not ready_candidates else min(count, 4))
+
+
+@pytest.fixture
+def diagnostic_cli(scope_plan, monkeypatch, capsys):
+    switch(scope_plan)
+    monkeypatch.chdir(scope_plan.parent)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(current, "datetime", Clock)
+
+    def capture(req, fake, fmt="json", *, module=current, details=False):
+        if module is not current:
+            req = module.O300(**{name: getattr(req, name) for name in req.__dataclass_fields__})
+        monkeypatch.setattr(module, "datetime", Clock)
+        monkeypatch.setattr(module, "o300_request", lambda args: req)
+        monkeypatch.setattr(module.t0, "_runner", fake)
+        module.main(["--format", fmt] + (["--maintenance-details"] if details else []))
+        return capsys.readouterr().out
+
+    return capture
+
+
+@pytest.mark.parametrize("fmt", ["human", "json"])
+@pytest.mark.parametrize("case,reason", [
+    ("maintenance-mode", "invalid maintenance declaration"),
+    ("mode", "invalid dual queue declaration"),
+    ("scope", "missing or invalid WIP scope declaration"),
+    ("inventory", "missing or stale complete inventory"),
+    ("ready", "draft"),
+    ("ready-checks", "checks missing or not passing"),
+    ("ready-review", "review does not accept HEAD"),
+    ("shadow", "RuntimeError"),
+    ("ordinary-unknown", "missing author identity"),
+    ("maintenance-pr", "maintenance files unavailable"),
+    ("maintenance-cap", "maintenance cap exceeded or unknown; count normally"),
+    ("maintenance-ci", "CI failed; general candidate requiring attention"),
+])
+def test_dual_summary_preserves_admission_diagnostics(
+        scope_plan, diagnostic_cli, monkeypatch, fmt, case, reason):
+    from tests import test_auto03a_passive_maintenance as maintenance
+    req, fake = request(), T0()
+    if case == "maintenance-mode":
+        maintenance.switch(scope_plan, "- 被動維護：啟用")
+    elif case == "mode":
+        switch(scope_plan, "- 雙佇列：啟用")
+    elif case == "scope":
+        scope_plan.write_text(scope_plan.read_text(encoding="utf-8").replace(
+            "- 計數範圍：", "- 缺少範圍："), encoding="utf-8")
+    elif case == "inventory":
+        req = replace(req, complete_at=None)
+    elif case.startswith("ready"):
+        req, fake = request(1), T0(1)
+        fake.rows[0]["author"] = {"login": "fixture-owner", "is_bot": False}
+        if case == "ready":
+            fake.rows[0]["isDraft"] = True
+        elif case == "ready-checks":
+            fake.responses[f"head={HEAD}"] = rollup([dict(CHECK, conclusion="FAILURE")])
+        else:
+            fake.responses[f"repos/{REPO}/issues/comments/1"] = {
+                "issue_url": f"https://api.github.com/repos/{REPO}/issues/1",
+                "body": "review pending"}
+    elif case == "shadow":
+        def failed_shadow(*args, **kwargs):
+            raise RuntimeError("shadow unavailable")
+        monkeypatch.setattr(current.O300, "_shadow", failed_shadow)
+    elif case == "ordinary-unknown":
+        fake = T0(1)
+    else:
+        maintenance.switch(scope_plan)
+        fake = maintenance.T0(2 if case == "maintenance-cap" else 1)
+        if case == "maintenance-pr":
+            fake.overrides[f"repos/{REPO}/pulls/547/files?per_page=100&page=1"] = RuntimeError(reason)
+        elif case == "maintenance-ci":
+            fake.ci = rollup([dict(CHECK, conclusion="FAILURE")])
+
+    actual = req.admit("O300-new", None, now=NOW, runner=fake, plan=scope_plan)
+    output = diagnostic_cli(req, fake, fmt)
+    assert reason in output
+    # Capacity alone is never labelled as the permission to start work.
+    assert "start_allowed" not in output
+    assert "queue_capacity_available" in output
+    if fmt == "json":
+        observed = json.loads(output)["wip"]
+        assert observed["shadow"]["queue_capacity_available"] == actual["shadow"]["start_allowed"]
+        assert observed["mode"] == actual["mode"]
+        assert observed["active"] == actual["active"]
+        assert observed["maintenance"]["mode_basis"] == actual["maintenance"]["mode_basis"]
+        if case.startswith("ready"):
+            assert observed["shadow"]["not_ready"] == {f"{REPO}#1": reason}
+        elif case in {"maintenance-pr", "ordinary-unknown"}:
+            number = 547 if case == "maintenance-pr" else 1
+            assert observed["maintenance"]["prs"][f"{REPO}#{number}"]["classification"] == "UNKNOWN"
+        elif case == "maintenance-ci":
+            assert observed["maintenance"]["prs"][f"{REPO}#547"]["ci"] == "failed"
+        elif case == "maintenance-cap":
+            assert observed["maintenance"]["overflow_prs"] == [f"{REPO}#548"]
+    if case in {"maintenance-mode", "mode", "scope", "inventory", "shadow"}:
+        assert not actual["allowed"]
+    else:
+        # An ineligible Ready/maintenance PR remains counted, but spare
+        # capacity can still admit a separate eligible candidate.
+        assert actual["allowed"]
+
+
+@pytest.mark.parametrize("fmt", ["human", "json"])
+def test_dual_summary_distinguishes_scope_review_due(scope_plan, diagnostic_cli, fmt):
+    req, fake = request(), T0()
+    not_due = diagnostic_cli(req, fake, fmt)
+    scope_plan.write_text(scope_plan.read_text(encoding="utf-8").replace(
+        "複查 2026-12-28", "複查 2026-12-13"), encoding="utf-8")
+    due = diagnostic_cli(req, fake, fmt)
+    assert due != not_due
+    assert "scope_review_due" in due and REPO in due
+    if fmt == "json":
+        assert json.loads(not_due)["wip"]["scope_review_due"] is False
+        assert json.loads(due)["wip"]["scope_review_due"] is True
+    # This is an advisory warning; it must not invent an admission block.
+    assert req.admit("O300-new", None, now=NOW, runner=fake, plan=scope_plan)["allowed"]
+
+
+@pytest.mark.parametrize("fmt,budget", [("human", 700), ("json", 850)])
+def test_dual_summary_exceeds_budget_only_with_real_warnings(
+        scope_plan, diagnostic_cli, fmt, budget):
+    from tests import test_auto03a_passive_maintenance as maintenance
+    maintenance.switch(scope_plan)
+    fake = maintenance.T0(3)
+    fake.overrides[f"repos/{REPO}/pulls/547/files?per_page=100&page=1"] = RuntimeError(
+        "maintenance files unavailable")
+    fake.overrides[f"repos/{REPO}/pulls/548/commits?per_page=100&page=1"] = RuntimeError(
+        "maintenance commits unavailable")
+    req = request()
+    for pr in T0(2).rows:
+        # These known non-bot rows must not add maintenance summary noise.
+        fake.rows.append(dict(pr, author={"login": "fixture-owner", "is_bot": False}))
+    scope_plan.write_text(scope_plan.read_text(encoding="utf-8").replace(
+        "複查 2026-12-28", "複查 2026-12-13"), encoding="utf-8")
+    output = diagnostic_cli(req, fake, fmt)
+    # The exception is justified by an overdue scope review, a failed
+    # maintenance files query, a failed commits query, and a verified
+    # maintenance exemption, not PR count.
+    assert len(output) > budget
+    assert "scope_review_due" in output and "maintenance files unavailable" in output
+    assert "maintenance commits unavailable" in output
+    assert "verified Dependabot commits" in output
+    assert "author is not the Dependabot App" not in output
+    actual = req.admit("O300-new", None, now=NOW, runner=fake, plan=scope_plan)
+    assert actual["maintenance"]["exempt_prs"] == [f"{REPO}#549"]
+    if fmt == "json":
+        observed = json.loads(output)["wip"]
+        assert observed["scope_review_due"] is True
+        assert set(observed["maintenance"]["prs"]) == {
+            f"{REPO}#547", f"{REPO}#548", f"{REPO}#549"}
+
+
+@pytest.mark.parametrize("fmt", ["human", "json"])
+@pytest.mark.parametrize("case,capacity,allowed,decision", [
+    ("start", True, True, "start"),
+    ("eligibility", True, False, "missing original eligibility"),
+    ("finish", False, True, "finish"),
+])
+def test_dual_summary_preserves_actual_decision_separately_from_capacity(
+        scope_plan, tmp_path, diagnostic_cli, monkeypatch, fmt, case, capacity, allowed, decision):
+    req, fake = request(), T0()
+    task_id, packet = "O300-new", None
+    if case == "eligibility":
+        req = replace(req, qualified_by=None)
+    elif case == "finish":
+        task_id = "active"
+        packet = make_packet(tmp_path / "active", task_id).resolve()
+        req = replace(req, units=(f"{task_id}={packet}",), start=None, finish=task_id, complete_at=None)
+    actual = req.admit(task_id, packet, now=NOW, runner=fake, plan=scope_plan)
+    assert actual["shadow"]["start_allowed"] is capacity
+    assert actual["allowed"] is allowed and actual["decision"] == decision
+    before = json.dumps(actual, sort_keys=True)
+    monkeypatch.setattr(current.O300, "observe", lambda self, **kwargs: actual)
+    output = diagnostic_cli(req, fake, fmt)
+    assert "start_allowed" not in output
+    assert "queue_capacity_available" in output and decision in output
+    if fmt == "json":
+        observed = json.loads(output)["wip"]
+        assert observed["shadow"]["queue_capacity_available"] is capacity
+        assert observed["allowed"] is allowed and observed["decision"] == decision
+    else:
+        assert f"allowed={str(allowed).lower()}" in output
+    # Summary projection must never mutate the complete decision/evidence.
+    assert json.dumps(actual, sort_keys=True) == before
+
+
+def test_dual_summary_retains_new_diagnostic_fields(scope_plan, diagnostic_cli, monkeypatch):
+    original = current.O300.observe
+
+    def with_diagnostics(self, **kwargs):
+        observed = original(self, **kwargs)
+        observed["inventory_warning"] = {"reason": "inventory diagnostic", "state": "UNKNOWN"}
+        observed["shadow"]["warning"] = "Ready diagnostic"
+        observed["maintenance"]["reason"] = "maintenance diagnostic"
+        observed["maintenance"]["prs"] = {"example#1": {
+            "classification": "UNKNOWN", "reason": "classification diagnostic",
+            "capacity_reason": "capacity diagnostic", "warning": "PR diagnostic", "head": HEAD},
+            "example#2": {"classification": "ordinary", "reason": "author is not the Dependabot App",
+                          "warning": "ordinary PR diagnostic", "head": HEAD}}
+        return observed
+
+    monkeypatch.setattr(current.O300, "observe", with_diagnostics)
+    observed = json.loads(diagnostic_cli(request(), T0()))["wip"]
+    assert observed["inventory_warning"] == {"reason": "inventory diagnostic", "state": "UNKNOWN"}
+    assert observed["shadow"]["warning"] == "Ready diagnostic"
+    assert observed["maintenance"]["reason"] == "maintenance diagnostic"
+    assert observed["maintenance"]["prs"]["example#1"]["warning"] == "PR diagnostic"
+    assert observed["maintenance"]["prs"]["example#2"]["warning"] == "ordinary PR diagnostic"
+
+
+@pytest.fixture(scope="module")
+def pre_dual_summary():
+    # Execute the actual local baseline bytes, never a reconstructed oracle.
+    source = subprocess.run(["git", "show", "50260760:governance_tools/plan_current_state.py"],
+                            cwd=ROOT, capture_output=True, check=True, timeout=15).stdout
+    module = ModuleType("_plan_current_state_50260760")
+    module.__file__ = str(ROOT / "governance_tools" / "plan_current_state.py")
+    with patch.dict(sys.modules, {module.__name__: module}):
+        exec(compile(source, module.__file__, "exec"), module.__dict__)
+    return module
+
+
+@pytest.mark.parametrize("fmt", ["human", "json"])
+@pytest.mark.parametrize("details", [False, True])
+@pytest.mark.parametrize("case", ["default", "inventory-unknown", "ready", "maintenance-unknown"])
+def test_default_old_cli_bytes_match_50260760(
+        scope_plan, diagnostic_cli, pre_dual_summary, fmt, details, case):
+    switch(scope_plan, "")
+    req, fake = request(), T0()
+    if case == "inventory-unknown":
+        req = replace(req, complete_at=None)
+    elif case == "ready":
+        req, fake = request(1), T0(1)
+    elif case == "maintenance-unknown":
+        from tests.test_auto03a_passive_maintenance import switch as maintenance_switch
+        maintenance_switch(scope_plan, "- 被動維護：啟用")
+    expected = diagnostic_cli(req, fake, fmt, module=pre_dual_summary, details=details)
+    actual = diagnostic_cli(req, fake, fmt, details=details)
+    assert actual.encode("utf-8") == expected.encode("utf-8")

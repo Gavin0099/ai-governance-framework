@@ -802,7 +802,40 @@ def build_state(path, packets=(), *, now=None, runner=None, maintenance_details=
     return state
 
 
-def format_human(state):
+def _wip_summary(observation):
+    """Omit audit evidence and routine ordinary-PR classifications.
+
+    Admission explanations include the inventory reason, mode/basis, scope
+    and review warning, Ready reason/not_ready, and maintenance mode/basis,
+    per-PR UNKNOWN/CI/capacity_reason and exemption/overflow. Keep those (and
+    future diagnostic fields) even when they exceed the display budget.
+    Ordinary classification alone just means "count normally"; its reason
+    belongs in --maintenance-details, not the summary. UNKNOWN remains a
+    warning, even when the PR still counts normally.
+    Ready proof checklists/publications and maintenance HEADs remain available
+    through --maintenance-details; duplicate counts/lists add no information.
+    """
+    summary = dict(observation)
+    shadow = dict(observation["shadow"])
+    for key in ("ready_prs", "verified", "controller_attested"):
+        shadow.pop(key, None)
+    for key in ("active", "ready"):
+        if shadow.get(key) == observation.get(key):
+            shadow.pop(key, None)
+    # This flag describes queue arithmetic, not eligibility or permission.
+    shadow["queue_capacity_available"] = shadow.pop("start_allowed")
+    maintenance = dict(observation["maintenance"])
+    maintenance["prs"] = {key: {field: value for field, value in row.items() if field != "head"}
+                          for key, row in maintenance["prs"].items()
+                          if row.get("classification") != "ordinary"
+                          or row.keys() - {"classification", "reason", "head"}}
+    if maintenance.get("shadow_exempt_prs") == maintenance.get("exempt_prs"):
+        maintenance.pop("shadow_exempt_prs", None)
+    summary.update(shadow=shadow, maintenance=maintenance)
+    return summary
+
+
+def format_human(state, *, compact=False):
     lines = ["Current State"]
     maintenance_visible = "maint" in state.get("wip", {}) or "maintenance" in state
     for key, value in state.items():
@@ -814,7 +847,8 @@ def format_human(state):
         if isinstance(value, list):
             value = " / ".join(value) or UNKNOWN
         if isinstance(value, dict):
-            value = " ".join(f"{k}={v}" for k, v in value.items())
+            value = " ".join(f"{k}={json.dumps(v, ensure_ascii=False, separators=(',', ':')) if compact else v}"
+                             for k, v in value.items())
         label = "WIP" if key == "wip" else key.replace("_", " ").title()
         lines.append(f"{label}: {value}")
     return "\n".join(lines)
@@ -830,22 +864,21 @@ def main(argv=None):
     add_o300_arguments(parser, dispatch=False)
     args = parser.parse_args(argv)
     request = o300_request(args)
+    compact = False
     if request:
         if args.task_packet:
             parser.error("use --unit ID=PACKET for O300 active work")
         observation = request.observe(plan=Path("PLAN.md"))
-        if observation["mode"] == "dual" and not args.maintenance_details:
-            # A summary projects existing fields; admission retains all evidence.
+        if observation["mode"] != "old" and not args.maintenance_details:
+            # UNKNOWN needs the same diagnostic visibility as enabled dual.
             # Default-old's complete representation is a byte-level contract.
-            observation = {**{key: observation[key] for key in (
-                "mode", "mode_basis", "global", "active", "ready", "limit", "reason")},
-                "shadow": {key: observation["shadow"][key] for key in (
-                    "ready_limit", "total_limit", "start_allowed", "reason")},
-                "maintenance": {key: observation["maintenance"][key] for key in ("mode", "limit")}}
+            observation = _wip_summary(observation)
+            compact = True
         state = {"wip": observation}
     else:
         state = build_state(Path("PLAN.md"), args.task_packet, maintenance_details=args.maintenance_details)
-    print(json.dumps(state, ensure_ascii=False) if args.format == "json" else format_human(state))
+    print(json.dumps(state, ensure_ascii=False, **({"separators": (",", ":")} if compact else {}))
+          if args.format == "json" else format_human(state, compact=compact))
 
 
 if __name__ == "__main__":
