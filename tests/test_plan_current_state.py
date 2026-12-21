@@ -131,6 +131,24 @@ def test_real_plan_default_observation_follows_declared_queue_mode():
     assert result["limit"] == {"old": 2, "dual": 4}[expected]
 
 
+
+def test_real_plan_records_the_current_owner_queue_decision():
+    # Pins the 2026-12-21 Owner decision (dual 4/4/8; grant and passive
+    # maintenance off). Changing that decision must update this test in the
+    # same step as the PLAN text (#551 section 3).
+    plan = ROOT / "PLAN.md"
+    assert current.wip_mode(plan)[0] == "dual"
+    assert current.mission_grant_mode(plan)[0] == "old"
+    assert current.maintenance_mode(plan)[0] == "off"
+    lines = plan.read_text(encoding="utf-8").splitlines()
+    updated, = [line.removeprefix("> **最後更新**: ") for line in lines
+                if line.startswith("> **最後更新**: ")]
+    now = datetime.fromisoformat(updated).replace(hour=12, tzinfo=timezone.utc)
+    result = current.O300(complete_at=now.isoformat()).observe(now=now, runner=lambda *a, **k: "[]")
+    assert (result["mode"], result["limit"]) == ("dual", 4)
+    assert (result["shadow"]["ready_limit"], result["shadow"]["total_limit"]) == (4, 8)
+    assert result["shadow"]["start_allowed"] is True
+
 @pytest.mark.parametrize("data,reason", [
     (FileNotFoundError(), "FileNotFoundError"), (ConnectionError(), "ConnectionError"),
     (subprocess.TimeoutExpired("gh", 15), "TimeoutExpired"),
