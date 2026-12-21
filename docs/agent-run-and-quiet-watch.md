@@ -132,7 +132,7 @@ examples are not declarations. Duplicate or malformed declarations, an unreadabl
 PLAN or a missing/ambiguous WIP section produce `mode=UNKNOWN` and hold new starts.
 `mode_basis` identifies the PLAN line/decision, default-old absence, or error.
 
-* `mode=old`: live `active=global`, `ready=0`. Every unparked candidate, including
+* `mode=old`: with AUTO-03a off, live `active=global`, `ready=0`. Every unparked candidate, including
   every would-be Ready candidate, counts against the existing limit of two.
   Shadow failures cannot change the old admission verdict, count, reason or decision.
 * `mode=dual`: live counts reuse the verified shadow classification. A new start
@@ -267,7 +267,7 @@ the controller's verified scope, value basis, budget, dependencies, environment
 and acceptance path. Keep the existing approved digest and route controls.
 
 * `--o300-start ID` for a qualified new packet outside the active list.
-  Requires a known global count under two in old mode, or both dual queue
+  Requires a known Active count under two in old mode, or both dual queue
   thresholds and a complete fresh inventory in dual mode.
 * `--o300-finish ID` only for the exact active `--unit ID=PACKET` and existing
   authorized scope (repair, test, review or delivery). This remains possible
@@ -322,6 +322,56 @@ A required check can constrain merge, but runs after PR creation and cannot
 observe local candidates. A count-only blocker would also stall the existing
 work needed to drain a full portfolio. Keep live admission at dispatch.
 
+### AUTO-03a passive maintenance shadow
+
+AUTO-03a (#499) is **implemented, not adopted or enabled**. The
+[policy candidate](governance/auto-03a-passive-maintenance-policy-candidate-20261220.md)
+defines the proposed Dependabot-only GitHub Actions class. Both ordinary
+`plan_current_state` output and the complete Controller inventory report a
+`maintenance` observation for every open PR, including classification, reason
+and HEAD. It requires App identity plus the `dependabot/github_actions/` branch,
+base `main`, complete existing-workflow pin/version-only diffs and only Dependabot
+commits. Exact-head CI failures return the PR to general WIP; pending/absent CI
+is never reported as green or merge eligibility. Failed/truncated/unverifiable
+evidence is `UNKNOWN` (no verified maintenance exemption) and counts normally.
+
+With no declaration, the exception is off: existing live counts and admission
+stay unchanged. `shadow_exempt_prs` uses the candidate cap of 1 for comparison;
+`exempt_prs` is empty. `overflow_prs` lists qualifying PRs outside the cap; they
+remain counted. A development Packet stays counted even when linked to a bot PR.
+Neither author nor label alone exempts work, and inventory that produces code
+or an independent delivery is development under AUTO-01a §1.7.
+
+Only after separate Owner policy adoption, cap choice and activation, synchronize
+the PLAN WIP wording and add one unfenced declaration to its
+`WIP 條件（Owner 核准，已啟用）` section:
+
+```text
+- 被動維護：啟用；上限 1；依據 YYYY-MM-DD Owner 裁決。
+```
+
+Use the actual date and Owner-chosen positive integer. This switch is independent
+of the dual queue. Enabled observations subtract only qualified PRs within the
+cap from Active/Ready capacity; `global` keeps the original reconciliation count.
+Overflow remains general WIP. A PR cannot also consume a Ready slot after being
+exempted. The presentation-only view cannot infer capacity from PRs alone; only
+the complete admission inventory applies exemptions. Malformed/duplicate
+declarations or an unreadable/ambiguous PLAN source give UNKNOWN and hold new
+starts; parsing is not proof of Owner provenance. Reconcile again after a HEAD,
+CI, base or inventory change.
+
+Rollback removes the declaration or uses `停用`, with matching PLAN wording.
+Previously exempt PRs count again under the remaining queue mode; if over
+capacity, freeze starts while preserving the existing exact-Packet finish
+exception. Removing both switches restores the entire old rule. Observation
+and rollback do not mutate PRs or Run State.
+
+Under a separately authorized adopted policy the Controller may inventory,
+inspect CI, post status or ask Dependabot to rebase/recreate only. It never edits
+code, approves or merges. Code repair is ordinary counted work. Action SHA
+updates require independent supply-chain review of upstream release sources;
+merge still needs the Owner's per-PR exact-HEAD authorization and all five
+merge-contract predicates. AUTO-03b memory-record PRs are outside this class.
 ### Mission grant (AUTO-02b, default-old)
 
 AUTO-02a adoption does not enable grant enforcement. `advance` reports

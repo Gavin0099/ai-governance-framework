@@ -6273,3 +6273,36 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 669 passed (auto02b, auto01b/01c, plan_current_state); verify_grant_section V1-V3; 26 of 38 new cases fail on 1724ef24
 - Next action: Independent re-review of AUTO-02b to exact-HEAD ACCEPT, then open PR.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:68eb0a7e8c1ad217a86eed85b247228071db53f1996217e013233e47d6817fa4 -->
+### Canonical memory checkpoint — cli-20261221-093336
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `68eb0a7e8c1ad217a86eed85b247228071db53f1996217e013233e47d6817fa4`
+- Commit binding: `bc7f4fa6` (bound)
+- Record: Review (Codex gpt-6.1-sol) of AUTO-03a c9e92d3d: blocking: commit source unverified (human committer passes), run heredoc uses-line counted as action pin, YAML-breaking dash spacing passed; should-fix: disabled-mode summary exceeded 700/850 with one maintenance PR. Fix bc7f4fa6: author+committer+signature per commit, structural YAML comparison at exact base/head SHAs, reusable workflows ordinary, summary details behind --maintenance-details. Policy remains CANDIDATE, not adopted, not enabled.
+- Validation boundary: PASS: 598 passed (auto03a, plan_current_state, auto01b/01c suites); 39 of 42 new cases fail on c9e92d3d
+- Next action: Independent re-review of AUTO-03a to exact-HEAD ACCEPT, then open PR; adoption, cap value and enablement are Owner decisions.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:91dbe293ceaddc9160b5fa5889c68e2a09024d79f185e486ceba27ba0b78fb6f -->
+### Canonical memory checkpoint — cli-20261221-101006
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `91dbe293ceaddc9160b5fa5889c68e2a09024d79f185e486ceba27ba0b78fb6f`
+- Commit binding: `d2d651de` (bound)
+- Record: Re-review (Codex gpt-6.1-sol) of AUTO-03a f8f9eebb: prior 4 items fixed; new blocking: yaml.safe_load silently overwrote duplicate keys, letting an edited run heredoc escape comparison; should-fix: comparison used base tip not merge-base (false rejection); enabled/malformed modes overflowed the default summary. Fix d2d651de: strict SafeLoader (duplicate keys, anchors, aliases, merge keys, multi-document rejected), merge-base comparison, count-only default summary in all modes.
+- Validation boundary: PASS: 616 passed (auto03a, plan_current_state, auto01b/01c suites); 16 of 18 new cases fail on f8f9eebb
+- Next action: Independent re-review of AUTO-03a to exact-HEAD ACCEPT, then open PR.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:a0d16e10c63944ca960fe246a65ab02bd2264aaffd8ef835dccff273ef0f8473 -->
+### Canonical memory checkpoint — cli-20261221-104435
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `a0d16e10c63944ca960fe246a65ab02bd2264aaffd8ef835dccff273ef0f8473`
+- Commit binding: `647d1c66` (bound)
+- Record: Re-review (Codex gpt-6.1-sol) of AUTO-03a 4be1dc2d: prior blocking fixed (strict loader, merge-base); no regression found; remaining should-fix: default summary exceeded limits with several PRs. Fix 647d1c66: byte-identical to fd7e6d01 when nothing to add, otherwise a short maint code. No new KB entry (same summary-budget issue, not a new root cause class).
+- Validation boundary: PASS: 707 passed; 12 of 90 new cases fail on 4be1dc2d
+- Next action: Scoped re-review of 647d1c66 to exact-HEAD ACCEPT, then open PR.
+- PLAN reconciliation: `not_applicable`

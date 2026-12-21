@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from governance_tools import t0_delivery_status as t0
+from governance_tools import passive_maintenance
 from governance_tools.governance_update_reporting import _markdown_table_cells
 from governance_tools.orchestrator_status import UNKNOWN, evaluate_many, inspect_inventory, unit_inventory, reconcile_report
 from governance_tools.plan_freshness import _project_date, check_freshness, parse_header_fields
@@ -171,6 +172,34 @@ def mission_grant_mode(path):
     return ("enabled" if match[1] == "啟用" else "old"), f"PLAN.md:{number} {line[2:]}"
 
 
+def maintenance_mode(path):
+    """AUTO-03a is default-off; an invalid declaration never releases capacity."""
+    try:
+        raw = path.read_bytes()
+        summary = build_plan_summary(path, path.parent)
+        if summary["source"]["sha256"] != hashlib.sha256(raw).hexdigest() or path.read_bytes() != raw:
+            raise ValueError("PLAN changed during maintenance mode query")
+        lines, code = plan_source_lines(raw.decode("utf-8"))
+        sections = [s for s in summary["section_index"] if s["heading"] == "WIP 條件（Owner 核准，已啟用）"]
+        if len(sections) != 1:
+            raise ValueError("missing or invalid maintenance mode source")
+        section = sections[0]
+        declarations = [(i, lines[i - 1]) for i in range(section["line"] + 1, section["end_line"] + 1)
+                        if i not in code and re.match(r"\s*(?:[-*+]\s*)?被動維護", lines[i - 1])]
+        if not declarations:
+            return "off", 1, f"PLAN.md:{section['line']} no maintenance declaration (default-old; shadow cap candidate=1)"
+        if len(declarations) != 1:
+            raise ValueError("duplicate maintenance declaration")
+        number, line = declarations[0]
+        match = re.fullmatch(r"- 被動維護：(啟用|停用)；上限 ([1-9][0-9]*)；依據 (\d{4}-\d{2}-\d{2}) Owner 裁決。", line)
+        if not match:
+            raise ValueError("invalid maintenance declaration")
+        date.fromisoformat(match[3])
+        return ("on" if match[1] == "啟用" else "off"), int(match[2]), f"PLAN.md:{number} {line[2:]}"
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise ValueError(str(exc) if type(exc) is ValueError else "invalid maintenance mode source") from exc
+
+
 def _checks_pass(required, head, repo, runner, number, *, merge=False):
     """Use GitHub's complete exact-commit rollup, without collapsing workflows."""
     if not required:
@@ -300,7 +329,7 @@ def _open_prs(runner, repo=FRAMEWORK, observations=None):
     # One bounded T0 query includes drafts. A saturated page is not a complete count.
     args = ["gh", "pr", "list", "--repo", repo,
             "--state", "open", "--limit", "101", "--json",
-            "number,state,isDraft,headRefOid,statusCheckRollup"]
+            "number,state,isDraft,headRefOid,statusCheckRollup,author,headRefName,baseRefName"]
     data = json.loads(runner(args, timeout=15))
     if not isinstance(data, list) or len(data) >= 101:
         raise ValueError("incomplete PR list")
@@ -426,7 +455,7 @@ class O300:
         # Unclassified PRs count individually, including identical heads.
         return len(expected.keys() - parked) + len(prs)
 
-    def _shadow(self, count, observations, repos, parked, runner, expected):
+    def _shadow(self, count, observations, repos, parked, runner, expected, maintenance_exempt=()):
         result = {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": 4,
                   "total_limit": 6, "start_allowed": False, "ready_prs": [],
                   "not_ready": {}, "reason": "",
@@ -445,6 +474,9 @@ class O300:
                 if key in candidates or match.group(1).casefold() not in repos or key not in observations:
                     raise ValueError("duplicate, out of scope, or non-open ready PR")
                 candidates[key] = head, url.group(3)
+            # A passive publication never consumes a second Ready slot.
+            for key in maintenance_exempt:
+                candidates.pop(key, None)
             next_merge = self.next_merge.casefold() if isinstance(self.next_merge, str) else self.next_merge
             if next_merge is not None and next_merge not in candidates:
                 raise ValueError("next merge candidate must identify a declared Ready PR")
@@ -579,6 +611,7 @@ class O300:
         now = now or datetime.now(timezone.utc)
         result = {"global": UNKNOWN, "limit": WIP_LIMIT, "reason": ""}
         observations = {}
+        exempt_count = 0
         plan = plan or Path(__file__).resolve().parents[1] / "PLAN.md"
         source_raw = None
         try:
@@ -586,6 +619,12 @@ class O300:
             result["mode"], result["mode_basis"] = wip_mode(plan)
         except (OSError, ValueError) as exc:
             result.update(mode=UNKNOWN, mode_basis=str(exc))
+        try:
+            maintenance_mode_value, maintenance_limit, maintenance_basis = maintenance_mode(plan)
+        except (OSError, ValueError) as exc:
+            maintenance_mode_value, maintenance_limit, maintenance_basis = UNKNOWN, UNKNOWN, str(exc)
+        result["maintenance"] = passive_maintenance.shadow(
+            {}, runner or t0._runner, maintenance_mode_value, maintenance_limit, maintenance_basis)
         try:
             repos, review = wip_scope(plan)
             # The review date is a project calendar day, like the PLAN date.
@@ -598,8 +637,25 @@ class O300:
             result["reason"] = str(exc) if type(exc) is ValueError else type(exc).__name__
         if result["global"] != UNKNOWN:
             try:
-                result["shadow"] = self._shadow(count, observations, repos, parked, runner or t0._runner, expected)
+                result["maintenance"] = passive_maintenance.shadow(
+                    observations, runner or t0._runner, maintenance_mode_value, maintenance_limit,
+                    maintenance_basis, links=self.links, expected=expected, parked=parked)
+                exemptions = result["maintenance"]["exempt_prs"]
+                links = {pr.casefold(): unit for unit, pr, _ in self.links}
+                # A packetless unit can have several passive publications; count
+                # the candidate once while the maintenance cap counts every PR.
+                exempt_count = len({("unit", links[key]) if key in links else ("pr", key)
+                                    for key in exemptions})
             except Exception as exc:
+                exempt_count = 0
+                result["maintenance"].update(mode=UNKNOWN, mode_basis=type(exc).__name__, exempt_prs=[])
+            try:
+                result["shadow"] = self._shadow(count - exempt_count, observations, repos, parked,
+                                               runner or t0._runner, expected,
+                                               result["maintenance"]["exempt_prs"])
+            except Exception as exc:
+                # Ready shadow failures cannot invalidate known maintenance
+                # observations or change the default-old admission verdict.
                 result["shadow"] = self._shadow_unknown(type(exc).__name__)
         if "shadow" not in result:
             result["shadow"] = self._shadow_unknown(result["reason"])
@@ -609,9 +665,12 @@ class O300:
         except (OSError, ValueError) as exc:
             result.update({"global": UNKNOWN, "mode": UNKNOWN, "reason": str(exc), "mode_basis": str(exc),
                            "shadow": self._shadow_unknown(str(exc))})
-        result.update(active=result["global"] if result["mode"] == "old" else result["shadow"]["active"],
+            result["maintenance"].update(mode=UNKNOWN, mode_basis=str(exc), exempt_prs=[])
+            exempt_count = 0
+        old_active = result["global"] - exempt_count if type(result["global"]) is int else UNKNOWN
+        result.update(active=old_active if result["mode"] == "old" else result["shadow"]["active"],
                       ready=0 if result["mode"] == "old" else result["shadow"]["ready"])
-        if result["mode"] == UNKNOWN:
+        if result["mode"] == UNKNOWN or result["maintenance"]["mode"] == UNKNOWN:
             result.update(active=UNKNOWN, ready=UNKNOWN)
         return result
 
@@ -643,9 +702,10 @@ class O300:
                 else:
                     result["decision"] = "not the active packet"
             elif self.start == task_id and self.finish is None and task_id not in expected:
-                capacity = (result["global"] != UNKNOWN and result["global"] < WIP_LIMIT
-                            if result["mode"] == "old" else
-                            result["mode"] == "dual" and result["shadow"]["start_allowed"])
+                capacity = result["maintenance"]["mode"] != UNKNOWN and (
+                    result["active"] != UNKNOWN and result["active"] < WIP_LIMIT
+                    if result["mode"] == "old" else
+                    result["mode"] == "dual" and result["shadow"]["start_allowed"])
                 if capacity:
                     result.update(allowed=True, decision="start")
                 else:
@@ -657,7 +717,7 @@ class O300:
         return result
 
 
-def build_state(path, packets=(), *, now=None, runner=None):
+def build_state(path, packets=(), *, now=None, runner=None, maintenance_details=False):
     now = now or datetime.now(timezone.utc)
     try:
         fields, active, source, problem = _plan(path, now)
@@ -666,8 +726,9 @@ def build_state(path, packets=(), *, now=None, runner=None):
         source = {"sha256": UNKNOWN, "queried_at": _queried_at(now), "freshness": "ERROR"}
 
     problems = [problem] if problem else []
+    observations = {}
     try:
-        prs = _open_prs(runner or t0._runner)
+        prs = _open_prs(runner or t0._runner, observations=observations)
         count = len(prs)
         active = [text for _, text in prs.values()] + active
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
@@ -678,6 +739,15 @@ def build_state(path, packets=(), *, now=None, runner=None):
         elif type(exc) is ValueError:
             detail = str(exc)
         problems.append(f"GitHub {detail}")
+    try:
+        mode, limit, basis = maintenance_mode(path)
+    except (OSError, ValueError) as exc:
+        mode, limit, basis = UNKNOWN, UNKNOWN, str(exc)
+    maintenance = passive_maintenance.shadow(
+        {f"{FRAMEWORK.casefold()}#{number}": row for number, row in observations.items()},
+        runner or t0._runner, mode, limit, basis)
+    # This presentation-only view has no complete Controller inventory.
+    maintenance["exempt_prs"] = []
     for row in evaluate_many(dict.fromkeys(packets))["packets"]:
         if "error" in row:
             problems.append("Task Packet / Run State invalid")
@@ -693,7 +763,7 @@ def build_state(path, packets=(), *, now=None, runner=None):
     # PLAN includes other repositories and unpublished candidates. Do not sum
     # overlapping sprint, packet and GitHub observations or infer free capacity.
     reason = " / ".join(dict.fromkeys(problems)) or "跨庫及未開 PR 候選未完整去重"
-    return {
+    state = {
         "north_star": fields.get("北極星", UNKNOWN),
         "priority": fields.get("優先序", UNKNOWN),
         "mode": fields.get("模式", UNKNOWN),
@@ -703,11 +773,29 @@ def build_state(path, packets=(), *, now=None, runner=None):
         "restrictions": fields.get("權限", UNKNOWN),
         "source": source,
     }
+    # Full evidence is opt-in in every mode. Admission keeps its own complete
+    # shadow independently of this presentation-only view.
+    maintenance_count = sum(row["classification"] == "maintenance" for row in maintenance["prs"].values())
+    if maintenance_details:
+        state["maintenance"] = maintenance
+    elif maintenance_count or mode != "off":
+        # Keep the default summary within its shared budget: a bare count is
+        # off, '+' is on, '?' is an invalid/duplicate declaration. Full mode
+        # names, reasons and PR evidence remain in --maintenance-details.
+        suffix = {"off": "", "on": "+", UNKNOWN: "?"}[mode]
+        state["wip"]["maint"] = f"{maintenance_count}{suffix}" if suffix else maintenance_count
+    return state
 
 
 def format_human(state):
     lines = ["Current State"]
+    maintenance_visible = "maint" in state.get("wip", {}) or "maintenance" in state
     for key, value in state.items():
+        if maintenance_visible and key == "source" and isinstance(value, dict):
+            digest = value.get("sha256")
+            if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+                # The full fingerprint remains in the state/JSON evidence.
+                value = dict(value, sha256=digest[:12] + "…")
         if isinstance(value, list):
             value = " / ".join(value) or UNKNOWN
         if isinstance(value, dict):
@@ -720,6 +808,8 @@ def format_human(state):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=("human", "json"), default="human")
+    parser.add_argument("--maintenance-details", action="store_true",
+                        help="Include full passive-maintenance observations in any mode")
     parser.add_argument("--task-packet", action="append", type=Path, default=[],
                         help="Include a known packet and linked Run State (repeatable)")
     add_o300_arguments(parser, dispatch=False)
@@ -730,7 +820,7 @@ def main(argv=None):
             parser.error("use --unit ID=PACKET for O300 active work")
         state = {"wip": request.observe(plan=Path("PLAN.md"))}
     else:
-        state = build_state(Path("PLAN.md"), args.task_packet)
+        state = build_state(Path("PLAN.md"), args.task_packet, maintenance_details=args.maintenance_details)
     print(json.dumps(state, ensure_ascii=False) if args.format == "json" else format_human(state))
 
 
