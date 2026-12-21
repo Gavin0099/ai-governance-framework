@@ -436,17 +436,47 @@ work settles. It returns these facts from existing records:
   repairs/retries. Slice and Mission may use different units; both estimates are
   required. Estimates never substitute for measured prior usage.
 * `own_branch: true` only after verifying an own-branch push request.
+* `slice_retry_usage`: keyed by the packet's `slice_id`. A retry/repair needs a
+  complete Controller inventory of **all other packets** belonging to the same
+  Mission and slice, for example
+  `{"a": {"other_packet_attempts": 0, "complete": true, "evidence_ref": "CONTROLLER_INVENTORY_SOURCE"}}`.
+  The integer counts retry/repair attempts and outstanding reservations in those
+  other packets, excluding this packet. Include completed, failed and held
+  attempts. Even a single-packet slice requires an evidenced, complete zero for
+  other packets; absence, incomplete attribution or an invalid count is unknown
+  and locally holds the slice's selected cohort when it includes a retry/repair.
+  Never take this fact from packet prose or a worker. The Controller must
+  serialize reservation decisions across packets, refresh the inventory before
+  every start, and include outstanding commitments. A per-packet lock does not
+  serialize other packets; `advance` cannot discover or verify that inventory.
 
 The request's repository comes from packet identity, paths from route
 `write_paths`, model from the selected profile, operation from route `operation`,
 and tools/capabilities from explicit route `tools` and `required_capabilities`
 lists. Fallback must name an allowed model/tool combination. Repair lanes also
 need the grant's repair permission. The checker does not infer these values from
-prompts. A repair/retry also requires a known nonnegative count of prior attempts,
-strictly below `repairs.max_retries`; zero as the limit allows none. A missing
-count grants no repair/retry authority. `advance` counts that route's entries in
-the existing trusted Run State `advance.attempts`, without a second counter or
-trusting a packet's retry claim. General-grant operation names are limited to `implement_patch`,
+prompts. One Task Packet belongs to exactly one slice, identified by its Mission
+authorization `slice_id`. A repair/retry requires a known nonnegative cumulative
+**slice** count strictly below `repairs.max_retries`; zero as the limit allows
+none. `advance` counts entries for **all routes** whose operation is `retry` or
+`repair`, or which carry `repair_for`, in the existing trusted Run State
+`advance.attempts`, then adds the Controller's other-packet count. Ordinary
+implementation/test/review attempts consume no retry quota. Completed, failed
+and HOLD attempts all consume it. A RESERVED entry occupies one slot while in
+flight: it is counted once, and settlement updates that same entry rather than
+charging it again. Eligible new requests have no ledger entry yet, so reserving
+them does not double-count existing reservations. Unknown/incomplete history
+grants no retry/repair authority and locally holds the selected slice cohort.
+
+Within a reservation cycle, caller authorization and worker capacity first
+select candidates. Retry/repair candidates then consume the remaining slice
+quota in packet order. If one slot remains for two retry candidates, only the
+first enters the cohort; the second is deferred with a local HOLD. The pure
+checker still validates the selected cohort atomically: any invalid selected
+request holds that cohort. If quota is already exhausted before selection, its
+retry request fails that check and locally holds the cohort. The count is
+reconstructed from existing records on each cycle; no second persistent ledger
+or packet-supplied retry claim is trusted. General-grant operation names are limited to `implement_patch`,
 `test_candidate`, `review_candidate`, `read_git_head`, `repair`, `retry`, `commit`,
 `push_own_branch`, `create_pr` and `move_to_ready`. Delivery permissions must also
 be true; all other operations, including merge, safety relaxation, credentials,
@@ -495,9 +525,14 @@ instead of `啟用`, gives `mode=old`: all live dispatch results stay unchanged 
 only `mission_grant` shadow fields are added. Code-fenced examples do not enable
 anything. An observed malformed/duplicate declaration (including a declaration
 outside a single unambiguous WIP section) gives `mode=UNKNOWN` and prevents new
-Mission dispatches before reservation. A source read/decode failure or a source
-that changes during the query supplies no enablement evidence: live dispatch
-stays default-old, and `mode_basis` reports the source error only in shadow.
+Mission dispatches before reservation. Within one `advance`, observing enabled
+or UNKNOWN is remembered for that call. Any subsequent source read/decode
+failure or inconsistent query gives UNKNOWN and blocks new Mission reservations,
+even if the grant was revoked meanwhile. A source failure stays default-old
+only if this call has never observed enabled or UNKNOWN; `mode_basis` then
+reports the source error only in shadow. A readable explicit disable or removal
+returns to old for that observation. The call still remembers its earlier
+enabled/UNKNOWN observation if a later source query fails.
 Absence of a Mission declaration stays default-old even without a WIP section.
 Enabling the dual queue does not enable grants.
 

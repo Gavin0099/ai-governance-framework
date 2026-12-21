@@ -868,7 +868,7 @@ def _governed_worktree(worktree):
                 or (has_urls and (scope is None or unknown or bool(identities.intersection(scope)))))
 
 
-def _mission_grant_mode(document):
+def _mission_grant_mode(document, *, observed=False):
     from governance_tools import mission_grant as grant
     from governance_tools.plan_current_state import mission_grant_mode
     try:
@@ -879,9 +879,46 @@ def _mission_grant_mode(document):
     try:
         return mission_grant_mode(Path(__file__).resolve().parents[1] / "PLAN.md")
     except (OSError, UnicodeError) as error:
+        if observed:
+            return UNKNOWN, f"Mission grant mode source unavailable after enabled/UNKNOWN observation: {error}"
         return "old", f"Mission grant mode source unavailable (default-old): {error}"
     except ValueError as error:
         return UNKNOWN, str(error)
+
+
+def _mission_retry_count(packet, state, facts, slice_id):
+    """Count every retry/repair reservation once across this slice's packets.
+
+    Current-packet history comes only from the trusted Run State. The Controller
+    attests complete other-packet history, including an explicit zero when this
+    is the only packet. An in-flight reservation already occupies one attempt;
+    settlement changes its status, without adding another count.
+    """
+    ledger = state.get("advance") if isinstance(state, dict) else None
+    history = ledger.get("attempts") if isinstance(ledger, dict) else None
+    usage = facts.get("slice_retry_usage")
+    usage = usage.get(slice_id) if isinstance(usage, dict) else None
+    if (not isinstance(history, list) or not isinstance(usage, dict)
+            or usage.get("complete") is not True or not _nonempty(usage.get("evidence_ref"))
+            or not _units(usage.get("other_packet_attempts"))):
+        return None
+    routes = {_route_key(route): route for route in packet["routes"]}
+    seen_ids, seen_routes = set(), set()
+    count = usage["other_packet_attempts"]
+    for attempt in history:
+        if (not isinstance(attempt, dict) or not _nonempty(attempt.get("stage"))
+                or not _nonempty(attempt.get("role"))):
+            return None
+        key, identifier = _route_key(attempt), attempt.get("attempt_id")
+        if (key not in routes or key in seen_routes or not _nonempty(identifier) or identifier in seen_ids
+                or attempt.get("status") not in (ADVANCE_RESULTS | {"RESERVED"})):
+            return None
+        seen_ids.add(identifier)
+        seen_routes.add(key)
+        route = routes[key]
+        if route.get("operation") in {"retry", "repair"} or "repair_for" in route:
+            count += 1
+    return count
 
 
 def _mission_grant_report(document, packet, mission_context, eligible=None, *, state=None, mode=None):
@@ -923,17 +960,41 @@ def _mission_grant_report(document, packet, mission_context, eligible=None, *, s
                 "conditions_satisfied": facts.get("conditions_satisfied", {}).get(reference["slice_id"]) is True,
                 "estimated_usage": facts.get("estimated_usage", {}).get(request_id),
             }
-            # Use only the existing trusted Run State, never packet-provided
-            # retry claims or a second counter. Missing history stays unknown.
-            history = state.get("advance", {}).get("attempts") if isinstance(state, dict) else None
-            if isinstance(history, list):
-                request["retry"] = sum(_route_key(attempt) == _route_key(route) for attempt in history)
             requests.append(request)
+        retry_requests = [request for request in requests if request["repair"] or request["operation"] in {"retry", "repair"}]
+        deferred = []
+        if retry_requests:
+            count = _mission_retry_count(packet, state, facts, reference["slice_id"])
+            approved = grant.parse_grant(facts.get("grant_bytes"))
+            limit = next(item["repairs"]["max_retries"] for item in approved["slices"]
+                         if item["slice_id"] == reference["slice_id"])
+            selected_retry = False
+            for request in retry_requests:
+                request["retry"] = count
+                if count is not None:
+                    if count >= limit and selected_retry:
+                        deferred.append({"request_id": request["request_id"], "decision": "LOCAL_HOLD",
+                                         "reason": "slice retry/repair limit reached"})
+                    elif count < limit:
+                        count += 1
+                        selected_retry = True
+            # Capacity deferral selects the reservation cohort in packet order.
+            # The pure checker still validates that cohort atomically per slice;
+            # an unknown count or any invalid selected request holds the cohort.
+            deferred_ids = {row["request_id"] for row in deferred}
+            requests = [request for request in requests if request["request_id"] not in deferred_ids]
         shadow = grant.evaluate_grant(
             facts.get("grant_bytes"), section, now=datetime.now(timezone.utc), requests=requests,
             **{key: facts.get(key) for key in ("approved_grant_sha256", "approved_owner_source", "revoked",
                "global_hold", "slice_usage", "mission_usage", "dependencies_merged")},
         )
+        if deferred and shadow["slices"]:
+            item = shadow["slices"][0]
+            if not item["requests"]:
+                item["reason"] = deferred[0]["reason"]
+            outcomes = {row["request_id"]: row for row in item["requests"] + deferred}
+            item["requests"] = [outcomes[f"{route['stage']}/{route['role']}"] for route in packet["routes"]
+                                if f"{route['stage']}/{route['role']}" in outcomes]
     except Exception as error:
         shadow = {"decision": "MISSION_HOLD", "reason": section_error or str(error),
                   "slices": [], "merge_authorized": False}
@@ -1021,6 +1082,7 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                              "commit_authorized": False, "push_authorized": False})
     jobs = {}
     entered = False
+    grant_observed = False
     with ThreadPoolExecutor(max_workers=ADVANCE_PARALLELISM) as executor:
         while True:
             scheduled, outputs = [], {}
@@ -1036,7 +1098,8 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 entered = True
                 observed = {_route_key(item) for item in evaluated["dispatches"]}
                 reserved = sum(attempt["status"] == "RESERVED" for attempt in attempts.values())
-                grant_mode = _mission_grant_mode(document)
+                grant_mode = _mission_grant_mode(document, observed=grant_observed)
+                grant_observed = grant_observed or (grant_mode is not None and grant_mode[0] in {"enabled", UNKNOWN})
                 live_grant = grant_mode is not None and grant_mode[0] == "enabled"
                 preflight = {}
                 slots = ADVANCE_PARALLELISM - reserved

@@ -67,13 +67,15 @@ def facts(payload):
             "approved_owner_source": "fixture:owner-exact-bytes-approval", "revoked": False, "global_hold": False,
             "slice_usage": {"a": usage(), "b": usage()}, "mission_usage": usage(), "dependencies_merged": {},
             "conditions_satisfied": {"a": True, "b": True},
+            "slice_retry_usage": {key: {"other_packet_attempts": 0, "complete": True,
+                "evidence_ref": "fixture:Controller-complete-packet-inventory"} for key in ("a", "b")},
             "estimated_usage": {"build/worker": {"tokens": 4}, "check/worker": {"tokens": 4}}, "own_branch": True}
 
 
 def evaluate(spec=None, *, sections=None, requests=None, payload=None, **overrides):
     payload = encode(spec or specification()) if payload is None else payload
     inputs = facts(payload)
-    for key in ("grant_bytes", "conditions_satisfied", "estimated_usage", "own_branch"):
+    for key in ("grant_bytes", "conditions_satisfied", "estimated_usage", "own_branch", "slice_retry_usage"):
         inputs.pop(key)
     inputs.update(overrides)
     return grant.evaluate_grant(payload, sections or reference(payload), now=NOW,
@@ -565,7 +567,7 @@ def rewrite_routes(path, edit):
 
 @pytest.mark.parametrize("count,limit,expected", [(0, 0, "LOCAL_HOLD"), (2, 2, "LOCAL_HOLD"),
                                                   (1, 2, "START"), (None, 2, "LOCAL_HOLD")])
-def test_grant_report_uses_existing_run_state_route_attempt_count(tmp_path, enabled, count, limit, expected):
+def test_grant_report_uses_existing_run_state_slice_attempt_count(tmp_path, enabled, count, limit, expected):
     spec = specification()
     spec["slices"][0]["repairs"]["max_retries"] = limit
     payload = encode(spec)
@@ -573,9 +575,11 @@ def test_grant_report_uses_existing_run_state_route_attempt_count(tmp_path, enab
     rewrite_routes(path, lambda routes: routes[0].update(operation="retry", retry=0))
     document = path.read_text(encoding="utf-8")
     _, routing = status._packet(document)
+    routing["routes"] += [dict(routing["routes"][0], stage=f"prior{index}") for index in range(count or 0)]
     state = {} if count is None else {"advance": {"attempts": [
-        {"stage": "build", "role": "worker", "attempt_id": str(index)} for index in range(count)
-    ] + [{"stage": "other", "role": "worker"}]}}
+        {"stage": f"prior{index}", "role": "worker", "attempt_id": UUID(int=index + 1).hex,
+         "status": "COMPLETED"} for index in range(count)
+    ] + [{"stage": "check", "role": "worker", "attempt_id": UUID(int=99).hex, "status": "COMPLETED"}]}}
     report = status._mission_grant_report(document, routing, lambda: facts(payload),
                                           {("build", "worker")}, state=state)
     assert report["shadow"]["slices"][0]["requests"][0]["decision"] == expected
@@ -627,3 +631,244 @@ def test_budget_excludes_routes_waiting_for_reservation_capacity(tmp_path, enabl
     result, calls, _ = invoke(path, lambda: next(snapshots))
     assert sorted(call[1]["stage"] for call in calls) == ["build", "check"]
     assert [row["status"] for row in result["advance"]["routes"]] == ["COMPLETED", "COMPLETED", "HOLD"]
+
+
+class TestBlockingRereview:
+    @pytest.mark.parametrize("error", [PermissionError("PLAN denied"), UnicodeError("PLAN decode"),
+                                      OSError("PLAN changed during query")])
+    def test_enabled_then_unreadable_and_revoked_stops_next_route(self, tmp_path, monkeypatch, error):
+        payload = encode(specification())
+        path = packet(tmp_path / "p", reference(payload))
+        rewrite_routes(path, lambda routes: routes[1].update(depends_on=[{"stage": "build", "role": "worker"}]))
+        queries = []
+        def query(_):
+            queries.append(True)
+            if len(queries) == 1:
+                return "enabled", "fixture:Owner-enablement"
+            raise error
+        monkeypatch.setattr(current, "mission_grant_mode", query)
+        snapshots = iter([facts(payload), dict(facts(payload), revoked=True)])
+        result, calls, _ = invoke(path, lambda: next(snapshots))
+        assert [call[1]["stage"] for call in calls] == ["build"]
+        assert [row["status"] for row in result["advance"]["routes"]] == ["COMPLETED", "HOLD"]
+        assert result["mission_grant"]["mode"] == "UNKNOWN"
+        assert result["mission_grant"]["shadow"]["decision"] == "MISSION_HOLD"
+        assert len(result["advance"]["attempts"]) == 1
+
+    @pytest.mark.parametrize("declaration", ["", "- Mission grant：停用；依據 2026-12-20 Owner 裁決。"])
+    def test_readable_owner_disable_after_enabled_returns_to_old(self, tmp_path, monkeypatch, declaration):
+        payload = encode(specification())
+        path = packet(tmp_path / "p", reference(payload))
+        rewrite_routes(path, lambda routes: routes[1].update(depends_on=[{"stage": "build", "role": "worker"}]))
+        plan = plan_file(tmp_path, "- Mission grant：啟用；依據 2026-12-20 Owner 裁決。")
+        read_mode = current.mission_grant_mode
+        monkeypatch.setattr(current, "mission_grant_mode", lambda _: read_mode(plan))
+        calls = []
+        def dispatch(*args):
+            calls.append(args[1]["stage"])
+            plan.write_text("# PLAN\n## WIP 條件（Owner 核准，已啟用）\n" + declaration, encoding="utf-8")
+            return {"status": "COMPLETED", "evidence_ref": "fixture:adapter"}
+        result = status.advance(path, approved_packet_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                                authorize=lambda *_: True, dispatch=dispatch,
+                                mission_context=lambda: dict(facts(payload), revoked=bool(calls)))
+        assert calls == ["build", "check"]
+        assert result["mission_grant"]["mode"] == "old"
+
+    def test_first_unreadable_matches_fd7e6d01_live(self, tmp_path, monkeypatch):
+        import subprocess
+        from types import ModuleType
+        from pathlib import Path
+
+        # Load exactly the historical implementation, without checking out or
+        # mutating the current source, and compare all live outputs/side effects.
+        source = subprocess.run(["git", "show", "fd7e6d01:governance_tools/orchestrator_status.py"],
+                                check=True, capture_output=True).stdout
+        legacy = ModuleType("legacy_orchestrator_status")
+        legacy.__file__ = str(Path(status.__file__))
+        exec(compile(source, legacy.__file__, "exec"), legacy.__dict__)
+        def unreadable(_):
+            raise PermissionError("fixture:PLAN unavailable before any enablement")
+        monkeypatch.setattr(current, "mission_grant_mode", unreadable)
+        payload = encode(specification())
+        snapshots = []
+        for index, implementation in enumerate((legacy, status)):
+            path = packet(tmp_path / str(index), reference(payload))
+            ids = iter([UUID(int=1), UUID(int=2)])
+            monkeypatch.setattr(implementation, "uuid4", lambda: next(ids))
+            monkeypatch.setattr(implementation, "_current_time", lambda _: NOW.isoformat())
+            calls = []
+            def dispatch(*args):
+                calls.append(args)
+                return {"status": "COMPLETED", "evidence_ref": "fixture:adapter"}
+            kwargs = {} if implementation is legacy else {
+                "mission_context": lambda: dict(facts(payload), revoked=True)}
+            result = implementation.advance(path, approved_packet_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                                            authorize=lambda *_: True, dispatch=dispatch, **kwargs)
+            result.pop("mission_grant", None)
+            snapshots.append((result, sorted(calls, key=lambda row: row[1]["stage"]),
+                              (path.parent / "run-state.md").read_bytes()))
+        assert snapshots[0] == snapshots[1]
+        assert len(snapshots[1][1]) == 2
+
+    @pytest.mark.parametrize("operations,serial,limit,expected", [
+        (["retry"] * 3, True, 1, ["build"]),
+        (["repair", "retry", "repair"], True, 1, ["build"]),
+        (["retry"] * 2, False, 1, ["build"]),
+        (["repair", "retry"], False, 1, ["build"]),
+        (["retry"] * 3, True, 3, ["build", "check", "third"]),
+        (["repair", "retry"], False, 2, ["build", "check"]),
+        (["implement_patch", "retry"], True, 1, ["build", "check"]),
+    ])
+    def test_slice_limit_across_routes_and_reservation_cycles(self, tmp_path, enabled, operations, serial, limit, expected):
+        spec = specification()
+        spec["slices"][0]["repairs"]["max_retries"] = limit
+        payload = encode(spec)
+        path = packet(tmp_path / "p", reference(payload))
+        def edit(routes):
+            if len(operations) == 3:
+                routes.append(dict(routes[1], stage="third", write_paths=["out/third"]))
+            for index, (route, operation) in enumerate(zip(routes, operations, strict=True)):
+                route.update(operation=operation, retry=0)
+                if serial and index:
+                    route["depends_on"] = [{"stage": routes[index - 1]["stage"], "role": "worker"}]
+        rewrite_routes(path, edit)
+        inputs = facts(payload)
+        inputs["estimated_usage"]["third/worker"] = {"tokens": 4}
+        result, calls, _ = invoke(path, lambda: inputs)
+        assert sorted(call[1]["stage"] for call in calls) == sorted(expected)
+        assert len(result["advance"]["attempts"]) == len(expected)
+        assert [row["status"] for row in result["advance"]["routes"]][:len(expected)] == ["COMPLETED"] * len(expected)
+        if len(expected) < len(operations):
+            assert result["advance"]["routes"][len(expected)]["status"] == "HOLD"
+
+    @pytest.mark.parametrize("settlement", ["COMPLETED", "FAILED", "HOLD", "RESERVED"])
+    @pytest.mark.parametrize("limit", [1, 2])
+    def test_all_prior_attempt_statuses_consume_slice_limit(self, tmp_path, enabled, settlement, limit):
+        spec = specification()
+        spec["slices"][0]["repairs"]["max_retries"] = limit
+        payload = encode(spec)
+        path = packet(tmp_path / "p", reference(payload))
+        rewrite_routes(path, lambda routes: [route.update(operation="retry") for route in routes])
+        # Seed a real persisted reservation/outcome. Even failed or held work
+        # consumed an attempt; an in-flight reservation must occupy it once.
+        def dispatch(*_):
+            return {"status": settlement if settlement != "RESERVED" else "HOLD",
+                    "evidence_ref": "fixture:adapter", "reason": "fixture:held"}
+        status.advance(path, approved_packet_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                       authorize=lambda _, route, __: route["stage"] == "build", dispatch=dispatch,
+                       mission_context=lambda: facts(payload))
+        if settlement == "RESERVED":
+            state_path = path.parent / "run-state.md"
+            state = status._json_block(status._section(state_path, "routing observations"))
+            state["advance"]["attempts"][0]["status"] = "RESERVED"
+            state_path.write_text("## routing observations\n" + FENCE + "json\n" + json.dumps(state)
+                                  + "\n" + FENCE + "\n", encoding="utf-8")
+        result, calls, unchanged = invoke(path, lambda: facts(payload))
+        assert [call[1]["stage"] for call in calls] == (["check"] if limit == 2 else [])
+        assert unchanged == (limit == 1)
+        assert result["advance"]["routes"][1]["status"] == ("COMPLETED" if limit == 2 else "HOLD")
+
+    @pytest.mark.parametrize("record,expected", [
+        ("missing", 0), (None, 0), ({"other_packet_attempts": 0, "complete": False, "evidence_ref": "fixture"}, 0),
+        ({"other_packet_attempts": None, "complete": True, "evidence_ref": "fixture"}, 0),
+        ({"other_packet_attempts": True, "complete": True, "evidence_ref": "fixture"}, 0),
+        ({"other_packet_attempts": -1, "complete": True, "evidence_ref": "fixture"}, 0),
+        ({"other_packet_attempts": 0, "complete": True}, 0),
+        ({"other_packet_attempts": 1, "complete": True, "evidence_ref": "fixture:other-packet"}, 0),
+        ({"other_packet_attempts": 0, "complete": True, "evidence_ref": "fixture:only-packet"}, 1),
+    ])
+    def test_cross_packet_count_requires_complete_controller_fact(self, tmp_path, enabled, record, expected):
+        spec = specification()
+        spec["slices"][0]["repairs"]["max_retries"] = 1
+        payload = encode(spec)
+        path = packet(tmp_path / "p", reference(payload))
+        rewrite_routes(path, lambda routes: [route.update(operation="retry") for route in routes])
+        inputs = facts(payload)
+        if record == "missing":
+            inputs.pop("slice_retry_usage")
+        else:
+            inputs["slice_retry_usage"]["a"] = record
+        result, calls, _ = invoke(path, lambda: inputs)
+        assert [call[1]["stage"] for call in calls] == (["build"] if expected else [])
+        if not expected:
+            assert result["advance"]["routes"][0]["status"] == "HOLD"
+
+    def test_unknown_declaration_then_unreadable_stays_unknown(self, tmp_path, monkeypatch):
+        from threading import Event
+
+        release = Event()
+        queries = []
+        def query(_):
+            queries.append(True)
+            if len(queries) == 1:
+                return "enabled", "fixture:Owner-enablement"
+            if len(queries) == 2:
+                raise ValueError("fixture:duplicate Mission declaration")
+            raise PermissionError("fixture:PLAN unavailable after UNKNOWN")
+        monkeypatch.setattr(current, "mission_grant_mode", query)
+        payload = encode(specification())
+        path = packet(tmp_path / "p", reference(payload))
+        def edit(routes):
+            routes.append(dict(routes[1], stage="third", write_paths=["out/third"],
+                               depends_on=[{"stage": stage, "role": "worker"} for stage in ("build", "check")]))
+        rewrite_routes(path, edit)
+        calls = []
+        def dispatch(_, route, __, ___):
+            calls.append(route["stage"])
+            if route["stage"] == "check":
+                assert release.wait(5), "second observation must release the running invocation"
+            return {"status": "COMPLETED", "evidence_ref": "fixture:adapter"}
+        def context():
+            if len(queries) >= 2:
+                release.set()
+            inputs = facts(payload)
+            inputs["estimated_usage"]["third/worker"] = {"tokens": 4}
+            return dict(inputs, revoked=len(queries) >= 2)
+        result = status.advance(path, approved_packet_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                                authorize=lambda *_: True, dispatch=dispatch, mission_context=context)
+        assert sorted(calls) == ["build", "check"]
+        assert result["mission_grant"]["mode"] == "UNKNOWN"
+        assert [row["status"] for row in result["advance"]["routes"]] == ["COMPLETED", "COMPLETED", "HOLD"]
+
+    @pytest.mark.parametrize("history", [None, [], [{"stage": "missing", "role": "worker", "status": "COMPLETED",
+                                                   "attempt_id": UUID(int=1).hex}],
+        [{"stage": "build", "role": "worker", "status": "UNKNOWN", "attempt_id": UUID(int=1).hex}],
+        [{"role": "worker", "status": "COMPLETED", "attempt_id": UUID(int=1).hex}]])
+    def test_incomplete_history_locally_holds_retry(self, tmp_path, enabled, history):
+        payload = encode(specification())
+        path = packet(tmp_path / "p", reference(payload))
+        rewrite_routes(path, lambda routes: routes[1].update(operation="retry"))
+        document = path.read_text(encoding="utf-8")
+        _, routing = status._packet(document)
+        # Missing advance is unknown, rather than an invented empty history.
+        state = {"advance": None} if history == [] else {"advance": {"attempts": history}}
+        report = status._mission_grant_report(document, routing, lambda: facts(payload),
+                                              {("check", "worker")}, state=state)
+        assert report["shadow"]["decision"] == "STOP"
+        assert report["shadow"]["slices"][0]["requests"][0]["decision"] == "LOCAL_HOLD"
+
+    def test_correction_lane_history_consumes_retry_quota(self, tmp_path, enabled):
+        payload = encode(specification())
+        path = packet(tmp_path / "p", reference(payload))
+        document = path.read_text(encoding="utf-8")
+        _, routing = status._packet(document)
+        routing["routes"][0]["repair_for"] = {"stage": "review", "role": "reviewer"}
+        routing["routes"][1]["operation"] = "retry"
+        state = {"advance": {"attempts": [{"stage": "build", "role": "worker", "status": "HOLD",
+                                          "attempt_id": UUID(int=1).hex}]}}
+        inputs = facts(payload)
+        inputs["slice_retry_usage"]["a"]["other_packet_attempts"] = 1
+        report = status._mission_grant_report(document, routing, lambda: inputs,
+                                              {("check", "worker")}, state=state)
+        assert report["shadow"]["slices"][0]["requests"][0]["decision"] == "LOCAL_HOLD"
+
+    def test_caller_denied_retry_does_not_consume_quota(self, tmp_path, enabled):
+        spec = specification()
+        spec["slices"][0]["repairs"]["max_retries"] = 1
+        payload = encode(spec)
+        path = packet(tmp_path / "p", reference(payload))
+        rewrite_routes(path, lambda routes: [route.update(operation="retry") for route in routes])
+        result, calls, _ = invoke(path, lambda: facts(payload),
+                                 authorize=lambda _, route, __: route["stage"] == "check")
+        assert [call[1]["stage"] for call in calls] == ["check"]
+        assert [row["status"] for row in result["advance"]["routes"]] == ["HOLD", "COMPLETED"]
