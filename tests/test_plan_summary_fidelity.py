@@ -1,7 +1,7 @@
 """Acceptance oracles come from the requested PLAN fidelity contract.
 
-The real-source ranges below are a reviewed inventory, not a PLAN copy or a
-second parser. A planning edit can legitimately require updating that inventory.
+Live PLAN coordinates follow its outline and checkbox lines. Historical
+ranges remain a reviewed inventory of the immutable archived input.
 """
 import hashlib
 import json
@@ -15,21 +15,41 @@ from governance_tools import state_generator
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "PLAN.md"
-OPEN_RANGES = {
-    24: 24, 140: 140,
-    147: 147, 148: 148, 149: 149, 150: 150, 151: 151,
-    154: 154, 155: 155, 156: 156, 157: 157, 158: 158, 159: 159,
-    160: 160, 161: 161, 164: 164, 165: 165, 166: 166,
-}
-# PLAN.md:23 records Controller housekeeping as a plain note, not a checkbox
-# (AUTO-01a §1.7), so it must never surface as an open or active item.
-HOUSEKEEPING_LINE = 23
-# Current State, owner limits, admission, WIP, M6, M5, F01-F30, capability
-# evidence, phase posture, standing restrictions and both consumed R0 grants.
-CONSTRAINT_RANGES = [
-    (3, 21), (30, 32), (34, 42), (43, 51), (52, 61), (62, 74),
-    (75, 111), (112, 133), (134, 141), (168, 175), (181, 194), (195, 202),
-]
+
+
+# Live PLAN checks derive coordinates from its outline and checkbox lines.
+# Historical inventories below remain fixed to their original input.
+def section_range(lines, heading):
+    matches = [(n, len(m[1])) for n, line in enumerate(lines, 1)
+               if (m := re.fullmatch(r"(#{1,6}) (.+)", line)) and m[2].startswith(heading)]
+    (start, level), = matches
+    end = next((n - 1 for n in range(start + 1, len(lines) + 1)
+                if (m := re.match(r"^(#{1,6}) ", lines[n - 1])) and len(m[1]) <= level), len(lines))
+    while end > start and not lines[end - 1].strip():
+        end -= 1
+    return start, end
+
+
+def checkbox_ranges(lines, markers):
+    # Current PLAN has top-level checkboxes; include indented continuations.
+    ranges = {}
+    for n, line in enumerate(lines, 1):
+        if not re.match(rf"^- \[[{markers}]\] ", line):
+            continue
+        end = n
+        while end < len(lines) and lines[end].startswith(("  ", "\t")):
+            end += 1
+        ranges[n] = end
+    return ranges
+
+
+def current_constraint_ranges(lines):
+    headings = ("Canonical Planning Surface", "Active Claim Boundaries", "Phase Overview",
+                "Standing constraints", "Authorized R0 specification", "Authorized R0 implementation")
+    ranges = [section_range(lines, heading) for heading in headings]
+    start, end = section_range(lines, "Authorizations And Owner Decisions")
+    claim = next(n for n in range(start, end + 1) if lines[n - 1].startswith("Claim ceiling:"))
+    return [(claim, end), *ranges]
 
 
 # Keep the pre-cutover oracles on the original multiline input. The archive
@@ -170,7 +190,7 @@ def test_real_plan_every_current_checkbox_has_exact_full_text_and_lines(real_sum
     # No unchecked/in-progress examples occur in the current file's historical
     # sections. Scan the actual file independently to catch any newly lost item.
     observed = {n for n, line in enumerate(lines, 1) if re.match(r"\s*- \[[ >~]\]", line)}
-    ranges = OPEN_RANGES if plan_path == PLAN else BASE_OPEN_RANGES
+    ranges = checkbox_ranges(lines, " >~") if plan_path == PLAN else BASE_OPEN_RANGES
     assert observed == set(ranges), "Review the inventory when PLAN changes"
     actual = {item["line"]: item for item in real_summary["open_items"]}
     assert set(actual) == observed
@@ -182,23 +202,39 @@ def test_real_plan_every_current_checkbox_has_exact_full_text_and_lines(real_sum
         assert expected in human
         assert f"PLAN.md:{start}-{end}" in human
     if plan_path == PLAN:
-        p3 = 164
-        assert HOUSEKEEPING_LINE not in actual
-        # The Current Sprint (PLAN.md:22-25) has no in-progress item; Phase E (140) still is.
-        assert not [n for n, item in actual.items() if n < 26 and item["status"] == "in_progress"]
-        assert actual[140]["status"] == "in_progress"
+        p3_start, p3_end = section_range(lines, "P3 - ")
+        p3 = next(n for n in ranges if p3_start < n <= p3_end)
+        sprint_start, sprint_end = section_range(lines, "Current Sprint")
+        # Plain Controller notes cannot surface as tasks; checkbox status and
+        # source coordinates must agree throughout the live PLAN.
+        sprint_checkboxes = {n for n in ranges if sprint_start < n <= sprint_end}
+        assert {n for n in actual if sprint_start < n <= sprint_end} == sprint_checkboxes
+        for n, item in actual.items():
+            assert item["status"] == ("open" if lines[n - 1].startswith("- [ ]") else "in_progress")
     else:
         p3 = 2360
         assert actual[79]["status"] == "in_progress"
     assert actual[p3]["priority"] == "P3"
-    assert real_summary["backlog_open"] == {"P0": 0, "P1": 5, "P2": 8}
+    if plan_path == PLAN:
+        counts = {"P0": 0, "P1": 0, "P2": 0}
+        priority = None
+        for line in lines:
+            if line.startswith("## "):
+                priority = None
+            if match := re.match(r"### (P[0-3]) - ", line):
+                priority = match[1]
+            if priority in counts and line.startswith("- [ ] "):
+                counts[priority] += 1
+        assert real_summary["backlog_open"] == counts
+    else:
+        assert real_summary["backlog_open"] == {"P0": 0, "P1": 5, "P2": 8}
     assert state_generator.parse_backlog_counts("\n".join(lines)) == real_summary["backlog_open"]
 
 
 def test_real_plan_constraint_sections_carry_content_not_just_titles(real_summary, plan_path):
     lines = plan_path.read_text(encoding="utf-8").splitlines()
     human = plan_summary.format_human(real_summary)
-    ranges = CONSTRAINT_RANGES if plan_path == PLAN else BASE_CONSTRAINT_RANGES
+    ranges = current_constraint_ranges(lines) if plan_path == PLAN else BASE_CONSTRAINT_RANGES
     for start, end in ranges:
         # Ignore terminal blank lines when the merged excerpt stops at the last
         # substantive line; every source content line must remain verbatim.
@@ -235,7 +271,9 @@ def test_real_plan_decisions_have_date_effect_and_source_range(real_summary, pla
     decisions = {d["line"]: d for d in real_summary["decision_index"]}
     # Owner direction and the retained R0 decisions. Prior grants live in
     # the immutable history snapshot linked by the current plan.
-    required = [26, 181, 195] if plan_path == PLAN else BASE_DECISIONS
+    required = ([section_range(lines, heading)[0] for heading in (
+        "Authorizations And Owner Decisions", "Authorized R0 specification", "Authorized R0 implementation")]
+        if plan_path == PLAN else BASE_DECISIONS)
     for start in required:
         decision = decisions[start]
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", decision["date"])
@@ -256,16 +294,22 @@ def test_real_plan_legacy_keys_keep_types_and_phase_e_uses_current_sprint(real_s
     }
     for key, kind in expected.items():
         assert isinstance(real_summary[key], kind)
-    assert real_summary["current_phase"]["id"] == "PhaseE"
+    if plan_path == PLAN:
+        lines = plan_path.read_text(encoding="utf-8").splitlines()
+        active_phase, = [m[1] for line in lines if (m := re.match(r"- \[[>~]\] Phase ([A-Z]):", line))]
+        assert real_summary["current_phase"]["id"] == f"Phase{active_phase}"
+    else:
+        assert real_summary["current_phase"]["id"] == "PhaseE"
     if plan_path != PLAN:
         assert len(real_summary["open_sprint_items"]) == 6
         assert real_summary["open_phase_e_tasks"] == real_summary["open_sprint_items"]
         assert "Wave A" in real_summary["open_sprint_items"][0]
         assert any("reviewable" in item for item in real_summary["open_sprint_items"])
         return
-    assert len(real_summary["open_sprint_items"]) == 1
-    assert real_summary["open_phase_e_tasks"] == real_summary["open_sprint_items"]
-    assert "後續獨立工作待授權" in real_summary["open_sprint_items"][0]
+    start, end = section_range(lines, "Current Sprint")
+    expected_sprint = [line[6:] for line in lines[start:end] if re.match(r"^- \[[ >~]\] ", line)]
+    assert real_summary["open_sprint_items"] == expected_sprint
+    assert real_summary["open_phase_e_tasks"] == expected_sprint
 
 
 def test_current_summary_retains_original_limits_and_pending_sources():

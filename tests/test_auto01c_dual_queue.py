@@ -1,6 +1,6 @@
 """AUTO-01c part 2: #551 §§1.1–1.4, 1.9–1.10 and default-old §3.
 
-All external observations are fake T0; real PLAN is read, never edited.
+All external observations are fake T0; old-rule input is a frozen PLAN copy.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -835,8 +835,8 @@ print(json.dumps({'result': result, 'dispatch_count': len(calls)}, sort_keys=Tru
 
 @pytest.mark.parametrize("count", [0, 1, 2, 3])
 @pytest.mark.parametrize("shadow_failure", [False, True])
-def test_real_plan_default_old_matches_pre_shadow_rules(count, shadow_failure):
-    path = ROOT / "PLAN.md"
+def test_frozen_plan_default_old_matches_pre_shadow_rules(fd7_plan, count, shadow_failure):
+    path = fd7_plan
     before = path.read_bytes()
     instant = datetime(2026, 12, 20, 3, tzinfo=timezone.utc)
     fake = T0(count)

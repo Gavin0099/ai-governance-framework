@@ -615,9 +615,8 @@ def test_review_multi_job_multi_workflow_still_releases_capacity(scope_plan):
     assert (result["active"], result["allowed"]) == (1, True)
 
 
-def test_review_single_maintenance_pr_default_summary_stays_short():
-    from tests.test_plan_current_state import ROOT
-    state = current.build_state(ROOT / "PLAN.md", now=NOW, runner=T0())
+def test_review_single_maintenance_pr_default_summary_stays_short(fd7_plan):
+    state = current.build_state(fd7_plan, now=NOW, runner=T0())
     assert len(current.format_human(state)) < 700
     assert len(json.dumps(state, ensure_ascii=False)) < 850
     assert "maintenance" not in state or not isinstance(state["maintenance"], dict)
@@ -708,11 +707,10 @@ def test_rereview_missing_merge_base_never_releases_capacity(scope_plan, respons
 @pytest.mark.parametrize("declaration,mode", [
     ("", "off"), (ON, "on"), ("- 被動維護：啟用", "UNKNOWN"), (ON + "\n" + ON, "UNKNOWN")],
     ids=["disabled", "enabled", "malformed", "duplicate"])
-def test_rereview_all_summary_modes_stay_compact(tmp_path, monkeypatch, capsys, declaration, mode):
-    from tests.test_plan_current_state import ROOT
-    path = tmp_path / "PLAN.md"
-    # Preserve the real PLAN's size; insert only into its governed WIP section.
-    text = (ROOT / "PLAN.md").read_text(encoding="utf-8")
+def test_rereview_all_summary_modes_stay_compact(fd7_plan, tmp_path, monkeypatch, capsys, declaration, mode):
+    path = fd7_plan
+    # Preserve the frozen input's size; edit only the temporary WIP section.
+    text = path.read_text(encoding="utf-8")
     heading = "### WIP 條件（Owner 核准，已啟用）\n"
     path.write_text(text.replace(heading, heading + declaration + "\n"), encoding="utf-8")
     original = path.read_bytes()
@@ -720,7 +718,7 @@ def test_rereview_all_summary_modes_stay_compact(tmp_path, monkeypatch, capsys, 
     class FixedDateTime(current.datetime):
         @classmethod
         def now(cls, tz=None):
-            return NOW.replace(day=21)  # The real PLAN is fresh, not future-dated.
+            return NOW.replace(day=21)
 
     monkeypatch.setattr(current, "datetime", FixedDateTime)
     monkeypatch.chdir(tmp_path)
@@ -756,10 +754,8 @@ def fd7_summary():
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def real_summary_plan(tmp_path, monkeypatch, declaration=""):
-    from tests.test_plan_current_state import ROOT
-    path = tmp_path / "PLAN.md"
-    raw = (ROOT / "PLAN.md").read_bytes()
+def frozen_summary_plan(path, monkeypatch, declaration=""):
+    raw = path.read_bytes()
     if declaration:
         text = raw.decode("utf-8").replace("\r\n", "\n")
         heading = "### WIP 條件（Owner 核准，已啟用）\n"
@@ -773,15 +769,15 @@ def real_summary_plan(tmp_path, monkeypatch, declaration=""):
             return NOW.replace(day=21)
 
     monkeypatch.setattr(current, "datetime", FixedDateTime)
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.chdir(path.parent)
     return path
 
 
 @pytest.mark.parametrize("count", range(5))
 @pytest.mark.parametrize("fmt", ["human", "json"])
 def test_f4_disabled_without_candidates_matches_fd7e6d01(
-        tmp_path, monkeypatch, capsys, fd7_summary, count, fmt):
-    path = real_summary_plan(tmp_path, monkeypatch)
+        fd7_plan, monkeypatch, capsys, fd7_summary, count, fmt):
+    path = frozen_summary_plan(fd7_plan, monkeypatch)
     original = path.read_bytes()
     fake = T0(count)
     for row in fake.rows:
@@ -802,8 +798,8 @@ def test_f4_disabled_without_candidates_matches_fd7e6d01(
 @pytest.mark.parametrize("fmt,budget", [("human", 700), ("json", 850)])
 @pytest.mark.parametrize("candidates", [False, True], ids=["ordinary", "maintenance"])
 def test_f4_summary_budget_matches_fd7e6d01(
-        tmp_path, monkeypatch, capsys, fd7_summary, mode, declaration, count, fmt, budget, candidates):
-    path = real_summary_plan(tmp_path, monkeypatch, declaration)
+        fd7_plan, monkeypatch, capsys, fd7_summary, mode, declaration, count, fmt, budget, candidates):
+    path = frozen_summary_plan(fd7_plan, monkeypatch, declaration)
     original = path.read_bytes()
     fake = T0(count)
     if not candidates:

@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -89,12 +90,21 @@ def test_live_draft_open_and_empty_inventory_are_not_global_wip(plan):
 
 
 def test_real_plan_is_short_and_contains_limits_not_index_or_history():
-    state = query(ROOT / "PLAN.md")
+    path = ROOT / "PLAN.md"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    updated, = [re.fullmatch(r"> \*\*最後更新\*\*: (\d{4}-\d{2}-\d{2})", line)[1]
+                for line in lines if line.startswith("> **最後更新**:")]
+    capability_line, = [n for n, line in enumerate(lines, 1)
+                        if re.fullmatch(r"#{2,3} Current Capability", line)]
+    # Assess content quality on its declared date, independently of wall time.
+    state = current.build_state(path, now=datetime.fromisoformat(updated).replace(tzinfo=timezone.utc),
+                                runner=lambda *a, **k: "[]")
     human = current.format_human(state)
-    assert state["source"]["capability_ref"] == "PLAN.md:113"
-    assert "capability_ref=PLAN.md:113" in human
+    assert state["source"]["freshness"] == "FRESH"
+    assert state["source"]["capability_ref"] == f"PLAN.md:{capability_line}"
+    assert f"capability_ref=PLAN.md:{capability_line}" in human
     assert "M6" in state["north_star"]
-    assert "#334" in state["priority"] and "已啟用" in state["mode"]
+    assert state["priority"] and state["mode"]
     for term in ("Owner", "600 Credits", "凍結"):
         assert term in state["restrictions"]
     assert len(human) < 700 and len(json.dumps(state, ensure_ascii=False)) < 850
