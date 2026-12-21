@@ -859,3 +859,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 412a913c, d17e8a15 (each requirement matched by name and app; app-bound requirements need that app's CheckRun, statuses cannot satisfy them)
 - Test evidence: 425 passed (dispatch integration, dual queue, ready shadow); live read-only check on #553 showed isRequired marking exactly the 3 branch-protection checks, also on non-head merge commit 86fab1a6.
 - Daily record: memory/2026-12-20.md (memory_record, commits 412a913c, d17e8a15)
+
+## CANDIDATE / UNREVIEWED: A shadow-first check must not let its own failures reach live decisions
+- Root cause: AUTO-02b wired the Mission grant result into advance() ahead of the existing route checks and read absent inputs as neutral: a PLAN read failure became UNKNOWN and blocked live dispatch while the feature was off, a missing retry count became zero, and budget was reserved for routes the caller later refused.
+- Fix: Only a malformed or duplicate enablement declaration is UNKNOWN; other failures stay in the shadow report. Missing counts hold. Hold whole slices (§2.3, §2.5). Allocate budget only after authorization, route status and capacity.
+- Fix commit: f42d5bee
+- Test evidence: 631 passed; 33 of 45 new cases fail on 2113a85b.
+- Daily record: memory/2026-12-21.md (memory_record, commit f42d5bee)
