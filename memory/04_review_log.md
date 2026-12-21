@@ -6273,3 +6273,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 616 passed (auto03a, plan_current_state, auto01b/01c suites); 16 of 18 new cases fail on f8f9eebb
 - Next action: Independent re-review of AUTO-03a to exact-HEAD ACCEPT, then open PR.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:a0d16e10c63944ca960fe246a65ab02bd2264aaffd8ef835dccff273ef0f8473 -->
+### Canonical memory checkpoint — cli-20261221-104435
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `a0d16e10c63944ca960fe246a65ab02bd2264aaffd8ef835dccff273ef0f8473`
+- Commit binding: `647d1c66` (bound)
+- Record: Re-review (Codex gpt-6.1-sol) of AUTO-03a 4be1dc2d: prior blocking fixed (strict loader, merge-base); no regression found; remaining should-fix: default summary exceeded limits with several PRs. Fix 647d1c66: byte-identical to fd7e6d01 when nothing to add, otherwise a short maint code. No new KB entry (same summary-budget issue, not a new root cause class).
+- Validation boundary: PASS: 707 passed; 12 of 90 new cases fail on 4be1dc2d
+- Next action: Scoped re-review of 647d1c66 to exact-HEAD ACCEPT, then open PR.
+- PLAN reconciliation: `not_applicable`
