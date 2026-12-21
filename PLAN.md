@@ -57,7 +57,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 - [WordTreeGarden #7](https://github.com/Gavin0099/wordtreegarden-site/pull/7) 的 376.85 Credits 等值及 30m28s 僅供歷史參考。首件獲授權自然交付建基準，下一件相近工作才比較。
 - 3× 合格成果效率、30× 同類治理流程、300× 局部確定性操作各自未證明，不相乘。[G4-S1/S2、#363、#342、#404](docs/status/plan-history-2026-12-14-841ae2db.md#L44-L49) 及改序均由 Owner 決定。S1 需另授權的自然任務、獨立 clone 與可信互動環境，S2 需 3–5 件合格樣本。
 - 依 [R10 凍結條件與六項指標](docs/status/o300-batch2-r04-rework-and-prep-2026-12-10.md#L254-L298)，每組 20 Credits 可驗證停損、隔離、相同基準與驗收、試驗授權缺一就暫停。達上限或安全退步即停，未歸因費用存在時不得判定淨效益。
-- Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。
+- Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499（已授權項除外）和 S9d–S9f 延後、學習迴圈暫停。
 - #426 仍延後。[R12](docs/status/o300-batch2-r04-rework-and-prep-2026-12-10.md#L290-L297) 要求固定基準、#401 四平台真實 Consumer 零提示驗收（核實模型、成果及升級或 HOLD）、#334 可比較效益驗收。須經 Owner 確認並取得 Owner 另行唯讀授權。實作仍須另批。
 
 ### M5 continuous-execution acceptance
@@ -142,7 +142,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 
 ## Pending Work - Ordered
 
-既有 Issue 候選依上方四線排序；不構成開工授權。#499 AUTO-04a／WIP4-03 與 #527／#503 FV 研究（研究與 PoC，不含產品化）已解除延後。#426 實作依原前置、#376 H5 凍結；#494、#280、#363、#342 仍依原延後或解凍條件辦理，相關研究可進行並去重補入原 Issue。以下未結責任及原限制繼續適用。
+既有 Issue 候選依上方四線排序；不構成開工授權。#499 AUTO-04a、dual／Mission grant 啟用準備、WIP4-03／AUTO-04b 效益驗證（AUTO-04b 預算另行授權）與 #527／#503 FV 研究（研究與 PoC，不含產品化）已解除延後。#426 實作依原前置、#376 H5 凍結；#494、#280、#363、#342 仍依原延後或解凍條件辦理，相關研究可進行並去重補入原 Issue。以下未結責任及原限制繼續適用。
 
 ### P1 - Owner 與交付待辦
 - [ ] [M1738](docs/status/plan-history-2026-12-14-841ae2db.md#L2158-L2177) 兩位工程師的 E2 回溯證據。
