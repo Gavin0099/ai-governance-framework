@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- AUTO-01c part 2: independent re-review ACCEPT for HEAD b647e938 (fix d17e8a15); default-old reconfirmed; no PR merge without owner approval. <!-- memory_record_projection:active-task-summary:2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a -->
+- AUTO-02b: re-review of 1724ef24 CHANGES_REQUESTED (2 blocking); fixed in f5bd62cb; re-review pending. <!-- memory_record_projection:active-task-summary:b0e8b5188627207ccc24a0fefeec449818cf87d87a26f34e53e8ee5efcc7c5e2 -->

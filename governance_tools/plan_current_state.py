@@ -140,6 +140,37 @@ def wip_mode(path):
         raise ValueError(str(exc) if type(exc) is ValueError else error) from exc
 
 
+def mission_grant_mode(path):
+    """AUTO-02b's Owner switch. Source errors never establish enablement.
+
+    OSError/UnicodeError mean the source could not be read consistently;
+    ValueError is reserved for an observed, invalid/ambiguous declaration.
+    """
+    try:
+        raw = path.read_bytes()
+        summary = build_plan_summary(path, path.parent)
+        if summary["source"]["sha256"] != hashlib.sha256(raw).hexdigest() or path.read_bytes() != raw:
+            raise OSError("PLAN changed during grant mode query")
+        lines, code = plan_source_lines(raw.decode("utf-8"))
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, IndexError) as error:
+        raise OSError(f"cannot read consistent Mission grant mode source: {error}") from error
+    declarations = [(i, line) for i, line in enumerate(lines, 1)
+                    if i not in code and re.match(r"\s*(?:[-*+]\s*)?[`*_]*Mission grant", line, re.IGNORECASE)]
+    if not declarations:
+        return "old", "PLAN.md no Mission grant declaration (default-old)"
+    if len(declarations) != 1:
+        raise ValueError("duplicate Mission grant declaration")
+    number, line = declarations[0]
+    sections = [s for s in summary["section_index"] if s["heading"] == "WIP 條件（Owner 核准，已啟用）"]
+    if len(sections) != 1 or not sections[0]["line"] < number <= sections[0]["end_line"]:
+        raise ValueError("Mission grant declaration requires one unambiguous WIP section")
+    match = re.fullmatch(r"- Mission grant：(啟用|停用)；依據 (\d{4}-\d{2}-\d{2}) Owner 裁決。", line)
+    if not match:
+        raise ValueError("invalid Mission grant declaration")
+    date.fromisoformat(match[2])
+    return ("enabled" if match[1] == "啟用" else "old"), f"PLAN.md:{number} {line[2:]}"
+
+
 def _checks_pass(required, head, repo, runner, number, *, merge=False):
     """Use GitHub's complete exact-commit rollup, without collapsing workflows."""
     if not required:

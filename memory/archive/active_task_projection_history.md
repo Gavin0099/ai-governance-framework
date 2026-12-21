@@ -182,3 +182,9 @@ projection superseded them. History only; not current state.
 - AUTO-01c: review of 3fa560b1 found 3 blocking required-check misreads; fixed in 412a913c (GraphQL rollup + isRequired) on top of bbf8ab26/0ee7e647; this session took over as single Controller per owner. <!-- memory_record_projection:active-task-summary:9d54efed317e0cd7aa394001bf4eabe29b1a4af9bdb3a13c1521985bc13465fe -->
 
 - AUTO-01c: review of cfe5c8c5 CHANGES_REQUESTED (2 blocking: Ready dropped app identity; merge fallback let other-source statuses satisfy app-bound checks); fixed in d17e8a15. <!-- memory_record_projection:active-task-summary:24057e08ded6ad5b5a59d834e03989b75ad77e12db76b90e46fa4c5053de6ce9 -->
+
+- AUTO-01c part 2: independent re-review ACCEPT for HEAD b647e938 (fix d17e8a15); default-old reconfirmed; no PR merge without owner approval. <!-- memory_record_projection:active-task-summary:2e7a553c99c2cf96b3d3d13b31a963fe62b0c97244e7a9e38cba9264c0f2594a -->
+
+- Milestone: AUTO-01c merged (#555, head 01ed473b, merge fd7e6d01) under Owner exact-HEAD authorization; dual queue implemented default-old, not enabled. Next: AUTO-02b. <!-- memory_record_projection:active-task-summary:b04d9eafd6d7bcf57ff3e6d09b29da4f76901d9aaa5265e3b59dc39abc81b871 -->
+
+- AUTO-02b: review of 2113a85b CHANGES_REQUESTED (4 blocking); fixed in f42d5bee; re-review pending. <!-- memory_record_projection:active-task-summary:9af4c7692d0743bf0dfa57525d00ed2d55b1dc47b33fcea88ffdaf965d1bda9e -->
