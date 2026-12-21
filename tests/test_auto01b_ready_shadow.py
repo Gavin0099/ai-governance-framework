@@ -211,7 +211,7 @@ def test_shadow_exception_cannot_change_admission_or_live_calls(scope_plan, fail
             raise RuntimeError("shadow failure")
         return json.dumps(row(1))
     baseline = replace(REQUEST, consumers=()).admit("O300-new", None, now=NOW, runner=runner, plan=scope_plan)
-    assert calls == [["gh", "pr", "list", "--repo", current.FRAMEWORK, "--state", "open", "--limit", "101", "--json", "number,state,isDraft,headRefOid,statusCheckRollup"]]
+    assert calls == [["gh", "pr", "list", "--repo", current.FRAMEWORK, "--state", "open", "--limit", "101", "--json", "number,state,isDraft,headRefOid,statusCheckRollup,author,headRefName,baseRefName"]]
     result = replace(REQUEST, consumers=(), ready=(ready(1),)).admit("O300-new", None, now=NOW, runner=runner, plan=scope_plan)
     assert (result["global"], result["reason"], result["allowed"], result["decision"]) == (baseline["global"], baseline["reason"], baseline["allowed"], baseline["decision"])
     assert result["shadow"]["active"] == "UNKNOWN"

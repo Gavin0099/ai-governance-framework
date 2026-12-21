@@ -1,0 +1,431 @@
+"""Offline AUTO-03a acceptance, from the Owner's #499 brief (2026-12-20).
+
+The #547-shaped fixture is synthetic: grouped workflow pin/version changes, not
+a claim that the live PR was fetched or reviewed. No runner falls back to gh.
+"""
+from copy import deepcopy
+from dataclasses import replace
+import json
+import subprocess
+
+import pytest
+
+from governance_tools import passive_maintenance as maintenance, plan_current_state as current
+from tests.test_auto01b_admission_scope import scope_plan
+from tests.test_plan_current_state import plan
+from tests.test_auto01b_ready_shadow import CHECK, HEAD, REPO, ready, rollup
+from tests.test_o300_wip import NOW, REQUEST
+
+
+ON = "- 被動維護：啟用；上限 1；依據 2026-12-20 Owner 裁決。"
+BOT = {"login": "dependabot[bot]", "type": "Bot"}
+BEFORE = "      - uses: actions/checkout@" + "c" * 40 + " # v4.2.2"
+AFTER = "      - uses: actions/checkout@" + "d" * 40 + " # v6.0.1"
+PATCH = "@@ -10,3 +10,3 @@ jobs:\n     steps:\n-" + BEFORE + "\n+" + AFTER + "\n       with:"
+
+
+def switch(path, declaration=ON):
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text + "\n" + declaration + "\n", encoding="utf-8")
+
+
+class T0:
+    def __init__(self, count=1):
+        self.rows, self.meta, self.files, self.commits = [], {}, {}, {}
+        self.overrides, self.calls = {}, []
+        self.ci = rollup()
+        self.final_change = None
+        self.reads = {}
+        for number in range(547, 547 + count):
+            branch = "dependabot/github_actions/github-actions-" + "e" * 16
+            self.rows.append({"number": number, "state": "OPEN", "isDraft": False,
+                              "headRefOid": HEAD, "baseRefName": "main", "headRefName": branch,
+                              "author": {"login": "app/dependabot", "is_bot": True},
+                              "statusCheckRollup": [CHECK]})
+            self.meta[number] = {"number": number, "state": "open", "user": deepcopy(BOT),
+                                 "head": {"sha": HEAD, "ref": branch},
+                                 "base": {"ref": "main", "sha": "b" * 40,
+                                          "repo": {"full_name": REPO}},
+                                 "changed_files": 2, "commits": 1, "additions": 2, "deletions": 2}
+            self.files[number] = [{"filename": f".github/workflows/{name}.yml", "status": "modified",
+                                   "additions": 1, "deletions": 1, "patch": PATCH}
+                                  for name in ("governance", "test")]
+            self.commits[number] = [{"sha": HEAD, "author": deepcopy(BOT)}]
+
+    def __call__(self, args, *, timeout):
+        self.calls.append(args)
+        assert timeout == 15
+        endpoint = args[-1]
+        cursor = next((arg for arg in args if arg.startswith("cursor=")), None)
+        if (endpoint, cursor) in self.overrides:
+            value = self.overrides[(endpoint, cursor)]
+        elif endpoint in self.overrides:
+            value = self.overrides[endpoint]
+        elif args[1:3] == ["pr", "list"]:
+            value = self.rows
+        elif args[1:3] == ["pr", "view"]:
+            value = next(row for row in self.rows if row["number"] == int(args[3]))
+        elif endpoint.startswith("head="):
+            value = self.ci
+        elif "/protection/required_status_checks" in endpoint:
+            value = {"contexts": ["build"]}
+        elif "/rules/branches/" in endpoint:
+            value = []
+        elif "/issues/comments/" in endpoint:
+            n = endpoint.rsplit("/", 1)[1]
+            value = {"body": f"ACCEPT for HEAD `{HEAD}`", "issue_url": f"https://api.github.com/repos/{REPO}/issues/{n}"}
+        elif "/pulls/" in endpoint:
+            rest = endpoint.split("/pulls/")[1]
+            n = int(rest.split("/")[0])
+            if "/files?" in rest:
+                value = self.files[n]
+            elif "/commits?" in rest:
+                value = self.commits[n]
+            else:
+                self.reads[n] = self.reads.get(n, 0) + 1
+                value = deepcopy(self.meta[n])
+                if self.reads[n] > 1 and self.final_change:
+                    value.update(self.final_change)
+        else:
+            raise AssertionError(f"Unexpected fixture query: {args}")
+        if isinstance(value, Exception):
+            raise value
+        return json.dumps(value)
+
+
+def observe(path, fake, **changes):
+    req = replace(REQUEST, consumers=(), **changes)
+    return req.admit("O300-new", None, now=NOW, runner=fake, plan=path)
+
+
+def verdict(fake):
+    return maintenance.classify(REPO, 547, fake.rows[0], fake)
+
+
+def test_547_shaped_group_is_maintenance_without_enabling(scope_plan):
+    fake = T0(2)
+    result = observe(scope_plan, fake)
+    shadow = result["maintenance"]
+    assert shadow["mode"] == "off" and "default-old" in shadow["mode_basis"]
+    assert all(pr["classification"] == "maintenance" for pr in shadow["prs"].values())
+    assert shadow["shadow_exempt_prs"] == [f"{REPO}#547"] and shadow["exempt_prs"] == []
+    assert shadow["overflow_prs"] == [f"{REPO}#548"]
+    # Frozen old-rule expected values: two waiting open PRs fill both slots.
+    assert (result["global"], result["active"], result["ready"], result["allowed"]) == (2, 2, 0, False)
+    assert result["decision"] == "no confirmed capacity"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("author", {"login": "Gavin0099", "is_bot": False}),
+    ("author", {"login": "app/dependabot", "is_bot": False}),
+    ("author", {"login": "other-bot", "is_bot": True}),
+    ("headRefName", "feature/looks-like-maintenance"),
+    ("headRefName", "dependabot/npm_and_yarn/group"),
+    ("baseRefName", "release"),
+])
+def test_identity_negatives_including_spoofed_branch(field, value):
+    fake = T0()
+    fake.rows[0][field] = value
+    result = verdict(fake)
+    assert result["classification"] == "ordinary" and result["reason"]
+    assert not fake.calls  # Known disqualification needs no speculative queries.
+
+
+def test_human_appended_commit_stays_counted(scope_plan):
+    switch(scope_plan)
+    fake = T0()
+    fake.meta[547]["commits"] = 2
+    fake.commits[547] = [{"sha": "f" * 40, "author": BOT},
+                         {"sha": HEAD, "author": {"login": "Gavin0099", "type": "User"}}]
+    result = observe(scope_plan, fake)
+    assert result["maintenance"]["prs"][f"{REPO}#547"]["classification"] == "ordinary"
+    assert result["active"] == 1 and not result["maintenance"]["exempt_prs"]
+
+
+@pytest.mark.parametrize("before,after", [
+    ("        with: old", "        with: new"),
+    ("        run: echo old", "        run: echo new"),
+    ("    permissions: read-all", "    permissions: write-all"),
+    ("on: pull_request", "on: push"),
+    (BEFORE, AFTER.replace("actions/checkout", "attacker/checkout")),
+    (BEFORE, AFTER.replace("d" * 40, "d" * 39)),
+    (BEFORE, AFTER.replace("d" * 40, "main")),
+    (BEFORE, AFTER.replace("      -", "        -")),
+    (BEFORE.replace("- uses", "-uses"), AFTER),
+    (BEFORE, AFTER.replace("v6.0.1", "v4.2.2")),
+])
+def test_non_pin_changes_are_ordinary(before, after):
+    fake = T0()
+    fake.files[547][0]["patch"] = f"@@ -1 +1 @@\n-{before}\n+{after}"
+    assert verdict(fake)["classification"] == "ordinary"
+
+
+def test_added_step_is_not_a_replacement():
+    fake = T0()
+    fake.files[547][0].update(patch="@@ -0,0 +1 @@\n+" + AFTER, additions=1, deletions=0)
+    fake.meta[547]["deletions"] = 1
+    assert verdict(fake)["classification"] == "ordinary"
+
+
+@pytest.mark.parametrize("name,status", [("README.md", "modified"),
+                                         (".github/workflows/new.yml", "added"),
+                                         (".github/workflows/test.yaml", "modified")])
+def test_only_existing_yml_workflows(name, status):
+    fake = T0()
+    fake.files[547][0].update(filename=name, status=status)
+    assert verdict(fake)["classification"] == "ordinary"
+
+
+@pytest.mark.parametrize("quote", ["", "'", '"'])
+def test_ignorable_formatting_keeps_true_maintenance(quote):
+    fake = T0()
+    formatted = f"      -  uses :  {quote}actions/checkout@{'d' * 40}{quote}   #v6.0.1   "
+    fake.files[547][0]["patch"] = f"@@ -1 +1 @@\r\n-{BEFORE}\r\n+{formatted}\r\n"
+    assert verdict(fake)["classification"] == "maintenance"
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_quoted_uses_key_preserves_same_action(quote):
+    fake = T0()
+    after = AFTER.replace("uses:", f"{quote}uses{quote}:")
+    fake.files[547][0]["patch"] = f"@@ -1 +1 @@\n-{BEFORE}\n+{after}"
+    assert verdict(fake)["classification"] == "maintenance"
+
+
+@pytest.mark.parametrize("before_missing,after_missing,expected", [
+    (True, True, "maintenance"), (True, False, "ordinary"), (False, True, "ordinary")])
+def test_unchanged_missing_final_newline_is_harmless(before_missing, after_missing, expected):
+    marker = "\n\\ No newline at end of file"
+    fake = T0()
+    fake.files[547][0]["patch"] = (f"@@ -1 +1 @@\n-{BEFORE}" + (marker if before_missing else "")
+                                    + f"\n+{AFTER}" + (marker if after_missing else ""))
+    assert verdict(fake)["classification"] == expected
+
+
+@pytest.mark.parametrize("failure", ["files", "diff", "diff-count", "commits", "api", "ci", "identity", "head", "base", "final-head", "final-base"])
+def test_incomplete_or_failed_sources_are_unknown_and_counted(scope_plan, failure):
+    switch(scope_plan)
+    fake = T0(2)
+    if failure == "files":
+        fake.files[547].pop()
+    elif failure == "diff":
+        fake.files[547][0]["patch"] = PATCH.rsplit("\n", 1)[0]
+    elif failure == "diff-count":
+        fake.files[547][0]["additions"] = 2
+    elif failure == "commits":
+        fake.meta[547]["commits"] = 2
+    elif failure == "api":
+        fake.overrides[f"repos/{REPO}/pulls/547/files?per_page=100&page=1"] = subprocess.TimeoutExpired("fixture", 15)
+    elif failure == "ci":
+        fake.ci = rollup(totalCount=2)
+    elif failure == "identity":
+        del fake.rows[0]["author"]["is_bot"]
+    elif failure == "head":
+        fake.meta[547]["head"]["sha"] = "f" * 40
+    elif failure == "base":
+        fake.meta[547]["base"]["ref"] = "release"
+    elif failure == "final-head":
+        fake.final_change = {"head": {"sha": "f" * 40, "ref": fake.rows[0]["headRefName"]}}
+    else:
+        fake.final_change = {"base": {**fake.meta[547]["base"], "sha": "f" * 40}}
+    result = observe(scope_plan, fake)
+    pr = result["maintenance"]["prs"][f"{REPO}#547"]
+    assert pr["classification"] == "UNKNOWN" and pr["reason"]
+    assert f"{REPO}#547" not in result["maintenance"]["exempt_prs"]
+    assert result["active"] >= 1  # #547 never frees a slot, regardless of #548.
+
+
+def test_ci_failure_returns_to_general_candidate(scope_plan):
+    switch(scope_plan)
+    fake = T0()
+    fake.ci = rollup([dict(CHECK, conclusion="FAILURE", isRequired=False)])
+    result = observe(scope_plan, fake)
+    assert result["active"] == 1
+    assert result["maintenance"]["prs"][f"{REPO}#547"]["classification"] == "ordinary"
+
+
+@pytest.mark.parametrize("limit,active,allowed", [(1, 2, False), (2, 1, True)])
+def test_enabled_cap_counts_overflow_normally(scope_plan, limit, active, allowed):
+    switch(scope_plan, ON.replace("上限 1", f"上限 {limit}"))
+    fake = T0(2)
+    result = observe(scope_plan, fake, units=("local-development",))
+    assert result["global"] == 3 and result["active"] == active and result["allowed"] is allowed
+    assert len(result["maintenance"]["exempt_prs"]) == limit
+
+
+@pytest.mark.parametrize("declaration", ["- 被動維護：啟用", ON + "\n" + ON,
+                                       ON + "\n" + ON.replace("啟用", "停用"),
+                                       ON.replace("2026-12-20", "2026-02-30"),
+                                       ON.replace("上限 1", "上限 0"), ON.replace("上限 1", "上限 -1"),
+                                       ON.replace("：", ":"), ON.replace("- ", "  * ")])
+def test_bad_or_duplicate_declaration_never_relaxes(scope_plan, declaration):
+    switch(scope_plan, declaration)
+    result = observe(scope_plan, T0(2))
+    assert result["maintenance"]["mode"] == "UNKNOWN"
+    assert result["global"] == 2 and not result["maintenance"]["exempt_prs"]
+    assert result["active"] == "UNKNOWN" and not result["allowed"]
+
+
+@pytest.mark.parametrize("declaration", ["", ON.replace("啟用", "停用"), "```text\n" + ON + "\n```"])
+def test_absence_explicit_off_and_fenced_example_keep_old_live_count(scope_plan, declaration):
+    switch(scope_plan, declaration)
+    result = observe(scope_plan, T0(2), ready=(ready(547), ready(548)))
+    assert result["maintenance"]["mode"] == "off"
+    assert (result["global"], result["active"], result["ready"], result["allowed"]) == (2, 2, 0, False)
+    assert result["shadow"]["ready"] == 2
+
+
+def test_dual_queue_never_double_subtracts_maintenance(scope_plan):
+    switch(scope_plan, ON + "\n- 雙佇列：啟用；依據 2026-12-18 Owner 裁決。")
+    result = observe(scope_plan, T0(2), ready=(ready(547), ready(548)))
+    assert (result["global"], result["active"], result["ready"]) == (2, 0, 1)
+    assert result["shadow"]["ready_prs"] == [f"{REPO}#548"]
+
+
+def test_unknown_maintenance_switch_holds_even_when_dual_has_room(scope_plan):
+    switch(scope_plan, "- 被動維護：啟用\n- 雙佇列：啟用；依據 2026-12-18 Owner 裁決。")
+    result = observe(scope_plan, T0())
+    assert result["active"] == "UNKNOWN" and not result["allowed"]
+
+
+def test_linked_packet_does_not_relabel_unpublished_development():
+    fake = T0()
+    key = f"{REPO}#547"
+    result = maintenance.shadow({key: fake.rows[0]}, fake, "on", 1, "fixture",
+                                links=(("development", key, HEAD),), expected={"development": "packet.md"})
+    assert result["prs"][key]["classification"] == "maintenance"
+    assert result["exempt_prs"] == [] and result["prs"][key]["capacity_reason"]
+
+
+@pytest.mark.parametrize("declaration", ["", ON, "- 被動維護：啟用"])
+def test_presentation_reports_shadow_without_inferring_global_capacity(scope_plan, declaration):
+    switch(scope_plan, declaration)
+    before = scope_plan.read_bytes()
+    result = current.build_state(scope_plan, now=NOW, runner=T0())
+    assert result["maintenance"]["prs"][f"{REPO}#547"]["classification"] == "maintenance"
+    assert result["wip"]["global"] == "UNKNOWN" and not result["maintenance"]["exempt_prs"]
+    assert scope_plan.read_bytes() == before
+
+
+@pytest.mark.parametrize("inventory", ["empty", "human", "missing-author", "ordinary-bot"])
+def test_default_presentation_omits_inactive_maintenance_without_candidates(scope_plan, inventory):
+    fake = T0(0 if inventory == "empty" else 1)
+    if inventory == "human":
+        fake.rows[0]["author"] = {"login": "Gavin0099", "is_bot": False}
+    elif inventory == "missing-author":
+        del fake.rows[0]["author"]
+    elif inventory == "ordinary-bot":
+        fake.rows[0]["headRefName"] = "dependabot/npm_and_yarn/group"
+    before = scope_plan.read_bytes()
+    state = current.build_state(scope_plan, now=NOW, runner=fake)
+    assert set(state) == {"north_star", "priority", "mode", "active_work", "wip",
+                          "next_action", "restrictions", "source"}
+    assert "Maintenance:" not in current.format_human(state)
+    assert '"maintenance"' not in json.dumps(state)
+    assert state["wip"]["global"] == "UNKNOWN"
+    assert len(fake.calls) == 1 and fake.calls[0][1:3] == ["pr", "list"]
+    assert scope_plan.read_bytes() == before
+
+
+@pytest.mark.parametrize("declaration,mode", [(ON, "on"), ("- 被動維護：啟用", "UNKNOWN")])
+def test_presentation_keeps_enabled_or_invalid_mode_without_candidates(scope_plan, declaration, mode):
+    switch(scope_plan, declaration)
+    state = current.build_state(scope_plan, now=NOW, runner=T0(0))
+    assert state["maintenance"]["mode"] == mode
+    assert state["maintenance"]["exempt_prs"] == []
+    assert state["wip"]["global"] == "UNKNOWN"
+
+
+def test_complete_files_and_commits_paginate_instead_of_false_ordinary():
+    fake = T0()
+    fake.meta[547].update(changed_files=101, commits=101, additions=101, deletions=101)
+    files = [dict(fake.files[547][0], filename=f".github/workflows/check-{i}.yml") for i in range(101)]
+    commits = [{"sha": f"{i:040x}", "author": BOT} for i in range(100)] + [{"sha": HEAD, "author": BOT}]
+    for kind, rows in (("files", files), ("commits", commits)):
+        fake.overrides[f"repos/{REPO}/pulls/547/{kind}?per_page=100&page=1"] = rows[:100]
+        fake.overrides[f"repos/{REPO}/pulls/547/{kind}?per_page=100&page=2"] = rows[100:]
+    assert verdict(fake)["classification"] == "maintenance"
+    fake.overrides[f"repos/{REPO}/pulls/547/files?per_page=100&page=2"] = []
+    assert verdict(fake)["classification"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_complete_ci_pagination_checks_later_page(failure):
+    fake = T0()
+    first = rollup(totalCount=2, pageInfo={"hasNextPage": True, "endCursor": "next"})
+    later = dict(CHECK, id="run-2", conclusion="FAILURE" if failure else "SUCCESS")
+    fake.overrides[(f"head={HEAD}", None)] = first
+    fake.overrides[(f"head={HEAD}", "cursor=next")] = rollup([later], totalCount=2)
+    assert verdict(fake)["classification"] == ("ordinary" if failure else "maintenance")
+
+
+def test_missing_patch_and_unlinked_commit_identity_are_unknown():
+    fake = T0()
+    del fake.files[547][0]["patch"]
+    assert verdict(fake)["classification"] == "UNKNOWN"
+    fake = T0()
+    fake.commits[547][0]["author"] = None
+    assert verdict(fake)["classification"] == "UNKNOWN"
+
+
+def test_unrelated_repository_metadata_does_not_invalidate_passive_pr():
+    fake = T0()
+    fake.meta[547]["head"]["repo"] = {"full_name": REPO, "pushed_at": "old"}
+    fake.meta[547]["base"]["repo"]["updated_at"] = "old"
+    fake.final_change = {
+        "head": {**fake.meta[547]["head"], "repo": {"full_name": REPO, "pushed_at": "new"}},
+        "base": {**fake.meta[547]["base"], "repo": {"full_name": REPO, "updated_at": "new"}},
+    }
+    assert verdict(fake)["classification"] == "maintenance"
+
+
+@pytest.mark.parametrize("line", ["", ON])
+def test_ready_shadow_failure_does_not_invalidate_old_admission(scope_plan, line):
+    switch(scope_plan, line)
+    fake = T0()
+    # In enabled mode the bot is already exempt; use an invalid Ready reference
+    # to exercise the same independent shadow failure path.
+    result = observe(scope_plan, fake, ready=((f"{REPO}#547", HEAD, "invalid"),))
+    assert result["shadow"]["active"] == "UNKNOWN"
+    assert result["active"] == (0 if line else 1) and result["allowed"]
+    assert result["maintenance"]["mode"] == ("on" if line else "off")
+
+
+def test_rollback_restores_count_and_finish_remains_available(scope_plan, tmp_path):
+    from tests.test_orchestrator_batch_status import make_packet
+    switch(scope_plan)
+    fake = T0(2)
+    assert observe(scope_plan, fake)["active"] == 1
+    scope_plan.write_text(scope_plan.read_text(encoding="utf-8").replace(ON, ""), encoding="utf-8")
+    old = observe(scope_plan, fake)
+    assert old["active"] == 2 and not old["allowed"]
+    packet = make_packet(tmp_path / "active", "existing")
+    before = (packet.parent / "run-state.md").read_bytes()
+    req = replace(REQUEST, consumers=(), start=None, finish="existing", units=(f"existing={packet}",))
+    result = req.admit("existing", packet.resolve(), now=NOW, runner=fake, plan=scope_plan)
+    assert result["allowed"] and result["decision"] == "finish"
+    assert (packet.parent / "run-state.md").read_bytes() == before
+
+
+def test_malformed_links_fail_closed_without_observation_crash(scope_plan):
+    result = observe(scope_plan, T0(), links=(("bad-shape",),))
+    assert result["global"] == "UNKNOWN" and not result["allowed"]
+
+
+@pytest.mark.parametrize("limit,active,allowed", [(1, 2, False), (2, 1, True)])
+def test_packetless_group_uses_pr_cap_and_releases_one_candidate(scope_plan, limit, active, allowed):
+    switch(scope_plan, ON.replace("上限 1", f"上限 {limit}"))
+    scope_plan.write_text(scope_plan.read_text(encoding="utf-8").replace(
+        f"- 計數範圍：{current.FRAMEWORK}；", f"- 計數範圍：{current.FRAMEWORK}, other/repo；"), encoding="utf-8")
+    fake = T0(2)
+    fake.meta[548]["base"]["repo"]["full_name"] = "other/repo"
+    def runner(args, *, timeout):
+        if args[1:3] == ["pr", "list"]:
+            repo = args[args.index("--repo") + 1].casefold()
+            return json.dumps([fake.rows[0] if repo == REPO else fake.rows[1]])
+        return fake(args, timeout=timeout)
+    req = replace(REQUEST, consumers=("other/repo",), units=("passive", "local-development"),
+                  links=(("passive", f"{REPO}#547", HEAD), ("passive", "other/repo#548", HEAD)))
+    result = req.admit("O300-new", None, now=NOW, runner=runner, plan=scope_plan)
+    assert result["global"] == 2 and result["active"] == active and result["allowed"] is allowed
+    assert len(result["maintenance"]["exempt_prs"]) == (2 if limit == 2 else 0)
