@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- WIP4-01/02: review of c8981745 ACCEPT_WITH_FIXES (dual summary dropped blocking reasons); fixed in 33d86edf; scoped re-review pending. <!-- memory_record_projection:active-task-summary:535663eafcc2755e7382883c2e36a94c2de8d4cfe2512fee4079e95e90645abb -->
+- WIP4-01/02 merged (#560 head d1b780a2, merge ef8ab812); dual not enabled. Owner adopted four-lane rolling development 2026-12-21 (PLAN); first batch AUTO-04a + FV-A1. <!-- memory_record_projection:active-task-summary:93dd3d18f021b269f62a77d84561288f1b36e9b18c63e2a75b08dc9974fd37be -->
