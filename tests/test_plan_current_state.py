@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -89,18 +90,64 @@ def test_live_draft_open_and_empty_inventory_are_not_global_wip(plan):
 
 
 def test_real_plan_is_short_and_contains_limits_not_index_or_history():
-    state = query(ROOT / "PLAN.md")
+    path = ROOT / "PLAN.md"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    updated, = [re.fullmatch(r"> \*\*最後更新\*\*: (\d{4}-\d{2}-\d{2})", line)[1]
+                for line in lines if line.startswith("> **最後更新**:")]
+    capability_line, = [n for n, line in enumerate(lines, 1)
+                        if re.fullmatch(r"#{2,3} Current Capability", line)]
+    # Assess content quality on its declared date, independently of wall time.
+    state = current.build_state(path, now=datetime.fromisoformat(updated).replace(tzinfo=timezone.utc),
+                                runner=lambda *a, **k: "[]")
     human = current.format_human(state)
-    assert state["source"]["capability_ref"] == "PLAN.md:112"
-    assert "capability_ref=PLAN.md:112" in human
+    assert state["source"]["freshness"] == "FRESH"
+    assert state["source"]["capability_ref"] == f"PLAN.md:{capability_line}"
+    assert f"capability_ref=PLAN.md:{capability_line}" in human
     assert "M6" in state["north_star"]
-    assert "#334" in state["priority"] and "已啟用" in state["mode"]
-    for term in ("Owner", "600 Credits", "凍結"):
-        assert term in state["restrictions"]
+    assert state["priority"] and state["mode"]
+    batch_limit, = [line[2:] for line in lines if line.startswith("- Batch 2 原 Codex 上限 ")]
+    assert "Owner" in state["restrictions"] and batch_limit in state["restrictions"]
     assert len(human) < 700 and len(json.dumps(state, ensure_ascii=False)) < 850
     for marker in ("Current Capability", "plan-history-", "F30 ", "Authorized R0", "section_index"):
         assert marker not in human and marker not in json.dumps(state)
 
+
+def test_real_plan_default_observation_follows_declared_queue_mode():
+    # This acceptance check intentionally exercises the repository default.
+    # The PLAN's declaration and date are inputs, not frozen behavior oracles.
+    lines = (ROOT / "PLAN.md").read_text(encoding="utf-8").splitlines()
+    updated, = [line.removeprefix("> **最後更新**: ") for line in lines
+                if line.startswith("> **最後更新**: ")]
+    declarations = [line for line in lines if line.startswith("- 雙佇列：")]
+    assert len(declarations) <= 1
+    expected = "old"
+    if declarations:
+        declaration = re.fullmatch(r"- 雙佇列：(啟用|停用)；依據 .+。", declarations[0])
+        assert declaration is not None
+        expected = "dual" if declaration[1] == "啟用" else "old"
+    now = datetime.fromisoformat(updated).replace(hour=12, tzinfo=timezone.utc)
+    result = current.O300(complete_at=now.isoformat()).observe(now=now, runner=lambda *a, **k: "[]")
+    assert result["mode"] == expected
+    assert result["limit"] == {"old": 2, "dual": 4}[expected]
+
+
+
+def test_real_plan_records_the_current_owner_queue_decision():
+    # Pins the 2026-12-21 Owner decision (dual 4/4/8; grant and passive
+    # maintenance off). Changing that decision must update this test in the
+    # same step as the PLAN text (#551 section 3).
+    plan = ROOT / "PLAN.md"
+    assert current.wip_mode(plan)[0] == "dual"
+    assert current.mission_grant_mode(plan)[0] == "old"
+    assert current.maintenance_mode(plan)[0] == "off"
+    lines = plan.read_text(encoding="utf-8").splitlines()
+    updated, = [line.removeprefix("> **最後更新**: ") for line in lines
+                if line.startswith("> **最後更新**: ")]
+    now = datetime.fromisoformat(updated).replace(hour=12, tzinfo=timezone.utc)
+    result = current.O300(complete_at=now.isoformat()).observe(now=now, runner=lambda *a, **k: "[]")
+    assert (result["mode"], result["limit"]) == ("dual", 4)
+    assert (result["shadow"]["ready_limit"], result["shadow"]["total_limit"]) == (4, 8)
+    assert result["shadow"]["start_allowed"] is True
 
 @pytest.mark.parametrize("data,reason", [
     (FileNotFoundError(), "FileNotFoundError"), (ConnectionError(), "ConnectionError"),

@@ -91,12 +91,11 @@ def test_conflicting_consumer_and_outside_link(scope_plan):
 
 
 @pytest.fixture
-def repository(tmp_path, scope_plan, monkeypatch):
+def repository(tmp_path, scope_plan, plan_policy):
     root = tmp_path / "repo"
     root.mkdir()
     subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
-    read_scope = current.wip_scope
-    monkeypatch.setattr(current, "wip_scope", lambda _: read_scope(scope_plan))
+    plan_policy(scope_plan)
     return root
 
 

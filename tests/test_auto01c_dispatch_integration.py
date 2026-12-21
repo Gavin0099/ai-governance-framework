@@ -40,11 +40,8 @@ def invoke(path, root=None, request=None, *, calls=None):
 
 
 @pytest.fixture
-def admission(scope_plan, monkeypatch):
-    read_scope = current.wip_scope
-    monkeypatch.setattr(current, "wip_scope", lambda _: read_scope(scope_plan))
-    read_plan = current._plan
-    monkeypatch.setattr(current, "_plan", lambda _, now: read_plan(scope_plan, now))
+def admission(scope_plan, monkeypatch, plan_policy):
+    plan_policy(scope_plan)
     class Clock(current.datetime):
         @classmethod
         def now(cls, tz):

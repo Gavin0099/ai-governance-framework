@@ -23,7 +23,7 @@ REQUEST = current.O300(start="O300-new", qualified_by="Owner #334, defect A, pre
 
 
 @pytest.fixture
-def sources(plan, monkeypatch):
+def sources(plan, monkeypatch, plan_policy):
     text = plan.read_text(encoding="utf-8").replace("- [>] Live", "- [ ] Waiting")
     text += "\n### WIP 條件（Owner 核准，已啟用）\n- 計數範圍：Gavin0099/ai-governance-framework, Gavin0099/Bookstore-Scraper；依據 2026-12-14 Owner 裁決；複查 2026-12-28。\n"
     plan.write_text(text, encoding="utf-8")
@@ -43,10 +43,7 @@ def sources(plan, monkeypatch):
         def now(cls, tz):
             return cls.instant
 
-    read = current._plan
-    monkeypatch.setattr(current, "_plan", lambda path, now: read(plan, now))
-    read_scope = current.wip_scope
-    monkeypatch.setattr(current, "wip_scope", lambda path: read_scope(plan))
+    plan_policy(plan)
     monkeypatch.setattr(current, "datetime", Clock)
     monkeypatch.setattr(current.t0, "_runner", runner)
     return rows
@@ -115,10 +112,10 @@ def test_taipei_morning_hold_still_allows_exact_finish(
     ("2026-12-23T07:30:00+08:00", "PLAN STALE"),
     ("2026-12-30T07:30:00+08:00", "PLAN CRITICAL"),
 ])
-def test_invalid_plan_day_blocks_start_with_free_capacity(sources, taipei_plan, instant, reason):
+def test_invalid_plan_day_blocks_start_with_free_capacity(sources, taipei_plan, instant, reason, plan):
     utc = datetime.fromisoformat(instant).astimezone(timezone.utc)
     request = replace(REQUEST, complete_at=utc.isoformat())
-    result = request.admit("O300-new", None, now=utc)
+    result = request.admit("O300-new", None, now=utc, plan=plan)
     assert not result["allowed"] and result["global"] == "UNKNOWN"
     assert result["reason"] == reason
 
@@ -143,51 +140,51 @@ def test_full_or_unknown_only_exact_active_packet_can_finish(sources, tmp_path, 
     assert run(packet, finish)["advance"]["attempts"]
 
 
-def test_draft_transition_and_equal_heads_in_two_repos_do_not_free_capacity(sources):
+def test_draft_transition_and_equal_heads_in_two_repos_do_not_free_capacity(sources, plan):
     sources[current.FRAMEWORK] = [PR]
     sources[CONSUMER.lower()] = [PR]
     for draft in (False, True):
         sources[current.FRAMEWORK] = [dict(PR, isDraft=draft)]
-        result = REQUEST.admit("O300-new", None)
+        result = REQUEST.admit("O300-new", None, plan=plan)
         assert result["global"] == 2 and result["allowed"] is False
 
 
-def test_unpublished_active_candidates_count_even_without_packet_or_after_worker_completion(sources, tmp_path):
+def test_unpublished_active_candidates_count_even_without_packet_or_after_worker_completion(sources, tmp_path, plan):
     packet = make_packet(tmp_path / "existing", "other", [("build", "COMPLETED"), ("verify", "COMPLETED")])
     request = replace(REQUEST, units=("local", f"other={packet}"))
-    assert request.observe()["global"] == 2
-    assert not request.admit("O300-new", None)["allowed"]
+    assert request.observe(plan=plan)["global"] == 2
+    assert not request.admit("O300-new", None, plan=plan)["allowed"]
 
 
-def test_one_global_identity_across_sessions_and_consumer_pr(sources, tmp_path):
+def test_one_global_identity_across_sessions_and_consumer_pr(sources, tmp_path, plan):
     packet = make_packet(tmp_path / "work", "one")
     sources[CONSUMER.lower()] = [PR]
     link = ("one", CONSUMER + "#7", PR["headRefOid"])
     request = replace(REQUEST, units=(f"one={packet}",) * 2, links=(link,))
-    assert request.observe()["global"] == 1
-    assert request.admit("O300-new", None)["allowed"]
+    assert request.observe(plan=plan)["global"] == 1
+    assert request.admit("O300-new", None, plan=plan)["allowed"]
     sources[current.FRAMEWORK] = [PR]
-    assert request.observe()["global"] == 2
+    assert request.observe(plan=plan)["global"] == 2
     sources[CONSUMER.lower()] = [dict(PR, headRefOid="b" * 40)]
-    assert request.observe()["global"] == "UNKNOWN"
+    assert request.observe(plan=plan)["global"] == "UNKNOWN"
 
 
-def test_one_explicit_candidate_published_across_repos_counts_once(sources):
+def test_one_explicit_candidate_published_across_repos_counts_once(sources, plan):
     sources[current.FRAMEWORK] = [PR]
     sources[CONSUMER.lower()] = [dict(PR, headRefOid="b" * 40, isDraft=True)]
     framework = ("same", current.FRAMEWORK + "#7", "a" * 40)
     consumer = ("same", CONSUMER + "#7", "b" * 40)
     request = replace(REQUEST, units=("same", "same"), links=(framework, consumer))
-    assert request.observe()["global"] == 1
-    assert request.admit("O300-new", None)["allowed"]
-    assert replace(request, links=(framework, consumer, consumer)).observe()["global"] == 1
+    assert request.observe(plan=plan)["global"] == 1
+    assert request.admit("O300-new", None, plan=plan)["allowed"]
+    assert replace(request, links=(framework, consumer, consumer)).observe(plan=plan)["global"] == 1
     sources[current.FRAMEWORK].append(dict(PR, number=8))
-    assert request.observe()["global"] == 2
+    assert request.observe(plan=plan)["global"] == 2
     extra = ("same", current.FRAMEWORK + "#8", "a" * 40)
-    assert replace(request, links=(*request.links, extra)).observe()["global"] == "UNKNOWN"
+    assert replace(request, links=(*request.links, extra)).observe(plan=plan)["global"] == "UNKNOWN"
     conflict = ("another", current.FRAMEWORK + "#7", "a" * 40)
     bad = replace(request, units=("same", "another"), links=(*request.links, conflict))
-    assert bad.observe()["global"] == "UNKNOWN"
+    assert bad.observe(plan=plan)["global"] == "UNKNOWN"
 
 
 @pytest.mark.parametrize("changes", [
@@ -196,34 +193,34 @@ def test_one_explicit_candidate_published_across_repos_counts_once(sources):
     {"complete_at": "2026-12-14T02:54:59Z"}, {"complete_at": "2026-12-14T03:01:00Z"},
     {"complete_at": "invalid"}, {"units": ("a=x", "a=y")},
 ])
-def test_incomplete_inventory_never_grants_start(sources, changes):
-    result = replace(REQUEST, **changes).admit("O300-new", None)
+def test_incomplete_inventory_never_grants_start(sources, changes, plan):
+    result = replace(REQUEST, **changes).admit("O300-new", None, plan=plan)
     assert result["global"] == "UNKNOWN" and not result["allowed"] and result["reason"]
 
 
 def test_unreconciled_plan_and_failed_consumer_never_mean_zero(sources, plan):
     sources[CONSUMER.lower()] = TimeoutError()
-    assert not REQUEST.admit("O300-new", None)["allowed"]
+    assert not REQUEST.admit("O300-new", None, plan=plan)["allowed"]
     sources[CONSUMER.lower()] = []
     plan.write_text(plan.read_text(encoding="utf-8").replace("[ ] Waiting", "[>] local"), encoding="utf-8")
-    assert REQUEST.observe()["global"] == "UNKNOWN"
-    assert replace(REQUEST, units=("local",)).observe()["global"] == 1
+    assert REQUEST.observe(plan=plan)["global"] == "UNKNOWN"
+    assert replace(REQUEST, units=("local",)).observe(plan=plan)["global"] == 1
 
 
-def test_only_current_owner_parking_with_reason_and_review_excludes_linked_work(sources):
+def test_only_current_owner_parking_with_reason_and_review_excludes_linked_work(sources, plan):
     sources[current.FRAMEWORK] = [dict(PR, labels=["parked"], isDraft=True)]
     link = ("old", current.FRAMEWORK + "#7", PR["headRefOid"])
     request = replace(REQUEST, units=("old", "pending"), links=(link,))
-    assert request.observe()["global"] == 2
+    assert request.observe(plan=plan)["global"] == 2
     for ref, reason, review in [("", "waiting", "2026-12-20T00:00Z"),
                                 ("Owner #334", "", "2026-12-20T00:00Z"),
                                 ("Owner #334", "waiting", "2026-12-01T00:00Z")]:
         held = replace(request, parked=(("old", ref, reason, review),))
-        assert not held.admit("O300-new", None)["allowed"]
+        assert not held.admit("O300-new", None, plan=plan)["allowed"]
     parked = replace(request, parked=(("old", "Owner decision 7", "waiting", "2026-12-20T00:00Z"),))
-    assert parked.observe()["global"] == 1
-    assert parked.admit("O300-new", None)["allowed"]
-    assert not replace(parked, start="old").admit("old", None)["allowed"]
+    assert parked.observe(plan=plan)["global"] == 1
+    assert parked.admit("O300-new", None, plan=plan)["allowed"]
+    assert not replace(parked, start="old").admit("old", None, plan=plan)["allowed"]
 
 
 def test_dispatch_cli_checks_capacity_before_reservation(worktree, sources, capsys):

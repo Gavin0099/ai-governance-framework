@@ -1,7 +1,7 @@
 # PLAN.md - AI Governance Framework
 
 ## Canonical Planning Surface
-> **最後更新**: 2026-12-18
+> **最後更新**: 2026-12-21
 > **Owner**: GavinWu
 > **Freshness**: Sprint (7d)
 > **Created**: 2026-04-10
@@ -13,8 +13,8 @@
 | Current State | 依據與行動 |
 |---|---|
 | 北極星 | M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。 |
-| 優先序 | #334 成本／Context（S3 已交付，Controller 用量最大）、#401 選模採用、#327／#484 導入；各項仍須符合授權與准入。 |
-| 模式 | F26/M5 WIP 管制已啟用，上限 2 僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。 |
+| 優先序 | 四線滾動：自主交付 #499、成本 #334／#401、導入 #327／#484／#426、新技術 #527／#503；無合格候選時他線補位，仍須符合授權與准入。 |
+| 模式 | 雙佇列已啟用：Active 4、Ready 4、合計 8，僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。 |
 | 工作來源 | 用 `python -m governance_tools.plan_current_state` 核對 PLAN 與 GitHub，按需附 Task Packet 與 Run State。查詢過期、缺漏或失敗保留 UNKNOWN。 |
 | 下一步 | 核對 Framework 候選並去重；未知時不放行新工作。 |
 | 權限 | Owner 決定方向與授權。只限原範圍與預算，達上限即停。 |
@@ -26,6 +26,7 @@
 ## Authorizations And Owner Decisions
 2026-12-13 Owner 確認以 M6 為唯一成果目標，先收斂既有 PR，再同步工程計畫。Issue 保存理由，Memory 保存經驗，PR 與收據保存交付證據。任何一項都不能自行擴權。2026-12-14 Owner 裁定開發聚焦 AI Governance Framework；Bookstore-Scraper O300 Consumer 驗證正式暫停，原因是聚焦 Framework 缺陷收斂；2026-12-28 複查。保留所有歷史 PR、分支與 worktree，不關閉、不清理。
 2026-12-18 Owner 採納 AUTO-01a/02a 政策候選（[#551](https://github.com/Gavin0099/ai-governance-framework/pull/551)，`main@e56380a8`）；雙佇列與批次授權須各階段另行啟用。AUTO-01b 前段將 WIP 計數範圍改由下方「計數範圍」宣告，准入改依受治理 repository 判斷，不再只看 ID 前綴。
+2026-12-21 Owner 採納四線滾動開發（[#499](https://github.com/Gavin0099/ai-governance-framework/issues/499)、[#527](https://github.com/Gavin0099/ai-governance-framework/issues/527)）：不以完成既有 Issue 為新功能前置，不為填滿 WIP 製造低價值工作。第一批 AUTO-04a 與 FV-A1，FV-A2 唯讀盤點構成獨立交付時計入 WIP。同日 Owner 另行裁決啟用 dual 4/4/8（見 WIP 條件；早於 AUTO-04a 驗收）；Mission grant 與被動維護仍未啟用，各自另行裁決。授權 FV-B1／B2 隔離下載 Java、tla2tools、elan／Lean：官方來源、驗證版本與雜湊、獨立暫存目錄、不改全域環境、不接正式 CI，時間與用量有上限；PoC 成功後另決定產品化。WIP4-03、AUTO-04b、EFF-05 共用真實工作紀錄驗證效益。合併仍逐件 exact-HEAD 授權。
 F10 #515、F18/F11 #516、F24 #517、F26/M5 #518 均已合併至 `main@8c26160c`；[主線 CI #49235764809](https://github.com/Gavin0099/ai-governance-framework/actions/runs/49235764809) 通過。Owner 已核准啟用 WIP 管制；[能力索引](#current-capability)及實際 PR、CI 與工作仍需即時查核。
 Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670439995) 和 [PLAN 同步順序](https://github.com/Gavin0099/ai-governance-framework/issues/334#issuecomment-7670948101) 排序。原有授權只適用其指定範圍與期限，已用畢的授權不恢復。 [原範圍與限制](docs/status/plan-history-2026-12-14-841ae2db.md#L26-L36)中未解除的條件繼續適用，八月九項限制仍待 Owner 裁決。
 [原授權與決定](docs/status/plan-history-2026-12-14-841ae2db.md#L93-L2104)、[證據缺口](docs/status/plan-history-2026-12-14-841ae2db.md#L2105-L2152)與 [N6/N7 交接](docs/status/plan-history-2026-12-14-841ae2db.md#L86-L92)依原條件追蹤。原生重播、覆蓋分類與跨平台驗收仍有缺口，切換工作樹或恢復時先重核目前根目錄、計畫與進度。
@@ -41,7 +42,8 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 - 合併逐件遵守[五項條件](governance/SOLO_OWNER_MERGE_AUTHORITY_CONTRACT.md)。Owner 明確授權、獨立技術審查、必要檢查、受審 HEAD 保持一致及當前 base 整合證據缺一不可。
 
 ### WIP 條件（Owner 核准，已啟用）
-- 初始上限最多 2 件，跨代理、工作樹、視窗與工作階段去重。現階段依 2026-12-14 Owner 裁決僅計 AI Governance Framework（原 O300 跨 Consumer 合計條件於 Bookstore-Scraper 擱置期間暫停，2026-12-28 複查）。
+- 雙佇列：啟用；依據 2026-12-21 Owner 裁決。
+- 上限 Active 4、Ready 4、合計 8（Ready 回流暫時超限時只收尾）；停用雙佇列即回 old 上限 2，已開工者依原資格收尾、不開新工作。跨代理、工作樹、視窗與工作階段去重。現階段依 2026-12-14 Owner 裁決僅計 AI Governance Framework（原 O300 跨 Consumer 合計條件於 Bookstore-Scraper 擱置期間暫停，2026-12-28 複查）。
 - 計數範圍：Gavin0099/ai-governance-framework；依據 2026-12-14 Owner 裁決；複查 2026-12-28。
 - 未開 PR 的活躍候選、Draft、Open、等待 CI、審查或 Owner 的工作都計入。同一候選只計一次，獨立候選分計，範圍不明者保守計入。
 - 換庫、拆分、重開 Mission 或貼標籤不釋出名額。只有 Owner 能確認擱置或排除。30 天無提交只觸發檢視，建議至少每 30 天複查理由、下次檢視點或恢復計入。
@@ -56,7 +58,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 - [WordTreeGarden #7](https://github.com/Gavin0099/wordtreegarden-site/pull/7) 的 376.85 Credits 等值及 30m28s 僅供歷史參考。首件獲授權自然交付建基準，下一件相近工作才比較。
 - 3× 合格成果效率、30× 同類治理流程、300× 局部確定性操作各自未證明，不相乘。[G4-S1/S2、#363、#342、#404](docs/status/plan-history-2026-12-14-841ae2db.md#L44-L49) 及改序均由 Owner 決定。S1 需另授權的自然任務、獨立 clone 與可信互動環境，S2 需 3–5 件合格樣本。
 - 依 [R10 凍結條件與六項指標](docs/status/o300-batch2-r04-rework-and-prep-2026-12-10.md#L254-L298)，每組 20 Credits 可驗證停損、隔離、相同基準與驗收、試驗授權缺一就暫停。達上限或安全退步即停，未歸因費用存在時不得判定淨效益。
-- Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499 和 S9d–S9f 延後、學習迴圈暫停。
+- Batch 2 原 Codex 上限 600 Credits 不重置，餘額未核實。不啟動付費探測、變更設定或政策。保留 #376 H5 凍結、#499（已授權項除外）和 S9d–S9f 延後、學習迴圈暫停。
 - #426 仍延後。[R12](docs/status/o300-batch2-r04-rework-and-prep-2026-12-10.md#L290-L297) 要求固定基準、#401 四平台真實 Consumer 零提示驗收（核實模型、成果及升級或 HOLD）、#334 可比較效益驗收。須經 Owner 確認並取得 Owner 另行唯讀授權。實作仍須另批。
 
 ### M5 continuous-execution acceptance
@@ -141,7 +143,7 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 
 ## Pending Work - Ordered
 
-既有 Issue 候選依序 #334 成本／Context、#401 選模採用、#327／#484 導入；不構成開工授權。#426 依原前置、#376 H5 凍結、#499 延後，#494、#503、#280、#363、#342 仍依原延後或解凍條件辦理。以下未結責任及原限制繼續適用。
+既有 Issue 候選依上方四線排序；不構成開工授權。#499 AUTO-04a、dual／Mission grant 啟用準備、WIP4-03／AUTO-04b 效益驗證（AUTO-04b 預算另行授權）與 #527／#503 FV 研究（研究與 PoC，不含產品化）已解除延後。#426 實作依原前置、#376 H5 凍結；#494、#280、#363、#342 仍依原延後或解凍條件辦理，相關研究可進行並去重補入原 Issue。以下未結責任及原限制繼續適用。
 
 ### P1 - Owner 與交付待辦
 - [ ] [M1738](docs/status/plan-history-2026-12-14-841ae2db.md#L2158-L2177) 兩位工程師的 E2 回溯證據。

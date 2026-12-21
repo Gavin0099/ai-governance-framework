@@ -327,11 +327,11 @@ def invoke(path, context=None, *, authorize=lambda *_: True):
 
 
 @pytest.fixture
-def enabled(monkeypatch):
+def enabled(monkeypatch, plan_policy):
     monkeypatch.setattr(current, "mission_grant_mode", lambda _: ("enabled", "fixture:Owner-enablement"))
 
 
-def test_default_old_preserves_complete_live_result_calls_and_state(tmp_path, monkeypatch):
+def test_default_old_preserves_complete_live_result_calls_and_state(tmp_path, monkeypatch, plan_policy):
     monkeypatch.setattr(current, "mission_grant_mode", lambda _: ("old", "fixture:default-old"))
     monkeypatch.setattr(status, "_current_time", lambda _: NOW.isoformat())
     states, results, calls = [], [], []
@@ -350,7 +350,7 @@ def test_default_old_preserves_complete_live_result_calls_and_state(tmp_path, mo
     assert results[0] == results[1] and calls[0] == calls[1] and states[0] == states[1]
 
 
-def test_enabled_local_hold_stops_all_routes_in_same_slice(tmp_path, enabled):
+def test_enabled_local_hold_stops_all_routes_in_same_slice(tmp_path, enabled, plan_policy):
     payload = encode(specification())
     result, calls, unchanged = invoke(packet(tmp_path / "p", reference(payload), outside=True), lambda: facts(payload))
     assert not calls and unchanged and not result["advance"]["attempts"]
@@ -358,7 +358,7 @@ def test_enabled_local_hold_stops_all_routes_in_same_slice(tmp_path, enabled):
     assert not result["commit_authorized"] and not result["push_authorized"]
 
 
-def test_enabled_no_context_holds_without_reservation_or_state_write(tmp_path, enabled):
+def test_enabled_no_context_holds_without_reservation_or_state_write(tmp_path, enabled, plan_policy):
     payload = encode(specification())
     result, calls, unchanged = invoke(packet(tmp_path / "p", reference(payload)))
     assert not calls and unchanged and not result["advance"]["attempts"]
@@ -367,7 +367,7 @@ def test_enabled_no_context_holds_without_reservation_or_state_write(tmp_path, e
 
 @pytest.mark.parametrize("change", [{"revoked": True}, {"global_hold": True}, {"mission_usage": None},
                                     {"slice_usage": {"a": None}}, {"approved_grant_sha256": "0" * 64}])
-def test_enabled_negative_facts_hold_before_reservation(tmp_path, enabled, change):
+def test_enabled_negative_facts_hold_before_reservation(tmp_path, enabled, change, plan_policy):
     payload = encode(specification())
     result, calls, unchanged = invoke(packet(tmp_path / "p", reference(payload)), lambda: dict(facts(payload), **change))
     assert not calls and unchanged and not result["advance"]["attempts"]
@@ -381,7 +381,7 @@ def test_enabled_negative_facts_hold_before_reservation(tmp_path, enabled, chang
     lambda text: text.replace("## mission authorization", "##mission_authorization"),
     lambda text: text.replace("- slice_id: a", "- slice_id: a\n* `SLICE_ID`: a"),
 ])
-def test_enabled_malformed_section_fails_closed(tmp_path, enabled, mutation):
+def test_enabled_malformed_section_fails_closed(tmp_path, enabled, mutation, plan_policy):
     payload = encode(specification())
     path = packet(tmp_path / "p", reference(payload))
     path.write_text(mutation(path.read_text(encoding="utf-8")), encoding="utf-8")
@@ -395,7 +395,7 @@ def test_grant_section_heading_is_unambiguous(change):
     assert evaluate(payload=change(encode(specification())))["decision"] == "MISSION_HOLD"
 
 
-def test_packet_digest_still_refuses_changed_mission_section(tmp_path):
+def test_packet_digest_still_refuses_changed_mission_section(tmp_path, plan_policy):
     payload = encode(specification())
     path = packet(tmp_path / "p", reference(payload))
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -405,7 +405,7 @@ def test_packet_digest_still_refuses_changed_mission_section(tmp_path):
                        dispatch=lambda *_: pytest.fail("dispatch must not run"))
 
 
-def test_facts_are_refreshed_after_running_invocation_is_settled(tmp_path, enabled):
+def test_facts_are_refreshed_after_running_invocation_is_settled(tmp_path, enabled, plan_policy):
     payload = encode(specification())
     path = packet(tmp_path / "p", reference(payload))
     # Serial route graph: expiry/revocation never replays or interrupts the
@@ -440,7 +440,7 @@ def test_enablement_absence_explicit_switch_and_fenced_example(tmp_path, declara
 @pytest.mark.parametrize("declaration", ["- Mission grant: enabled", "- **MISSION GRANT**：啟用",
     "- Mission grant：啟用；依據 2026-02-30 Owner 裁決。",
     "- Mission grant：啟用；依據 2026-12-20 Owner 裁決。\n- Mission grant：停用；依據 2026-12-20 Owner 裁決。"])
-def test_invalid_or_duplicate_enablement_is_unknown_and_cannot_dispatch(tmp_path, monkeypatch, declaration):
+def test_invalid_or_duplicate_enablement_is_unknown_and_cannot_dispatch(tmp_path, monkeypatch, declaration, plan_policy):
     plan = plan_file(tmp_path, declaration)
     read_mode = current.mission_grant_mode
     with pytest.raises(ValueError):
@@ -452,7 +452,7 @@ def test_invalid_or_duplicate_enablement_is_unknown_and_cannot_dispatch(tmp_path
 
 
 @pytest.mark.parametrize("source", ["missing", "directory", "permission", "decode", "changed"])
-def test_plan_read_failure_preserves_default_old_live_result_calls_and_state(tmp_path, monkeypatch, source):
+def test_plan_read_failure_preserves_default_old_live_result_calls_and_state(tmp_path, monkeypatch, source, plan_policy):
     plan = tmp_path / "source.md"
     if source == "directory":
         plan.mkdir()
@@ -504,7 +504,7 @@ def test_plan_read_failure_preserves_default_old_live_result_calls_and_state(tmp
     ("- Mission grant：啟用；依據 2026-12-20 Owner 裁決。", "enabled", 0),
     ("- Mission grant：停用；依據 2026-12-20 Owner 裁決。", "old", 2),
 ])
-def test_plan_declaration_live_semantics(tmp_path, monkeypatch, declaration, mode, starts):
+def test_plan_declaration_live_semantics(tmp_path, monkeypatch, declaration, mode, starts, plan_policy):
     plan = plan_file(tmp_path, declaration)
     read_mode = current.mission_grant_mode
     monkeypatch.setattr(current, "mission_grant_mode", lambda _: read_mode(plan))
@@ -585,7 +585,7 @@ def test_grant_report_uses_existing_run_state_slice_attempt_count(tmp_path, enab
     assert report["shadow"]["slices"][0]["requests"][0]["decision"] == expected
 
 
-def test_enabled_retry_zero_limit_holds_before_reservation(tmp_path, enabled):
+def test_enabled_retry_zero_limit_holds_before_reservation(tmp_path, enabled, plan_policy):
     spec = specification()
     spec["slices"][0]["repairs"]["max_retries"] = 0
     payload = encode(spec)
@@ -597,7 +597,7 @@ def test_enabled_retry_zero_limit_holds_before_reservation(tmp_path, enabled):
 
 @pytest.mark.parametrize("denial", ["false", "raises"])
 @pytest.mark.parametrize("remaining", ["slice", "mission"])
-def test_budget_only_counts_caller_authorized_reservations(tmp_path, enabled, denial, remaining):
+def test_budget_only_counts_caller_authorized_reservations(tmp_path, enabled, denial, remaining, plan_policy):
     payload = encode(specification())
     path = packet(tmp_path / "p", reference(payload))
     def authorize(task_id, route, profile):
@@ -617,7 +617,7 @@ def test_budget_only_counts_caller_authorized_reservations(tmp_path, enabled, de
     assert len(result["advance"]["attempts"]) == 1
 
 
-def test_budget_excludes_routes_waiting_for_reservation_capacity(tmp_path, enabled):
+def test_budget_excludes_routes_waiting_for_reservation_capacity(tmp_path, enabled, plan_policy):
     spec = specification()
     spec["slices"][0]["budget"] = budget(8)
     payload = encode(spec)
@@ -636,7 +636,7 @@ def test_budget_excludes_routes_waiting_for_reservation_capacity(tmp_path, enabl
 class TestBlockingRereview:
     @pytest.mark.parametrize("error", [PermissionError("PLAN denied"), UnicodeError("PLAN decode"),
                                       OSError("PLAN changed during query")])
-    def test_enabled_then_unreadable_and_revoked_stops_next_route(self, tmp_path, monkeypatch, error):
+    def test_enabled_then_unreadable_and_revoked_stops_next_route(self, tmp_path, monkeypatch, error, plan_policy):
         payload = encode(specification())
         path = packet(tmp_path / "p", reference(payload))
         rewrite_routes(path, lambda routes: routes[1].update(depends_on=[{"stage": "build", "role": "worker"}]))
@@ -656,7 +656,7 @@ class TestBlockingRereview:
         assert len(result["advance"]["attempts"]) == 1
 
     @pytest.mark.parametrize("declaration", ["", "- Mission grant：停用；依據 2026-12-20 Owner 裁決。"])
-    def test_readable_owner_disable_after_enabled_returns_to_old(self, tmp_path, monkeypatch, declaration):
+    def test_readable_owner_disable_after_enabled_returns_to_old(self, tmp_path, monkeypatch, declaration, plan_policy):
         payload = encode(specification())
         path = packet(tmp_path / "p", reference(payload))
         rewrite_routes(path, lambda routes: routes[1].update(depends_on=[{"stage": "build", "role": "worker"}]))
@@ -674,7 +674,7 @@ class TestBlockingRereview:
         assert calls == ["build", "check"]
         assert result["mission_grant"]["mode"] == "old"
 
-    def test_first_unreadable_matches_fd7e6d01_live(self, tmp_path, monkeypatch):
+    def test_first_unreadable_matches_fd7e6d01_live(self, tmp_path, monkeypatch, plan_policy):
         import subprocess
         from types import ModuleType
         from pathlib import Path
@@ -793,7 +793,7 @@ class TestBlockingRereview:
         if not expected:
             assert result["advance"]["routes"][0]["status"] == "HOLD"
 
-    def test_unknown_declaration_then_unreadable_stays_unknown(self, tmp_path, monkeypatch):
+    def test_unknown_declaration_then_unreadable_stays_unknown(self, tmp_path, monkeypatch, plan_policy):
         from threading import Event
 
         release = Event()

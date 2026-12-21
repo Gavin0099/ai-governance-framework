@@ -24,7 +24,7 @@ def git(root, *args):
 
 
 @pytest.fixture
-def product(tmp_path):
+def product(tmp_path, plan_policy):
     root = tmp_path / "product"
     root.mkdir()
     git(root, "init")
