@@ -862,7 +862,7 @@ mechanism checks another, with the green result read as evidence for the prose.
 
 ## CANDIDATE / UNREVIEWED: A shadow-first check must not let its own failures reach live decisions
 - Root cause: AUTO-02b wired the Mission grant result into advance() ahead of the existing route checks and read absent inputs as neutral: a PLAN read failure became UNKNOWN and blocked live dispatch while the feature was off, a missing retry count became zero, and budget was reserved for routes the caller later refused.
-- Fix: Only a malformed or duplicate enablement declaration is UNKNOWN; other failures stay in the shadow report. Missing counts hold. Hold whole slices (§2.3, §2.5). Allocate budget only after authorization, route status and capacity.
+- Fix: A malformed or duplicate enablement declaration is UNKNOWN. A PLAN read failure stays shadow-only only while the advance has never observed enablement or UNKNOWN; after that observation it is UNKNOWN and holds Mission dispatch. Missing counts hold. Hold whole slices (§2.3, §2.5). Allocate budget only after authorization, route status and capacity.
 - Fix commit: f42d5bee, f5bd62cb (observed enablement survives read failures; retries capped per slice)
 - Test evidence: 631 passed; 33 of 45 new cases fail on 2113a85b.
 - Daily record: memory/2026-12-21.md (memory_record, commits f42d5bee, f5bd62cb)
