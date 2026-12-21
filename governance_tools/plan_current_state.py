@@ -80,6 +80,16 @@ def _plan(path, now):
 
 FRAMEWORK = "Gavin0099/ai-governance-framework"
 WIP_LIMIT = 2
+DUAL_ACTIVE_LIMIT = 4
+DUAL_READY_LIMIT = 4
+DUAL_TOTAL_LIMIT = 8
+# Default-old includes the historical Ready shadow in its byte-level contract.
+_OLD_SHADOW_LIMITS = (WIP_LIMIT, 4, 6)
+
+
+def _queue_limits(mode):
+    return ((DUAL_ACTIVE_LIMIT, DUAL_READY_LIMIT, DUAL_TOTAL_LIMIT)
+            if mode == "dual" else _OLD_SHADOW_LIMITS)
 
 
 def wip_scope(path):
@@ -455,9 +465,10 @@ class O300:
         # Unclassified PRs count individually, including identical heads.
         return len(expected.keys() - parked) + len(prs)
 
-    def _shadow(self, count, observations, repos, parked, runner, expected, maintenance_exempt=()):
-        result = {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": 4,
-                  "total_limit": 6, "start_allowed": False, "ready_prs": [],
+    def _shadow(self, count, observations, repos, parked, runner, expected, maintenance_exempt=(), *, mode="old"):
+        active_limit, ready_limit, total_limit = _queue_limits(mode)
+        result = {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": ready_limit,
+                  "total_limit": total_limit, "start_allowed": False, "ready_prs": [],
                   "not_ready": {}, "reason": "",
                   "verified": ["head", "draft", "required_checks", "review_binding", "scope"],
                   "controller_attested": ["authorization_scope", "implementation_complete", "side_effects_known", "receipts", "only_owner_merge_remaining"]}
@@ -593,14 +604,16 @@ class O300:
                     groups.setdefault(("unit", unit) if unit is not None else ("pr", key), []).append(key)
             result["ready"] = 0
             for keys in groups.values():
-                if result["ready"] == 4:
+                if result["ready"] == ready_limit:
                     for key in keys:
                         result["not_ready"][key] = "ready limit reached"
                 else:
                     result["ready_prs"].extend(keys)
                     result["ready"] += 1
             result["active"] = count - result["ready"]
-            result["start_allowed"] = result["active"] < 2 and result["ready"] < 4
+            result["start_allowed"] = (result["active"] < active_limit
+                                       and result["ready"] < ready_limit
+                                       and result["active"] + result["ready"] + 1 <= total_limit)
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError,
                 KeyError, RecursionError, OverflowError, IndexError) as exc:
             result.update(active=UNKNOWN, ready=UNKNOWN, start_allowed=False,
@@ -652,13 +665,13 @@ class O300:
             try:
                 result["shadow"] = self._shadow(count - exempt_count, observations, repos, parked,
                                                runner or t0._runner, expected,
-                                               result["maintenance"]["exempt_prs"])
+                                               result["maintenance"]["exempt_prs"], mode=result["mode"])
             except Exception as exc:
                 # Ready shadow failures cannot invalidate known maintenance
                 # observations or change the default-old admission verdict.
-                result["shadow"] = self._shadow_unknown(type(exc).__name__)
+                result["shadow"] = self._shadow_unknown(type(exc).__name__, mode=result["mode"])
         if "shadow" not in result:
-            result["shadow"] = self._shadow_unknown(result["reason"])
+            result["shadow"] = self._shadow_unknown(result["reason"], mode=result["mode"])
         try:
             if source_raw is not None and plan.read_bytes() != source_raw:
                 raise ValueError("PLAN changed during admission")
@@ -672,12 +685,14 @@ class O300:
                       ready=0 if result["mode"] == "old" else result["shadow"]["ready"])
         if result["mode"] == UNKNOWN or result["maintenance"]["mode"] == UNKNOWN:
             result.update(active=UNKNOWN, ready=UNKNOWN)
+        result["limit"] = _queue_limits(result["mode"])[0]
         return result
 
     @staticmethod
-    def _shadow_unknown(reason):
-        return {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": 4,
-                "total_limit": 6, "start_allowed": False, "ready_prs": [],
+    def _shadow_unknown(reason, *, mode="old"):
+        _, ready_limit, total_limit = _queue_limits(mode)
+        return {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": ready_limit,
+                "total_limit": total_limit, "start_allowed": False, "ready_prs": [],
                 "not_ready": {}, "reason": reason,
                 "verified": ["head", "draft", "required_checks", "review_binding", "scope"],
                 "controller_attested": ["authorization_scope", "implementation_complete", "side_effects_known", "receipts", "only_owner_merge_remaining"]}
@@ -818,7 +833,16 @@ def main(argv=None):
     if request:
         if args.task_packet:
             parser.error("use --unit ID=PACKET for O300 active work")
-        state = {"wip": request.observe(plan=Path("PLAN.md"))}
+        observation = request.observe(plan=Path("PLAN.md"))
+        if observation["mode"] == "dual" and not args.maintenance_details:
+            # A summary projects existing fields; admission retains all evidence.
+            # Default-old's complete representation is a byte-level contract.
+            observation = {**{key: observation[key] for key in (
+                "mode", "mode_basis", "global", "active", "ready", "limit", "reason")},
+                "shadow": {key: observation["shadow"][key] for key in (
+                    "ready_limit", "total_limit", "start_allowed", "reason")},
+                "maintenance": {key: observation["maintenance"][key] for key in ("mode", "limit")}}
+        state = {"wip": observation}
     else:
         state = build_state(Path("PLAN.md"), args.task_packet, maintenance_details=args.maintenance_details)
     print(json.dumps(state, ensure_ascii=False) if args.format == "json" else format_human(state))

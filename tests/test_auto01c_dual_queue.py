@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 from threading import Event
+from unittest.mock import patch
 
 import pytest
 
@@ -95,10 +96,12 @@ def admit(path, fake, req=None):
 
 @pytest.fixture
 def dispatch_env(scope_plan, monkeypatch):
-    originals = current._plan, current.wip_scope, current.wip_mode
+    originals = current._plan, current.wip_scope, current.wip_mode, current.maintenance_mode, current.mission_grant_mode
     monkeypatch.setattr(current, "_plan", lambda _, now: originals[0](scope_plan, now))
     monkeypatch.setattr(current, "wip_scope", lambda _: originals[1](scope_plan))
     monkeypatch.setattr(current, "wip_mode", lambda _: originals[2](scope_plan))
+    monkeypatch.setattr(current, "maintenance_mode", lambda _: originals[3](scope_plan))
+    monkeypatch.setattr(current, "mission_grant_mode", lambda _: originals[4](scope_plan))
     class Clock(datetime):
         @classmethod
         def now(cls, tz):
@@ -107,13 +110,13 @@ def dispatch_env(scope_plan, monkeypatch):
     return scope_plan
 
 
-def invoke(packet, req, calls=None):
+def invoke(packet, req, calls=None, *, mission_context=None, authorize=lambda *_: True):
     calls = [] if calls is None else calls
     def dispatch(*args):
         calls.append(args)
         return {"status": "COMPLETED", "evidence_ref": "fixture"}
     result = status.advance(packet, approved_packet_sha256=hashlib.sha256(packet.read_bytes()).hexdigest(),
-                            authorize=lambda *_: True, dispatch=dispatch, o300=req)
+                            authorize=authorize, dispatch=dispatch, o300=req, mission_context=mission_context)
     return result, calls
 
 
@@ -148,15 +151,62 @@ def test_fenced_declaration_does_not_enable(scope_plan):
     assert admit(scope_plan, T0(2))["mode"] == "old"
 
 
-@pytest.mark.parametrize("active,ready_count,allowed", [(0, 0, True), (1, 2, True), (2, 0, False),
-                                                       (0, 3, True), (0, 4, False), (1, 4, False), (0, 5, False)])
-def test_dual_capacity_boundaries(scope_plan, active, ready_count, allowed):
-    switch(scope_plan)
+@pytest.mark.parametrize("active,ready_count,allowed", [
+    (0, 0, True), (1, 0, True), (2, 0, True), (3, 0, True), (4, 0, False),
+    (3, 2, True), (2, 3, True), (3, 3, True), (0, 4, False), (3, 4, False),
+    (4, 4, False), (5, 3, False), (6, 3, False), (0, 5, False),
+])
+def test_dual_capacity_boundaries(dispatch_env, tmp_path, monkeypatch, active, ready_count, allowed):
+    switch(dispatch_env)
     req = request(ready_count, units=tuple(f"local-{i}" for i in range(active)))
-    result = admit(scope_plan, T0(ready_count), req)
+    monkeypatch.setattr(current.t0, "_runner", T0(ready_count))
+    packet = make_packet(tmp_path / "new", "O300-new")
+    if allowed:
+        response, calls = invoke(packet, req)
+        assert len(calls) == 2
+    else:
+        response = assert_blocked(packet, req)
+    result = response["wip"]
     assert result["allowed"] is allowed
     assert result["active"] == active + max(0, ready_count - 4)
     assert result["ready"] == min(ready_count, 4)
+    assert result["limit"] == 4
+    assert (result["shadow"]["ready_limit"], result["shadow"]["total_limit"]) == (4, 8)
+
+
+def assert_blocked(packet, req, **kwargs):
+    """A rejected start never persists a reservation, even transiently."""
+    before = {p.relative_to(packet.parent): p.read_bytes() for p in packet.parent.rglob("*") if p.is_file()}
+    with patch.object(status, "_save_advance_state", wraps=status._save_advance_state) as save:
+        result, calls = invoke(packet, req, **kwargs)
+    assert not calls
+    if "advance" in result:
+        assert {r["status"] for r in result["advance"]["routes"]} <= {"HOLD", "WAITING", "BLOCKED"}
+        assert any(r["status"] == "HOLD" for r in result["advance"]["routes"])
+    else:
+        assert result["status"] == "HOLD"
+    assert not result.get("advance", {}).get("attempts", [])
+    save.assert_not_called()
+    after = {p.relative_to(packet.parent): p.read_bytes() for p in packet.parent.rglob("*") if p.is_file()}
+    assert all(after[name] == raw for name, raw in before.items())
+    # The pre-existing per-Packet mutex leaves an empty sidecar after route or
+    # grant checks. It is not a reservation or an admission/budget ledger.
+    assert set(after) - set(before) <= {Path("run-state.md.advance.lock")}
+    if Path("run-state.md.advance.lock") in after:
+        assert after[Path("run-state.md.advance.lock")] == b""
+    return result
+
+
+@pytest.mark.parametrize("active", [2, 3], ids=["third", "fourth"])
+def test_wip4_discriminating_start(dispatch_env, tmp_path, monkeypatch, active):
+    # These two cases MUST fail with the unchanged main cap2 implementation.
+    switch(dispatch_env)
+    monkeypatch.setattr(current.t0, "_runner", T0())
+    packet = make_packet(tmp_path / "new", "O300-new")
+    req = request(units=tuple(f"active-{i}" for i in range(active)))
+    result, calls = invoke(packet, req)
+    assert result["wip"]["allowed"] and result["wip"]["active"] == active
+    assert len(calls) == 2 and len(result["advance"]["attempts"]) == 2
 
 
 @pytest.mark.parametrize("failure", ["review", "ci", "head", "api", "draft"])
@@ -173,12 +223,12 @@ def test_false_ready_stays_active_and_return_freezes(scope_plan, failure):
         fake.rows[0]["isDraft"] = True
     else:
         fake.responses[f"repos/{REPO}/issues/comments/1"] = RuntimeError("offline")
-    result = admit(scope_plan, fake, request(3, units=("local-1", "local-2")))
+    result = admit(scope_plan, fake, request(3, units=("local-1", "local-2", "local-3")))
     assert not result["allowed"]
     if failure == "api":
         assert result["active"] == "UNKNOWN"
     else:
-        assert result["active"] == (5 if failure == "ci" else 3)
+        assert result["active"] == (6 if failure == "ci" else 4)
         assert result["ready"] == (0 if failure == "ci" else 2)
         assert ready(1)[0] in result["shadow"]["not_ready"]
 
@@ -267,8 +317,8 @@ def test_next_merge_refresh_failure_returns_only_that_candidate(scope_plan, fail
                 return json.dumps(dict(source.rows[0], baseRefOid="e" * 40))
             return result
         fake = changing
-    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0]))
-    assert result["active"] == 2 and result["ready"] == 1 and not result["allowed"]
+    result = admit(scope_plan, fake, request(2, units=("local-1", "local-2", "local-3"), next_merge=ready(1)[0]))
+    assert result["active"] == 4 and result["ready"] == 1 and not result["allowed"]
     assert result["shadow"]["ready_prs"] == [ready(2)[0]]
 
 
@@ -282,9 +332,9 @@ def test_next_merge_unbound_required_check_requires_all_sources(scope_plan, app,
         "checks": [{"context": "build", "app_id": app}]}
     # HEAD remains green: only the tested merge commit has these sources.
     fake.responses[f"head={MERGE}"] = rollup(contexts, head=MERGE)
-    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0]))
+    result = admit(scope_plan, fake, request(2, units=("local-1", "local-2", "local-3"), next_merge=ready(1)[0]))
     assert result["allowed"] is expected
-    assert result["ready"] == (2 if expected else 1) and result["active"] == (1 if expected else 2)
+    assert result["ready"] == (2 if expected else 1) and result["active"] == (3 if expected else 4)
     assert result["shadow"]["ready_prs"] == ([ready(1)[0], ready(2)[0]] if expected else [ready(2)[0]])
     assert result["shadow"]["not_ready"] == ({} if expected else {ready(1)[0]: "merge-time refresh failed or missing"})
     assert any(args[1:3] == ["api", "graphql"] and args[-1] == f"head={MERGE}" for args in fake.calls)
@@ -305,9 +355,9 @@ def test_next_merge_requires_complete_rollup(scope_plan, total_count, expected):
     else:
         connection["totalCount"] = total_count
     fake.responses[endpoint] = payload
-    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0]))
+    result = admit(scope_plan, fake, request(2, units=("local-1", "local-2", "local-3"), next_merge=ready(1)[0]))
     assert result["allowed"] is expected
-    assert result["ready"] == (2 if expected else 1) and result["active"] == (1 if expected else 2)
+    assert result["ready"] == (2 if expected else 1) and result["active"] == (3 if expected else 4)
     assert result["shadow"]["ready_prs"] == ([ready(1)[0], ready(2)[0]] if expected else [ready(2)[0]])
     assert result["shadow"]["not_ready"] == ({} if expected else {ready(1)[0]: "merge-time refresh failed or missing"})
     assert endpoint in [args[-1] for args in fake.calls]
@@ -332,9 +382,9 @@ def test_rollup_unverifiable_never_readies(scope_plan, next_merge, failure):
         connection["nodes"] = None if failure == "null-nodes" else [
             {key: value for key, value in STATUS.items() if key != "state"}]
     fake.responses[f"head={commit}"] = payload
-    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    result = admit(scope_plan, fake, request(2, units=("local-1", "local-2", "local-3"), next_merge=ready(1)[0] if next_merge else None))
     assert not result["allowed"]
-    assert result["ready"] == (1 if next_merge else 0) and result["active"] == (2 if next_merge else 3)
+    assert result["ready"] == (1 if next_merge else 0) and result["active"] == (4 if next_merge else 5)
     assert result["shadow"]["not_ready"][ready(1)[0]] == (
         "merge-time refresh failed or missing" if next_merge else "required check set unverifiable")
 
@@ -362,12 +412,12 @@ def test_bound_rollup_regressions_at_both_admission_paths(scope_plan, next_merge
         "checks": [{"context": "build", "app_id": 42}]}
     commit = MERGE if next_merge else HEAD
     fake.responses[f"head={commit}"] = rollup(contexts, head=commit)
-    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    result = admit(scope_plan, fake, request(2, units=("local-1", "local-2", "local-3"), next_merge=ready(1)[0] if next_merge else None))
     expected = merge_expected if next_merge else ready_expected
     assert result["allowed"] is expected
     rejected_ready = 1 if next_merge else 0
     assert result["ready"] == (2 if expected else rejected_ready)
-    assert result["active"] == (1 if expected else 3 - rejected_ready)
+    assert result["active"] == (3 if expected else 5 - rejected_ready)
     graphql = [args for args in fake.calls if args[1:3] == ["api", "graphql"]]
     assert graphql and all("number=1" in args or "number=2" in args for args in graphql)
     assert any(f"head={commit}" in args and f"merge={str(next_merge).lower()}" in args for args in graphql)
@@ -398,11 +448,11 @@ def test_required_app_identities_are_checked_individually(scope_plan, next_merge
         dict(CHECK, id=f"app-{app}", name="BUILD", isRequired=is_required,
              checkSuite={"app": {"databaseId": app}}) for app, is_required in apps
     ], head=commit)
-    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    result = admit(scope_plan, fake, request(2, units=("local-1", "local-2", "local-3"), next_merge=ready(1)[0] if next_merge else None))
     expected = merge_expected if next_merge else ready_expected
     assert result["allowed"] is expected
     assert result["ready"] == (2 if expected else int(next_merge))
-    assert result["active"] == (1 if expected else 3 - int(next_merge))
+    assert result["active"] == (3 if expected else 5 - int(next_merge))
     assert result["shadow"]["not_ready"] == ({} if expected else {
         ready(i)[0]: "merge-time refresh failed or missing" if next_merge else "checks missing or not passing"
         for i in ([1] if next_merge else [1, 2])})
@@ -464,7 +514,7 @@ def test_rollup_pagination_must_finish_before_admission(scope_plan, next_merge, 
         second = rollup([STATUS], head=BASE, totalCount=2)
     fake.responses[endpoint] = first
     fake.responses[(endpoint, "page-2")] = second
-    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    result = admit(scope_plan, fake, request(2, units=("local-1", "local-2", "local-3"), next_merge=ready(1)[0] if next_merge else None))
     expected = page2 == "success"
     assert result["allowed"] is expected
     assert result["ready"] == (2 if expected else int(next_merge))
@@ -496,7 +546,7 @@ def test_ready_obeys_github_requiredness(scope_plan, contexts, expected):
     switch(scope_plan)
     fake = T0(2)
     fake.responses[f"head={HEAD}"] = rollup(contexts)
-    assert admit(scope_plan, fake, request(2, units=("local",)))["allowed"] is expected
+    assert admit(scope_plan, fake, request(2, units=("local-1", "local-2", "local-3")))["allowed"] is expected
 
 
 @pytest.mark.parametrize("run_status,conclusion,expected", [
@@ -512,7 +562,7 @@ def test_bound_required_check_uses_only_bound_app(scope_plan, run_status, conclu
                 dict(CHECK, id="other-app", checkSuite={"app": {"databaseId": 99}}, isRequired=False,
                      conclusion="FAILURE" if expected else "SUCCESS")]
     fake.responses[f"head={HEAD}"] = rollup(contexts)
-    result = admit(scope_plan, fake, request(1, units=("local",)))
+    result = admit(scope_plan, fake, request(1, units=("local-1", "local-2", "local-3")))
     assert result["allowed"] is expected and result["ready"] == int(expected)
     assert not any("/status" in args[-1] for args in fake.calls)
 
@@ -558,8 +608,8 @@ def test_required_checks_fail_closed_despite_green_rollup(scope_plan, failure):
         endpoint = {"protection_unreadable": protection, "rules_unreadable": rules,
                     "checks_unreadable": checks}[failure]
         fake.responses[endpoint] = RuntimeError("unavailable")
-    result = admit(scope_plan, fake, request(1, units=("local",)))
-    assert not result["allowed"] and result["active"] == 2 and result["ready"] == 0
+    result = admit(scope_plan, fake, request(1, units=("local-1", "local-2", "local-3")))
+    assert not result["allowed"] and result["active"] == 4 and result["ready"] == 0
     assert ready(1)[0] in result["shadow"]["not_ready"]
 
 
@@ -577,7 +627,7 @@ def test_branch_rules_full_page_is_unverifiable(scope_plan, next_merge, rule_cou
     fake.responses[f"repos/{REPO}/rules/branches/main?per_page=100"] = filler + [
         {"type": "required_status_checks",
          "parameters": {"required_status_checks": [{"context": "build", "integration_id": 42}]}}]
-    result = admit(scope_plan, fake, request(2, units=("local",), next_merge=ready(1)[0] if next_merge else None))
+    result = admit(scope_plan, fake, request(2, units=("local-1", "local-2"), next_merge=ready(1)[0] if next_merge else None))
     if complete:
         assert result["ready"] == 2 and result["shadow"]["not_ready"] == {}
     else:
@@ -605,11 +655,11 @@ def test_ready_semantics_at_actual_dispatch_boundary(dispatch_env, tmp_path, mon
     monkeypatch.setattr(current.t0, "_runner", fake)
     packet = make_packet(tmp_path / "new", "O300-new")
     before = (packet.parent / "run-state.md").read_bytes()
-    result, calls = invoke(packet, request(2, units=("local",), next_merge=ready(1)[0]))
+    result, calls = invoke(packet, request(2, units=("local-1", "local-2", "local-3"), next_merge=ready(1)[0]))
     assert result["wip"]["allowed"] is allowed
     assert len(calls) == (2 if allowed else 0)
     if allowed:
-        assert result["wip"]["active"] == 1 and result["wip"]["ready"] == 2
+        assert result["wip"]["active"] == 3 and result["wip"]["ready"] == 2
     else:
         assert result["status"] == "HOLD" and before == (packet.parent / "run-state.md").read_bytes()
 
@@ -683,11 +733,11 @@ def test_restart_unknown_effect_stays_active_and_never_redispatches(dispatch_env
     # Persisted ledger/receipt remain authoritative after a new Controller invocation.
     receipt = active.parent / ("dispatch-" + f"{1:032x}" + ".json")
     receipt.write_text(json.dumps({"attempt_id": f"{1:032x}", "status": "COMPLETED"}), encoding="utf-8")
-    req = request(1, units=(f"active={active}", "local"), links=(("active", ready(1)[0], HEAD),))
+    req = request(1, units=(f"active={active}", "local-1", "local-2", "local-3"), links=(("active", ready(1)[0], HEAD),))
     before = {p.name: p.read_bytes() for p in active.parent.iterdir()}
     first = admit(dispatch_env, fake, req)
     second = admit(dispatch_env, T0(1), replace(req))
-    assert first == second and first["active"] == 2 and first["ready"] == 0 and not first["allowed"]
+    assert first == second and first["active"] == 4 and first["ready"] == 0 and not first["allowed"]
     finish = replace(req, start=None, finish="active")
     result, calls = invoke(active, finish)
     assert not calls and result["wip"]["decision"] == "finish"
@@ -817,3 +867,295 @@ def test_snapshot_change_cannot_mix_mode_and_inventory(scope_plan):
         return fake(args, **kwargs)
     result = admit(scope_plan, runner, request())
     assert not result["allowed"] and result["mode"] == result["global"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("failure", ["inventory", "stale", "duplicate", "head-link", "query", "truncated",
+                                     "review", "head", "draft", "checks", "next-refresh", "shadow",
+                                     "mode", "maintenance-mode", "eligibility", "authority"])
+def test_wip4_rejected_start_has_no_effects(dispatch_env, tmp_path, monkeypatch, failure):
+    switch(dispatch_env)
+    fake = T0(1)
+    req = request(1, units=("local-1", "local-2", "local-3"))
+    if failure == "inventory":
+        req = replace(req, complete_at=None)
+    elif failure == "stale":
+        req = replace(req, complete_at="2026-12-14T02:54:59Z")
+    elif failure == "duplicate":
+        req = replace(req, units=("same=a", "same=b"))
+    elif failure == "head-link":
+        req = replace(req, links=(("local-1", ready(1)[0], "f" * 40),))
+    elif failure in {"query", "truncated"}:
+        original = fake
+        def failed_list(args, **kwargs):
+            if args[1:3] == ["pr", "list"]:
+                if failure == "query":
+                    raise subprocess.TimeoutExpired("gh", 15)
+                return json.dumps([row(i) for i in range(1, 102)])
+            return original(args, **kwargs)
+        fake = failed_list
+    elif failure == "review":
+        fake.responses[f"repos/{REPO}/issues/comments/1"] = {"body": "wrong HEAD", "issue_url": "wrong"}
+    elif failure == "head":
+        fake.rows[0]["headRefOid"] = "f" * 40
+    elif failure == "draft":
+        fake.rows[0]["isDraft"] = True
+    elif failure == "checks":
+        fake.responses[f"head={HEAD}"] = rollup([dict(CHECK, conclusion="FAILURE")])
+    elif failure == "shadow":
+        monkeypatch.setattr(current.O300, "_shadow", lambda *a, **k: {}["offline"])
+    elif failure == "next-refresh":
+        req = replace(req, next_merge=ready(1)[0])
+        fake.rows[0]["mergeable"] = "CONFLICTING"
+    elif failure == "mode":
+        switch(dispatch_env, ON + " invalid")
+    elif failure == "maintenance-mode":
+        from tests.test_auto03a_passive_maintenance import switch as maintenance_switch
+        maintenance_switch(dispatch_env, "- 被動維護：啟用")
+    elif failure == "eligibility":
+        req = replace(req, qualified_by=None)
+    packet = make_packet(tmp_path / "new", "O300-new")
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    result = assert_blocked(packet, req, authorize=lambda *_: failure != "authority")
+    if failure in {"inventory", "stale", "duplicate", "head-link", "query", "truncated", "shadow"}:
+        assert result["wip"]["shadow"]["active"] == "UNKNOWN"
+    if failure in {"review", "head", "draft", "checks", "next-refresh"}:
+        assert (result["wip"]["active"], result["wip"]["ready"]) == (4, 0)
+    assert result["wip"]["limit"] == (2 if failure == "mode" else 4)
+    assert result["wip"]["shadow"]["total_limit"] == (6 if failure == "mode" else 8)
+
+
+def test_wip4_active_to_ready_releases_exactly_one_slot(dispatch_env, tmp_path, monkeypatch):
+    switch(dispatch_env)
+    monkeypatch.setattr(current.t0, "_runner", T0(1))
+    units = ("active-1", "active-2", "active-3", "active-4")
+    req = request(units=units, links=(("active-1", ready(1)[0], HEAD),))
+    packet = make_packet(tmp_path / "replacement", "O300-new")
+    assert_blocked(packet, req)
+    # Same publication now has full exact-HEAD Ready evidence.
+    req = replace(req, ready=(ready(1),))
+    result, calls = invoke(packet, req)
+    assert len(calls) == 2 and (result["wip"]["active"], result["wip"]["ready"]) == (3, 1)
+    probe = make_packet(tmp_path / "fifth-active", "next")
+    req = replace(req, start="next", units=units + (f"O300-new={packet}",))
+    blocked = assert_blocked(probe, req)
+    assert (blocked["wip"]["active"], blocked["wip"]["ready"]) == (4, 1)
+
+
+def mission_packets(tmp_path, identifiers):
+    """Reuse AUTO-02b's complete grant and real Packet/Run State fixtures."""
+    from tests import test_auto02b_mission_grant as mission
+    spec = mission.specification()
+    spec["mission_budget"] = mission.budget(32)
+    spec["slices"] = []
+    for identifier in identifiers:
+        item = mission.slice_spec(identifier)
+        item["repository"] = current.FRAMEWORK
+        spec["slices"].append(item)
+    payload = mission.encode(spec)
+    packets = []
+    for identifier in identifiers:
+        path = mission.packet(tmp_path / identifier, mission.reference(payload, identifier))
+        path.write_text(path.read_text(encoding="utf-8").replace("task_id: generic", f"task_id: {identifier}")
+                        .replace("target_repository: owner/repo", f"target_repository: {current.FRAMEWORK}"), encoding="utf-8")
+        state_path = path.parent / "run-state.md"
+        state_path.write_text(state_path.read_text(encoding="utf-8").replace('"task_id": "generic"',
+                             f'"task_id": "{identifier}"'), encoding="utf-8")
+        packets.append(path)
+    return mission, payload, packets
+
+
+@pytest.mark.parametrize("maintenance_enabled", [False, True])
+def test_wip4_four_independent_granted_candidates_then_fifth(dispatch_env, tmp_path, monkeypatch, maintenance_enabled):
+    switch(dispatch_env)
+    dispatch_env.write_text(dispatch_env.read_text(encoding="utf-8")
+                            + "\n- Mission grant：啟用；依據 2026-12-21 Owner 裁決。\n", encoding="utf-8")
+    if maintenance_enabled:
+        from tests import test_auto03a_passive_maintenance as maintenance
+        maintenance.switch(dispatch_env)
+        fake = maintenance.T0()
+    else:
+        fake = T0()
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    mission, payload, all_packets = mission_packets(tmp_path, [f"work-{i}" for i in range(1, 6)] + ["held"])
+    packets, held = all_packets[:5], all_packets[5]
+    shared_used, units, seen_attempts, observed_usage = 0, [], set(), []
+
+    def facts():
+        result = mission.facts(payload)
+        result.update(mission_usage=mission.usage(shared_used),
+                      slice_usage={**{p.parent.name: mission.usage() for p in packets}, "held": None},
+                      conditions_satisfied={p.parent.name: True for p in all_packets})
+        observed_usage.append(shared_used)
+        return result
+
+    local_hold = assert_blocked(held, request(start="held"), mission_context=facts)
+    assert local_hold["mission_grant"]["shadow"]["decision"] == "STOP"
+    assert local_hold["mission_grant"]["shadow"]["slices"][0]["decision"] == "LOCAL_HOLD"
+    for index, packet in enumerate(packets):
+        identifier = packet.parent.name
+        req = request(start=identifier, units=tuple(units))
+        if index == 4:
+            blocked = assert_blocked(packet, req, mission_context=facts)
+            assert (blocked["wip"]["active"], blocked["wip"]["limit"]) == (4, 4)
+            continue
+        calls = []
+
+        def dispatch(task_id, route, profile, attempt_id):
+            state = status._json_block(status._section(packet.parent / "run-state.md", "routing observations"))
+            assert any(a["attempt_id"] == attempt_id and a["status"] == "RESERVED" for a in state["advance"]["attempts"])
+            output = packet.parent / route["write_paths"][0]
+            output.parent.mkdir(exist_ok=True)
+            output.write_text(task_id, encoding="utf-8")
+            calls.append(attempt_id)
+            return {"status": "COMPLETED", "evidence_ref": str(output)}
+
+        result = status.advance(packet, approved_packet_sha256=hashlib.sha256(packet.read_bytes()).hexdigest(),
+                                authorize=lambda *_: True, dispatch=dispatch, o300=req, mission_context=facts)
+        assert result["wip"]["allowed"] and result["wip"]["active"] == index
+        assert result["wip"]["global"] == index + maintenance_enabled
+        assert result["mission_grant"]["mode"] == "enabled"
+        assert {r["status"] for r in result["advance"]["routes"]} == {"COMPLETED"}
+        assert len(calls) == 2
+        assert not seen_attempts.intersection(calls)
+        seen_attempts.update(calls)
+        assert {p.read_text(encoding="utf-8") for p in (packet.parent / "out").iterdir()} == {identifier}
+        assert len(result["advance"]["attempts"]) == 2  # Per-Run-State workers remain two.
+        # Trusted Controller refreshes its existing inventory and budget record
+        # after settled usage, before admitting the next independent candidate.
+        units.append(f"{identifier}={packet}")
+        shared_used += 8
+    assert shared_used == 32 and len(seen_attempts) == 8
+    assert {0, 8, 16, 24} <= set(observed_usage)
+    assert len({p.resolve() for p in packets}) == len({p.parent for p in packets}) == 5
+
+
+@pytest.mark.parametrize("failure", ["revoked", "expired", "global-hold", "mission-unknown", "mission-short", "slice-unknown"])
+def test_wip4_capacity_never_overrides_grant(dispatch_env, tmp_path, monkeypatch, failure):
+    switch(dispatch_env)
+    dispatch_env.write_text(dispatch_env.read_text(encoding="utf-8")
+                            + "\n- Mission grant：啟用；依據 2026-12-21 Owner 裁決。\n", encoding="utf-8")
+    monkeypatch.setattr(current.t0, "_runner", T0())
+    mission, payload, (packet,) = mission_packets(tmp_path, ["work"])
+    if failure == "expired":
+        spec = mission.specification()
+        spec["slices"][0].update(slice_id="work", repository=current.FRAMEWORK)
+        spec["expires_at"] = "2026-12-13T00:00:00Z"
+        new_payload = mission.encode(spec)
+        packet.write_text(packet.read_text(encoding="utf-8").replace(mission.reference(payload, "work"),
+                          mission.reference(new_payload, "work")), encoding="utf-8")
+        payload = new_payload
+    facts = mission.facts(payload)
+    facts.update(slice_usage={"work": mission.usage()}, conditions_satisfied={"work": True})
+    if failure == "revoked":
+        facts["revoked"] = True
+    elif failure == "global-hold":
+        facts["global_hold"] = True
+    elif failure == "mission-unknown":
+        facts["mission_usage"] = None
+    elif failure == "mission-short":
+        facts["mission_usage"] = mission.usage(31)
+    elif failure == "slice-unknown":
+        facts["slice_usage"]["work"] = None
+    result = assert_blocked(packet, request(start="work", units=("one", "two", "three")),
+                            mission_context=lambda: facts)
+    assert result["wip"]["allowed"] and result["wip"]["active"] == 3
+    assert result["mission_grant"]["shadow"]["decision"] != "START"
+
+
+@pytest.mark.parametrize("enabled,qualified,active,allowed", [
+    (True, True, 3, True), (True, True, 4, False),
+    (False, True, 3, False), (True, False, 3, False),
+])
+def test_wip4_maintenance_uses_effective_capacity(dispatch_env, tmp_path, monkeypatch, enabled, qualified, active, allowed):
+    from tests import test_auto03a_passive_maintenance as maintenance
+    switch(dispatch_env)
+    if enabled:
+        maintenance.switch(dispatch_env)
+    fake = maintenance.T0()
+    if not qualified:
+        fake.overrides[f"repos/{REPO}/pulls/547/files?per_page=100&page=1"] = RuntimeError("offline")
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    packet = make_packet(tmp_path / "new", "O300-new")
+    req = request(units=tuple(f"local-{i}" for i in range(active)), ready=(ready(547),) if enabled and qualified else ())
+    if allowed:
+        result, calls = invoke(packet, req)
+        assert len(calls) == 2
+    else:
+        result = assert_blocked(packet, req)
+    wip = result["wip"]
+    assert wip["global"] == active + 1 and wip["allowed"] is allowed
+    assert wip["active"] == active + (not (enabled and qualified))
+    assert wip["ready"] == 0  # Never subtract maintenance AND Ready.
+    assert bool(wip["maintenance"]["exempt_prs"]) is (enabled and qualified)
+
+
+@pytest.mark.parametrize("declaration", [ON, OFF, ""], ids=["return", "disable", "remove"])
+def test_wip4_return_and_disable_drain_exact_packets(dispatch_env, tmp_path, monkeypatch, declaration):
+    switch(dispatch_env)
+    fake = T0(4)
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    packets = [make_packet(tmp_path / f"active-{i}", f"active-{i}") for i in range(4)]
+    units = [f"active-{i}={p}" for i, p in enumerate(packets)]
+    probe = make_packet(tmp_path / "probe", "O300-new")
+    req = request(4, units=tuple(units))
+    snapshots = {p: (p.parent / "run-state.md").read_bytes() for p in packets}
+    original = req.observe(now=NOW, runner=fake, plan=dispatch_env)
+    assert (original["active"], original["ready"]) == (4, 4)
+    # HEAD drift returns one Ready to Active: 5/3, total still 8.
+    fake.rows[0]["headRefOid"] = "f" * 40
+    returned = assert_blocked(probe, req)["wip"]
+    assert (returned["active"], returned["ready"]) == (5, 3)
+    switch(dispatch_env, declaration)
+    after = assert_blocked(probe, req)["wip"]
+    old = declaration != ON
+    assert (after["limit"], after["active"], after["ready"]) == ((2, 8, 0) if old else (4, 5, 3))
+    assert all((p.parent / "run-state.md").read_bytes() == raw for p, raw in snapshots.items())
+    for index, packet in enumerate(packets):
+        identifier = f"active-{index}"
+        finish = replace(req, units=tuple(units), start=None, finish=identifier)
+        result, calls = invoke(packet, finish)
+        assert result["wip"]["decision"] == "finish" and len(calls) == 2
+        # Fixture models confirmed delivery/Owner merge, then Controller removes
+        # only that candidate. Finishing worker routes alone does not free WIP.
+        units.remove(f"{identifier}={packet}")
+        req = replace(req, units=tuple(units))
+        observed = req.observe(now=NOW, runner=fake, plan=dispatch_env)
+        assert observed["global"] == 7 - index
+        if old:
+            assert observed["active"] >= 2
+            assert_blocked(probe, req)
+    fake.rows = []  # Confirmed merges in the synthetic Controller observation.
+    result, calls = invoke(probe, replace(req, ready=()))
+    assert len(calls) == 2 and result["wip"]["limit"] == (2 if old else 4)
+
+
+@pytest.mark.parametrize("count,unknown", [(0, False), (3, False), (4, False), (5, False), (0, True)])
+@pytest.mark.parametrize("fmt,budget", [("human", 700), ("json", 850)])
+def test_wip4_dual_cli_summary_and_full_evidence(scope_plan, tmp_path, monkeypatch, capsys, count, unknown, fmt, budget):
+    switch(scope_plan)
+    monkeypatch.chdir(scope_plan.parent)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+    monkeypatch.setattr(current, "datetime", Clock)
+    monkeypatch.setattr(current.t0, "_runner", T0(count))
+    argv = ["--format", fmt, "--unit", "local"]
+    if not unknown:
+        argv += ["--complete-at", NOW.isoformat()]
+    for number in range(1, count + 1):
+        argv += ["--ready", *ready(number)]
+    current.main(argv)
+    output = capsys.readouterr().out
+    assert len(output) <= budget, (fmt, len(output), output)
+    if fmt == "json":
+        observation = json.loads(output)["wip"]
+        assert observation["limit"] == 4
+        assert (observation["shadow"]["ready_limit"], observation["shadow"]["total_limit"]) == (4, 8)
+        assert observation["active"] == ("UNKNOWN" if unknown else 1 + max(0, count - 4))
+    current.main(argv + ["--maintenance-details"])
+    full = capsys.readouterr().out
+    assert "controller_attested" in full and "shadow_exempt_prs" in full
+    if fmt == "json":
+        observation = json.loads(full)["wip"]
+        assert len(observation["shadow"]["ready_prs"]) == (0 if unknown else min(count, 4))

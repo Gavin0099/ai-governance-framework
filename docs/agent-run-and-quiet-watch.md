@@ -267,8 +267,8 @@ the controller's verified scope, value basis, budget, dependencies, environment
 and acceptance path. Keep the existing approved digest and route controls.
 
 * `--o300-start ID` for a qualified new packet outside the active list.
-  Requires a known Active count under two in old mode, or both dual queue
-  thresholds and a complete fresh inventory in dual mode.
+  Requires a known Active count under two in old mode, or Active < 4, Ready < 4 and
+  Active + Ready + 1 ≤ 8 with a complete fresh inventory in enabled dual mode.
 * `--o300-finish ID` only for the exact active `--unit ID=PACKET` and existing
   authorized scope (repair, test, review or delivery). This remains possible
   at capacity and when other sources fail. It cannot restart parked work.
@@ -321,6 +321,49 @@ GitHub's existing Full Test Suite runs the admission tests on pull requests.
 A required check can constrain merge, but runs after PR creation and cannot
 observe local candidates. A count-only blocker would also stall the existing
 work needed to drain a full portfolio. Keep live admission at dispatch.
+
+### WIP4 dual capacity and rollback
+
+The Owner-selected dual capacities are Active **4**, Ready **4**, total **8**.
+The historical dual baseline was 2/4/6; default-old and rollback admission stay
+at **2**. The fixed capacities live only in `plan_current_state.py`; PLAN chooses
+the mode, not arbitrary capacity values. Capacity is neither worker count nor
+authorization. The per-Run-State worker limit stays two.
+
+Enablement still requires a separate Owner decision and matching PLAN wording.
+In the existing `WIP 條件（Owner 核准，已啟用）` section, the declaration is:
+
+```text
+- 雙佇列：啟用；依據 YYYY-MM-DD Owner 裁決。
+```
+
+Use the actual decision date. Disabling it (`停用`) or removing the declaration
+restores the old threshold on the next observation. Ready counts as Active
+again; existing work is preserved, never automatically parked or re-dispatched.
+Above two, freeze starts and finish only exact original Packets with their
+original eligibility and current operation authority. Finishing worker routes
+alone does not remove a candidate from WIP; the Controller reconciles confirmed
+delivery/merge or Owner exclusions before freeing capacity. Grant and maintenance
+switches remain independent, including during rollback.
+
+Use effective Active/Ready counts after deduplication and any separately enabled
+maintenance exemptions, not raw `global`. A Ready HEAD/check/review failure returns
+that candidate to Active. Base-only drift preserves Ready; refresh only the next
+merge candidate. Ready=4 freezes starts. Normal serialized starts may reach total
+7; 8 is the ceiling. There is no new cross-Packet lock or shared budget ledger:
+the trusted Controller must refresh inventory and its existing budget evidence
+before each admission.
+
+Default-old output retains its exact existing representation, including shadow
+2/4/6. The frozen `plan_current_state_fd7e6d01.json` fixture records historical
+summary overruns (human with 2–4 PRs, JSON with 4); WIP4 does not repair those by
+changing old bytes. Existing within-budget summaries must stay within budget;
+new dual summaries use Python character counts including the trailing newline:
+human ≤700, JSON ≤850. This is separate from UTF-8 byte compatibility.
+In dual mode, the ordinary inventory CLI projects the existing count, limit,
+mode and blocking-reason fields. Reuse `--maintenance-details` for the full WIP
+and maintenance observation; `observe`, `admit` and `advance` always retain full
+evidence. No summary is used as a substitute for admission.
 
 ### AUTO-03a passive maintenance shadow
 

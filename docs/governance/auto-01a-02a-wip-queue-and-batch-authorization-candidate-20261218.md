@@ -1,9 +1,17 @@
 # AUTO-01a / AUTO-02a — WIP dual queue and Mission batch pre-authorization (CANDIDATE)
 
-**Status:** CANDIDATE / NOT ADOPTED. This file proposes policy text. It changes
+**Historical status at drafting:** CANDIDATE / NOT ADOPTED. This file proposes policy text. It changes
 no rule in force, grants no authorization and enables nothing. The PLAN WIP rule
 (at most 2 Framework candidates, every waiting PR counted) stays in force until
 the Owner adopts this text **and** separately enables it (§3).
+
+**Capacity amendment (Owner 2026-12-21, WIP4-01/02):** The original policy
+was adopted on 2026-12-18; adoption did not enable the dual queue. The Owner
+selected dual **4/4/8** on 2026-12-21. Sections 1.2, 1.4 and 1.10 below reflect
+that capacity amendment. Historical AUTO-00/01c dual baseline was **2/4/6**;
+default-old admission and rollback remain **2**. This amendment neither enables
+dual nor changes worker capacity, grants, maintenance classification or merge
+authority. The original candidate status and baseline remain historical evidence.
 
 **Basis:**
 - AUTO-00 T0 reconcile, [#499 comment 7834576441](https://github.com/Gavin0099/ai-governance-framework/issues/499#issuecomment-7834576441),
@@ -61,8 +69,10 @@ the current gate already does. Finishing other admitted work is not affected.
 
 ### 1.2 Limits
 
-- Active ≤ 2. Ready ≤ 4. Active + Ready ≤ 6.
-- A new start requires Active < 2, Ready < 4 and a complete, fresh inventory.
+- Active ≤ 4. Ready ≤ 4. Active + Ready ≤ 8 (enabled dual only).
+- A new start requires Active < 4, Ready < 4, Active + Ready + 1 ≤ 8
+  and a complete, fresh inventory. Counts are effective candidate counts after
+  deduplication and any separately enabled maintenance exemptions.
   **When Ready is full, no new work starts**, even if Active has room.
 - One trusted Controller serializes admission and state transitions. No
   distributed scheduler, lock or second ledger. The global WIP limit is not the
@@ -110,7 +120,7 @@ Amended 2026-12-18 by Owner instruction (relayed); amendment adopted only when t
 - A change of HEAD, required check set or result, authorization, dependency or
   integration evidence (other than the base-only advance below) revokes Ready at once. The record is kept and the
   candidate returns to Active for finishing.
-- If a return makes Active exceed 2, new starts freeze. Finishing continues under
+- If a return makes Active exceed 4, new starts freeze. Finishing continues under
   the finish exception. Nothing is dropped, re-dispatched or parked by the
   Controller.
 - **Base-only advance (HEAD unchanged).** Base drift keeps the candidate Ready.
@@ -168,14 +178,21 @@ counting and UNKNOWN on incomplete reconciliation apply. If the restored count
 exceeds 2, new starts freeze and existing work finishes. No candidate is lost,
 re-dispatched or parked by the Controller.
 
-### 1.10 Acceptance for AUTO-01b (against the frozen AUTO-00 baseline)
+### 1.10 Acceptance for AUTO-01b (frozen AUTO-00 baseline; WIP4 capacity amendment)
 
 | Baseline case | Required after AUTO-01b |
 |---|---|
-| L0: two waiting PRs block an independent start | Two **Ready** PRs plus Active < 2 allow the start |
+| L0: two waiting PRs block an independent start | Two **Ready** PRs plus Active < 4 and total + 1 ≤ 8 allow the start |
 | L1: CI state is not an input | A failed or missing required check keeps the PR Active |
 | P1, P2 (finish at capacity), P3 (Owner parking) | Unchanged |
 | N1–N6 (offline, stale inventory, coverage, park review, stale HEAD link, relabel) | Unchanged; N3 now uses the declared scope (§1.5) |
+
+WIP4 acceptance adds 2→3 and 3→4 starts, Active=4 blocking the fifth,
+Ready=4 blocking starts even at Active=0, and returned/over-limit work finishing
+under its original eligibility and current operation authority. Four independent
+candidates require serialized Controller inventory/budget refresh before each
+start; this is no cross-Packet global reservation guarantee. With 4/4/8, normal
+starts can reach total 7; total 8 is a ceiling, not a fill target.
 
 New negatives: fake Ready (missing review or CI evidence), wrong HEAD, failed or
 missing merge-time refresh for the next merge candidate (base-only drift keeps Ready, §1.4),
