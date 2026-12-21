@@ -5,6 +5,8 @@ a claim that the live PR was fetched or reviewed. No runner falls back to gh.
 """
 from copy import deepcopy
 from dataclasses import replace
+import base64
+import difflib
 import json
 import subprocess
 
@@ -21,7 +23,29 @@ ON = "- 被動維護：啟用；上限 1；依據 2026-12-20 Owner 裁決。"
 BOT = {"login": "dependabot[bot]", "type": "Bot"}
 BEFORE = "      - uses: actions/checkout@" + "c" * 40 + " # v4.2.2"
 AFTER = "      - uses: actions/checkout@" + "d" * 40 + " # v6.0.1"
-PATCH = "@@ -10,3 +10,3 @@ jobs:\n     steps:\n-" + BEFORE + "\n+" + AFTER + "\n       with:"
+BASE = "b" * 40
+WORKFLOW = ("name: checks\non: pull_request\npermissions: read-all\njobs:\n"
+            "  build:\n    runs-on: ubuntu-latest\n    steps:\n" + BEFORE + "\n"
+            "        with:\n          fetch-depth: 0\n      - run: echo checked\n")
+
+
+def patch(before, after):
+    return "".join(list(difflib.unified_diff(before.splitlines(keepends=True),
+                                          after.splitlines(keepends=True)))[2:]).rstrip("\n")
+
+
+PATCH = patch(WORKFLOW, WORKFLOW.replace(BEFORE, AFTER))
+
+
+def bot_commit(sha=HEAD):
+    return {"sha": sha, "author": deepcopy(BOT), "committer": deepcopy(BOT),
+            "commit": {"verification": {"verified": True}}}
+
+
+def content(text):
+    raw = text.encode("utf-8")
+    return {"type": "file", "encoding": "base64", "size": len(raw),
+            "content": base64.b64encode(raw).decode("ascii")}
 
 
 def switch(path, declaration=ON):
@@ -33,6 +57,7 @@ class T0:
     def __init__(self, count=1):
         self.rows, self.meta, self.files, self.commits = [], {}, {}, {}
         self.overrides, self.calls = {}, []
+        self.contents = {}
         self.ci = rollup()
         self.final_change = None
         self.reads = {}
@@ -50,7 +75,17 @@ class T0:
             self.files[number] = [{"filename": f".github/workflows/{name}.yml", "status": "modified",
                                    "additions": 1, "deletions": 1, "patch": PATCH}
                                   for name in ("governance", "test")]
-            self.commits[number] = [{"sha": HEAD, "author": deepcopy(BOT)}]
+            self.commits[number] = [bot_commit()]
+
+    def workflow(self, before, after, number=547, index=0):
+        file = self.files[number][index]
+        file.update(patch=patch(before, after))
+        file["additions"] = sum(line.startswith("+") for line in file["patch"].splitlines())
+        file["deletions"] = sum(line.startswith("-") for line in file["patch"].splitlines())
+        self.meta[number]["additions"] = sum(f["additions"] for f in self.files[number])
+        self.meta[number]["deletions"] = sum(f["deletions"] for f in self.files[number])
+        for ref, text in ((BASE, before), (HEAD, after)):
+            self.contents[(file["filename"], ref)] = content(text)
 
     def __call__(self, args, *, timeout):
         self.calls.append(args)
@@ -67,6 +102,10 @@ class T0:
             value = next(row for row in self.rows if row["number"] == int(args[3]))
         elif endpoint.startswith("head="):
             value = self.ci
+        elif "/contents/" in endpoint:
+            name, ref = endpoint.split("/contents/", 1)[1].split("?ref=")
+            value = self.contents.get((name, ref), content(
+                WORKFLOW if ref == BASE else WORKFLOW.replace(BEFORE, AFTER)))
         elif "/protection/required_status_checks" in endpoint:
             value = {"contexts": ["build"]}
         elif "/rules/branches/" in endpoint:
@@ -135,8 +174,8 @@ def test_human_appended_commit_stays_counted(scope_plan):
     switch(scope_plan)
     fake = T0()
     fake.meta[547]["commits"] = 2
-    fake.commits[547] = [{"sha": "f" * 40, "author": BOT},
-                         {"sha": HEAD, "author": {"login": "Gavin0099", "type": "User"}}]
+    fake.commits[547] = [bot_commit("f" * 40),
+                         dict(bot_commit(), author={"login": "Gavin0099", "type": "User"})]
     result = observe(scope_plan, fake)
     assert result["maintenance"]["prs"][f"{REPO}#547"]["classification"] == "ordinary"
     assert result["active"] == 1 and not result["maintenance"]["exempt_prs"]
@@ -179,8 +218,9 @@ def test_only_existing_yml_workflows(name, status):
 @pytest.mark.parametrize("quote", ["", "'", '"'])
 def test_ignorable_formatting_keeps_true_maintenance(quote):
     fake = T0()
-    formatted = f"      -  uses :  {quote}actions/checkout@{'d' * 40}{quote}   #v6.0.1   "
-    fake.files[547][0]["patch"] = f"@@ -1 +1 @@\r\n-{BEFORE}\r\n+{formatted}\r\n"
+    formatted = f"      - uses :  {quote}actions/checkout@{'d' * 40}{quote}   #v6.0.1   "
+    fake.workflow(WORKFLOW, WORKFLOW.replace(BEFORE, formatted))
+    fake.files[547][0]["patch"] = fake.files[547][0]["patch"].replace("\n", "\r\n")
     assert verdict(fake)["classification"] == "maintenance"
 
 
@@ -188,7 +228,7 @@ def test_ignorable_formatting_keeps_true_maintenance(quote):
 def test_quoted_uses_key_preserves_same_action(quote):
     fake = T0()
     after = AFTER.replace("uses:", f"{quote}uses{quote}:")
-    fake.files[547][0]["patch"] = f"@@ -1 +1 @@\n-{BEFORE}\n+{after}"
+    fake.workflow(WORKFLOW, WORKFLOW.replace(BEFORE, after))
     assert verdict(fake)["classification"] == "maintenance"
 
 
@@ -301,7 +341,7 @@ def test_linked_packet_does_not_relabel_unpublished_development():
 def test_presentation_reports_shadow_without_inferring_global_capacity(scope_plan, declaration):
     switch(scope_plan, declaration)
     before = scope_plan.read_bytes()
-    result = current.build_state(scope_plan, now=NOW, runner=T0())
+    result = current.build_state(scope_plan, now=NOW, runner=T0(), maintenance_details=True)
     assert result["maintenance"]["prs"][f"{REPO}#547"]["classification"] == "maintenance"
     assert result["wip"]["global"] == "UNKNOWN" and not result["maintenance"]["exempt_prs"]
     assert scope_plan.read_bytes() == before
@@ -340,7 +380,7 @@ def test_complete_files_and_commits_paginate_instead_of_false_ordinary():
     fake = T0()
     fake.meta[547].update(changed_files=101, commits=101, additions=101, deletions=101)
     files = [dict(fake.files[547][0], filename=f".github/workflows/check-{i}.yml") for i in range(101)]
-    commits = [{"sha": f"{i:040x}", "author": BOT} for i in range(100)] + [{"sha": HEAD, "author": BOT}]
+    commits = [bot_commit(f"{i:040x}") for i in range(100)] + [bot_commit()]
     for kind, rows in (("files", files), ("commits", commits)):
         fake.overrides[f"repos/{REPO}/pulls/547/{kind}?per_page=100&page=1"] = rows[:100]
         fake.overrides[f"repos/{REPO}/pulls/547/{kind}?per_page=100&page=2"] = rows[100:]
@@ -429,3 +469,162 @@ def test_packetless_group_uses_pr_cap_and_releases_one_candidate(scope_plan, lim
     result = req.admit("O300-new", None, now=NOW, runner=runner, plan=scope_plan)
     assert result["global"] == 2 and result["active"] == active and result["allowed"] is allowed
     assert len(result["maintenance"]["exempt_prs"]) == (2 if limit == 2 else 0)
+
+
+@pytest.mark.parametrize("defect", ["human-committer-unsigned", "human-committer", "human-author",
+                                    "other-bot-committer", "missing-committer", "missing-author",
+                                    "unsigned", "missing-verification", "missing-verified",
+                                    "null-verification", "string-verified"])
+def test_review_commit_provenance_never_releases_capacity(scope_plan, defect):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.rows[1]["author"] = {"login": "human", "is_bot": False}
+    commit = fake.commits[547][0]
+    if defect.startswith("human-committer"):
+        commit["committer"] = {"login": "human", "type": "User"}
+        if defect.endswith("unsigned"):
+            commit["commit"]["verification"]["verified"] = False
+    elif defect == "human-author":
+        commit["author"] = {"login": "human", "type": "User"}
+    elif defect == "other-bot-committer":
+        commit["committer"] = {"login": "other[bot]", "type": "Bot"}
+    elif defect.startswith("missing-") and defect.split("missing-")[1] in ("committer", "author"):
+        del commit[defect.split("missing-")[1]]
+    elif defect == "missing-verification":
+        del commit["commit"]["verification"]
+    elif defect == "missing-verified":
+        del commit["commit"]["verification"]["verified"]
+    elif defect == "null-verification":
+        commit["commit"]["verification"] = None
+    else:
+        commit["commit"]["verification"]["verified"] = "true" if defect == "string-verified" else False
+    result = observe(scope_plan, fake)
+    assert result["maintenance"]["prs"][f"{REPO}#547"]["classification"] != "maintenance"
+    assert (result["active"], result["allowed"]) == (2, False)
+    assert not result["maintenance"]["exempt_prs"]
+
+
+def test_review_every_commit_needs_verified_app_committer():
+    fake = T0()
+    fake.meta[547]["commits"] = 2
+    fake.commits[547].insert(0, bot_commit("f" * 40))
+    fake.commits[547][0]["commit"]["verification"]["verified"] = False
+    assert verdict(fake)["classification"] != "maintenance"
+
+
+@pytest.mark.parametrize("defect", ["run-heredoc", "dash-spacing"])
+def test_review_yaml_reproductions_keep_two_prs_active(scope_plan, defect):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.rows[1]["author"] = {"login": "human", "is_bot": False}
+    if defect == "run-heredoc":
+        before = ("on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+                  "    steps:\n      - run: |\n          cat <<'EOF'\n"
+                  + BEFORE.replace("      - ", "          ") + "\n          EOF\n")
+        after = before.replace("c" * 40 + " # v4.2.2", "d" * 40 + " # v6.0.1")
+    else:
+        before, after = WORKFLOW, WORKFLOW.replace(BEFORE, AFTER.replace("- uses", "-  uses"))
+    fake.workflow(before, after)
+    result = observe(scope_plan, fake)
+    assert result["maintenance"]["prs"][f"{REPO}#547"]["classification"] != "maintenance"
+    assert (result["active"], result["allowed"]) == (2, False)
+
+
+@pytest.mark.parametrize("ref", [BASE, HEAD], ids=["base", "head"])
+@pytest.mark.parametrize("defect", ["unreadable", "oversize", "truncated", "size-mismatch",
+                                    "invalid-base64", "missing-content", "wrong-encoding", "bad-yaml"])
+def test_review_full_workflow_sources_fail_closed(ref, defect):
+    fake = T0()
+    endpoint = f"repos/{REPO}/contents/.github/workflows/governance.yml?ref={ref}"
+    value = content(WORKFLOW if ref == BASE else WORKFLOW.replace(BEFORE, AFTER))
+    if defect == "unreadable":
+        value = subprocess.TimeoutExpired("fixture", 15)
+    elif defect == "oversize":
+        value["size"] = 1_000_001
+    elif defect == "truncated":
+        value["truncated"] = True
+    elif defect == "size-mismatch":
+        value["size"] += 1
+    elif defect == "invalid-base64":
+        value["content"] = "!not-base64!"
+    elif defect == "missing-content":
+        del value["content"]
+    elif defect == "wrong-encoding":
+        value["encoding"] = "none"
+    else:
+        value = content("jobs: [unterminated")
+    fake.overrides[endpoint] = value
+    result = verdict(fake)
+    assert result["classification"] != "maintenance" and result["reason"]
+
+
+def test_review_real_action_pin_uses_full_content_at_exact_refs():
+    fake = T0()
+    assert verdict(fake)["classification"] == "maintenance"
+    endpoints = [call[-1] for call in fake.calls if "/contents/" in call[-1]]
+    assert set(endpoints) == {
+        f"repos/{REPO}/contents/.github/workflows/{name}.yml?ref={ref}"
+        for name in ("governance", "test") for ref in (BASE, HEAD)}
+
+
+@pytest.mark.parametrize("field", ["run", "with", "permissions", "on", "steps", "order"])
+def test_review_full_yaml_structure_cannot_be_hidden_by_pin_patch(field):
+    fake = T0()
+    after = WORKFLOW.replace(BEFORE, AFTER)
+    # Model inconsistent/incomplete patch evidence: the full ref must win.
+    if field == "run":
+        after = after.replace("echo checked", "echo changed")
+    elif field == "with":
+        after = after.replace("fetch-depth: 0", "fetch-depth: 1")
+    elif field == "permissions":
+        after = after.replace("read-all", "write-all")
+    elif field == "on":
+        after = after.replace("pull_request", "push")
+    elif field == "steps":
+        after += "      - run: echo added\n"
+    else:
+        after = after.replace("    steps:\n", "    steps:\n      - run: echo checked\n").rsplit("      - run: echo checked\n", 1)[0]
+    fake.contents[(fake.files[547][0]["filename"], HEAD)] = content(after)
+    assert verdict(fake)["classification"] != "maintenance"
+
+
+@pytest.mark.parametrize("ref", [BASE, HEAD], ids=["base", "head"])
+def test_review_reusable_workflows_are_explicitly_counted(ref):
+    fake = T0()
+    text = WORKFLOW if ref == BASE else WORKFLOW.replace(BEFORE, AFTER)
+    text += "  reusable:\n    uses: owner/repo/.github/workflows/check.yml@" + "e" * 40 + "\n"
+    fake.contents[(fake.files[547][0]["filename"], ref)] = content(text)
+    assert verdict(fake)["classification"] != "maintenance"
+
+
+def test_review_multi_job_multi_workflow_still_releases_capacity(scope_plan):
+    switch(scope_plan)
+    fake = T0(2)
+    fake.rows[1]["author"] = {"login": "human", "is_bot": False}
+    before = WORKFLOW + WORKFLOW[WORKFLOW.index("  build:"):].replace("  build:", "  lint:")
+    after = before.replace(BEFORE, AFTER)
+    for index in (0, 1):
+        fake.workflow(before, after, index=index)
+    result = observe(scope_plan, fake)
+    assert result["maintenance"]["prs"][f"{REPO}#547"]["classification"] == "maintenance"
+    assert (result["active"], result["allowed"]) == (1, True)
+
+
+def test_review_single_maintenance_pr_default_summary_stays_short():
+    from tests.test_plan_current_state import ROOT
+    state = current.build_state(ROOT / "PLAN.md", now=NOW, runner=T0())
+    assert len(current.format_human(state)) < 700
+    assert len(json.dumps(state, ensure_ascii=False)) < 850
+    assert "maintenance" not in state or not isinstance(state["maintenance"], dict)
+    assert state["wip"]["global"] == "UNKNOWN"
+
+
+def test_review_summary_details_are_explicit_and_read_only(scope_plan, monkeypatch, capsys):
+    monkeypatch.chdir(scope_plan.parent)
+    monkeypatch.setattr(current.t0, "_runner", T0())
+    original = scope_plan.read_bytes()
+    current.main(["--format", "json", "--maintenance-details"])
+    detailed = json.loads(capsys.readouterr().out)
+    assert detailed["maintenance"]["prs"][f"{REPO}#547"]["classification"] == "maintenance"
+    assert not detailed["maintenance"]["exempt_prs"]
+    assert scope_plan.read_bytes() == original

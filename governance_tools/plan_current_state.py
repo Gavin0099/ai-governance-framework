@@ -686,7 +686,7 @@ class O300:
         return result
 
 
-def build_state(path, packets=(), *, now=None, runner=None):
+def build_state(path, packets=(), *, now=None, runner=None, maintenance_details=False):
     now = now or datetime.now(timezone.utc)
     try:
         fields, active, source, problem = _plan(path, now)
@@ -742,9 +742,10 @@ def build_state(path, packets=(), *, now=None, runner=None):
         "restrictions": fields.get("權限", UNKNOWN),
         "source": source,
     }
-    # Inactive maintenance with no passive candidates adds no summary detail.
-    # Controller observations retain the complete shadow independently.
-    if mode != "off" or any(pr["classification"] == "maintenance" for pr in maintenance["prs"].values()):
+    # Inactive observations are opt-in; a passive PR must not enlarge the default
+    # short summary while the exception is disabled. Admission keeps its own
+    # complete shadow independently of this presentation-only view.
+    if maintenance_details or mode != "off":
         state["maintenance"] = maintenance
     return state
 
@@ -764,6 +765,8 @@ def format_human(state):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=("human", "json"), default="human")
+    parser.add_argument("--maintenance-details", action="store_true",
+                        help="Include full passive-maintenance observations even when disabled")
     parser.add_argument("--task-packet", action="append", type=Path, default=[],
                         help="Include a known packet and linked Run State (repeatable)")
     add_o300_arguments(parser, dispatch=False)
@@ -774,7 +777,7 @@ def main(argv=None):
             parser.error("use --unit ID=PACKET for O300 active work")
         state = {"wip": request.observe(plan=Path("PLAN.md"))}
     else:
-        state = build_state(Path("PLAN.md"), args.task_packet)
+        state = build_state(Path("PLAN.md"), args.task_packet, maintenance_details=args.maintenance_details)
     print(json.dumps(state, ensure_ascii=False) if args.format == "json" else format_human(state))
 
 

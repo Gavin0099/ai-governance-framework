@@ -1,13 +1,17 @@
 """AUTO-03a observations only; no PR mutation or merge authority.
 
-The caller supplies T0 transport. REST totals, complete patch hunks and a final
-PR read bind every observation to the same head and base. Unknown evidence never
-qualifies. This is a narrow diff recognizer, not a YAML or supply-chain audit.
+The caller supplies T0 transport. Verified App commits, complete workflow YAML,
+REST totals, patch hunks and a final PR read bind observations to the same head
+and base. Unknown evidence never qualifies. Action code safety is not assessed.
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
+from urllib.parse import quote
+
+import yaml
 
 
 UNKNOWN = "UNKNOWN"
@@ -20,6 +24,8 @@ USES = re.compile(
     rf"[ \t]+\#[ \t]*(?P<version>{VERSION})[ \t]*"
 )
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?")
+MAX_WORKFLOW_BYTES = 1_000_000  # Contents API's complete base64 representation.
+PIN = re.compile(rf"(?P<action>{ACTION})@(?P<sha>{SHA})")
 
 
 def _bot(author, *, rest=False):
@@ -61,7 +67,7 @@ def _patch(patch, additions, deletions):
         for before, after in zip(old, new):
             a, b = _uses(before), _uses(after)
             if (a is None or b is None or a["indent"] != b["indent"]
-                    or bool(a["step"]) != bool(b["step"])
+                    or a["step"] != b["step"]
                     or a["action"] != b["action"]
                     or a["sha"].lower() == b["sha"].lower()
                     or a["version"] == b["version"]):
@@ -125,6 +131,84 @@ def _patch(patch, additions, deletions):
 
 def _get(runner, endpoint):
     return json.loads(runner(["gh", "api", endpoint], timeout=15))
+
+
+def _workflow(runner, repo, path, ref):
+    """Read the full UTF-8 blob at an immutable ref; no download URL fallback."""
+    data = _get(runner, f"repos/{repo}/contents/{quote(path, safe='/')}?ref={quote(ref, safe='')}")
+    size = data["size"]
+    if (data["type"] != "file" or data["encoding"] != "base64"
+            or type(size) is not int or not 0 < size <= MAX_WORKFLOW_BYTES
+            or data.get("truncated", False) is not False):
+        raise ValueError("unavailable, oversized or truncated workflow content")
+    encoded = data["content"]
+    if not isinstance(encoded, str) or len(encoded) > 2 * MAX_WORKFLOW_BYTES:
+        raise ValueError("missing or oversized workflow encoding")
+    raw = base64.b64decode(encoded.replace("\n", "").replace("\r", ""), validate=True)
+    if len(raw) != size:
+        raise ValueError("truncated workflow content or size mismatch")
+    return yaml.safe_load(raw.decode("utf-8"))
+
+
+def _without_pins(document):
+    """Copy only the actual jobs.*.steps[*].uses fields out of the structure.
+
+    Fresh mappings avoid mutating YAML aliases also used in run/with/etc.
+    Reusable job workflows deliberately stay ordinary in this bounded class.
+    """
+    if not isinstance(document, dict) or not isinstance(document.get("jobs"), dict):
+        raise ValueError("workflow has no jobs mapping")
+    jobs, pins = {}, {}
+    for job_id, job in document["jobs"].items():
+        if not isinstance(job, dict) or "uses" in job:
+            raise ValueError("reusable or invalid workflow job; count normally")
+        steps = job.get("steps")
+        if not isinstance(steps, list):
+            raise ValueError("workflow job has no steps list")
+        copied = []
+        for index, step in enumerate(steps):
+            if not isinstance(step, dict):
+                raise ValueError("invalid workflow step")
+            if "uses" in step:
+                pins[job_id, index] = step["uses"]
+                copied.append({key: value for key, value in step.items() if key != "uses"})
+            else:
+                copied.append(step)
+        jobs[job_id] = dict(job, steps=copied)
+    return dict(document, jobs=jobs), pins
+
+
+def _same(before, after):
+    """YAML scalar types matter (Python otherwise equates True with 1)."""
+    if type(before) is not type(after):
+        return False
+    if isinstance(before, dict):
+        return (before.keys() == after.keys()
+                and all(_same(value, after[key]) for key, value in before.items()))
+    if isinstance(before, list):
+        return len(before) == len(after) and all(_same(a, b) for a, b in zip(before, after))
+    return before == after
+
+
+def _workflow_pins_only(before, after):
+    old_structure, old_pins = _without_pins(before)
+    new_structure, new_pins = _without_pins(after)
+    if not _same(old_structure, new_structure) or old_pins.keys() != new_pins.keys():
+        return False
+    changes = 0
+    for position, old in old_pins.items():
+        new = new_pins[position]
+        if _same(old, new):
+            continue
+        if not isinstance(old, str) or not isinstance(new, str):
+            return False
+        a, b = PIN.fullmatch(old), PIN.fullmatch(new)
+        if (a is None or b is None or a["action"] != b["action"]
+                or any(part in (".", "..") for part in a["action"].split("/"))
+                or a["sha"].lower() == b["sha"].lower()):
+            return False
+        changes += 1
+    return changes > 0
 
 
 def _binding(pr):
@@ -253,8 +337,11 @@ def classify(repo, number, row, runner):
         if (len(set(identities)) != len(commits) or identities[-1] != head
                 or any(not isinstance(sha, str) or not re.fullmatch(SHA, sha) for sha in identities)):
             raise ValueError("incomplete or mismatched commits")
-        if any(not _bot(commit["author"], rest=True) for commit in commits):
-            return ordinary("non-Dependabot commit (human appended or authored)")
+        for commit in commits:
+            if not _bot(commit["author"], rest=True) or not _bot(commit["committer"], rest=True):
+                return ordinary("non-Dependabot commit author or committer (human appended or authored)")
+            if commit["commit"]["verification"]["verified"] is not True:
+                return ordinary("commit lacks verified GitHub App signature")
         names, added, removed = set(), 0, 0
         pin_only = True
         for file in files:
@@ -271,12 +358,16 @@ def classify(repo, number, row, runner):
                 raise ValueError("invalid file diff counts")
             added += additions
             removed += deletions
-            pin_only = _patch(file.get("patch"), additions, deletions) and pin_only
+            patch_only = _patch(file.get("patch"), additions, deletions)
+            before = _workflow(runner, repo, name, pr["base"]["sha"])
+            head_repo = pr["head"].get("repo")
+            after = _workflow(runner, head_repo["full_name"] if head_repo else repo, name, head)
+            pin_only = _workflow_pins_only(before, after) and patch_only and pin_only
         if any(type(pr[key]) is not int or pr[key] != value
                for key, value in (("additions", added), ("deletions", removed))):
             raise ValueError("truncated aggregate diff")
         if not pin_only:
-            return ordinary("diff changes more than same-action SHA and version comment")
+            return ordinary("workflow structure or diff changes more than same-action SHA and version comment")
         result["ci"] = _ci(runner, repo, head)
         if result["ci"] == "failed":
             return ordinary("CI failed; general candidate requiring attention")
@@ -284,7 +375,7 @@ def classify(repo, number, row, runner):
         final = _get(runner, endpoint)
         if _binding(final) != _binding(pr):
             raise ValueError("PR changed during maintenance observation")
-        return dict(result, classification="maintenance", reason="complete Dependabot same-action pin/version replacement")
+        return dict(result, classification="maintenance", reason="verified Dependabot commits; complete YAML same-action pin/version replacement")
     except Exception as exc:
         return dict(result, classification=UNKNOWN, reason=str(exc) or type(exc).__name__)
 
