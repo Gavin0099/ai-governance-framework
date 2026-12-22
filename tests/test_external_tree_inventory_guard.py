@@ -20,6 +20,7 @@ from governance_tools.external_tree_inventory_guard import (
     assess_bytes,
     assess_document,
     assess_path,
+    decode_json_bytes,
     load_repository_identities,
     main,
     parse_pre_push_updates,
@@ -318,6 +319,127 @@ def test_strict_json_classification_is_unchanged() -> None:
             document, expected_repository_identities=[EXPECTED_REPOSITORY])
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+@pytest.mark.parametrize("case", [
+    "entries-after", "entries-before", "repository-after", "repository-before",
+    "path", "oid", "wrapper", "escaped-entries", "equal-values",
+    "duplicate-before-inventory", "duplicate-after-inventory",
+])
+def test_strict_duplicate_keys_are_unreadable(tmp_path: Path, encoding: str, case: str) -> None:
+    entries = json.dumps(_entries(120))
+    inventory = '"repository":"outside/private-consumer","entries":' + entries
+    texts = {
+        "entries-after": "{" + inventory + ',"entries":[]}',
+        "entries-before": '{"entries":[],' + inventory + "}",
+        "repository-after": "{" + inventory + ',"repository":"example/framework"}',
+        "repository-before": '{"repository":"example/framework",' + inventory + "}",
+        "wrapper": '{"wrapper":[{"nested":{"key":1,"key":2}}, {' + inventory + "}]}",
+        "escaped-entries": "{" + inventory + r',"entr\u0069es":[]}',
+        "equal-values": '{"key":1,"key":1,' + inventory + "}",
+        "duplicate-before-inventory": '{"wrapper":{"key":1,"key":2},' + inventory + "}",
+        "duplicate-after-inventory": "{" + inventory + ',"wrapper":{"key":1,"key":2}}',
+    }
+    if case in ("path", "oid"):
+        # Duplicate fields are invalid even when the surviving list is still bulk.
+        items = [
+            '{"path":"x/' + str(i) + '","oid":"' + f"{i:040x}" + '",'
+            + json.dumps(case) + ':' + json.dumps("repeated" if case == "path" else "a" * 40) + "}"
+            for i in range(120)
+        ]
+        text = '{"repository":"outside/private-consumer","entries":[' + ",".join(items) + "]}"
+    else:
+        text = texts[case]
+    raw = text.encode(encoding)
+    path = tmp_path / "duplicate.json"
+    path.write_bytes(raw)
+    for result in (assess_bytes(raw, expected_repository_identities=[EXPECTED_REPOSITORY]),
+                   assess_path(path, expected_repository_identities=[EXPECTED_REPOSITORY])):
+        assert result.status == STATUS_UNREADABLE
+        assert result.reason == "json_unreadable:DuplicateKey"
+        assert result.findings == ()
+
+
+def test_strict_duplicate_never_retries_jsonc(monkeypatch) -> None:
+    def unexpected_retry(_text):
+        pytest.fail("strict duplicate must not enter JSONC")
+
+    monkeypatch.setattr(f"{GUARD}._jsonc_text", unexpected_retry)
+    for allow_jsonc in (False, True):
+        with pytest.raises(ValueError, match="^json_unreadable:DuplicateKey$"):
+            decode_json_bytes(b'{"key":1,"key":1}', allow_jsonc=allow_jsonc)
+
+
+@pytest.mark.parametrize("raw", [
+    b'/* first syntax error */{"key":1,"key":2}',
+    b'{"key":1,"key":2,}',
+    b'{"prefix":/* first syntax error */0,"nested":{"key":1,"key":2}}',
+])
+def test_syntax_error_before_duplicate_keeps_jsonc_reason(raw: bytes) -> None:
+    result = assess_bytes(raw, expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert result.status == STATUS_UNREADABLE
+    assert result.reason == "json_unreadable:JSONDecodeError"
+
+
+def test_completed_duplicate_before_later_syntax_error_is_not_retried() -> None:
+    result = assess_bytes(b'{"nested":{"key":1,"key":2},"later":}',
+                          expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert result.status == STATUS_UNREADABLE
+    assert result.reason == "json_unreadable:DuplicateKey"
+
+
+@pytest.mark.parametrize("repository,status,reason", [
+    (EXPECTED_REPOSITORY, STATUS_PASS, "only_expected_repository_bulk_inventories_detected"),
+    ("outside/private-consumer", STATUS_BLOCKED, "external_bulk_tree_inventory_detected"),
+    (None, STATUS_UNATTRIBUTED_BULK_INVENTORY, "unattributed_bulk_tree_inventory_detected"),
+])
+def test_distinct_objects_and_case_sensitive_keys_keep_inventory_results(repository, status, reason) -> None:
+    document = {"Entries": [], "entries": _entries(120),
+                "wrappers": [{"key": 1}, {"key": 2}]}
+    if repository is not None:
+        document["repository"] = repository
+    result = assess_bytes(json.dumps(document).encode(), expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert result.status == status
+    assert result.reason == reason
+    assert len(result.findings) == 1
+    assert result.findings[0].distinct_entry_count == 120
+    assert result == assess_document(document, expected_repository_identities=[EXPECTED_REPOSITORY])
+
+
+@pytest.mark.parametrize("field", ["schema", "repository_identities", "nested"])
+def test_duplicate_identity_config_fails_closed(tmp_path: Path, capsys, field: str) -> None:
+    text = ('{"schema":"external-tree-inventory-guard-identities.v1",'
+            '"repository_identities":["example/framework"]')
+    extra = {
+        "schema": ',"schema":"external-tree-inventory-guard-identities.v1"',
+        "repository_identities": ',"repository_identities":["example/framework"]',
+        "nested": ',"metadata":{"key":1,"key":1}',
+    }
+    config = tmp_path / "identities.json"
+    config.write_bytes((text + extra[field] + "}").encode())
+    with pytest.raises(IdentityConfigError, match="json_unreadable:DuplicateKey"):
+        load_repository_identities(config, repository_root=tmp_path)
+    candidate = tmp_path / "safe.json"
+    candidate.write_bytes(b"{}")
+    assert main([str(candidate), "--identity-config", str(config)]) == 4
+    assert "json_unreadable:DuplicateKey" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("old_ref", ["new", "existing"])
+def test_strict_duplicate_inventory_deleted_before_tip_still_blocks(tmp_path: Path, old_ref: str) -> None:
+    repo = _repository(tmp_path)
+    old = ZERO_OID if old_ref == "new" else _git(repo, "rev-parse", "HEAD")
+    raw = _inventory_bytes()[:-1] + b',"entries":[]}'
+    _commit_bytes(repo, "inventory.json", raw, "add duplicate inventory")
+    oid = _git(repo, "rev-parse", "HEAD:inventory.json")
+    _git(repo, "rm", "inventory.json")
+    _git(repo, "commit", "-m", "delete inventory")
+    scan = _scan(repo, old, _git(repo, "rev-parse", "HEAD"))
+    assert scan.json_blob_count == 1
+    assert scan.assessments[0].oid == oid
+    assert scan.assessments[0].result.status == STATUS_UNREADABLE
+    assert scan.assessments[0].result.reason == "json_unreadable:DuplicateKey"
+
+
 @pytest.mark.parametrize("text", [
     '{"repository":"outside/private-consumer","repository":"example/framework","entries":ENTRIES}',
     '{"wrapper":{"entries":ENTRIES,"entries":[]}}',
@@ -325,8 +447,9 @@ def test_strict_json_classification_is_unchanged() -> None:
 ])
 def test_jsonc_duplicate_keys_fail_closed_in_pre_push(tmp_path: Path, text: str) -> None:
     strict = text.replace("ENTRIES", json.dumps(_entries(120))).encode()
-    # Strict JSON retains the existing last-key-wins interpretation.
-    assert assess_bytes(strict, expected_repository_identities=[EXPECTED_REPOSITORY]).status == STATUS_PASS
+    strict_result = assess_bytes(strict, expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert strict_result.status == STATUS_UNREADABLE
+    assert strict_result.reason == "json_unreadable:DuplicateKey"
     repo = _repository(tmp_path)
     old = _git(repo, "rev-parse", "HEAD")
     tip = _commit_bytes(repo, "duplicate.json", b"/* metadata */" + strict, "duplicate JSONC keys")
