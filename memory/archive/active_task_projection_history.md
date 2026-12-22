@@ -201,3 +201,5 @@ projection superseded them. History only; not current state.
 - WIP4-01/02: review of c8981745 ACCEPT_WITH_FIXES (dual summary dropped blocking reasons); fixed in 33d86edf; scoped re-review pending. <!-- memory_record_projection:active-task-summary:535663eafcc2755e7382883c2e36a94c2de8d4cfe2512fee4079e95e90645abb -->
 
 - WIP4-01/02 merged (#560 head d1b780a2, merge ef8ab812); dual not enabled. Owner adopted four-lane rolling development 2026-12-21 (PLAN); first batch AUTO-04a + FV-A1. <!-- memory_record_projection:active-task-summary:93dd3d18f021b269f62a77d84561288f1b36e9b18c63e2a75b08dc9974fd37be -->
+
+- Dual queue 4/4/8 live on main@8ea6b38b (#562, Owner decision 2026-12-21); Mission grant and passive maintenance off. FV-A1 merged (#561). 10h four-lane pack: B/C/D posted; AUTO-04a under review. <!-- memory_record_projection:active-task-summary:a3316bedb15c7bb540f753366fb5ff824c54f19f587618faed46b33074155191 -->
