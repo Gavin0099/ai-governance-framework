@@ -31,13 +31,16 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
 
-# Keep the documented direct-script/Stop-hook entry usable outside the repo cwd.
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from scripts.g4_work_item_observer import (
-    _transcript_session_id, parse_claude_transcripts, parse_codex_rollout_dirs,
-)
+def _load_g4():
+    """The copied CodeBurn distribution can start without the framework."""
+    try:
+        if __package__ in (None, ""):
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from scripts import g4_work_item_observer
+        return g4_work_item_observer
+    except ImportError:
+        print("CodeBurn: 用量 UNKNOWN；需要完整 framework checkout 才能載入 G4 解析器。", file=sys.stderr)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -84,55 +87,67 @@ def _rolling_window(conn: sqlite3.Connection, provider: str, hours: int) -> tupl
 def _transcript_metadata(path: Path) -> dict:
     """Read identities/display metadata only; token arithmetic belongs to G4."""
     metadata = dict(session_ids=set(), message_ids=set(), first_ts=None, last_ts=None,
-                    rate_used_pct=None, rate_resets_at=None)
+                    rate_used_pct=None, rate_resets_at=None, provider=None)
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                rec = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if not isinstance(rec, dict):
-                continue
-            sid = _transcript_session_id(rec)
-            if sid:
-                metadata["session_ids"].add(sid)
-            ts = rec.get("timestamp")
-            if ts:
-                if metadata["first_ts"] is None:
-                    metadata["first_ts"] = ts
-                metadata["last_ts"] = ts
-            message = rec.get("message")
-            if rec.get("type") == "assistant" and isinstance(message, dict):
-                mid = message.get("id")
-                if isinstance(mid, str) and mid.strip() and isinstance(message.get("usage"), dict):
-                    metadata["message_ids"].add((sid, mid.strip()))
-            payload = rec.get("payload")
-            if rec.get("type") == "event_msg" and isinstance(payload, dict):
-                rl = payload.get("rate_limits")
-                if isinstance(rl, dict) and rl.get("used_percent") is not None:
-                    metadata["rate_used_pct"] = rl["used_percent"]
-                    metadata["rate_resets_at"] = rl.get("resets_at")
+        with path.open(encoding="utf-8-sig", errors="replace") as stream:
+            for line in stream:
+                try:
+                    rec = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                sid = next((value.strip() for key in ("sessionId", "session_id")
+                            if isinstance(value := rec.get(key), str) and value.strip()), None)
+                if sid:
+                    metadata["session_ids"].add(sid)
+                ts = rec.get("timestamp")
+                if ts:
+                    if metadata["first_ts"] is None:
+                        metadata["first_ts"] = ts
+                    metadata["last_ts"] = ts
+                message = rec.get("message")
+                if rec.get("type") == "assistant" and isinstance(message, dict):
+                    mid = message.get("id")
+                    if isinstance(mid, str) and mid.strip() and isinstance(message.get("usage"), dict):
+                        metadata["message_ids"].add((sid, mid.strip()))
+                payload = rec.get("payload")
+                if rec.get("type") in {"session_meta", "token_usage_record"}:
+                    metadata["provider"] = metadata["provider"] or "codex"
+                if rec.get("type") == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count":
+                    metadata["provider"] = metadata["provider"] or "codex"
+                if rec.get("type") == "assistant" and isinstance(message, dict):
+                    metadata["provider"] = metadata["provider"] or "claude"
+                if rec.get("type") == "event_msg" and isinstance(payload, dict):
+                    rl = payload.get("rate_limits")
+                    if isinstance(rl, dict) and rl.get("used_percent") is not None:
+                        metadata["rate_used_pct"] = rl["used_percent"]
+                        metadata["rate_resets_at"] = rl.get("resets_at")
     except OSError:
         pass
     return metadata
 
 
-def _parse_claude_jsonl(path: Path) -> dict:
+def _parse_claude_jsonl(path: Path, _metadata=None) -> dict:
     """Adapt the existing G4 Claude message/session deduplication for display."""
-    metadata = _transcript_metadata(path)
+    metadata = _metadata if _metadata is not None else _transcript_metadata(path)
     fields = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
     usage = dict.fromkeys(fields)
-    try:
-        parsed = parse_claude_transcripts(
-            [path], expected_session_ids=metadata["session_ids"] or {path.stem},
-        )
-        if not parsed["anomalies"]:
+    incomplete = True
+    g4 = _load_g4()
+    if g4 is not None:
+        try:
+            parsed = g4.parse_claude_transcripts(
+                [path], expected_session_ids=metadata["session_ids"] or {path.stem},
+            )
             usage = parsed["usage"]
-    except (OSError, ValueError, RecursionError):
-        pass
+            incomplete = parsed["cost_completeness"] != "complete"
+        except (OSError, ValueError, RecursionError):
+            pass
     inp, out, cc, cr = (usage[key] for key in fields)
     return {
         "provider": "claude",
+        "usage_incomplete": incomplete,
         "turns": len(metadata["message_ids"]),
         "prompt_tokens": inp,
         "completion_tokens": out,
@@ -143,21 +158,26 @@ def _parse_claude_jsonl(path: Path) -> dict:
     }
 
 
-def _parse_codex_jsonl(path: Path) -> dict:
+def _parse_codex_jsonl(path: Path, _metadata=None) -> dict:
     """Adapt G4 thread-bound cumulative usage; never sum last_token_usage."""
-    metadata = _transcript_metadata(path)
+    metadata = _metadata if _metadata is not None else _transcript_metadata(path)
     inp = out = None
     turns = 0
-    try:
-        parsed = parse_codex_rollout_dirs([path])
-        turns = sum(session["token_events"] for session in parsed["sessions"])
-        if parsed["parsed_files_valid"]:
-            inp = parsed["known_totals"]["input_tokens"]
-            out = parsed["known_totals"]["output_tokens"]
-    except (OSError, ValueError, RecursionError):
-        pass
+    incomplete = True
+    g4 = _load_g4()
+    if g4 is not None:
+        try:
+            parsed = g4.parse_codex_rollout_dirs([path])
+            turns = sum(session["token_events"] for session in parsed["sessions"])
+            incomplete = not parsed["parsed_files_valid"]
+            if any(session["has_token_usage"] for session in parsed["sessions"]):
+                inp = parsed["known_totals"]["input_tokens"]
+                out = parsed["known_totals"]["output_tokens"]
+        except (OSError, ValueError, RecursionError):
+            pass
     return {
         "provider": "codex",
+        "usage_incomplete": incomplete,
         "turns": turns,
         "prompt_tokens": inp,
         "completion_tokens": out,
@@ -171,27 +191,7 @@ def _parse_codex_jsonl(path: Path) -> dict:
 
 def _detect_provider(path: Path) -> str:
     """Detect provider from JSONL content heuristics."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    rec = json.loads(line)
-                except Exception:
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                if rec.get("type") in {"session_meta", "token_usage_record"}:
-                    return "codex"
-                # Codex has event_msg + token_count
-                if rec.get("type") == "event_msg":
-                    if rec.get("payload", {}).get("type") == "token_count":
-                        return "codex"
-                # Claude has assistant + message.usage
-                if rec.get("type") == "assistant" and "message" in rec:
-                    return "claude"
-    except Exception:
-        pass
-    return "claude"  # default
+    return _transcript_metadata(path)["provider"] or "claude"
 
 
 # ---------------------------------------------------------------------------
@@ -384,6 +384,9 @@ def display(
     print(f"|  turns    : {turns:<51}|")
     print(f"|  input    : {_fmt(pt):>10}  tokens (reconstructed){' ' * (W - 46)}|")
     print(f"|  output   : {_fmt(ct):>10}  tokens (reconstructed){' ' * (W - 46)}|")
+    if summary.get("usage_incomplete"):
+        line = "  用量不完整；顯示已知值，未知欄位為 UNKNOWN"
+        print(f"|{line:<{W}}|")
     if provider == "codex" and _show_visible_io_sum_enabled():
         visible_sum = summary.get("visible_io_token_sum")
         missing_reason = summary.get("visible_io_missing_field_reason")
@@ -444,6 +447,12 @@ def display(
         line7d = f"  last 7d : in={_fmt(pt7d)}  out={_fmt(ct7d)}"
         print(f"|{line5h:<{W}}|")
         print(f"|{line7d:<{W}}|")
+        if pt is None or ct is None:
+            line = "  本 session 用量未知／不完整，未計入；rolling window 為下限"
+            print(f"|{line:<{W}}|")
+        elif summary.get("usage_incomplete"):
+            line = "  本 session 用量不完整；rolling window 為下限"
+            print(f"|{line:<{W}}|")
 
     print(f"+{sep}+")
 
@@ -647,15 +656,12 @@ def main() -> int:
         session_id = transcript_path.stem
 
     # 2. Detect provider and parse
-    provider = _detect_provider(transcript_path)
+    metadata = _transcript_metadata(transcript_path)
+    provider = metadata["provider"] or "claude"
     if provider == "codex":
-        summary = _parse_codex_jsonl(transcript_path)
+        summary = _parse_codex_jsonl(transcript_path, metadata)
     else:
-        summary = _parse_claude_jsonl(transcript_path)
-
-    if summary["turns"] == 0:
-        _display_no_data("no_token_records_in_transcript", session_id)
-        return 0
+        summary = _parse_claude_jsonl(transcript_path, metadata)
 
     # 3. Persistent DB for rolling windows
     conn = None

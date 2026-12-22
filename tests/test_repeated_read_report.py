@@ -528,13 +528,13 @@ def test_ci_wait_deep_substitution_is_unparsed(tmp_path):
     {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": "1"},
     {"input_tokens": 1, "cached_input_tokens": 0},
 ])
-def test_codex_invalid_last_usage_is_unknown(tmp_path, values):
+def test_codex_invalid_native_usage_is_unknown(tmp_path, values):
     transcript = _write_transcript(tmp_path, [])
     rollout = tmp_path / "rollout.jsonl"
     rows = [{"type": "session_meta", "payload": {"id": "s", "source": "exec"}},
             {"type": "turn_context", "payload": {"model": "test"}},
-            {"type": "event_msg", "payload": {"type": "token_count", "info": {
-                "total_token_usage": values}}}]
+            {"type": "token_usage_record", "payload": {"thread_id": "s", "thread_token_usage": {
+                "reasoning_output_tokens": 0, "total_tokens": 2, **values}}}]
     rollout.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     report = analyze_transcript(transcript, codex_rollouts=[rollout])["codex_workers"]
     assert report["files"][0]["usage"] == "UNKNOWN"

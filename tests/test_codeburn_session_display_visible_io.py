@@ -71,7 +71,7 @@ def test_codex_session_display_shows_visible_io_sum_when_env_enabled(
     assert "不是帳單真值 | 不是效率指標 | 不可跨 provider 比較" in captured.out
 
 
-def test_codex_session_display_visible_io_sum_keeps_missing_field_null(
+def test_codex_session_display_legacy_missing_field_keeps_g4_zero_default(
     tmp_path,
     capsys,
     monkeypatch,
@@ -84,8 +84,8 @@ def test_codex_session_display_visible_io_sum_keeps_missing_field_null(
     display("codex-session", summary, conn=None)
 
     captured = capsys.readouterr()
-    assert summary["visible_io_token_sum"] is None
-    assert summary["visible_io_missing_field_reason"] == "missing_or_invalid_cumulative_usage"
+    assert summary["visible_io_token_sum"] == 120
+    assert summary["visible_io_missing_field_reason"] is None
     assert "範圍: 單一 transcript/session，不是全部 run 總和" in captured.out
-    assert "可見 I/O token 加總: UNKNOWN | Class C 觀測值" in captured.out
-    assert "missing_field_policy=null_not_zero reason=missing_or_invalid_cumulative_usage" in captured.out
+    assert "可見 I/O token 加總: 120 | Class C 觀測值" in captured.out
+    assert "missing_field_policy=" not in captured.out

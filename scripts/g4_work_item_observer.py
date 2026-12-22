@@ -100,11 +100,7 @@ def _codex_thread_usage(payload: dict[str, Any], rollout_id: str) -> dict[str, i
     """Bind thread totals to the rollout ID. Subagents share their parent's session_id."""
     if payload.get("thread_id") != rollout_id:
         return None
-    return _codex_cumulative_usage(payload.get("thread_token_usage"))
-
-
-def _codex_cumulative_usage(raw: Any) -> dict[str, int] | None:
-    """Validate either cumulative format before normalization can fill missing fields."""
+    raw = payload.get("thread_token_usage")
     fields = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens")
     if not isinstance(raw, dict) or any(type(raw.get(key)) is not int or raw[key] < 0 for key in fields):
         return None
@@ -184,7 +180,6 @@ def parse_codex_rollout_dirs(
         token_events = 0
         non_monotonic = False
         invalid_native_usage = False
-        invalid_legacy_usage = False
         corrupt_lines = 0
 
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -225,12 +220,9 @@ def parse_codex_rollout_dirs(
                     snapshots[total] = None
             elif kind == "event_msg" and payload.get("type") == "token_count":
                 info = payload.get("info")
-                if not isinstance(info, dict) or "total_token_usage" not in info:
+                if not isinstance(info, dict) or not isinstance(info.get("total_token_usage"), dict):
                     continue
-                usage = _codex_cumulative_usage(info["total_token_usage"])
-                if usage is None:
-                    invalid_legacy_usage = True
-                    continue
+                usage = _normalize_usage(info["total_token_usage"])
             else:
                 continue
 
@@ -258,8 +250,6 @@ def parse_codex_rollout_dirs(
             anomalies.append(f"non_monotonic_token_count:{session_id}:{ref}")
         if invalid_native_usage:
             anomalies.append(f"invalid_native_thread_usage:{session_id}:{ref}")
-        if invalid_legacy_usage:
-            anomalies.append(f"invalid_legacy_token_usage:{session_id}:{ref}")
         if token_events == 0:
             anomalies.append(f"missing_token_count:{session_id}:{ref}")
         if not models:

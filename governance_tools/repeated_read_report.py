@@ -520,16 +520,15 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
     result["usage"]["usage_conflicting_message_ids"] = len(conflicting_usage_ids)
     result["ci_wait"]["polling_turns"] = sum(bool(items) and all(items) for items in turns.values())
     workers = result["codex_workers"]
-    fields = tuple(workers["totals"])
 
     def codex_usage(paths):
-        # G4 owns cumulative selection, thread binding and cross-file/session deduplication.
         try:
             parsed = parse_codex_rollout_dirs([Path(p) for p in paths])
+            if parsed["parsed_files_valid"]:
+                return {key: parsed["known_totals"][key] for key in workers["totals"]}
         except (OSError, ValueError, RecursionError):
-            return None
-        return ({key: parsed["known_totals"][key] for key in fields}
-                if parsed["parsed_files_valid"] else None)
+            pass
+        return None
 
     rollout_paths = list(codex_rollouts or ())
     for rollout_path in rollout_paths:
@@ -538,8 +537,8 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
                                  "usage": values if values is not None else "UNKNOWN",
                                  **({"reason": "missing or invalid G4 cumulative usage"}
                                     if values is None else {})})
-    # Parse the complete set together: summing file summaries counts resumed sessions twice.
-    workers["totals"] = codex_usage(rollout_paths) or dict.fromkeys(fields)
+    if rollout_paths:
+        workers["totals"] = codex_usage(rollout_paths) or dict.fromkeys(workers["totals"])
     result["top"] = [
         dict(path=key, **counts)
         for key, counts in sorted(result["paths"].items(),
