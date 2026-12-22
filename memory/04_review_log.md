@@ -6416,3 +6416,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: reviewer reran the three focused test files at a4a41e46, 313 passed, 4 skipped; removing the hook failed 53 tests. The depth boundary was reproduced on Python 3.12.14 only.
 - Next action: Re-review against the amended spec.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:d90bed87906ac7c06cbf6e97a42d1075d29bf9198c64cbbfe1f7ae6d63420490 -->
+### Canonical memory checkpoint — cli-20261222-180901
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `d90bed87906ac7c06cbf6e97a42d1075d29bf9198c64cbbfe1f7ae6d63420490`
+- Commit binding: `dfbda0f2` (bound)
+- Record: Merged #567 (HEAD 6e42712d, merge dfbda0f2) under the Owner's approval after green CI. Final independent review: ACCEPT 6e42712d against the amended spec, which accepts a parse-depth limit about one level lower.
+- Validation boundary: PASS: #567 CI run https://github.com/Gavin0099/ai-governance-framework/actions/runs/51015999131 succeeded at 6e42712d
+- Next action: 12-hour four-lane work package.
+- PLAN reconciliation: `not_applicable`

@@ -905,3 +905,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: bf05e34e
 - Test evidence: 313 passed, 4 skipped (symlink privilege) in the three focused test files; 53 of the new cases failed before the fix.
 - Daily record: memory/2026-12-22.md (memory_record, commit bf05e34e)
+
+## CANDIDATE / UNREVIEWED: Separate usage parsers drifted and misreported cost (2026-12-22)
+- Root cause: `repeated_read_report.py` and `codeburn_session_display.py` kept their own token arithmetic. CodeBurn added every streamed record of one Claude message, and neither read Codex native thread usage.
+- Fix: Both call the existing parsers in `scripts/g4_work_item_observer.py`. Missing or invalid usage is UNKNOWN, not zero. Rows already stored in a CodeBurn database are not repaired.
+- Fix commit: 4784c652
+- Test evidence: 190 passed, 1 skipped in five related test files; 19 new cases failed before the fix. On 14 local Claude sessions the output total fell from 28,032,071 to 12,662,842 tokens.
+- Daily record: memory/2026-12-22.md (memory_record, commit 4784c652)
