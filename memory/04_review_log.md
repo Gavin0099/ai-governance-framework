@@ -6483,3 +6483,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 482 passed, 1 skipped in the usage and CodeBurn test files at aa7edcc8 (author run); 42 cases failed before the fix. CI pending.
 - Next action: Exact-HEAD re-review, open PR, T0 watch for CI, Owner merge approval.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:fbae36fe24fc302938e764b73db5a4387befc3a58795a1c2ae0812929fc2ba48 -->
+### Canonical memory checkpoint — cli-20261222-204552
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `fbae36fe24fc302938e764b73db5a4387befc3a58795a1c2ae0812929fc2ba48`
+- Commit binding: `d521d6ec` (bound)
+- Record: Merged #568 (HEAD e51e18b6, merge 0a27f8f2) under the Owner's approval after green CI; final independent review ACCEPT e51e18b6. Independent review of #569 at d427796f: ACCEPT. The Owner pre-approved merging #569 after the records conflict is resolved, if the conflict touches records only, the re-review accepts and CI is green. main was merged into the branch; only memory files conflicted and both sides were kept.
+- Validation boundary: PASS: #568 CI run https://github.com/Gavin0099/ai-governance-framework/actions/runs/51050225553 and #569 CI run https://github.com/Gavin0099/ai-governance-framework/actions/runs/51052240446 succeeded; the merged head still needs its own CI run
+- Next action: Scoped re-review of the merged head, T0 watch for CI, then merge #569.
+- PLAN reconciliation: `not_applicable`
