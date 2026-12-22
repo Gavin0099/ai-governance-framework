@@ -885,7 +885,7 @@ mechanism checks another, with the green result read as evidence for the prose.
   - Daily record: memory/2026-12-22.md (memory_record, commit 65205a0d)
 
 ## CANDIDATE / UNREVIEWED: Codex Desktop hook cannot read native spawn task text (2026-12-22)
-- Root cause: In Codex Desktop `0.179.0-alpha.5.1`, PreToolUse fires for `spawn_agent` but `tool_input.message` is encrypted. Text classification always falls back, so `--enable-codex-model-select` keeps the native arguments without notice and the child inherits the parent profile. Other versions are unverified.
+- Root cause: In Codex Desktop `0.179.0-alpha.5.1`, PreToolUse fires for `spawn_agent` but `tool_input.message` is encrypted. In the three observed calls (no explicit profile, no Task Packet binding), text classification had nothing readable to classify, so `--enable-codex-model-select` kept the native arguments without notice and each child ran the parent profile. Explicit profiles are kept as passed. The native Task Packet binding and other versions are unverified.
 - Fix: Pass `model` and `reasoning_effort` explicitly on every native spawn (`.agent/model-routing.md`). A test pins that ciphertext-shaped text is not rewritten. The hook is unchanged.
 - Fix commit: ed0de2c02f4a6ac812b1b96e63c2428f5372213e
 - Test evidence: 1456 passed, 1 skipped at the fix commit; native test in https://github.com/Gavin0099/ai-governance-framework/issues/401#issuecomment-7934718897.

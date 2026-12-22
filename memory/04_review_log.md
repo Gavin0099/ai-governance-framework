@@ -6361,3 +6361,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: reviewer ran 38 new cases forward and reversed; #563 CI required checks green at 51d55a7f
 - Next action: Independent review of docs/401-codex-explicit-model, then Owner merge approval.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:3830a313c79ed21b82cc7641935b62f18a8eb9ed66a32228822e67ddf1a934f9 -->
+### Canonical memory checkpoint — cli-20261222-110940
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `3830a313c79ed21b82cc7641935b62f18a8eb9ed66a32228822e67ddf1a934f9`
+- Commit binding: `c36c2c0f` (bound)
+- Record: Independent review (Codex gpt-6.1-sol) of c36c2c0f: ACCEPT_WITH_FIXES, no blocking. Both reviewer mutations caught (rewriting on fallback; never rewriting). Exported hook capture and session fields support the doc wording; the seven explicit-profile calls rest on the published tally and were not re-verified individually. Should-fix: the KB entry said always falls back; now limited to the three observed calls.
+- Validation boundary: PASS: reviewer ran tests/test_shared_tool_hook.py, 205 passed, 1 skipped
+- Next action: Scoped exact-HEAD re-review, open PR, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
