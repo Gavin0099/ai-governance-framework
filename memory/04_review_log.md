@@ -6449,3 +6449,48 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 345 passed, 4 skipped in the three focused test files at 8bc5ee09 (author run). Python 3.11 not run locally; CI pending.
 - Next action: Final exact-HEAD review, open PR, T0 watch for CI, Owner merge approval.
 - PLAN reconciliation: `not_applicable`
+
+
+<!-- memory_record_projection:review-log:d90bed87906ac7c06cbf6e97a42d1075d29bf9198c64cbbfe1f7ae6d63420490 -->
+### Canonical memory checkpoint — cli-20261222-180901
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `d90bed87906ac7c06cbf6e97a42d1075d29bf9198c64cbbfe1f7ae6d63420490`
+- Commit binding: `dfbda0f2` (bound)
+- Record: Merged #567 (HEAD 6e42712d, merge dfbda0f2) under the Owner's approval after green CI. Final independent review: ACCEPT 6e42712d against the amended spec, which accepts a parse-depth limit about one level lower.
+- Validation boundary: PASS: #567 CI run https://github.com/Gavin0099/ai-governance-framework/actions/runs/51015999131 succeeded at 6e42712d
+- Next action: 12-hour four-lane work package.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:3ef1801ec1a7ee1100cb92c55f08e6b59496fa602e89ffc10cc9f8233fa5c958 -->
+### Canonical memory checkpoint — cli-20261222-191758
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `3ef1801ec1a7ee1100cb92c55f08e6b59496fa602e89ffc10cc9f8233fa5c958`
+- Commit binding: `b3896e4c` (bound)
+- Record: Independent review (Codex gpt-6.1-sol) of a5ca0493: CHANGES_REQUESTED, three blocking (a null event invalidated a whole session through a G4 change; repeated-read kept its own Claude arithmetic; a codeburn-only copy failed to start), three should-fix and one nit. Resolution in b3896e4c: G4 restored to its previous bytes; repeated-read Claude totals measured equal to G4 on 12 local sessions, so left as is; the codeburn-only copy starts and reports UNKNOWN; known values stay visible and are marked incomplete; whole-file rereads are accepted for these manual tools.
+- Validation boundary: PASS: 441 passed, 1 skipped in the usage and CodeBurn test files at b3896e4c (author run). Local session comparisons are not archived. CI pending.
+- Next action: Exact-HEAD re-review, open PR, T0 watch for CI, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:cb8a80cb1f57835d0a491c6a8d7e2aa329b43596f5b96864ebcfe37015459308 -->
+### Canonical memory checkpoint — cli-20261222-195203
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `cb8a80cb1f57835d0a491c6a8d7e2aa329b43596f5b96864ebcfe37015459308`
+- Commit binding: `aa7edcc8` (bound)
+- Record: Independent re-review (Codex gpt-6.1-sol) of 680ff3a5: CHANGES_REQUESTED, one blocking: a missing legacy Codex input or output count was shown as zero, and an existing test had been changed to accept it. The earlier record's claim that unknown usage is no longer shown as zero was wrong for this case. aa7edcc8 restores the test and reports UNKNOWN in both tools; G4 stays unchanged.
+- Validation boundary: PASS: 482 passed, 1 skipped in the usage and CodeBurn test files at aa7edcc8 (author run); 42 cases failed before the fix. CI pending.
+- Next action: Exact-HEAD re-review, open PR, T0 watch for CI, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:fbae36fe24fc302938e764b73db5a4387befc3a58795a1c2ae0812929fc2ba48 -->
+### Canonical memory checkpoint — cli-20261222-204552
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `fbae36fe24fc302938e764b73db5a4387befc3a58795a1c2ae0812929fc2ba48`
+- Commit binding: `d521d6ec` (bound)
+- Record: Merged #568 (HEAD e51e18b6, merge 0a27f8f2) under the Owner's approval after green CI; final independent review ACCEPT e51e18b6. Independent review of #569 at d427796f: ACCEPT. The Owner pre-approved merging #569 after the records conflict is resolved, if the conflict touches records only, the re-review accepts and CI is green. main was merged into the branch; only memory files conflicted and both sides were kept.
+- Validation boundary: PASS: #568 CI run https://github.com/Gavin0099/ai-governance-framework/actions/runs/51050225553 and #569 CI run https://github.com/Gavin0099/ai-governance-framework/actions/runs/51052240446 succeeded; the merged head still needs its own CI run
+- Next action: Scoped re-review of the merged head, T0 watch for CI, then merge #569.
+- PLAN reconciliation: `not_applicable`

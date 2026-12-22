@@ -528,15 +528,48 @@ def test_ci_wait_deep_substitution_is_unparsed(tmp_path):
     {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": "1"},
     {"input_tokens": 1, "cached_input_tokens": 0},
 ])
-def test_codex_invalid_last_usage_is_unknown(tmp_path, values):
+def test_codex_invalid_native_usage_is_unknown(tmp_path, values):
     transcript = _write_transcript(tmp_path, [])
     rollout = tmp_path / "rollout.jsonl"
-    rollout.write_text(json.dumps({"payload": {"type": "token_count", "info": {
-        "total_token_usage": values}}}), encoding="utf-8")
+    rows = [{"type": "session_meta", "payload": {"id": "s", "source": "exec"}},
+            {"type": "turn_context", "payload": {"model": "test"}},
+            {"type": "token_usage_record", "payload": {"thread_id": "s", "thread_token_usage": {
+                "reasoning_output_tokens": 0, "total_tokens": 2, **values}}}]
+    rollout.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     report = analyze_transcript(transcript, codex_rollouts=[rollout])["codex_workers"]
     assert report["files"][0]["usage"] == "UNKNOWN"
     assert report["files"][0]["reason"]
-    assert all(value == 0 for value in report["totals"].values())
+    assert all(value is None for value in report["totals"].values())
+
+
+@pytest.mark.parametrize("field", ["input_tokens", "output_tokens"])
+@pytest.mark.parametrize("damage", ["missing", None, "2", 2.5, True, -1])
+@pytest.mark.parametrize("directory", [False, True])
+def test_codex_legacy_missing_io_poison_file_and_total(tmp_path, field, damage, directory):
+    transcript = _write_transcript(tmp_path, [])
+    rollouts = tmp_path / "rollouts"
+    rollouts.mkdir()
+    usage = {"input_tokens": 120, "cached_input_tokens": 3, "output_tokens": 2,
+             "reasoning_output_tokens": 0, "total_tokens": 122}
+    header = [{"type": "session_meta", "payload": {"id": "s", "source": "exec"}},
+              {"type": "turn_context", "payload": {"model": "test"}}]
+    def write(path, values):
+        rows = [*header, {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": values}}}]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    known = tmp_path / "known.jsonl"
+    write(known, usage)
+    if damage == "missing":
+        del usage[field]
+    else:
+        usage[field] = damage
+    damaged = rollouts / "damaged.jsonl"
+    write(damaged, usage)
+    report = analyze_transcript(transcript, codex_rollouts=[known, rollouts if directory else damaged])["codex_workers"]
+    assert report["files"][0]["usage"]["output_tokens"] == 2
+    assert report["files"][1]["usage"] == "UNKNOWN"
+    assert report["files"][1]["reason"]
+    assert all(value is None for value in report["totals"].values())
 
 
 def test_conflicting_usage_counts_each_id_once_and_keeps_first(tmp_path):
@@ -554,16 +587,20 @@ def test_codex_rollout_and_cli_formats(tmp_path):
     rollout = tmp_path / "rollout.jsonl"
     empty = tmp_path / "empty.jsonl"
     def row(amount):
-        return {"payload": {"type": "token_count", "info": {"total_token_usage": {
-            "input_tokens": amount, "cached_input_tokens": 3, "output_tokens": 2}}}}
-    rollout.write_text(json.dumps(row(5)) + "\n" + json.dumps(row(10)) + "\n", encoding="utf-8")
+        return {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {
+            "input_tokens": amount, "cached_input_tokens": 3, "output_tokens": 2,
+            "reasoning_output_tokens": 0, "total_tokens": amount + 2}}}}
+    rows = [{"type": "session_meta", "payload": {"id": "s", "source": "exec"}},
+            {"type": "turn_context", "payload": {"model": "test"}}, row(5), row(10)]
+    rollout.write_text("".join(json.dumps(item) + "\n" for item in rows), encoding="utf-8")
     empty.write_text('{}\n', encoding="utf-8")
     args = (str(transcript), "--codex-rollout", str(rollout), "--codex-rollout", str(empty))
     proc = _cli(*args, "--format", "json")
     assert proc.returncode == 0, proc.stderr
     data = json.loads(proc.stdout)["codex_workers"]
-    assert data["totals"] == {"input_tokens": 10, "cached_input_tokens": 3,
-                              "output_tokens": 2, "uncached_input_tokens": 7}
+    assert data["files"][0]["usage"] == {"input_tokens": 10, "cached_input_tokens": 3,
+                                        "output_tokens": 2, "uncached_input_tokens": 7}
+    assert all(value is None for value in data["totals"].values())
     assert data["files"][1]["usage"] == "UNKNOWN"
     human = _cli(*args, "--format", "human")
     assert human.returncode == 0, human.stderr
