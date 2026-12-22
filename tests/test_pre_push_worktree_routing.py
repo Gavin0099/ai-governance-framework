@@ -46,7 +46,7 @@ def framework(tmp_path):
     return main, linked
 
 
-def invoke(repo, installed, extra_env=None):
+def invoke(repo, installed, extra_env=None, updates=''):
     hook_dir = Path(git(repo, 'rev-parse', '--git-path', 'hooks'))
     if not hook_dir.is_absolute():
         hook_dir = repo / hook_dir
@@ -59,7 +59,372 @@ def invoke(repo, installed, extra_env=None):
     # A path both bash and Python resolve, for the consumer smoke log.
     env['TMPDIR'] = Path(tempfile.gettempdir()).as_posix()
     env.update(extra_env or {})
-    return subprocess.run([BASH, hook.as_posix()], cwd=repo, env=env, input='', capture_output=True, text=True, timeout=30)
+    return subprocess.run([BASH, hook.as_posix()], cwd=repo, env=env, input=updates, capture_output=True, text=True, encoding='utf-8', timeout=30)
+
+
+IDENTITY_CONFIG = 'governance/external-tree-inventory-guard.json'
+
+
+def identity_config(repo):
+    write(repo / IDENTITY_CONFIG,
+        '{"schema":"external-tree-inventory-guard-identities.v1","repository_identities":["@repository-root"]}\n')
+
+
+@pytest.fixture
+def consumer_worktrees(tmp_path):
+    """The installing checkout is linked; the pushed branch predates governance."""
+    main = tmp_path / 'consumer 主目錄'
+    init(main)
+    write(main / 'README', 'consumer\n')
+    git(main, 'add', 'README')
+    git(main, 'commit', '-m', 'before governance')
+    owner = tmp_path / 'governance 配置'
+    target = tmp_path / 'target 工作樹'
+    git(main, 'worktree', 'add', '--detach', str(owner), 'HEAD')
+    git(main, 'worktree', 'add', '--detach', str(target), 'HEAD')
+    identity_config(owner)
+    git(owner, 'add', IDENTITY_CONFIG)
+    git(owner, 'commit', '-m', 'committed identity config')
+    installed = owner / 'vendor/framework'
+    write(installed / 'scripts/lib/python.sh', 'set_python_cmd() { PYTHON_CMD=("$AI_GOVERNANCE_PYTHON"); }\n')
+    guard = installed / 'governance_tools/external_tree_inventory_guard.py'
+    guard.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / 'governance_tools/external_tree_inventory_guard.py', guard)
+    runtime(installed, 0)
+    return main, owner, target, installed
+
+
+def consumer_push(target, installed, repository=None, extra_env=None):
+    import json
+
+    if repository is not None:
+        write(target / 'inventory.json', '// inventory\n' + json.dumps({
+            'repository': repository,
+            'entries': [{'path': f'x/{i}', 'oid': f'{i:040x}'} for i in range(120)],
+        }))
+        git(target, 'add', 'inventory.json')
+        git(target, 'commit', '-m', 'inventory')
+    tip = git(target, 'rev-parse', 'HEAD')
+    return invoke(target, installed, extra_env,
+        f'refs/heads/new {tip} refs/heads/new {"0" * 40}\n')
+
+
+@pytest.mark.parametrize('repository', [None, 'target', 'outside/private-consumer'])
+def test_consumer_missing_config_uses_installing_linked_worktree(consumer_worktrees, repository):
+    _main, owner, target, installed = consumer_worktrees
+    if repository == 'target':
+        repository = target.as_posix()
+    result = consumer_push(target, installed, repository)
+    assert 'using repository identity config' in result.stderr, result.stderr
+    assert owner.name in result.stderr
+    assert (result.returncode == 0) == (repository != 'outside/private-consumer'), (result.stdout, result.stderr)
+    assert ('status: BLOCKED' in result.stdout) == (repository == 'outside/private-consumer')
+
+
+@pytest.mark.parametrize('override', [False, True])
+def test_consumer_main_config_is_fallback_or_override_only_source(consumer_worktrees, override):
+    main, owner, target, installed = consumer_worktrees
+    identity_config(main)
+    git(main, 'add', IDENTITY_CONFIG)
+    git(main, 'commit', '-m', 'main config')
+    if not override:
+        git(owner, 'rm', IDENTITY_CONFIG)
+        git(owner, 'commit', '-m', 'no installing config')
+    result = consumer_push(target, installed, extra_env={
+        'AI_GOVERNANCE_FRAMEWORK_ROOT': installed.as_posix()} if override else None)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert main.name in result.stderr
+    assert owner.name not in result.stderr
+
+
+def test_consumer_installing_config_precedes_main(consumer_worktrees):
+    main, owner, target, installed = consumer_worktrees
+    write(main / IDENTITY_CONFIG, '{broken')
+    git(main, 'add', IDENTITY_CONFIG)
+    git(main, 'commit', '-m', 'bad main config')
+    result = consumer_push(target, installed)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert owner.name in result.stderr
+
+
+@pytest.mark.parametrize('main_config', ['missing', 'invalid'])
+def test_consumer_nested_installing_worktree_precedes_main(consumer_worktrees, main_config):
+    main, owner, target, installed = consumer_worktrees
+    nested = main / '.claude/worktrees/governance 配置'
+    nested.parent.mkdir(parents=True)
+    git(main, 'worktree', 'move', str(owner), str(nested))
+    installed = nested / installed.relative_to(owner)
+    if main_config == 'invalid':
+        write(main / IDENTITY_CONFIG, '{broken')
+        git(main, 'add', IDENTITY_CONFIG)
+        git(main, 'commit', '-m', 'bad main config')
+    result = consumer_push(target, installed)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert f'using repository identity config: {nested.as_posix()}/{IDENTITY_CONFIG}' in result.stderr
+    assert f'using repository identity config: {main.as_posix()}/{IDENTITY_CONFIG}' not in result.stderr
+
+
+def test_consumer_ignores_missing_prunable_worktree(consumer_worktrees, tmp_path):
+    main, owner, target, installed = consumer_worktrees
+    removed = tmp_path / 'removed worktree'
+    git(main, 'worktree', 'add', '--detach', str(removed), 'HEAD')
+    shutil.rmtree(removed)
+    listing = git(main, 'worktree', 'list', '--porcelain')
+    assert f'worktree {removed.as_posix()}\n' in listing
+    assert 'prunable ' in listing
+    result = consumer_push(target, installed)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert 'using repository identity config' in result.stderr
+    assert owner.name in result.stderr
+
+
+def test_consumer_accepts_clean_autocrlf_source(consumer_worktrees):
+    main, owner, target, installed = consumer_worktrees
+    git(main, 'config', 'core.autocrlf', 'true')
+    config = owner / IDENTITY_CONFIG
+    config.unlink()
+    git(owner, 'checkout', '--', IDENTITY_CONFIG)
+    assert git(owner, 'config', 'core.autocrlf') == 'true'
+    assert b'\r\n' in config.read_bytes()
+    blob = subprocess.check_output(['git', '-C', str(owner), 'show', f'HEAD:{IDENTITY_CONFIG}'])
+    assert b'\r\n' not in blob and blob.endswith(b'\n')
+    assert git(owner, 'status', '--porcelain', '--', IDENTITY_CONFIG) == ''
+    result = consumer_push(target, installed)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert 'using repository identity config' in result.stderr
+    assert owner.name in result.stderr
+
+
+@pytest.mark.parametrize('flag', ['--assume-unchanged', '--skip-worktree'])
+def test_consumer_autocrlf_still_rejects_hidden_source_changes(consumer_worktrees, flag):
+    main, owner, target, installed = consumer_worktrees
+    git(main, 'config', 'core.autocrlf', 'true')
+    config = owner / IDENTITY_CONFIG
+    config.unlink()
+    git(owner, 'checkout', '--', IDENTITY_CONFIG)
+    assert b'\r\n' in config.read_bytes()
+    git(owner, 'update-index', flag, IDENTITY_CONFIG)
+    config.write_bytes(config.read_bytes().replace(b'\r\n', b' \r\n'))
+    assert git(owner, 'status', '--porcelain', '--', IDENTITY_CONFIG) == ''
+    result = consumer_push(target, installed)
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert 'bytes differ from HEAD' in result.stderr
+    assert 'using repository identity config' not in result.stderr
+
+
+def test_consumer_locked_detached_installing_worktree_is_usable(consumer_worktrees):
+    main, owner, target, installed = consumer_worktrees
+    git(main, 'worktree', 'lock', str(owner))
+    listing = git(main, 'worktree', 'list', '--porcelain')
+    assert 'detached\nlocked' in listing
+    result = consumer_push(target, installed)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert 'using repository identity config' in result.stderr
+    assert owner.name in result.stderr
+
+
+@pytest.mark.parametrize('state', ['dirty', 'staged', 'assume_unchanged', 'missing', 'directory',
+                                 'invalid', 'symlink', 'head_symlink', 'governance_symlink', 'index_error'])
+def test_consumer_rejects_unusable_source_without_trying_main(consumer_worktrees, state):
+    main, owner, target, installed = consumer_worktrees
+    identity_config(main)
+    git(main, 'add', IDENTITY_CONFIG)
+    git(main, 'commit', '-m', 'valid main fallback')
+    config = owner / IDENTITY_CONFIG
+    if state in ('dirty', 'staged', 'assume_unchanged', 'invalid'):
+        if state == 'assume_unchanged':
+            git(owner, 'update-index', '--assume-unchanged', IDENTITY_CONFIG)
+        write(config, '{invalid' if state == 'invalid' else config.read_text() + ' ')
+        if state in ('staged', 'invalid'):
+            git(owner, 'add', IDENTITY_CONFIG)
+        if state == 'invalid':
+            git(owner, 'commit', '-m', 'invalid config')
+    elif state == 'head_symlink':
+        oid = git(owner, 'rev-parse', f'HEAD:{IDENTITY_CONFIG}')
+        git(owner, 'update-index', '--cacheinfo', f'120000,{oid},{IDENTITY_CONFIG}')
+        git(owner, 'commit', '-m', 'nonregular committed config')
+    elif state == 'index_error':
+        Path(git(owner, 'rev-parse', '--git-path', 'index')).write_bytes(b'corrupt index')
+    elif state == 'governance_symlink':
+        outside = owner.parent / 'outside governance'
+        (owner / 'governance').rename(outside)
+        try:
+            (owner / 'governance').symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f'symlink unavailable: {exc}')
+    else:
+        config.unlink()
+        if state == 'directory':
+            config.mkdir()
+        if state == 'symlink':
+            try:
+                config.symlink_to(main / IDENTITY_CONFIG)
+            except OSError as exc:
+                pytest.skip(f'symlink unavailable: {exc}')
+    result = consumer_push(target, installed)
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert 'runtime-governance smoke: PASS' not in result.stdout
+
+
+@pytest.mark.parametrize('tracked', ['head', 'index'])
+def test_consumer_target_tracked_then_deleted_cannot_borrow_config(consumer_worktrees, tracked):
+    _main, _owner, target, installed = consumer_worktrees
+    identity_config(target)
+    git(target, 'add', IDENTITY_CONFIG)
+    if tracked == 'head':
+        git(target, 'commit', '-m', 'target config')
+    (target / IDENTITY_CONFIG).unlink()
+    result = consumer_push(target, installed)
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert 'using repository identity config' not in result.stderr
+
+
+def test_consumer_target_index_query_failure_does_not_borrow(consumer_worktrees):
+    _main, _owner, target, installed = consumer_worktrees
+    Path(git(target, 'rev-parse', '--git-path', 'index')).write_bytes(b'corrupt index')
+    result = invoke(target, installed)
+    assert result.returncode != 0
+    assert 'using repository identity config' not in result.stderr
+    assert 'cannot resolve repository identity config' in result.stderr
+
+
+@pytest.mark.parametrize('state', ['invalid', 'jsonc', 'dangling_symlink', 'governance_symlink'])
+def test_consumer_existing_target_config_never_borrows(consumer_worktrees, state):
+    _main, _owner, target, installed = consumer_worktrees
+    config = target / IDENTITY_CONFIG
+    if state in ('invalid', 'jsonc'):
+        identity_config(target)
+        write(config, '{invalid' if state == 'invalid' else '// config\n' + config.read_text())
+    else:
+        config.parent.mkdir()
+        try:
+            if state == 'dangling_symlink':
+                config.symlink_to(target / 'absent.json')
+            else:
+                config.parent.rmdir()
+                config.parent.symlink_to(target / 'absent', target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f'symlink unavailable: {exc}')
+    result = consumer_push(target, installed)
+    assert result.returncode != 0
+    assert 'using repository identity config' not in result.stderr
+
+
+@pytest.mark.parametrize('external,override', [(False, False), (True, False), (False, True)])
+def test_consumer_no_committed_source_explains_remedy(consumer_worktrees, tmp_path, external, override):
+    _main, owner, target, installed = consumer_worktrees
+    if external:
+        separate = tmp_path / 'external framework'
+        shutil.copytree(installed, separate)
+        installed = separate
+    else:
+        git(owner, 'rm', IDENTITY_CONFIG)
+        git(owner, 'commit', '-m', 'no source config')
+    result = consumer_push(target, installed, extra_env={
+        'AI_GOVERNANCE_FRAMEWORK_ROOT': installed.as_posix()} if override else None)
+    assert result.returncode != 0
+    assert 'commit' in result.stderr and 'main worktree' in result.stderr, result.stderr
+
+
+def test_consumer_nonlinked_missing_config_keeps_existing_failure(consumer_worktrees):
+    main, _owner, _target, installed = consumer_worktrees
+    result = consumer_push(main, installed)
+    assert result.returncode != 0
+    assert 'using repository identity config' not in result.stderr
+    assert 'repository identity config is unreadable' in result.stderr
+
+
+def test_consumer_cross_worktree_queries_clear_git_selectors_on_git_only_path(consumer_worktrees):
+    _main, _owner, target, installed = consumer_worktrees
+    index = Path(git(target, 'rev-parse', '--git-path', 'index'))
+    if not index.is_absolute():
+        index = target / index
+    result = consumer_push(target, installed, extra_env={
+        'GIT_DIR': git(target, 'rev-parse', '--absolute-git-dir'),
+        'GIT_INDEX_FILE': str(index), 'PATH': str(Path(shutil.which('git')).parent),
+    })
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert 'using repository identity config' in result.stderr
+
+
+def test_consumer_framework_path_prefix_requires_directory_boundary(consumer_worktrees):
+    main, owner, target, installed = consumer_worktrees
+    # /owner and /owner-x are registered worktrees, but only /owner-x contains
+    # the recorded framework. A raw prefix comparison would pick /owner.
+    sibling = owner.with_name(owner.name + '-x')
+    git(main, 'worktree', 'add', '--detach', str(sibling), 'HEAD')
+    separate = sibling / 'vendor/framework'
+    shutil.copytree(installed, separate)
+    result = consumer_push(target, separate)
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert 'using repository identity config' not in result.stderr
+    assert 'main worktree' in result.stderr
+
+
+@pytest.mark.parametrize('has_source', [False, True])
+def test_consumer_bare_primary_is_not_a_config_source(consumer_worktrees, tmp_path, has_source):
+    main, owner, _target, installed = consumer_worktrees
+    bare = tmp_path / 'bare.git'
+    git(main, 'clone', '--bare', str(owner), str(bare))
+    target = tmp_path / 'bare linked'
+    git(bare, 'worktree', 'add', '--detach', str(target), git(main, 'rev-parse', 'HEAD'))
+    # Even a file planted in the bare directory is not a main worktree source.
+    identity_config(bare)
+    if has_source:
+        source = tmp_path / 'bare installing worktree'
+        git(bare, 'worktree', 'add', '--detach', str(source), git(owner, 'rev-parse', 'HEAD'))
+        separate = source / 'vendor/framework'
+        shutil.copytree(installed, separate)
+        installed = separate
+    result = consumer_push(target, installed)
+    if has_source:
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert 'using repository identity config' in result.stderr
+        assert source.name in result.stderr
+    else:
+        assert result.returncode != 0
+        assert 'using repository identity config' not in result.stderr
+        assert 'main worktree' in result.stderr
+
+
+def test_consumer_nested_bare_root_does_not_bind_outer_worktree(consumer_worktrees, tmp_path):
+    main, owner, _target, installed = consumer_worktrees
+    bare = tmp_path / 'bare.git'
+    git(main, 'clone', '--bare', str(owner), str(bare))
+    outer = tmp_path / 'outer worktree'
+    git(bare, 'worktree', 'add', '--detach', str(outer), 'HEAD')
+    nested = outer / '.claude/bare.git'
+    nested.parent.mkdir()
+    bare.rename(nested)
+    git(nested, 'worktree', 'repair', str(outer))
+    target = tmp_path / 'bare target'
+    git(nested, 'worktree', 'add', '--detach', str(target), git(main, 'rev-parse', 'HEAD'))
+    separate = nested / 'vendor/framework'
+    shutil.copytree(installed, separate)
+    result = consumer_push(target, separate)
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert 'using repository identity config' not in result.stderr
+    assert 'main worktree' in result.stderr
+
+
+def test_consumer_source_head_query_failure_does_not_try_main(consumer_worktrees):
+    main, owner, target, installed = consumer_worktrees
+    identity_config(main)
+    git(main, 'add', IDENTITY_CONFIG)
+    git(main, 'commit', '-m', 'valid main fallback')
+    Path(git(owner, 'rev-parse', '--git-path', 'HEAD')).write_text('ref: refs/heads/absent\n')
+    result = consumer_push(target, installed)
+    assert result.returncode != 0
+    assert 'using repository identity config' not in result.stderr
+    assert 'cannot resolve repository identity config' in result.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows path case folding')
+def test_consumer_windows_framework_path_comparison_ignores_case(consumer_worktrees):
+    _main, owner, target, installed = consumer_worktrees
+    result = consumer_push(target, Path(installed.as_posix().swapcase()))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert owner.name in result.stderr
 
 
 @pytest.mark.parametrize('main_exit,candidate_exit', [(1,0), (0,7)])

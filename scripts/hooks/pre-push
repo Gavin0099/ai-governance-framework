@@ -164,6 +164,7 @@ resolve_worktree_framework() (
     printf '%s\n' "$FRAMEWORK_ROOT"
 )
 
+CONFIGURED_FRAMEWORK_ROOT="$FRAMEWORK_ROOT"
 FRAMEWORK_ROOT="$(resolve_worktree_framework pre-push)" || exit 1
 
 if [ ! -d "$FRAMEWORK_ROOT" ]; then
@@ -204,6 +205,112 @@ SNAPSHOT_DIR="$TARGET_REPO_ROOT/memory/governance_snapshots"
 RUNTIME_SCRIPT="$FRAMEWORK_ROOT/scripts/run-runtime-governance.sh"
 EXTERNAL_TREE_GUARD="$FRAMEWORK_ROOT/governance_tools/external_tree_inventory_guard.py"
 EXTERNAL_TREE_IDENTITY_CONFIG="$TARGET_REPO_ROOT/governance/external-tree-inventory-guard.json"
+
+# A branch predating governance may borrow a committed identity configuration,
+# but identities such as @repository-root must still resolve against the target.
+resolve_identity_config() (
+    local relative="governance/external-tree-inventory-guard.json"
+    local target="$TARGET_REPO_ROOT" config="$EXTERNAL_TREE_IDENTITY_CONFIG"
+    local git_dir common head index entry root normalized shared directory mode oid contents
+    local primary="" bound="" bound_length=0 current="" first=yes complete=no source
+    if [ -e "$config" ] || [ -L "$config" ]; then
+        printf '%s\n' "$config"; return
+    fi
+    git_dir="$(git -C "$target" rev-parse --absolute-git-dir)" || return 1
+    common="$(git -C "$target" rev-parse --git-common-dir)" || return 1
+    git_dir="$(cd -- "$git_dir" && pwd -P)" || return 1
+    common="$(cd -- "$target" && cd -- "$common" && pwd -P)" || return 1
+    if [ "$git_dir" = "$common" ]; then
+        printf '%s\n' "$config"; return
+    fi
+    head="$(git --literal-pathspecs -C "$target" ls-tree HEAD -- "$relative")" || return 1
+    index="$(git --literal-pathspecs -C "$target" ls-files --stage -- "$relative")" || return 1
+    if [ -n "$head" ] || [ -n "$index" ]; then
+        printf '%s\n' "$config"; return
+    fi
+    if [ -L "$target/governance" ]; then
+        governance_error "target governance directory is a symlink"; return 1
+    fi
+    identity_git() (
+        local root="$1" variable variables
+        shift
+        variables="$(git rev-parse --local-env-vars)" || return 1
+        for variable in $variables; do unset "$variable"; done
+        GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 git -C "$root" "$@"
+    )
+    normalize_identity_path() (
+        cd -- "$1" || return 1
+        if [ -x /usr/bin/cygpath ]; then
+            /usr/bin/cygpath -am "$(pwd -P)"
+        else
+            pwd -P
+        fi
+    )
+    # nocasematch is available in Bash 3.2; do not use Bash 4 case conversion.
+    if [ -x /usr/bin/cygpath ]; then shopt -s nocasematch; fi
+    shared="$(normalize_identity_path "$CONFIGURED_FRAMEWORK_ROOT")" || return 1
+    while IFS= read -r -d '' entry; do
+        case "$entry" in
+            "worktree "*)
+                current="${entry#worktree }"
+                if [ "$first" = yes ]; then
+                    first=no
+                    if [ -d "$current" ]; then primary="$current"; fi
+                fi
+                # Stale/prunable entries are unavailable, not normalization errors.
+                [ -d "$current" ] || continue
+                normalized="$(normalize_identity_path "$current")" || return 1
+                if [ -z "${AI_GOVERNANCE_FRAMEWORK_ROOT:-}" ] &&
+                   [ "${#normalized}" -gt "$bound_length" ] &&
+                   [[ "$shared" = "$normalized" || "$shared" = "${normalized%/}/"* ]]; then
+                    bound="$current"
+                    bound_length=${#normalized}
+                fi ;;
+            bare)
+                [ "$primary" != "$current" ] || primary=""
+                # Retain the match length: an outer worktree cannot own a bare root.
+                [ "$bound" != "$current" ] || bound="" ;;
+            identity-worktree-query-ok) complete=yes ;;
+        esac
+    done < <(identity_git "$target" worktree list --porcelain -z && printf 'identity-worktree-query-ok\0')
+    [ "$complete" = yes ] || return 1
+    for source in "$bound" "$primary"; do
+        [ -n "$source" ] || continue
+        head="$(identity_git "$source" --literal-pathspecs ls-tree HEAD -- "$relative")" || return 1
+        [ -n "$head" ] || continue
+        IFS=$' \t' read -r mode entry oid contents <<< "$head"
+        root="$(normalize_identity_path "$source")" || return 1
+        directory="$(normalize_identity_path "$source/governance")" || return 1
+        case "$mode" in
+            100644|100755) ;;
+            *) governance_error "source identity config is not a committed regular file: $source/$relative"; return 1 ;;
+        esac
+        if [ ! -f "$source/$relative" ] || [ -L "$source/$relative" ] ||
+           [[ "$directory" != "${root%/}/"* ]] ||
+           ! identity_git "$source" diff --quiet HEAD -- "$relative" ||
+           ! identity_git "$source" diff --cached --quiet HEAD -- "$relative"; then
+            governance_error "source identity config is not committed and unchanged inside its worktree: $source/$relative"
+            return 1
+        fi
+        # diff can skip assume-unchanged/skip-worktree entries; hash the actual
+        # file with Git's path-based clean filters (including CRLF conversion).
+        contents="$(identity_git "$source" hash-object -- "$source/$relative")" || return 1
+        if [ "$contents" != "$oid" ]; then
+            governance_error "source identity config bytes differ from HEAD: $source/$relative"; return 1
+        fi
+        echo "[governance] using repository identity config: $source/$relative" >&2
+        printf '%s\n' "$source/$relative"
+        return
+    done
+    governance_error "repository identity config is missing: commit it on this branch, or commit it in the governance installation worktree or main worktree"
+    # The shared guard owns missing-file failure, as for a non-linked target.
+    printf '%s\n' "$config"
+)
+
+if ! EXTERNAL_TREE_IDENTITY_CONFIG="$(resolve_identity_config)"; then
+    governance_error "cannot resolve repository identity config"
+    exit 1
+fi
 
 if [ ! -f "$RUNTIME_SCRIPT" ]; then
     governance_error "missing runtime governance script: $RUNTIME_SCRIPT"

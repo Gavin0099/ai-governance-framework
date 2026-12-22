@@ -42,6 +42,7 @@ IDENTITY_CONFIG_REL = Path("governance/external-tree-inventory-guard.json")
 REPOSITORY_ROOT_TOKEN = "@repository-root"
 SCANNER_ERROR_EXIT = 4
 _OID_PATTERN = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$")
+_COMMENT_OID_PATTERN = re.compile(r"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{40})(?![0-9a-fA-F])")
 
 _PATH_KEYS = ("path", "repo_path", "relative_path")
 _OID_KEYS = ("oid", "blob_oid", "git_oid")
@@ -146,7 +147,55 @@ def _normalize_repository_identity(value: str) -> str:
     return text.casefold()
 
 
-def decode_json_bytes(raw: bytes) -> Any:
+def _jsonc_text(text: str) -> str | None:
+    """Mask comments and single trailing commas in one linear lexical scan."""
+
+    output = list(text)
+    index = 0
+    previous = ""
+    comma = -1
+    while index < len(text):
+        char = text[index]
+        if char in " \t\r\n":
+            index += 1
+            continue
+        if text.startswith(("//", "/*"), index):
+            start = index
+            if text[index + 1] == "/":
+                index += 2
+                while index < len(text) and text[index] not in "\r\n":
+                    index += 1
+            else:
+                end = text.find("*/", index + 2)
+                if end == -1:
+                    return None
+                index = end + 2
+            if _COMMENT_OID_PATTERN.search(text, start, index):
+                raise ValueError("jsonc_comment_contains_object_id")
+            for position in range(start, index):
+                if text[position] not in "\r\n":
+                    output[position] = " "
+            continue
+        if char in "}]" and comma >= 0:
+            output[comma] = " "
+        comma = index if char == "," and previous and previous not in "[{,:" else -1
+        previous = char
+        index += 1
+        if char == '"':
+            while index < len(text):
+                if text[index] == "\\":
+                    index += 2
+                elif text[index] == '"':
+                    index += 1
+                    break
+                else:
+                    index += 1
+            else:
+                return None
+    return "".join(output)
+
+
+def decode_json_bytes(raw: bytes, *, allow_jsonc: bool = True) -> Any:
     """Decode supported JSON byte encodings without working-tree mediation."""
 
     if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
@@ -159,8 +208,19 @@ def decode_json_bytes(raw: bytes) -> Any:
         encoding = "utf-8"
 
     try:
-        return json.loads(raw.decode(encoding))
-    except (UnicodeError, json.JSONDecodeError) as exc:
+        text = raw.decode(encoding)
+    except UnicodeError as exc:
+        raise ValueError(f"json_unreadable:{type(exc).__name__}") from exc
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        if allow_jsonc:
+            normalized = _jsonc_text(text)
+            if normalized is not None:
+                try:
+                    return json.loads(normalized)
+                except json.JSONDecodeError:
+                    pass
         raise ValueError(f"json_unreadable:{type(exc).__name__}") from exc
 
 
@@ -168,7 +228,7 @@ def load_repository_identity_values(config_path: Path) -> tuple[str, ...]:
     """Load and validate the literal identities without resolving repo-local tokens."""
 
     try:
-        document = decode_json_bytes(config_path.read_bytes())
+        document = decode_json_bytes(config_path.read_bytes(), allow_jsonc=False)
     except OSError as exc:
         raise IdentityConfigError(
             f"repository identity config is unreadable: {config_path}: {type(exc).__name__}"
@@ -557,7 +617,7 @@ def load_historical_json_debt(
     if policy_path.is_symlink() or policy_path.resolve() != expected:
         raise PrePushScanError("historical JSON debt policy must be the fixed private hook file")
     try:
-        document = decode_json_bytes(policy_path.read_bytes())
+        document = decode_json_bytes(policy_path.read_bytes(), allow_jsonc=False)
     except (OSError, ValueError) as exc:
         raise PrePushScanError(f"historical JSON debt policy is unreadable: {exc}") from exc
     if not isinstance(document, dict) or set(document) != {
@@ -958,8 +1018,11 @@ def scan_pre_push_updates(
                 raise PrePushScanError(f"historical JSON debt blob/path is absent from baseline history: {oid} {path}")
         debt_bytes = _read_blob_batch(repository_root, [oid for oid, _ in historical_debt.blobs])
         for oid, _path in historical_debt.blobs:
-            if assess_bytes(debt_bytes[oid], expected_repository_identities=expected_repository_identities,
-                            entry_threshold=entry_threshold).status != STATUS_UNREADABLE:
+            try:
+                decode_json_bytes(debt_bytes[oid], allow_jsonc=False)
+            except ValueError:
+                continue
+            else:
                 raise PrePushScanError(f"historical JSON debt entry is not UNREADABLE: {oid}")
     ordered_oids = sorted(candidates)
     blobs = _read_blob_batch(repository_root, ordered_oids)

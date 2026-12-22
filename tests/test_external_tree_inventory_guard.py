@@ -215,6 +215,90 @@ def test_cli_returns_unreadable_for_unreadable_json(tmp_path: Path, capsys: pyte
     assert output[0]["reason"] == "json_unreadable:JSONDecodeError"
 
 
+@pytest.mark.parametrize("text", [
+    '// heading\n{"a": 1}', '{/* heading */"a": [1, 2, /* end */],}',
+    '{"a": 1,// end\r\n}', '{"a": 1,/* end\r\n */}',
+    '{"url": "https://host/a/*b*/,]", "quote": "\\\"//",}',
+])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_jsonc_comments_trailing_commas_and_strings(text: str, encoding: str) -> None:
+    result = assess_bytes(text.encode(encoding), expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert result.status == STATUS_PASS
+    assert result.reason == "no_bulk_tree_inventory_detected"
+
+
+@pytest.mark.parametrize("raw", [
+    b"[,]", b"[1,,]", b'{"a":,}', b"{,}", b"[/*empty*/,]",
+    b"[1, /*comment*/,]", b'{"a": /*missing*/,}',
+    b"/* unfinished", b'{"a":"unfinished', b'{"a":"escaped\\',
+    b"{\n<<<<<<< HEAD\n}", b"# comment\n{}", b"{'a':1}", b"{a:1}",
+])
+def test_jsonc_does_not_repair_invalid_json(raw: bytes) -> None:
+    result = assess_bytes(raw, expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert result.status == STATUS_UNREADABLE
+    assert result.reason == "json_unreadable:JSONDecodeError"
+
+
+@pytest.mark.parametrize("comment", ["// {}\r\n", "/* {} */"])
+@pytest.mark.parametrize("width,blocked", [(39, False), (40, True), (41, False),
+                                         (63, False), (64, True), (65, False)])
+def test_jsonc_comment_object_ids_are_not_hidden(comment: str, width: int, blocked: bool) -> None:
+    raw = (comment.format("oid=" + "Ab" * (width // 2) + "A" * (width % 2) + ";") + "{}").encode()
+    result = assess_bytes(raw, expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert result.status == (STATUS_UNREADABLE if blocked else STATUS_PASS)
+    if blocked:
+        assert result.reason.startswith("jsonc_comment_contains_object_id")
+
+
+@pytest.mark.parametrize("repository,status", [
+    ("outside/private-consumer", STATUS_BLOCKED), (EXPECTED_REPOSITORY, STATUS_PASS),
+    (None, STATUS_UNATTRIBUTED_BULK_INVENTORY),
+])
+def test_jsonc_uses_existing_inventory_classification(tmp_path: Path, repository, status) -> None:
+    document = {"entries": _entries(120)}
+    if repository is not None:
+        document["repository"] = repository
+    strict = json.dumps(document).encode()
+    jsonc = b"/* metadata */\r\n" + strict[:-1] + b", /* end */}"
+    expected = assess_bytes(strict, expected_repository_identities=[EXPECTED_REPOSITORY])
+    candidate = tmp_path / "inventory.json"
+    candidate.write_bytes(jsonc)
+    assert expected.status == status
+    assert assess_bytes(jsonc, expected_repository_identities=[EXPECTED_REPOSITORY]) == expected
+    assert assess_path(candidate, expected_repository_identities=[EXPECTED_REPOSITORY]) == expected
+
+
+@pytest.mark.parametrize("raw,reason", [
+    (b"// comment\n{\xff}", "json_unreadable:UnicodeDecodeError"),
+    (codecs.BOM_UTF32_LE + "{}".encode("utf-32-le"), "json_unreadable:UnsupportedEncoding:utf-32"),
+])
+def test_jsonc_does_not_retry_encoding_failures(raw: bytes, reason: str) -> None:
+    result = assess_bytes(raw, expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert result.status == STATUS_UNREADABLE
+    assert result.reason == reason
+
+
+def test_strict_json_classification_is_unchanged() -> None:
+    for document in [{"text": "// /* ,] " + "a" * 64}, {"entries": _entries(120)},
+                     {"repository": EXPECTED_REPOSITORY, "entries": _entries(120)},
+                     {"repository": "outside/private-consumer", "entries": _entries(120)}]:
+        assert assess_bytes(json.dumps(document).encode(), expected_repository_identities=[EXPECTED_REPOSITORY]) == assess_document(
+            document, expected_repository_identities=[EXPECTED_REPOSITORY])
+
+
+@pytest.mark.parametrize("raw", [b"/*" + b" /*" * 1_000_000 + b" */{}",
+                                 b"//" + b"/" * 3_000_000 + b"\n{}"], ids=["many-openers", "many-slashes"])
+def test_jsonc_large_comment_scan_finishes(tmp_path: Path, raw: bytes) -> None:
+    import sys
+
+    candidate = tmp_path / "large.json"
+    candidate.write_bytes(raw)
+    result = subprocess.run([sys.executable, "-m", "governance_tools.external_tree_inventory_guard",
+        str(candidate), "--repository-id", EXPECTED_REPOSITORY],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_cli_returns_exit_3_for_unattributed_bulk_inventory(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -934,6 +1018,20 @@ def test_pre_push_hook_does_not_narrow_scan_by_remote_name() -> None:
         encoding="utf-8")
     assert "--published-remote" not in hook
     assert "--remotes=" not in hook
+
+
+@pytest.mark.parametrize("version", [(2, 43, 0), (2, 50, 0)])
+def test_jsonc_inventory_deleted_before_tip_still_blocks(tmp_path: Path, monkeypatch, version) -> None:
+    if version >= (2, 50, 0):
+        _skip_unless_real_git_supports_rev_list_z()
+    repo = _repository(tmp_path)
+    old = _git(repo, "rev-parse", "HEAD")
+    _commit_bytes(repo, "inventory.json", b"/* metadata */" + _inventory_bytes(), "JSONC inventory")
+    _git(repo, "rm", "inventory.json")
+    _git(repo, "commit", "-m", "remove inventory")
+    _force_git_version(monkeypatch, version)
+    result = _scan(repo, old, _git(repo, "rev-parse", "HEAD"))
+    assert [item.result.status for item in result.assessments] == [STATUS_BLOCKED]
 
 
 def test_installed_git_finds_newline_named_json_without_forcing_a_version(

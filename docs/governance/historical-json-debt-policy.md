@@ -9,7 +9,8 @@ exports. Deleting or repairing current files cannot change historical bytes.
 An optional operator-installed policy acknowledges exact historical parse
 failures without excluding any ancestry from inventory classification. This is
 an explicit allowance for known historical bytes, not repair of those bytes.
-No policy means the existing strict behavior. CI path scans remain strict.
+No policy means unreadable input still blocks. CI and pre-push scans share the
+same JSON/JSONC decoding and inventory classification.
 
 ## Installation authority
 
@@ -62,8 +63,10 @@ Unknown fields, duplicate OIDs, wrong repository identity, invalid OIDs/paths,
 empty review references and unreadable policies fail closed. Policies contain
 1..100 exact entries. The baseline must resolve to an available commit ancestor
 of every non-deletion pushed tip. Each listed OID/path must occur in its full
-JSON history, and its raw bytes must still classify as `UNREADABLE`. A valid
-external or unattributed inventory cannot be registered as parse debt.
+JSON history, and its raw bytes must fail strict JSON parsing. Strictly valid
+JSON cannot be registered as parse debt. Registered JSONC is still classified:
+only a final `UNREADABLE` result is acknowledged; readable external inventories
+remain `BLOCKED`, and unattributed inventories still block.
 
 The complete candidate closure is scanned as before. Only exact registered
 unreadable blob bytes receive `ACKNOWLEDGED_UNREADABLE`. This status explicitly
