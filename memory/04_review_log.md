@@ -6438,3 +6438,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 344 passed, 4 skipped in the three focused test files at 0cbbe62c (author run); 12,000 property cases without violation. Python 3.11 not run locally; CI pending.
 - Next action: Third scoped review, open PR, T0 watch for CI, Owner merge approval.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:a3d09a76ea0478e2378788a89ddeefd7c727097b6040481633e08942884b066c -->
+### Canonical memory checkpoint — cli-20261222-194352
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `a3d09a76ea0478e2378788a89ddeefd7c727097b6040481633e08942884b066c`
+- Commit binding: `8bc5ee09` (bound)
+- Record: Third independent review (Codex gpt-6.1-sol) of b9b35a12: CHANGES_REQUESTED. The simplification had dropped the shared-union step, so thousands of identities over the same two groups repeated the same work (40 MB file, about 4.4 seconds). 8bc5ee09 restores it. Correction to the previous records: the cost bound counts entry operations, not string comparison length. The coordinator set an explicit acceptance line for later reviews: bounded entry operations, and a 24 MB file within 10 seconds.
+- Validation boundary: PASS: 345 passed, 4 skipped in the three focused test files at 8bc5ee09 (author run). Python 3.11 not run locally; CI pending.
+- Next action: Final exact-HEAD review, open PR, T0 watch for CI, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
