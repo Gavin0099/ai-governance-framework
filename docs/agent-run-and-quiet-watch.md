@@ -136,7 +136,7 @@ PLAN or a missing/ambiguous WIP section produce `mode=UNKNOWN` and hold new star
   every would-be Ready candidate, counts against the existing limit of two.
   Shadow failures cannot change the old admission verdict, count, reason or decision.
 * `mode=dual`: live counts reuse the verified shadow classification. A new start
-  requires Active < 2, Ready < 4 and the same complete, fresh inventory. A Ready
+  requires Active < 4, Ready < 4 and the same complete, fresh inventory. A Ready
   candidate beyond the four available slots stays Active. Unverifiable shadow
   classification gives UNKNOWN; rejected Ready evidence leaves the candidate
   Active. Neither case can free capacity. `global` retains the original total
