@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- #567 merged (dfbda0f2). Split-inventory guard fix: review of 1b0721df CHANGES_REQUESTED, both findings fixed in de6560ce; re-review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:d3147a34ed77ddb3e72882db693a45114d0d704ecb112dd6c96faf5f02aea002 -->
+- #567 merged (dfbda0f2). Split-inventory guard fix: re-review of ad1a6105 CHANGES_REQUESTED on cost only; simplified in 0cbbe62c; third review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:1b25781d38c6fe1cde51cb963f524c0826a5b104c80424051cfdf6aa6c5c0117 -->

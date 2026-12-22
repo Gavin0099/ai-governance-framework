@@ -215,3 +215,5 @@ projection superseded them. History only; not current state.
 - #566 merged (93cc0559); strict JSON duplicate key gap fixed in bf05e34e; review, CI and Owner merge approval pending. #564 open until consumer hooks are updated. <!-- memory_record_projection:active-task-summary:b09f3c448d29d60a5cd141292f5856de405f37e33c4d9e04dd1228ae938ed5c2 -->
 
 - #567 merged (dfbda0f2). Split-inventory guard fix 1618aa31 under review; #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:512d34f66c70d7fc8eaf80f76f7607bf04691f0414456a7330bb49da5473c319 -->
+
+- #567 merged (dfbda0f2). Split-inventory guard fix: review of 1b0721df CHANGES_REQUESTED, both findings fixed in de6560ce; re-review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:d3147a34ed77ddb3e72882db693a45114d0d704ecb112dd6c96faf5f02aea002 -->

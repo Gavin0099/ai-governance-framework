@@ -6427,3 +6427,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 336 passed, 4 skipped in the three focused test files at de6560ce (author run); 12,000 property cases without violation. Python 3.11 not run locally; CI pending.
 - Next action: Scoped re-review, open PR, T0 watch for CI, Owner merge approval.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:1b25781d38c6fe1cde51cb963f524c0826a5b104c80424051cfdf6aa6c5c0117 -->
+### Canonical memory checkpoint — cli-20261222-191940
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `1b25781d38c6fe1cde51cb963f524c0826a5b104c80424051cfdf6aa6c5c0117`
+- Commit binding: `0cbbe62c` (bound)
+- Record: Independent re-review (Codex gpt-6.1-sol) of ad1a6105: CHANGES_REQUESTED. The earlier cost fix covered only inputs below the threshold; above it, listing every external identity was still cubic (1,600 took about 106 seconds). 0cbbe62c reports the first external source over the threshold and returns. Classification results are unchanged.
+- Validation boundary: PASS: 344 passed, 4 skipped in the three focused test files at 0cbbe62c (author run); 12,000 property cases without violation. Python 3.11 not run locally; CI pending.
+- Next action: Third scoped review, open PR, T0 watch for CI, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
