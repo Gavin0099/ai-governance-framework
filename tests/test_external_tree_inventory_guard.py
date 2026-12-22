@@ -192,6 +192,288 @@ def test_bulk_inventory_without_repository_identity_is_unattributed() -> None:
     assert result.findings[0].reason == "bulk_tree_inventory_has_no_reliable_repository_identity"
 
 
+@pytest.mark.parametrize("extra", [EXPECTED_REPOSITORY, "another/source"])
+@pytest.mark.parametrize("sizes", [(1, 99), (1, 1, 98)])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_augmented_split_inventory_blocks_shared_external_identity(extra, sizes, reverse) -> None:
+    entries = _entries(100)
+    groups = []
+    offset = 0
+    for index, size in enumerate(sizes):
+        group = {"nested": {"entries": entries[offset:offset + size]}}
+        if index < len(sizes) - 1:
+            group["repo"] = extra if index == 0 else "third/source"
+        groups.append(group)
+        offset += size
+    if reverse:
+        groups.reverse()
+    result = assess_document(
+        {"wrapper": {"repository": "outside/source", "groups": groups}},
+        expected_repository_identities=[EXPECTED_REPOSITORY],
+    )
+    assert result.status == STATUS_BLOCKED
+    assert result.reason == "external_bulk_tree_inventory_detected"
+    assert len(result.findings) == 1
+    finding = result.findings[0]
+    assert finding.distinct_entry_count == 100
+    assert finding.reason == "bulk_tree_inventory_explicitly_identifies_external_repository"
+    assert "outside/source" in finding.source_repository_identities
+    assert sorted(item.distinct_entry_count for item in finding.collection_entry_counts) == sorted(sizes)
+    assert {item.json_path for item in finding.collection_entry_counts} == {
+        f"$.wrapper.groups[{index}].nested.entries" for index in range(len(sizes))
+    }
+
+
+@pytest.mark.parametrize("distinct_count", [99, 100])
+def test_augmented_split_inventory_counts_union_not_sum(distinct_count) -> None:
+    entries = _entries(distinct_count)
+    result = assess_document(
+        {"repository": "outside/source", "groups": [
+            {"repo": EXPECTED_REPOSITORY, "entries": entries[:60] * 2},
+            {"entries": entries[-60:] * 2},
+        ]},
+        expected_repository_identities=[EXPECTED_REPOSITORY],
+    )
+    assert result.status == (STATUS_PASS if distinct_count == 99 else STATUS_BLOCKED)
+    if distinct_count == 99:
+        assert result.findings == ()
+    else:
+        assert result.findings[0].distinct_entry_count == 100
+
+
+@pytest.mark.parametrize("identities", [("outside/one", "outside/two"), (None, EXPECTED_REPOSITORY)])
+def test_split_inventory_without_shared_external_identity_remains_pass(identities) -> None:
+    entries = _entries(120)
+    groups = []
+    for index, identity in enumerate(identities):
+        group = {"entries": entries[index * 60:(index + 1) * 60]}
+        if identity is not None:
+            group["repository"] = identity
+        groups.append(group)
+    result = assess_document(groups, expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert result.status == STATUS_PASS
+    assert result.findings == ()
+
+
+def test_split_inventory_sharing_only_expected_identity_remains_pass() -> None:
+    entries = _entries(120)
+    result = assess_document(
+        {"repository": EXPECTED_REPOSITORY, "groups": [
+            {"repo": "outside/one", "entries": entries[:60]},
+            {"repo": "outside/two", "entries": entries[60:]},
+        ]},
+        expected_repository_identities=[EXPECTED_REPOSITORY],
+    )
+    assert result.status == STATUS_PASS
+    assert result.reason == "no_bulk_tree_inventory_detected"
+    assert result.findings == ()
+
+
+@pytest.mark.parametrize("count", [48, 96])
+@pytest.mark.parametrize("same_entries", [False, True])
+@pytest.mark.parametrize("at_threshold", [False, True])
+def test_aggregate_identity_hash_work_is_linear_in_declared_memberships(
+    count: int, same_entries: bool, at_threshold: bool,
+) -> None:
+    from governance_tools.external_tree_inventory_guard import _CollectionObservation, _aggregate_findings
+
+    class CountedIdentity(str):
+        hashes = 0
+
+        def __hash__(self):
+            type(self).hashes += 1
+            return super().__hash__()
+
+    identities = tuple(CountedIdentity(f"outside/{index:04d}") for index in range(count))
+    observations = [
+        _CollectionObservation(
+            f"$[{index}]",
+            frozenset({(f"path/{index % 2 if same_entries else index}", "a" * 40)}),
+            identities[:index] + identities[index + 1:],
+        )
+        for index in range(count)
+    ]
+    distinct_count = 2 if same_entries else count - 1
+    CountedIdentity.hashes = 0
+    findings = _aggregate_findings(
+        observations, expected_identities={EXPECTED_REPOSITORY},
+        threshold=distinct_count + (not at_threshold),
+    )
+    if at_threshold:
+        assert len(findings) == 1
+        assert findings[0].status == STATUS_BLOCKED
+        assert findings[0].distinct_entry_count == distinct_count
+        assert len(findings[0].collection_entry_counts) == count - 1
+        assert findings[0].source_repository_identities == identities
+    else:
+        assert findings == ()
+    # Count the otherwise hidden tuple-key hash cost, without a timing limit.
+    declarations = count * (count - 1)
+    assert CountedIdentity.hashes <= 8 * declarations
+
+
+@pytest.mark.parametrize("at_threshold", [False, True])
+def test_aggregate_shared_large_collection_work_is_bounded(at_threshold: bool) -> None:
+    from governance_tools.external_tree_inventory_guard import _CollectionObservation, _aggregate_findings
+
+    class CountedPath(str):
+        comparisons = 0
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            type(self).comparisons += 1
+            return super().__eq__(other)
+
+    group_count, shared_count, identity_count = 8, 512, 128
+    external = tuple(f"outside/{index:04d}" for index in range(identity_count))
+    expected = {f"expected/{index}" for index in range(group_count)}
+    observations = [
+        _CollectionObservation(
+            f"$[{index}]",
+            frozenset(
+                [(CountedPath(f"shared/{entry}"), "a" * 40) for entry in range(shared_count)]
+                + [(CountedPath(f"unique/{index}"), "a" * 40)]
+            ),
+            (f"expected/{index}", *external),
+        )
+        for index in range(group_count)
+    ]
+    CountedPath.comparisons = 0
+    findings = _aggregate_findings(
+        observations, expected_identities=expected,
+        threshold=shared_count + group_count + (not at_threshold),
+    )
+    if at_threshold:
+        assert len(findings) == 1
+        assert findings[0].status == STATUS_BLOCKED
+        assert findings[0].distinct_entry_count == shared_count + group_count
+        assert len(findings[0].collection_entry_counts) == group_count
+        assert findings[0].source_repository_identities == tuple(sorted(expected | set(external)))
+    else:
+        assert findings == ()
+    # Below threshold every identity may visit its groups; on a hit only the
+    # first identity does so. Equal paths count union work despite cached hashes.
+    input_entries = group_count * (shared_count + 1)
+    visited_identities = 1 if at_threshold else identity_count
+    assert 0 < CountedPath.comparisons <= 4 * input_entries * visited_identities
+
+
+def test_identities_with_the_same_groups_share_one_union_below_threshold() -> None:
+    from governance_tools.external_tree_inventory_guard import _CollectionObservation, _aggregate_findings
+
+    class CountedPath(str):
+        comparisons = 0
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            type(self).comparisons += 1
+            return super().__eq__(other)
+
+    external = tuple(f"outside/{index:04d}" for index in range(256))
+    observations = [
+        _CollectionObservation(
+            f"$[{group}]",
+            frozenset((CountedPath(f"shared/{entry}"), "a" * 40) for entry in range(99)),
+            (*external, f"zother/{group}"),
+        )
+        for group in range(2)
+    ]
+    CountedPath.comparisons = 0
+    assert _aggregate_findings(observations, expected_identities={EXPECTED_REPOSITORY}, threshold=100) == ()
+    # Repeating the union per identity would need about 256 * 99 comparisons.
+    assert 0 < CountedPath.comparisons <= 4 * 99
+
+
+@pytest.mark.parametrize("repository", [None, "outside/existing", EXPECTED_REPOSITORY])
+def test_augmented_split_inventory_preserves_existing_findings(repository) -> None:
+    original = {"entries": _entries(100)}
+    if repository is not None:
+        original["repository"] = repository
+    baseline = assess_document([original], expected_repository_identities=[EXPECTED_REPOSITORY])
+    entries = _entries(100)
+    result = assess_document(
+        [original, {"repository": "outside/new", "groups": [
+            {"repo": EXPECTED_REPOSITORY, "entries": entries[:1]},
+            {"entries": entries[1:]},
+        ]}],
+        expected_repository_identities=[EXPECTED_REPOSITORY],
+    )
+    assert result.findings[:len(baseline.findings)] == baseline.findings
+    if repository != EXPECTED_REPOSITORY:
+        assert result == baseline
+    else:
+        assert result.status == STATUS_BLOCKED
+
+
+def test_augmented_split_inventory_returns_one_finding_for_shared_groups() -> None:
+    entries = _entries(100)
+    result = assess_document(
+        {"repository": "outside/one", "repo": "outside/two", "groups": [
+            {"source_repository": EXPECTED_REPOSITORY, "entries": entries[:1]},
+            {"entries": entries[1:]},
+        ]},
+        expected_repository_identities=[EXPECTED_REPOSITORY],
+    )
+    assert result.status == STATUS_BLOCKED
+    assert len(result.findings) == 1
+    assert result.findings[0].distinct_entry_count == 100
+    assert len(result.findings[0].collection_entry_counts) == 2
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_multiple_over_threshold_identities_select_first_and_count_all_members(reverse: bool) -> None:
+    entries = _entries(8)
+    groups = [
+        ("first", ("outside/a", "outside/z")),
+        ("second", ("outside/a", "outside/y")),
+        ("excluded", ("outside/excluded", "outside/y", "outside/z")),
+        ("last", ("outside/a", "outside/tail")),
+    ]
+    payload = {
+        name: {
+            "repository": dict(zip(("full_name", "slug", "url"), identities)),
+            "entries": entries[index * 2:index * 2 + 2],
+        }
+        for index, (name, identities) in enumerate(groups)
+    }
+    if reverse:
+        payload = dict(reversed(tuple(payload.items())))
+        for group in payload.values():
+            group["repository"] = dict(reversed(tuple(group["repository"].items())))
+    result = assess_document(
+        payload, expected_repository_identities=[EXPECTED_REPOSITORY], entry_threshold=4,
+    )
+    assert result.status == STATUS_BLOCKED
+    assert len(result.findings) == 1
+    finding = result.findings[0]
+    assert finding.distinct_entry_count == 6
+    assert finding.source_repository_identities == (
+        "outside/a", "outside/tail", "outside/y", "outside/z",
+    )
+    assert {item.json_path: item.distinct_entry_count for item in finding.collection_entry_counts} == {
+        "$.first.entries": 2, "$.second.entries": 2, "$.last.entries": 2,
+    }
+
+
+@pytest.mark.parametrize("old_ref", ["existing", "new"])
+def test_augmented_split_inventory_deleted_before_tip_still_blocks(tmp_path: Path, old_ref: str) -> None:
+    repo = _repository(tmp_path)
+    old = _git(repo, "rev-parse", "HEAD") if old_ref == "existing" else ZERO_OID
+    entries = _entries(100)
+    raw = json.dumps({"repository": "outside/source", "groups": [
+        {"repo": EXPECTED_REPOSITORY, "entries": entries[:1]},
+        {"entries": entries[1:]},
+    ]}).encode()
+    inventory_commit = _commit_bytes(repo, "inventory.json", raw, "split inventory")
+    oid = _git(repo, "rev-parse", f"{inventory_commit}:inventory.json")
+    _git(repo, "rm", "inventory.json")
+    _git(repo, "commit", "-m", "remove inventory")
+    result = _scan(repo, old, _git(repo, "rev-parse", "HEAD"))
+    assert [(item.oid, item.path, item.result.status) for item in result.assessments] == [
+        (oid, "inventory.json", STATUS_BLOCKED)
+    ]
+
+
 def test_duplicate_path_oid_pairs_do_not_satisfy_distinct_entry_threshold() -> None:
     result = assess_document(
         {

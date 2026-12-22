@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- #566 merged (93cc0559); strict JSON duplicate key gap fixed in bf05e34e; review, CI and Owner merge approval pending. #564 open until consumer hooks are updated. <!-- memory_record_projection:active-task-summary:b09f3c448d29d60a5cd141292f5856de405f37e33c4d9e04dd1228ae938ed5c2 -->
+- #567 merged (dfbda0f2). Split-inventory guard fix: third review of b9b35a12 CHANGES_REQUESTED on cost only; fixed in 8bc5ee09; final review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:a3d09a76ea0478e2378788a89ddeefd7c727097b6040481633e08942884b066c -->

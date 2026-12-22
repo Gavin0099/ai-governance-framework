@@ -905,3 +905,11 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: bf05e34e
 - Test evidence: 313 passed, 4 skipped (symlink privilege) in the three focused test files; 53 of the new cases failed before the fix.
 - Daily record: memory/2026-12-22.md (memory_record, commit bf05e34e)
+
+## CANDIDATE / UNREVIEWED: Grouping by exact identity set let a split inventory pass (2026-12-22)
+- Root cause: The inventory guard applied its threshold per exact set of repository identities. Adding a second identity to one slice of an external inventory split 100 entries into 1 and 99, and both groups stayed below the threshold.
+- Fix: Entries whose scope names the same external repository are counted together, whatever other identities the scope has. Different external sources without a shared identity are still counted separately.
+- Method: State the property (adding data must not turn a rejection into a pass) and test it with generated variants. 12,000 cases in about five seconds found this gap; earlier example-based reviews did not report it.
+- Fix commit: 1618aa31, de6560ce (partial cost fix), 0cbbe62c (stops at the first external source over the threshold), 8bc5ee09 (identities with the same groups share one union)
+- Test evidence: 345 passed, 4 skipped (symlink privilege) in the three focused test files; 13 new cases failed before the fix.
+- Daily record: memory/2026-12-22.md (memory_record, commits 1618aa31, de6560ce, 0cbbe62c, 8bc5ee09)
