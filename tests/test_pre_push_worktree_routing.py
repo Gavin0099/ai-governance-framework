@@ -195,6 +195,54 @@ def test_consumer_accepts_clean_autocrlf_source(consumer_worktrees):
     assert owner.name in result.stderr
 
 
+@pytest.mark.parametrize('encoding', ['utf-8', 'utf-16'])
+def test_consumer_clean_filter_cannot_hide_added_identity(consumer_worktrees, encoding):
+    _main, owner, target, installed = consumer_worktrees
+    config = owner / IDENTITY_CONFIG
+    write(owner / '.gitattributes', f'{IDENTITY_CONFIG} filter=hide\n')
+    git(owner, 'add', '.gitattributes')
+    git(owner, 'commit', '-m', 'filter attribute')
+    git(owner, 'config', 'filter.hide.clean', f'git show HEAD:{IDENTITY_CONFIG}')
+    changed = config.read_text().replace('"@repository-root"',
+        '"@repository-root","outside/private-consumer"')
+    config.write_bytes(changed.encode(encoding))
+    assert git(owner, 'hash-object', config.as_posix()) == git(owner, 'rev-parse', f'HEAD:{IDENTITY_CONFIG}')
+    git(owner, 'add', IDENTITY_CONFIG)
+    assert git(owner, 'status', '--porcelain', '--', IDENTITY_CONFIG) == ''
+    result = consumer_push(target, installed, 'outside/private-consumer', extra_env={
+        'PATH': str(Path(shutil.which('git')).parent),
+    })
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert 'bytes differ from HEAD' in result.stderr
+    assert 'using repository identity config' not in result.stderr
+
+
+@pytest.mark.parametrize('ending', [b'\n', b'\n\n\n', b''])
+@pytest.mark.parametrize('change', ['crlf', 'nul', 'missing-newline', 'bare-cr'])
+def test_consumer_source_byte_comparison_preserves_data(consumer_worktrees, ending, change):
+    _main, owner, target, installed = consumer_worktrees
+    config = owner / IDENTITY_CONFIG
+    canonical = config.read_bytes().rstrip(b'\n') + ending
+    config.write_bytes(canonical)
+    git(owner, 'add', IDENTITY_CONFIG)
+    git(owner, 'commit', '--allow-empty', '-m', 'source line ending fixture')
+    changed = canonical.replace(b'\n', b'\r\n')
+    if change == 'nul':
+        changed = changed.replace(b'"schema"', b'"sch\x00ema"')
+    elif change == 'missing-newline':
+        changed = changed.rstrip(b'\r\n') if ending else changed + b'\r\n'
+    elif change == 'bare-cr':
+        changed = changed.replace(b'"schema"', b'"sch\rema"')
+    git(owner, 'update-index', '--skip-worktree', IDENTITY_CONFIG)
+    config.write_bytes(changed)
+    result = consumer_push(target, installed, extra_env={
+        'PATH': str(Path(shutil.which('git')).parent),
+    })
+    assert (result.returncode == 0) == (change == 'crlf'), (result.stdout, result.stderr)
+    if change != 'crlf':
+        assert 'bytes differ from HEAD' in result.stderr
+
+
 @pytest.mark.parametrize('flag', ['--assume-unchanged', '--skip-worktree'])
 def test_consumer_autocrlf_still_rejects_hidden_source_changes(consumer_worktrees, flag):
     main, owner, target, installed = consumer_worktrees

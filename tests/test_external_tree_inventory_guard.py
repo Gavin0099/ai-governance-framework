@@ -4,6 +4,7 @@ import codecs
 import io
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -250,6 +251,37 @@ def test_jsonc_comment_object_ids_are_not_hidden(comment: str, width: int, block
         assert result.reason.startswith("jsonc_comment_contains_object_id")
 
 
+@pytest.mark.parametrize("comment", ["// {}\r\n", "/* {} */"])
+@pytest.mark.parametrize("width,blocked", [(39, False), (40, True), (41, False),
+                                         (63, False), (64, True), (65, False)])
+@pytest.mark.parametrize("escaped", ["all", "mixed", "boundary"])
+def test_jsonc_comment_unicode_object_ids(comment, width, blocked, escaped) -> None:
+    oid = "Ab" * (width // 2) + "A" * (width % 2)
+    if escaped == "all":
+        text = "".join(f"\\u{ord(char):04x}" for char in oid)
+    elif escaped == "mixed":
+        text = r"\u0041" + oid[1:]
+    else:
+        text = r"\u003b" + oid + r"\u003b"
+    result = assess_bytes((comment.format(text) + "{}").encode(),
+        expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert result.status == (STATUS_UNREADABLE if blocked else STATUS_PASS)
+    if blocked:
+        assert result.reason.startswith("jsonc_comment_contains_object_id")
+
+
+@pytest.mark.parametrize("text,status", [
+    ("a" * 40 + r"\u0061", STATUS_UNREADABLE),  # Keep the raw OID check.
+    (r"\u005cu0061" * 40, STATUS_PASS),  # Decode once, without recursive decoding.
+    (r"\x61" * 40, STATUS_PASS),
+    ("YQ==" * 40, STATUS_PASS),
+])
+def test_jsonc_comment_unicode_keeps_raw_check_and_single_pass(text, status) -> None:
+    result = assess_bytes(("/* " + text + " */{}").encode(),
+        expected_repository_identities=[EXPECTED_REPOSITORY])
+    assert result.status == status
+
+
 @pytest.mark.parametrize("repository,status", [
     ("outside/private-consumer", STATUS_BLOCKED), (EXPECTED_REPOSITORY, STATUS_PASS),
     (None, STATUS_UNATTRIBUTED_BULK_INVENTORY),
@@ -286,8 +318,78 @@ def test_strict_json_classification_is_unchanged() -> None:
             document, expected_repository_identities=[EXPECTED_REPOSITORY])
 
 
+@pytest.mark.parametrize("text", [
+    '{"repository":"outside/private-consumer","repository":"example/framework","entries":ENTRIES}',
+    '{"wrapper":{"entries":ENTRIES,"entries":[]}}',
+    r'{"wrapper":[{"key":1,"\u006bey":2}]}',
+])
+def test_jsonc_duplicate_keys_fail_closed_in_pre_push(tmp_path: Path, text: str) -> None:
+    strict = text.replace("ENTRIES", json.dumps(_entries(120))).encode()
+    # Strict JSON retains the existing last-key-wins interpretation.
+    assert assess_bytes(strict, expected_repository_identities=[EXPECTED_REPOSITORY]).status == STATUS_PASS
+    repo = _repository(tmp_path)
+    old = _git(repo, "rev-parse", "HEAD")
+    tip = _commit_bytes(repo, "duplicate.json", b"/* metadata */" + strict, "duplicate JSONC keys")
+    result = _scan(repo, old, tip)
+    assert result.json_blob_count == 1
+    assert result.assessments[0].result.status == STATUS_UNREADABLE
+    assert result.assessments[0].result.reason == "json_unreadable:JSONDecodeError"
+
+
+@pytest.mark.parametrize("failure", ["parse-depth", "classification-depth", "integer"])
+def test_jsonc_resource_errors_are_unreadable(tmp_path: Path, failure: str) -> None:
+    if failure == "integer":
+        if not sys.get_int_max_str_digits():
+            pytest.skip("integer conversion limit disabled")
+        strict = b'{"number":' + b"1" * (sys.get_int_max_str_digits() + 1) + b"}"
+        with pytest.raises(ValueError) as error:
+            json.loads(strict)
+        strict_result = assess_bytes(strict, expected_repository_identities=[EXPECTED_REPOSITORY])
+        assert strict_result.status == STATUS_UNREADABLE
+        assert strict_result.reason == str(error.value)
+    else:
+        if failure == "parse-depth":
+            depth = sys.getrecursionlimit() * 10
+            strict = b"[" * depth + b"0" + b"]" * depth
+            with pytest.raises(RecursionError):
+                json.loads(strict)
+        else:
+            # Locate the real parser/classifier boundary across Python versions.
+            for depth in range(100, sys.getrecursionlimit() * 2, 10):
+                strict = b'{"repository":"example/framework","child":' * depth + b"0" + b"}" * depth
+                try:
+                    document = json.loads(strict)
+                except RecursionError:
+                    pytest.fail("no parseable classification-recursion fixture found")
+                try:
+                    assess_document(document, expected_repository_identities=[EXPECTED_REPOSITORY])
+                except RecursionError:
+                    break
+            else:
+                pytest.fail("classification recursion boundary was not reached")
+    # Strict JSON keeps its pre-existing error behavior.
+    if failure != "integer":
+        with pytest.raises(RecursionError):
+            assess_bytes(strict, expected_repository_identities=[EXPECTED_REPOSITORY])
+    raw = b"/* metadata */" + strict
+    candidate = tmp_path / "resource.json"
+    candidate.write_bytes(raw)
+    for result in (assess_bytes(raw, expected_repository_identities=[EXPECTED_REPOSITORY]),
+                   assess_path(candidate, expected_repository_identities=[EXPECTED_REPOSITORY])):
+        assert result.status == STATUS_UNREADABLE
+        assert result.reason == "json_unreadable:JSONDecodeError"
+    repo = _repository(tmp_path)
+    old = _git(repo, "rev-parse", "HEAD")
+    tip = _commit_bytes(repo, "resource.json", raw, "JSONC resource failure")
+    result = _scan(repo, old, tip)
+    assert result.assessments[0].result.status == STATUS_UNREADABLE
+    assert result.assessments[0].result.reason == "json_unreadable:JSONDecodeError"
+
+
 @pytest.mark.parametrize("raw", [b"/*" + b" /*" * 1_000_000 + b" */{}",
-                                 b"//" + b"/" * 3_000_000 + b"\n{}"], ids=["many-openers", "many-slashes"])
+                                 b"//" + b"/" * 3_000_000 + b"\n{}",
+                                 b"/*" + b"\\u002f" * 500_000 + b" */{}"],
+                         ids=["many-openers", "many-slashes", "many-unicode-escapes"])
 def test_jsonc_large_comment_scan_finishes(tmp_path: Path, raw: bytes) -> None:
     import sys
 

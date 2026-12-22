@@ -43,6 +43,7 @@ REPOSITORY_ROOT_TOKEN = "@repository-root"
 SCANNER_ERROR_EXIT = 4
 _OID_PATTERN = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$")
 _COMMENT_OID_PATTERN = re.compile(r"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{40})(?![0-9a-fA-F])")
+_COMMENT_UNICODE_PATTERN = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 _PATH_KEYS = ("path", "repo_path", "relative_path")
 _OID_KEYS = ("oid", "blob_oid", "git_oid")
@@ -148,7 +149,11 @@ def _normalize_repository_identity(value: str) -> str:
 
 
 def _jsonc_text(text: str) -> str | None:
-    """Mask comments and single trailing commas in one linear lexical scan."""
+    """Mask comments and single trailing commas in one linear lexical scan.
+
+    Comment OIDs include literal Unicode escapes, but other encodings such as
+    base64 remain out of scope, as they do in strict JSON strings.
+    """
 
     output = list(text)
     index = 0
@@ -170,7 +175,10 @@ def _jsonc_text(text: str) -> str | None:
                 if end == -1:
                     return None
                 index = end + 2
-            if _COMMENT_OID_PATTERN.search(text, start, index):
+            decoded_comment = _COMMENT_UNICODE_PATTERN.sub(
+                lambda match: chr(int(match[1], 16)), text[start:index])
+            if (_COMMENT_OID_PATTERN.search(text, start, index)
+                    or _COMMENT_OID_PATTERN.search(decoded_comment)):
                 raise ValueError("jsonc_comment_contains_object_id")
             for position in range(start, index):
                 if text[position] not in "\r\n":
@@ -193,6 +201,15 @@ def _jsonc_text(text: str) -> str | None:
             else:
                 return None
     return "".join(output)
+
+
+def _unique_jsonc_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    document: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in document:
+            raise json.JSONDecodeError("duplicate_jsonc_key", "", 0)
+        document[key] = value
+    return document
 
 
 def decode_json_bytes(raw: bytes, *, allow_jsonc: bool = True) -> Any:
@@ -218,8 +235,8 @@ def decode_json_bytes(raw: bytes, *, allow_jsonc: bool = True) -> Any:
             normalized = _jsonc_text(text)
             if normalized is not None:
                 try:
-                    return json.loads(normalized)
-                except json.JSONDecodeError:
+                    return json.loads(normalized, object_pairs_hook=_unique_jsonc_object)
+                except (ValueError, RecursionError):
                     pass
         raise ValueError(f"json_unreadable:{type(exc).__name__}") from exc
 
@@ -528,11 +545,25 @@ def assess_bytes(
             findings=(),
             reason=str(exc),
         )
-    return assess_document(
-        document,
-        expected_repository_identities=expected_repository_identities,
-        entry_threshold=entry_threshold,
-    )
+    try:
+        return assess_document(
+            document,
+            expected_repository_identities=expected_repository_identities,
+            entry_threshold=entry_threshold,
+        )
+    except RecursionError:
+        # Only JSONC changes: recover the original strict parse reason, while
+        # retaining strict JSON's existing classification-recursion behavior.
+        try:
+            decode_json_bytes(raw, allow_jsonc=False)
+        except ValueError as exc:
+            return GuardResult(
+                status=STATUS_UNREADABLE,
+                threshold=entry_threshold,
+                findings=(),
+                reason=str(exc),
+            )
+        raise
 
 
 def _is_zero_oid(value: str) -> bool:

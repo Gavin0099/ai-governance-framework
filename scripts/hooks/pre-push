@@ -212,7 +212,7 @@ resolve_identity_config() (
     local relative="governance/external-tree-inventory-guard.json"
     local target="$TARGET_REPO_ROOT" config="$EXTERNAL_TREE_IDENTITY_CONFIG"
     local git_dir common head index entry root normalized shared directory mode oid contents
-    local primary="" bound="" bound_length=0 current="" first=yes complete=no source
+    local primary="" bound="" bound_length=0 current="" first=yes complete=no source crlf lf
     if [ -e "$config" ] || [ -L "$config" ]; then
         printf '%s\n' "$config"; return
     fi
@@ -292,9 +292,22 @@ resolve_identity_config() (
             governance_error "source identity config is not committed and unchanged inside its worktree: $source/$relative"
             return 1
         fi
-        # diff can skip assume-unchanged/skip-worktree entries; hash the actual
-        # file with Git's path-based clean filters (including CRLF conversion).
-        contents="$(identity_git "$source" hash-object -- "$source/$relative")" || return 1
+        # diff can skip hidden index entries. Only raw bytes or CRLF -> LF
+        # may match HEAD; arbitrary clean filters are not source authority.
+        local LC_ALL=C
+        export LC_ALL
+        contents="$(identity_git "$source" hash-object --no-filters -- "$source/$relative")" || return 1
+        if [ "$contents" != "$oid" ]; then
+            # read -d '' preserves trailing newlines and detects NUL before Bash
+            # can discard it. At EOF, normalize only CRLF pairs, never bare CR.
+            if IFS= read -r -d '' contents < "$source/$relative"; then
+                governance_error "source identity config bytes differ from HEAD: $source/$relative"; return 1
+            fi
+            # Bash 3.2 mishandles $'..' inside a quoted substitution.
+            crlf=$'\r\n'; lf=$'\n'
+            contents=${contents//$crlf/$lf}
+            contents="$(printf '%s' "$contents" | identity_git "$source" hash-object --no-filters --stdin)" || return 1
+        fi
         if [ "$contents" != "$oid" ]; then
             governance_error "source identity config bytes differ from HEAD: $source/$relative"; return 1
         fi

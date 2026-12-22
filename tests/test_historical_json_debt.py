@@ -116,7 +116,12 @@ def test_valid_json_cannot_be_registered_as_unreadable_debt(tmp_path: Path, raw:
     (b"/* metadata */" + json.dumps({"entries": [{"path": f"x/{i}", "oid": f"{i:040x}"}
         for i in range(120)]}).encode(), "UNATTRIBUTED_BULK_INVENTORY"),
     (b"/* " + b"a" * 40 + b" */{}", "ACKNOWLEDGED_UNREADABLE"),
-], ids=["safe", "external", "unattributed", "comment-oid"])
+    (b'/* metadata */{"key":1,"key":2}', "ACKNOWLEDGED_UNREADABLE"),
+    (b"/* " + br"\u0061" * 40 + b" */{}", "ACKNOWLEDGED_UNREADABLE"),
+    (b"/* metadata */" + b"[" * 10_000 + b"0" + b"]" * 10_000, "ACKNOWLEDGED_UNREADABLE"),
+    (b'/* metadata */{"number":' + b"1" * 10_000 + b"}", "ACKNOWLEDGED_UNREADABLE"),
+], ids=["safe", "external", "unattributed", "comment-oid", "duplicate-key",
+        "unicode-comment-oid", "parse-depth", "integer"])
 def test_registered_jsonc_is_classified_before_acknowledgement(tmp_path: Path, raw: bytes, status: str):
     repo = _repository(tmp_path)
     baseline = _commit_bytes(repo, "old.json", raw, "historical JSONC")
