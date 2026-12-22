@@ -470,14 +470,11 @@ def _aggregate_findings(
             if identity not in expected_identities:
                 external_groups.setdefault(identity, []).append(index)
 
-    # Index declared memberships only; never rescan all observations per identity.
-    # Identities sharing the same member groups must also share the union work.
-    seen_groups: set[tuple[int, ...]] = set()
+    # External-bearing groups are below threshold (otherwise returned above), so union work is <= threshold * identity declarations.
     for identity in sorted(external_groups):
-        indexes = tuple(external_groups[identity])
-        if len(indexes) < 2 or indexes in seen_groups:
+        indexes = external_groups[identity]
+        if len(indexes) < 2:
             continue
-        seen_groups.add(indexes)
         document_entries = set().union(*(entry_unions[index] for index in indexes))
         if len(document_entries) < threshold:
             continue
@@ -486,7 +483,8 @@ def _aggregate_findings(
             CollectionEntryCount(observation.json_path, len(observation.entries))
             for index in indexes for observation in groups[index][1]
         )
-        findings.append(
+        return (
+            *findings,
             CollectionFinding(
                 json_path="$",
                 distinct_entry_count=len(document_entries),
@@ -494,7 +492,7 @@ def _aggregate_findings(
                 status=STATUS_BLOCKED,
                 reason="bulk_tree_inventory_explicitly_identifies_external_repository",
                 collection_entry_counts=collection_counts,
-            )
+            ),
         )
     return tuple(findings)
 
