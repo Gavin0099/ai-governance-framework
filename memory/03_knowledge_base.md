@@ -908,9 +908,9 @@ mechanism checks another, with the green result read as evidence for the prose.
 
 ## CANDIDATE / UNREVIEWED: Separate usage parsers drifted and misreported cost (2026-12-22)
 - Root cause: `codeburn_session_display.py` and `repeated_read_report.py` kept their own token arithmetic. CodeBurn added every streamed record of one Claude message, and neither tool read Codex native thread usage.
-- Fix: CodeBurn adapts results from the existing `scripts/g4_work_item_observer.py`; repeated-read uses it for Codex rollouts only. The observer itself is unchanged. Unknown usage is UNKNOWN, not zero.
+- Fix: CodeBurn adapts results from the existing `scripts/g4_work_item_observer.py`; repeated-read uses it for Codex rollouts only. The observer itself is unchanged; it still normalizes a missing legacy counter to zero, so both adapters check for missing input or output fields and report UNKNOWN.
 - Gotcha: Measure before unifying. Repeated-read Claude totals already matched G4 on 12 local sessions, so they were left alone. An intermediate version rewrote over 400 lines of the trusted observer to satisfy review comments and was rejected.
 - Not fixed: CodeBurn's database insert never matched its own schema and the error is swallowed, so its 5-hour and 7-day totals were never filled.
-- Fix commit: 4784c652, b3896e4c
-- Test evidence: 441 passed, 1 skipped in the usage and CodeBurn test files. On 14 local Claude sessions the reported output total fell from about 28.1M to 12.7M tokens.
-- Daily record: memory/2026-12-22.md (memory_record, commits 4784c652, b3896e4c)
+- Fix commit: 4784c652, b3896e4c, aa7edcc8
+- Test evidence: 482 passed, 1 skipped in the usage and CodeBurn test files. On 14 local Claude sessions the reported output total fell from about 28.1M to 12.7M tokens.
+- Daily record: memory/2026-12-22.md (memory_record, commits 4784c652, b3896e4c, aa7edcc8)

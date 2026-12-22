@@ -6438,3 +6438,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 441 passed, 1 skipped in the usage and CodeBurn test files at b3896e4c (author run). Local session comparisons are not archived. CI pending.
 - Next action: Exact-HEAD re-review, open PR, T0 watch for CI, Owner merge approval.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:cb8a80cb1f57835d0a491c6a8d7e2aa329b43596f5b96864ebcfe37015459308 -->
+### Canonical memory checkpoint — cli-20261222-195203
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `cb8a80cb1f57835d0a491c6a8d7e2aa329b43596f5b96864ebcfe37015459308`
+- Commit binding: `aa7edcc8` (bound)
+- Record: Independent re-review (Codex gpt-6.1-sol) of 680ff3a5: CHANGES_REQUESTED, one blocking: a missing legacy Codex input or output count was shown as zero, and an existing test had been changed to accept it. The earlier record's claim that unknown usage is no longer shown as zero was wrong for this case. aa7edcc8 restores the test and reports UNKNOWN in both tools; G4 stays unchanged.
+- Validation boundary: PASS: 482 passed, 1 skipped in the usage and CodeBurn test files at aa7edcc8 (author run); 42 cases failed before the fix. CI pending.
+- Next action: Exact-HEAD re-review, open PR, T0 watch for CI, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
