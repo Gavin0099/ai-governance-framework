@@ -240,7 +240,7 @@ def test_null_legacy_event_does_not_change_known_usage(tmp_path):
     ("cached_input_tokens", (100, 10)), ("reasoning_output_tokens", (100, 10)),
     ("total_tokens", (100, 10)),
 ])
-def test_legacy_missing_fields_keep_g4_normalization(tmp_path, field, expected):
+def test_legacy_missing_fields_preserve_g4_but_adapters_retain_unknown(tmp_path, field, expected):
     row = _legacy()
     del row["payload"]["info"]["total_token_usage"][field]
     path = _write(tmp_path / "codex.jsonl", [*_header(), row])
@@ -248,9 +248,37 @@ def test_legacy_missing_fields_keep_g4_normalization(tmp_path, field, expected):
     assert parsed["parsed_files_valid"] is True
     assert (parsed["known_totals"]["input_tokens"], parsed["known_totals"]["output_tokens"]) == expected
     summary = _parse_codex_jsonl(path)
-    assert (summary["prompt_tokens"], summary["completion_tokens"]) == expected
-    assert summary["visible_io_token_sum"] == sum(expected)
-    assert _report(tmp_path, [path])["totals"]["output_tokens"] == expected[1]
+    if field in {"input_tokens", "output_tokens"}:
+        assert (summary["prompt_tokens"], summary["completion_tokens"]) == (
+            (None, 10) if field == "input_tokens" else (100, None))
+        assert summary["visible_io_token_sum"] is None
+        assert summary["usage_incomplete"] is True
+        report = _report(tmp_path, [path])
+        assert report["files"][0]["usage"] == "UNKNOWN"
+        assert all(value is None for value in report["totals"].values())
+    else:
+        assert (summary["prompt_tokens"], summary["completion_tokens"]) == expected
+        assert summary["visible_io_token_sum"] == sum(expected)
+        assert _report(tmp_path, [path])["totals"]["output_tokens"] == expected[1]
+
+
+@pytest.mark.parametrize("complete", ["legacy", "native"])
+@pytest.mark.parametrize("incomplete_first", [True, False])
+def test_legacy_gap_is_not_cleared_by_complete_cumulative_event(tmp_path, complete, incomplete_first):
+    damaged = _legacy()
+    damaged["payload"]["info"]["total_token_usage"]["output_tokens"] = None
+    good = _native() if complete == "native" else _legacy()
+    rows = [damaged, good] if incomplete_first else [good, damaged]
+    path = _write(tmp_path / "codex.jsonl", [*_header(), *rows])
+    summary = _parse_codex_jsonl(path)
+    assert summary["prompt_tokens"] == (150 if complete == "native" else 100)
+    assert summary["completion_tokens"] is None
+    assert summary["visible_io_token_sum"] is None
+    assert summary["usage_incomplete"] is True
+    assert summary["visible_io_missing_field_reason"] == "legacy_cumulative_usage_missing_or_invalid:output_tokens"
+    report = _report(tmp_path, [path])
+    assert report["files"][0]["usage"] == "UNKNOWN"
+    assert all(value is None for value in report["totals"].values())
 
 
 def test_only_null_legacy_events_are_unknown(tmp_path):

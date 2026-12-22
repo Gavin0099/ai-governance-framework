@@ -542,6 +542,36 @@ def test_codex_invalid_native_usage_is_unknown(tmp_path, values):
     assert all(value is None for value in report["totals"].values())
 
 
+@pytest.mark.parametrize("field", ["input_tokens", "output_tokens"])
+@pytest.mark.parametrize("damage", ["missing", None, "2", 2.5, True, -1])
+@pytest.mark.parametrize("directory", [False, True])
+def test_codex_legacy_missing_io_poison_file_and_total(tmp_path, field, damage, directory):
+    transcript = _write_transcript(tmp_path, [])
+    rollouts = tmp_path / "rollouts"
+    rollouts.mkdir()
+    usage = {"input_tokens": 120, "cached_input_tokens": 3, "output_tokens": 2,
+             "reasoning_output_tokens": 0, "total_tokens": 122}
+    header = [{"type": "session_meta", "payload": {"id": "s", "source": "exec"}},
+              {"type": "turn_context", "payload": {"model": "test"}}]
+    def write(path, values):
+        rows = [*header, {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": values}}}]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    known = tmp_path / "known.jsonl"
+    write(known, usage)
+    if damage == "missing":
+        del usage[field]
+    else:
+        usage[field] = damage
+    damaged = rollouts / "damaged.jsonl"
+    write(damaged, usage)
+    report = analyze_transcript(transcript, codex_rollouts=[known, rollouts if directory else damaged])["codex_workers"]
+    assert report["files"][0]["usage"]["output_tokens"] == 2
+    assert report["files"][1]["usage"] == "UNKNOWN"
+    assert report["files"][1]["reason"]
+    assert all(value is None for value in report["totals"].values())
+
+
 def test_conflicting_usage_counts_each_id_once_and_keeps_first(tmp_path):
     def entry(mid, tokens):
         return {"type": "assistant", "message": {"id": mid, "usage": {"input_tokens": tokens}, "content": []}}

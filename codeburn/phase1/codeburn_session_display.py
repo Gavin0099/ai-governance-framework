@@ -31,6 +31,13 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from codex_usage_fields import legacy_missing_io_fields
+else:
+    from .codex_usage_fields import legacy_missing_io_fields
+
+
 def _load_g4():
     """The copied CodeBurn distribution can start without the framework."""
     try:
@@ -85,9 +92,10 @@ def _rolling_window(conn: sqlite3.Connection, provider: str, hours: int) -> tupl
 # ---------------------------------------------------------------------------
 
 def _transcript_metadata(path: Path) -> dict:
-    """Read identities/display metadata only; token arithmetic belongs to G4."""
+    """Read identities/display metadata and field gaps; token arithmetic belongs to G4."""
     metadata = dict(session_ids=set(), message_ids=set(), first_ts=None, last_ts=None,
-                    rate_used_pct=None, rate_resets_at=None, provider=None)
+                    rate_used_pct=None, rate_resets_at=None, provider=None,
+                    legacy_missing_io_fields=set())
     try:
         with path.open(encoding="utf-8-sig", errors="replace") as stream:
             for line in stream:
@@ -97,6 +105,7 @@ def _transcript_metadata(path: Path) -> dict:
                     continue
                 if not isinstance(rec, dict):
                     continue
+                metadata["legacy_missing_io_fields"].update(legacy_missing_io_fields(rec))
                 sid = next((value.strip() for key in ("sessionId", "session_id")
                             if isinstance(value := rec.get(key), str) and value.strip()), None)
                 if sid:
@@ -175,6 +184,14 @@ def _parse_codex_jsonl(path: Path, _metadata=None) -> dict:
                 out = parsed["known_totals"]["output_tokens"]
         except (OSError, ValueError, RecursionError):
             pass
+    # A later complete event does not prove the legacy gap is covered (e.g. a
+    # reset or another thread). Retain each affected field as unknown, in either order.
+    missing = metadata["legacy_missing_io_fields"]
+    if "input_tokens" in missing:
+        inp = None
+    if "output_tokens" in missing:
+        out = None
+    incomplete = incomplete or bool(missing)
     return {
         "provider": "codex",
         "usage_incomplete": incomplete,
@@ -183,7 +200,8 @@ def _parse_codex_jsonl(path: Path, _metadata=None) -> dict:
         "completion_tokens": out,
         "visible_io_token_sum": inp + out if inp is not None and out is not None else None,
         "visible_io_missing_field_reason": (
-            "missing_or_invalid_cumulative_usage" if inp is None or out is None else None
+            "legacy_cumulative_usage_missing_or_invalid:" + ",".join(sorted(missing)) if missing
+            else "missing_or_invalid_cumulative_usage" if inp is None or out is None else None
         ),
         **{key: metadata[key] for key in ("first_ts", "last_ts", "rate_used_pct", "rate_resets_at")},
     }

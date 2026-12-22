@@ -5,6 +5,7 @@ import re
 import shlex
 from pathlib import Path
 
+from codeburn.phase1.codex_usage_fields import legacy_missing_io_fields
 from scripts.g4_work_item_observer import parse_codex_rollout_dirs
 
 
@@ -521,10 +522,33 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
     result["ci_wait"]["polling_turns"] = sum(bool(items) and all(items) for items in turns.values())
     workers = result["codex_workers"]
 
+    legacy_gaps = {}
+
+    def has_legacy_gap(path):
+        if path not in legacy_gaps:
+            missing = set()
+            with path.open(encoding="utf-8-sig", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        record = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(record, dict):
+                        missing.update(legacy_missing_io_fields(record))
+            legacy_gaps[path] = bool(missing)
+        return legacy_gaps[path]
+
     def codex_usage(paths):
         try:
             parsed = parse_codex_rollout_dirs([Path(p) for p in paths])
             if parsed["parsed_files_valid"]:
+                # Do not erase an observed legacy gap with a later/resumed total.
+                # Cache scans so per-file and aggregate reports use the same guard.
+                for root in map(Path, paths):
+                    files = ([p for p in sorted(root.rglob("*.jsonl")) if p.name != "session_index.jsonl"]
+                             if root.is_dir() else [root])
+                    if any(has_legacy_gap(p) for p in files):
+                        return None
                 return {key: parsed["known_totals"][key] for key in workers["totals"]}
         except (OSError, ValueError, RecursionError):
             pass
@@ -535,7 +559,7 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
         values = codex_usage([rollout_path])
         workers["files"].append({"path": str(rollout_path),
                                  "usage": values if values is not None else "UNKNOWN",
-                                 **({"reason": "missing or invalid G4 cumulative usage"}
+                                 **({"reason": "missing or invalid cumulative usage (including legacy I/O field gaps)"}
                                     if values is None else {})})
     if rollout_paths:
         workers["totals"] = codex_usage(rollout_paths) or dict.fromkeys(workers["totals"])
