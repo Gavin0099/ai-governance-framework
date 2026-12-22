@@ -6350,3 +6350,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: #562 CI all required checks SUCCESS at 0f1fdda2; 31 test files 2183 passed under both dual and old PLAN locally
 - Next action: Independent review of AUTO-04a head, open PR, Owner merge approval.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:3236d4cccf54be13ec9dcd74be909352bc40d7543e7f875750c8ded8260663a0 -->
+### Canonical memory checkpoint — cli-20261222-105623
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `3236d4cccf54be13ec9dcd74be909352bc40d7543e7f875750c8ded8260663a0`
+- Commit binding: `3793775e` (bound)
+- Record: Review of #563 AUTO-04a at 51d55a7f: ACCEPT (first round; six reviewer mutations caught; forward and reverse runs pass; no live-PLAN reads). Merged as 3793775e under Owner approval of that exact HEAD. Earlier reviews of this slice: oracle challenge ORACLE_REVISE with four should-fix items, applied before implementation.
+- Validation boundary: PASS: reviewer ran 38 new cases forward and reversed; #563 CI required checks green at 51d55a7f
+- Next action: Independent review of docs/401-codex-explicit-model, then Owner merge approval.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:3830a313c79ed21b82cc7641935b62f18a8eb9ed66a32228822e67ddf1a934f9 -->
+### Canonical memory checkpoint — cli-20261222-110940
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `3830a313c79ed21b82cc7641935b62f18a8eb9ed66a32228822e67ddf1a934f9`
+- Commit binding: `c36c2c0f` (bound)
+- Record: Independent review (Codex gpt-6.1-sol) of c36c2c0f: ACCEPT_WITH_FIXES, no blocking. Both reviewer mutations caught (rewriting on fallback; never rewriting). Exported hook capture and session fields support the doc wording; the seven explicit-profile calls rest on the published tally and were not re-verified individually. Should-fix: the KB entry said always falls back; now limited to the three observed calls.
+- Validation boundary: PASS: reviewer ran tests/test_shared_tool_hook.py, 205 passed, 1 skipped
+- Next action: Scoped exact-HEAD re-review, open PR, Owner merge approval.
+- PLAN reconciliation: `not_applicable`

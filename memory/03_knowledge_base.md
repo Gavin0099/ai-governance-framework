@@ -873,3 +873,20 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: bc7f4fa6, d2d651de (strict loader rejects duplicate keys, aliases and multi-document; compare from merge-base)
 - Test evidence: 598 passed; 39 of 42 new cases fail on c9e92d3d.
 - Daily record: memory/2026-12-21.md (memory_record, commits bc7f4fa6, d2d651de)
+
+## CANDIDATE / UNREVIEWED: Tests that read the live PLAN break on legitimate PLAN edits (2026-12-21)
+- Root cause: Behaviour tests treated the live `PLAN.md` as frozen data. Some hard-coded its dates, lines or bytes. Others called `O300.observe/admit` without a plan, which reads the live PLAN by default.
+- Fix: Behaviour tests use the frozen `tests/fixtures/plan_current_state_fd7e6d01.md` snapshot or pass a temporary PLAN explicitly. Live-PLAN tests derive values from the source, and one test pins the current Owner decision.
+- Fix commit: 4e0dc2b125c0c0a5ce7c1e015705f037f77d01cc
+- Test evidence: `memory/2026-12-21.md` (31 test files, 2183 passed under both dual and old PLAN).
+- Daily record: memory/2026-12-22.md (memory_record, commit 4e0dc2b1)
+- Additional binding for the same root cause:
+  - Fix commit: 65205a0ddb8be2a8fad6f89bfabc0c684fdec12f
+  - Daily record: memory/2026-12-22.md (memory_record, commit 65205a0d)
+
+## CANDIDATE / UNREVIEWED: Codex Desktop hook cannot read native spawn task text (2026-12-22)
+- Root cause: In Codex Desktop `0.179.0-alpha.5.1`, PreToolUse fires for `spawn_agent` but `tool_input.message` is encrypted. In the three observed calls (no explicit profile, no Task Packet binding), text classification had nothing readable to classify, so `--enable-codex-model-select` kept the native arguments without notice and each child ran the parent profile. Explicit profiles are kept as passed. The native Task Packet binding and other versions are unverified.
+- Fix: Pass `model` and `reasoning_effort` explicitly on every native spawn (`.agent/model-routing.md`). A test pins that ciphertext-shaped text is not rewritten. The hook is unchanged.
+- Fix commit: ed0de2c02f4a6ac812b1b96e63c2428f5372213e
+- Test evidence: 1456 passed, 1 skipped at the fix commit; native test in https://github.com/Gavin0099/ai-governance-framework/issues/401#issuecomment-7934718897.
+- Daily record: memory/2026-12-22.md (memory_record, commit ed0de2c0)

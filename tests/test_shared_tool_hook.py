@@ -50,6 +50,30 @@ def test_codex_model_select_rewrites_qualified_native_calls(description, model, 
     }
 
 
+@pytest.mark.parametrize(("message", "model", "effort"), [
+    ("gAAAA_synthetic_ciphertext_for_hook_test_only", None, None),
+    ("Summarize the linked results", "gpt-6-luna", "low"),
+])
+def test_codex_model_select_opaque_message_and_plaintext_control(monkeypatch, message, model, effort):
+    # Synthetic ciphertext-shaped input; no real token or Task Packet binding.
+    monkeypatch.delenv("AI_GOVERNANCE_CODEX_TASK_PACKET", raising=False)
+    monkeypatch.delenv("AI_GOVERNANCE_CODEX_TASK_PACKET_SHA256", raising=False)
+    args = {"task_name": "delegated-check", "message": message, "fork_turns": "none"}
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent", "tool_input": args}
+    result = run("codex", "pre_tool_use", payload, model_select=True)
+
+    if model is None:
+        assert result == {}
+    else:
+        assert result == {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {**args, "model": model, "reasoning_effort": effort},
+            },
+        }
+
+
 @pytest.mark.parametrize("overrides", [
     {"model": "gpt-6.2-sol"},
     {"reasoning_effort": "high"},

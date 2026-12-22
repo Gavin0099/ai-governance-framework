@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- Dual queue 4/4/8 live on main@8ea6b38b (#562, Owner decision 2026-12-21); Mission grant and passive maintenance off. FV-A1 merged (#561). 10h four-lane pack: B/C/D posted; AUTO-04a under review. <!-- memory_record_projection:active-task-summary:a3316bedb15c7bb540f753366fb5ff824c54f19f587618faed46b33074155191 -->
+- AUTO-04a merged (#563, main@3793775e). #506 cannot auto-select on Codex Desktop 0.179 (encrypted task text); docs/401-codex-explicit-model requires explicit model and effort. Awaiting CI and Owner merge approval. <!-- memory_record_projection:active-task-summary:3830a313c79ed21b82cc7641935b62f18a8eb9ed66a32228822e67ddf1a934f9 -->
