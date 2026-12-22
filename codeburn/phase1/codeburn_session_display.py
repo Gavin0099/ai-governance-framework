@@ -31,6 +31,14 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
 
+# Keep the documented direct-script/Stop-hook entry usable outside the repo cwd.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.g4_work_item_observer import (
+    _transcript_session_id, parse_claude_transcripts, parse_codex_rollout_dirs,
+)
+
 
 # ---------------------------------------------------------------------------
 # Persistent DB helpers
@@ -73,132 +81,91 @@ def _rolling_window(conn: sqlite3.Connection, provider: str, hours: int) -> tupl
 # JSONL parsers
 # ---------------------------------------------------------------------------
 
-def _parse_claude_jsonl(path: Path) -> dict:
-    """Parse Claude Code session JSONL. Returns session summary."""
-    prompt_total = 0
-    completion_total = 0
-    cache_create_total = 0
-    cache_read_total = 0
-    turns = 0
-    first_ts = None
-    last_ts = None
-
+def _transcript_metadata(path: Path) -> dict:
+    """Read identities/display metadata only; token arithmetic belongs to G4."""
+    metadata = dict(session_ids=set(), message_ids=set(), first_ts=None, last_ts=None,
+                    rate_used_pct=None, rate_resets_at=None)
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    rec = json.loads(line)
-                except Exception:
-                    continue
-                ts = rec.get("timestamp")
-                if ts:
-                    if first_ts is None:
-                        first_ts = ts
-                    last_ts = ts
-                if rec.get("type") != "assistant":
-                    continue
-                usage = rec.get("message", {}).get("usage") or {}
-                inp = usage.get("input_tokens")
-                out = usage.get("output_tokens")
-                cc  = usage.get("cache_creation_input_tokens", 0)
-                cr  = usage.get("cache_read_input_tokens", 0)
-                if inp is not None or out is not None:
-                    prompt_total += inp or 0
-                    completion_total += out or 0
-                    cache_create_total += cc or 0
-                    cache_read_total += cr or 0
-                    turns += 1
-    except Exception:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                rec = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(rec, dict):
+                continue
+            sid = _transcript_session_id(rec)
+            if sid:
+                metadata["session_ids"].add(sid)
+            ts = rec.get("timestamp")
+            if ts:
+                if metadata["first_ts"] is None:
+                    metadata["first_ts"] = ts
+                metadata["last_ts"] = ts
+            message = rec.get("message")
+            if rec.get("type") == "assistant" and isinstance(message, dict):
+                mid = message.get("id")
+                if isinstance(mid, str) and mid.strip() and isinstance(message.get("usage"), dict):
+                    metadata["message_ids"].add((sid, mid.strip()))
+            payload = rec.get("payload")
+            if rec.get("type") == "event_msg" and isinstance(payload, dict):
+                rl = payload.get("rate_limits")
+                if isinstance(rl, dict) and rl.get("used_percent") is not None:
+                    metadata["rate_used_pct"] = rl["used_percent"]
+                    metadata["rate_resets_at"] = rl.get("resets_at")
+    except OSError:
         pass
+    return metadata
 
+
+def _parse_claude_jsonl(path: Path) -> dict:
+    """Adapt the existing G4 Claude message/session deduplication for display."""
+    metadata = _transcript_metadata(path)
+    fields = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    usage = dict.fromkeys(fields)
+    try:
+        parsed = parse_claude_transcripts(
+            [path], expected_session_ids=metadata["session_ids"] or {path.stem},
+        )
+        if not parsed["anomalies"]:
+            usage = parsed["usage"]
+    except (OSError, ValueError, RecursionError):
+        pass
+    inp, out, cc, cr = (usage[key] for key in fields)
     return {
         "provider": "claude",
-        "turns": turns,
-        "prompt_tokens": prompt_total,
-        "completion_tokens": completion_total,
-        "cache_create_tokens": cache_create_total,
-        "cache_read_tokens": cache_read_total,
-        # rate_limit_tokens = input + cache_create + cache_read
-        # For rate limit estimation ONLY ??not for billing (IAF-4).
-        # Claude Code uses aggressive prompt caching; cache reads dominate actual consumption.
-        "rate_limit_tokens": prompt_total + cache_create_total + cache_read_total,
-        "first_ts": first_ts,
-        "last_ts": last_ts,
-        "rate_used_pct": None,
-        "rate_resets_at": None,
+        "turns": len(metadata["message_ids"]),
+        "prompt_tokens": inp,
+        "completion_tokens": out,
+        "cache_create_tokens": cc,
+        "cache_read_tokens": cr,
+        "rate_limit_tokens": inp + cc + cr if all(v is not None for v in (inp, cc, cr)) else None,
+        **{key: metadata[key] for key in ("first_ts", "last_ts", "rate_used_pct", "rate_resets_at")},
     }
 
 
 def _parse_codex_jsonl(path: Path) -> dict:
-    """Parse Codex session JSONL. Returns session summary + rate_limits."""
-    prompt_total = 0
-    completion_total = 0
+    """Adapt G4 thread-bound cumulative usage; never sum last_token_usage."""
+    metadata = _transcript_metadata(path)
+    inp = out = None
     turns = 0
-    missing_prompt = 0
-    missing_completion = 0
-    first_ts = None
-    last_ts = None
-    rate_used_pct = None
-    rate_resets_at = None
-
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    rec = json.loads(line)
-                except Exception:
-                    continue
-                ts = rec.get("timestamp")
-                if ts:
-                    if first_ts is None:
-                        first_ts = ts
-                    last_ts = ts
-                if rec.get("type") != "event_msg":
-                    continue
-                payload = rec.get("payload", {})
-                if payload.get("type") != "token_count":
-                    continue
-                info = payload.get("info", {})
-                last_usage = info.get("last_token_usage", {})
-                inp = last_usage.get("input_tokens")
-                out = last_usage.get("output_tokens")
-                if inp is not None or out is not None:
-                    if inp is None:
-                        missing_prompt += 1
-                    else:
-                        prompt_total += inp
-                    if out is None:
-                        missing_completion += 1
-                    else:
-                        completion_total += out
-                    turns += 1
-                # rate_limits: read for display, not stored in DB (not an IAF field)
-                rl = payload.get("rate_limits", {})
-                if rl.get("used_percent") is not None:
-                    rate_used_pct = rl["used_percent"]
-                    rate_resets_at = rl.get("resets_at")
-    except Exception:
+        parsed = parse_codex_rollout_dirs([path])
+        turns = sum(session["token_events"] for session in parsed["sessions"])
+        if parsed["parsed_files_valid"]:
+            inp = parsed["known_totals"]["input_tokens"]
+            out = parsed["known_totals"]["output_tokens"]
+    except (OSError, ValueError, RecursionError):
         pass
-
     return {
         "provider": "codex",
         "turns": turns,
-        "prompt_tokens": prompt_total,
-        "completion_tokens": completion_total,
-        "visible_io_token_sum": (
-            prompt_total + completion_total
-            if turns > 0 and missing_prompt == 0 and missing_completion == 0
-            else None
+        "prompt_tokens": inp,
+        "completion_tokens": out,
+        "visible_io_token_sum": inp + out if inp is not None and out is not None else None,
+        "visible_io_missing_field_reason": (
+            "missing_or_invalid_cumulative_usage" if inp is None or out is None else None
         ),
-        "visible_io_missing_field_reason": _visible_io_missing_field_reason(
-            missing_prompt,
-            missing_completion,
-            turns,
-        ),
-        "first_ts": first_ts,
-        "last_ts": last_ts,
-        "rate_used_pct": rate_used_pct,
-        "rate_resets_at": rate_resets_at,
+        **{key: metadata[key] for key in ("first_ts", "last_ts", "rate_used_pct", "rate_resets_at")},
     }
 
 
@@ -211,6 +178,10 @@ def _detect_provider(path: Path) -> str:
                     rec = json.loads(line)
                 except Exception:
                     continue
+                if not isinstance(rec, dict):
+                    continue
+                if rec.get("type") in {"session_meta", "token_usage_record"}:
+                    return "codex"
                 # Codex has event_msg + token_count
                 if rec.get("type") == "event_msg":
                     if rec.get("payload", {}).get("type") == "token_count":
@@ -235,7 +206,7 @@ def _ingest_into_persistent_db(
     """Write session token records into persistent DB for rolling window queries."""
     provider = summary["provider"]
     turns = summary["turns"]
-    if turns == 0:
+    if turns == 0 or any(summary[key] is None for key in ("prompt_tokens", "completion_tokens")):
         return
 
     # Ensure session row exists
@@ -282,8 +253,10 @@ def _ingest_into_persistent_db(
 # Display
 # ---------------------------------------------------------------------------
 
-def _fmt(n: int) -> str:
-    """Format token count with commas."""
+def _fmt(n: Optional[int]) -> str:
+    """Format token count with commas, retaining unknown fields."""
+    if n is None:
+        return "UNKNOWN"
     if n >= 1_000_000:
         return f"{n/1_000_000:.1f}M"
     if n >= 1_000:
@@ -374,21 +347,6 @@ def _warn_threshold_pct(tokens: int, threshold: int) -> float:
     return max(0.0, (tokens - threshold) / threshold * 100)
 
 
-def _visible_io_missing_field_reason(
-    missing_prompt: int,
-    missing_completion: int,
-    turns: int,
-) -> Optional[str]:
-    if turns == 0:
-        return "no_rows"
-    reasons = []
-    if missing_prompt:
-        reasons.append("prompt_tokens_missing")
-    if missing_completion:
-        reasons.append("completion_tokens_missing")
-    return "+".join(reasons) if reasons else None
-
-
 def _show_visible_io_sum_enabled() -> bool:
     return os.environ.get("CODEBURN_SHOW_VISIBLE_IO_SUM", "").strip().lower() in {
         "1",
@@ -429,7 +387,7 @@ def display(
     if provider == "codex" and _show_visible_io_sum_enabled():
         visible_sum = summary.get("visible_io_token_sum")
         missing_reason = summary.get("visible_io_missing_field_reason")
-        value_text = _fmt(visible_sum) if visible_sum is not None else "NULL"
+        value_text = _fmt(visible_sum) if visible_sum is not None else "UNKNOWN"
         print(f"+{sep}+")
         line = "  範圍: 單一 transcript/session，不是全部 run 總和"
         print(f"|{line:<{W}}|")

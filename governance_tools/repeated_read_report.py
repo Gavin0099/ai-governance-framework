@@ -3,6 +3,9 @@ import argparse
 import json
 import re
 import shlex
+from pathlib import Path
+
+from scripts.g4_work_item_observer import parse_codex_rollout_dirs
 
 
 def _path(value):
@@ -516,32 +519,27 @@ def analyze_transcript(path, limit=15, codex_rollouts=None):
                         event(kind, value, line_no)
     result["usage"]["usage_conflicting_message_ids"] = len(conflicting_usage_ids)
     result["ci_wait"]["polling_turns"] = sum(bool(items) and all(items) for items in turns.values())
-    for rollout_path in codex_rollouts or ():
-        last = None
-        with open(rollout_path, "rb") as rollout:
-            for raw in rollout:
-                try:
-                    row = json.loads(raw.decode("utf-8"))
-                except (UnicodeDecodeError, ValueError, RecursionError):
-                    continue
-                payload = row.get("payload") if isinstance(row, dict) else None
-                info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
-                usage = info.get("total_token_usage") if isinstance(info, dict) else None
-                if isinstance(usage, dict):
-                    last = usage
-        if last is None:
-            result["codex_workers"]["files"].append({"path": str(rollout_path), "usage": "UNKNOWN"})
-            continue
-        values = {key: last.get(key) for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
-        if (any(type(value) is not int or value < 0 for value in values.values()) or
-                values["cached_input_tokens"] > values["input_tokens"]):
-            result["codex_workers"]["files"].append({"path": str(rollout_path), "usage": "UNKNOWN",
-                                                      "reason": "invalid cumulative token usage"})
-            continue
-        values["uncached_input_tokens"] = values["input_tokens"] - values["cached_input_tokens"]
-        for key, value in values.items():
-            result["codex_workers"]["totals"][key] += value
-        result["codex_workers"]["files"].append({"path": str(rollout_path), "usage": values})
+    workers = result["codex_workers"]
+    fields = tuple(workers["totals"])
+
+    def codex_usage(paths):
+        # G4 owns cumulative selection, thread binding and cross-file/session deduplication.
+        try:
+            parsed = parse_codex_rollout_dirs([Path(p) for p in paths])
+        except (OSError, ValueError, RecursionError):
+            return None
+        return ({key: parsed["known_totals"][key] for key in fields}
+                if parsed["parsed_files_valid"] else None)
+
+    rollout_paths = list(codex_rollouts or ())
+    for rollout_path in rollout_paths:
+        values = codex_usage([rollout_path])
+        workers["files"].append({"path": str(rollout_path),
+                                 "usage": values if values is not None else "UNKNOWN",
+                                 **({"reason": "missing or invalid G4 cumulative usage"}
+                                    if values is None else {})})
+    # Parse the complete set together: summing file summaries counts resumed sessions twice.
+    workers["totals"] = codex_usage(rollout_paths) or dict.fromkeys(fields)
     result["top"] = [
         dict(path=key, **counts)
         for key, counts in sorted(result["paths"].items(),

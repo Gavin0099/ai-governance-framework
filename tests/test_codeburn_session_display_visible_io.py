@@ -17,10 +17,19 @@ def _write_codex_jsonl(path: Path, *, input_tokens, output_tokens) -> None:
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
                 },
+                "total_token_usage": {
+                    "input_tokens": input_tokens,
+                    "cached_input_tokens": 0,
+                    "output_tokens": output_tokens,
+                    "reasoning_output_tokens": 0,
+                    "total_tokens": input_tokens + output_tokens if output_tokens is not None else None,
+                },
             },
         },
     }
-    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    rows = [{"type": "session_meta", "payload": {"id": "s", "source": "exec"}},
+            {"type": "turn_context", "payload": {"model": "test"}}, record]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
 
 def test_codex_session_display_hides_visible_io_sum_by_default(
@@ -76,7 +85,7 @@ def test_codex_session_display_visible_io_sum_keeps_missing_field_null(
 
     captured = capsys.readouterr()
     assert summary["visible_io_token_sum"] is None
-    assert summary["visible_io_missing_field_reason"] == "completion_tokens_missing"
+    assert summary["visible_io_missing_field_reason"] == "missing_or_invalid_cumulative_usage"
     assert "範圍: 單一 transcript/session，不是全部 run 總和" in captured.out
-    assert "可見 I/O token 加總: NULL | Class C 觀測值" in captured.out
-    assert "missing_field_policy=null_not_zero reason=completion_tokens_missing" in captured.out
+    assert "可見 I/O token 加總: UNKNOWN | Class C 觀測值" in captured.out
+    assert "missing_field_policy=null_not_zero reason=missing_or_invalid_cumulative_usage" in captured.out
