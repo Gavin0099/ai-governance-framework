@@ -417,8 +417,10 @@ def _aggregate_findings(
         grouped.setdefault(observation.source_repository_identities, []).append(observation)
 
     findings: list[CollectionFinding] = []
+    entry_unions: dict[tuple[str, ...], set[tuple[str, str]]] = {}
     for identities, group in sorted(grouped.items()):
         document_entries = set().union(*(observation.entries for observation in group))
+        entry_unions[identities] = document_entries
         if len(document_entries) < threshold:
             continue
 
@@ -448,6 +450,43 @@ def _aggregate_findings(
                 source_repository_identities=identities,
                 status=status,
                 reason=reason,
+                collection_entry_counts=collection_counts,
+            )
+        )
+
+    # Preserve the status, reason and findings of already rejected documents.
+    if any(finding.status != STATUS_PASS for finding in findings):
+        return tuple(findings)
+
+    groups = list(grouped.items())
+    external_groups: dict[str, list[int]] = {}
+    for index, (identities, _) in enumerate(groups):
+        for identity in identities:
+            if identity not in expected_identities:
+                external_groups.setdefault(identity, []).append(index)
+
+    # Index declared memberships only; never rescan all observations per identity.
+    seen_groups: set[tuple[int, ...]] = set()
+    for identity in sorted(external_groups):
+        indexes = tuple(external_groups[identity])
+        if len(indexes) < 2 or indexes in seen_groups:
+            continue
+        seen_groups.add(indexes)
+        document_entries = set().union(*(entry_unions[groups[index][0]] for index in indexes))
+        if len(document_entries) < threshold:
+            continue
+        identities = tuple(sorted({value for index in indexes for value in groups[index][0]}))
+        collection_counts = tuple(
+            CollectionEntryCount(observation.json_path, len(observation.entries))
+            for index in indexes for observation in groups[index][1]
+        )
+        findings.append(
+            CollectionFinding(
+                json_path="$",
+                distinct_entry_count=len(document_entries),
+                source_repository_identities=identities,
+                status=STATUS_BLOCKED,
+                reason="bulk_tree_inventory_explicitly_identifies_external_repository",
                 collection_entry_counts=collection_counts,
             )
         )
