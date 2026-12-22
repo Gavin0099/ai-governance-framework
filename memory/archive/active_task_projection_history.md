@@ -211,3 +211,5 @@ projection superseded them. History only; not current state.
 - #564 pre-push fix: review of 286c85f6 CHANGES_REQUESTED, all four findings fixed in 09fd501a; re-review, CI and merge pending. <!-- memory_record_projection:active-task-summary:4c5b051d7491da8e73646060e8f366c12b6c48c4764e6bf7fa3d352202f2d759 -->
 
 - #564 pre-push fix: re-review ACCEPT_WITH_FIXES at ca8bfb04, all three bypasses closed; only record wording corrected since; PR, CI and merge pending. <!-- memory_record_projection:active-task-summary:13016209ffd7dcf29c551902002310f76ff9aa2efa71a15b5c4e6a18118ac739 -->
+
+- #566 merged (93cc0559); strict JSON duplicate key gap fixed in bf05e34e; review, CI and Owner merge approval pending. #564 open until consumer hooks are updated. <!-- memory_record_projection:active-task-summary:b09f3c448d29d60a5cd141292f5856de405f37e33c4d9e04dd1228ae938ed5c2 -->
