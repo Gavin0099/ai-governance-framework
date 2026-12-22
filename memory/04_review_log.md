@@ -6527,3 +6527,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 1444 passed, 3 skipped in the 15 related test files; 15 new cases failed before the fix; reviewer reproduced 18 failing cases against the old code
 - Next action: CI, then owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:0bd6df583455dde9e7ffde28a9fd43172682d25874647fa9de2bbceb0426a5cd -->
+### Canonical memory checkpoint — cli-20261223-020613
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `0bd6df583455dde9e7ffde28a9fd43172682d25874647fa9de2bbceb0426a5cd`
+- Commit binding: `2e7dfe38cbf9eb2293e2bb53d5bf37659922cadf` (bound)
+- Record: Independent Codex review for the read-back fix (#426): CHANGES_REQUESTED at d7fb89d6 (mixed string and time ordering let an older corrupt record hide a newer summary), then ACCEPT at 2e7dfe38.
+- Validation boundary: PASS: 289 passed, 3 skipped in the four focused test files; native Claude replay in a disposable clone delivered the saved handoff after skipping empty sessions; re-review ran 70 extra probes
+- Next action: CI, then owner merge decision.
+- PLAN reconciliation: `not_applicable`

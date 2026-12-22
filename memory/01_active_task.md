@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- #569 merged (1cd4cb87). Waiting for the owner: #570 (CodeBurn windows removed) and the stacked Mission first-read fix on fix/499-mission-plan-readiness. Memory readback fix in progress. #564 waits for the real fwupd update (handoff posted). <!-- memory_record_projection:active-task-summary:6b545ac5877b57a85cedae0e83ec83d55fe11dfc774ba754c1258c467b123b9a -->
+- Waiting for the owner to merge in order: #570 (CodeBurn windows removed), #571 (Mission packets held when PLAN is unreadable; changes the default-old rule), then the read-back fix on fix/426-claude-closeout-self-binding. #564 waits for the real fwupd update (handoff posted). Mission grant stays disabled. <!-- memory_record_projection:active-task-summary:199d16b4dd72d72c1abd5fadf338471fac70f5ec74791c9f74abb9b409b3b0d6 -->
