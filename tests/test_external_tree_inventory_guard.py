@@ -337,7 +337,7 @@ def test_jsonc_duplicate_keys_fail_closed_in_pre_push(tmp_path: Path, text: str)
 
 
 @pytest.mark.parametrize("failure", ["parse-depth", "classification-depth", "integer"])
-def test_jsonc_resource_errors_are_unreadable(tmp_path: Path, failure: str) -> None:
+def test_jsonc_resource_errors_are_unreadable(tmp_path: Path, monkeypatch, failure: str) -> None:
     if failure == "integer":
         if not sys.get_int_max_str_digits():
             pytest.skip("integer conversion limit disabled")
@@ -354,19 +354,14 @@ def test_jsonc_resource_errors_are_unreadable(tmp_path: Path, failure: str) -> N
             with pytest.raises(RecursionError):
                 json.loads(strict)
         else:
-            # Locate the real parser/classifier boundary across Python versions.
-            for depth in range(100, sys.getrecursionlimit() * 2, 10):
-                strict = b'{"repository":"example/framework","child":' * depth + b"0" + b"}" * depth
-                try:
-                    document = json.loads(strict)
-                except RecursionError:
-                    pytest.fail("no parseable classification-recursion fixture found")
-                try:
-                    assess_document(document, expected_repository_identities=[EXPECTED_REPOSITORY])
-                except RecursionError:
-                    break
-            else:
-                pytest.fail("classification recursion boundary was not reached")
+            # Python 3.11's parser can hit the limit before the classifier does,
+            # so no input reaches this state on every version. Inject it instead.
+            strict = b'{"repository":"example/framework"}'
+
+            def classification_recursion(*_args, **_kwargs):
+                raise RecursionError("classification")
+
+            monkeypatch.setattr(f"{GUARD}.assess_document", classification_recursion)
     # Strict JSON keeps its pre-existing error behavior.
     if failure != "integer":
         with pytest.raises(RecursionError):
