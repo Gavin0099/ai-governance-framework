@@ -230,3 +230,5 @@ projection superseded them. History only; not current state.
 - #567 merged (dfbda0f2). Split-inventory guard fix: third review of b9b35a12 CHANGES_REQUESTED on cost only; fixed in 8bc5ee09; final review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:a3d09a76ea0478e2378788a89ddeefd7c727097b6040481633e08942884b066c -->
 
 - #568 merged (0a27f8f2, split-inventory guard fix). #569 usage parser fix updated with main; re-review, CI and pre-approved merge pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:fbae36fe24fc302938e764b73db5a4387befc3a58795a1c2ae0812929fc2ba48 -->
+
+- #569 merged (1cd4cb87). CodeBurn 5h/7d windows removed on fix/334-remove-codeburn-rolling, review ACCEPT, merge needs the owner. #564 still waits for the real fwupd update (handoff posted). <!-- memory_record_projection:active-task-summary:568185129a045f44f1b5525f03f0af2ec473a09101fc6f13daf0e59303b14f20 -->

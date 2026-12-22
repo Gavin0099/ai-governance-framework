@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- #569 merged (1cd4cb87). CodeBurn 5h/7d windows removed on fix/334-remove-codeburn-rolling, review ACCEPT, merge needs the owner. #564 still waits for the real fwupd update (handoff posted). <!-- memory_record_projection:active-task-summary:568185129a045f44f1b5525f03f0af2ec473a09101fc6f13daf0e59303b14f20 -->
+- #569 merged (1cd4cb87). Waiting for the owner: #570 (CodeBurn windows removed) and the stacked Mission first-read fix on fix/499-mission-plan-readiness. Memory readback fix in progress. #564 waits for the real fwupd update (handoff posted). <!-- memory_record_projection:active-task-summary:6b545ac5877b57a85cedae0e83ec83d55fe11dfc774ba754c1258c467b123b9a -->
