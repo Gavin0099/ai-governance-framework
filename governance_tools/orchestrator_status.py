@@ -868,7 +868,7 @@ def _governed_worktree(worktree):
                 or (has_urls and (scope is None or unknown or bool(identities.intersection(scope)))))
 
 
-def _mission_grant_mode(document, *, observed=False):
+def _mission_grant_mode(document):
     from governance_tools import mission_grant as grant
     from governance_tools.plan_current_state import mission_grant_mode
     try:
@@ -879,9 +879,7 @@ def _mission_grant_mode(document, *, observed=False):
     try:
         return mission_grant_mode(Path(__file__).resolve().parents[1] / "PLAN.md")
     except (OSError, UnicodeError) as error:
-        if observed:
-            return UNKNOWN, f"Mission grant mode source unavailable after enabled/UNKNOWN observation: {error}"
-        return "old", f"Mission grant mode source unavailable (default-old): {error}"
+        return UNKNOWN, f"Mission grant mode source unavailable: {error}"
     except ValueError as error:
         return UNKNOWN, str(error)
 
@@ -1017,7 +1015,7 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     Declared targets require admission when in scope, even without a worktree;
     otherwise repository applicability is inferred from the bound worktree.
     ``mission_context()`` supplies fresh, trusted grant and existing budget
-    facts (see mission_grant). With no PLAN enablement it affects shadow only.
+    facts (see mission_grant). With a readable default-old PLAN it affects shadow only.
     """
     if authority_binding is not None:
         if not isinstance(authority_binding, dict):
@@ -1082,7 +1080,6 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                              "commit_authorized": False, "push_authorized": False})
     jobs = {}
     entered = False
-    grant_observed = False
     with ThreadPoolExecutor(max_workers=ADVANCE_PARALLELISM) as executor:
         while True:
             scheduled, outputs = [], {}
@@ -1098,8 +1095,7 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 entered = True
                 observed = {_route_key(item) for item in evaluated["dispatches"]}
                 reserved = sum(attempt["status"] == "RESERVED" for attempt in attempts.values())
-                grant_mode = _mission_grant_mode(document, observed=grant_observed)
-                grant_observed = grant_observed or (grant_mode is not None and grant_mode[0] in {"enabled", UNKNOWN})
+                grant_mode = _mission_grant_mode(document)
                 live_grant = grant_mode is not None and grant_mode[0] == "enabled"
                 preflight = {}
                 slots = ADVANCE_PARALLELISM - reserved

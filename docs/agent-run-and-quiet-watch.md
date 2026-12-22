@@ -618,14 +618,11 @@ instead of `啟用`, gives `mode=old`: all live dispatch results stay unchanged 
 only `mission_grant` shadow fields are added. Code-fenced examples do not enable
 anything. An observed malformed/duplicate declaration (including a declaration
 outside a single unambiguous WIP section) gives `mode=UNKNOWN` and prevents new
-Mission dispatches before reservation. Within one `advance`, observing enabled
-or UNKNOWN is remembered for that call. Any subsequent source read/decode
-failure or inconsistent query gives UNKNOWN and blocks new Mission reservations,
-even if the grant was revoked meanwhile. A source failure stays default-old
-only if this call has never observed enabled or UNKNOWN; `mode_basis` then
-reports the source error only in shadow. A readable explicit disable or removal
-returns to old for that observation. The call still remembers its earlier
-enabled/UNKNOWN observation if a later source query fails.
+Mission dispatches before reservation. Any source read/decode failure or
+inconsistent query gives UNKNOWN from the first read and blocks new Mission
+reservations, even if the grant was revoked meanwhile; `mode_basis` reports the
+source error. A readable explicit disable or removal returns to old for that
+observation.
 Absence of a Mission declaration stays default-old even without a WIP section.
 Enabling the dual queue does not enable grants.
 
