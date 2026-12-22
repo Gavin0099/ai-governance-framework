@@ -615,6 +615,7 @@ class ClaudeAdapter(AgentAdapter):
 
     def install(self, project_root: Path, framework_root: Path, *, preflight: bool = False) -> dict[str, Any]:
         from governance_tools.hook_installer import install_claude_instructions
+        from governance_tools.hook_install_validator import is_self_hosted_framework
 
         settings_path = project_root / ".claude/settings.json"
         path = settings_path
@@ -640,12 +641,18 @@ class ClaudeAdapter(AgentAdapter):
                                     "message": "Conflicting Governance hook outside scoped settings.json; not modified."}
         if preflight:
             return {"status": "ready"}
-        instructions = install_claude_instructions(project_root, framework_root)
-        if not instructions.ok:
-            return {"status": "blocked", "location": str(settings_path),
-                    "message": "Unable to project Claude instructions: " + "; ".join(instructions.errors)}
+        framework = framework_root.resolve()
+        self_hosted = (framework == project_root.resolve() and is_self_hosted_framework(framework)
+                       and (framework / _PREPARE_ENTRY).is_file() and (framework / ".git").exists())
+        guidance = ""
+        if not self_hosted:
+            instructions = install_claude_instructions(project_root, framework_root)
+            if not instructions.ok:
+                return {"status": "blocked", "location": str(settings_path),
+                        "message": "Unable to project Claude instructions: " + "; ".join(instructions.errors)}
+            if instructions.installed_files:
+                guidance = " Formal closeout guidance is in CLAUDE.md and AGENTS.md."
         readiness = closeout_execution_readiness(project_root, framework_root, self_hosted_supported=True)
-        guidance = " Formal closeout guidance is in CLAUDE.md and AGENTS.md." if instructions.installed_files else ""
         if state == "CORRECTLY_INSTALLED":
             return {"status": "already_installed", "location": loc,
                     "closeout_readiness": readiness,
