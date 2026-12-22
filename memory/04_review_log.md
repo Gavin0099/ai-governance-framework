@@ -6405,3 +6405,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: all #566 CI checks at 1d26aa7a succeeded, one skipped; run https://github.com/Gavin0099/ai-governance-framework/pull/566/checks
 - Next action: Fix the strict-JSON duplicate key gap.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:63b9f0d8a7e6002354b5d19ea09e592e5ca1ada5c339e6726004485a50b20d0f -->
+### Canonical memory checkpoint — cli-20261222-164523
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `63b9f0d8a7e6002354b5d19ea09e592e5ca1ada5c339e6726004485a50b20d0f`
+- Commit binding: `a4a41e46` (bound)
+- Record: Independent review (Codex gpt-6.1-sol) of a4a41e46: CHANGES_REQUESTED, one blocking: the duplicate-key hook lowers the parse depth limit by about one level, contrary to the frozen spec's identical-behaviour rule. No bypass found; the push stays blocked. Coordinator decision: amend the spec and record the limit instead of changing the code; returned to the reviewer for a new verdict.
+- Validation boundary: PASS: reviewer reran the three focused test files at a4a41e46, 313 passed, 4 skipped; removing the hook failed 53 tests. The depth boundary was reproduced on Python 3.12.14 only.
+- Next action: Re-review against the amended spec.
+- PLAN reconciliation: `not_applicable`

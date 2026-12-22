@@ -901,7 +901,7 @@ mechanism checks another, with the green result read as evidence for the prose.
 
 ## CANDIDATE / UNREVIEWED: Last-key-wins JSON parsing let a duplicate key hide an inventory (2026-12-22)
 - Root cause: `json.loads` keeps only the last value of a repeated key, so the guard never saw an external `entries` list that was followed by `"entries": []`.
-- Fix: Strict parsing rejects duplicate keys at any level with `json_unreadable:DuplicateKey`. No merging rule was needed: none of the strictly valid JSON blobs in six local repository histories has a duplicate key.
+- Fix: Strict parsing rejects duplicate keys at any level with `json_unreadable:DuplicateKey`. No merging rule was needed: none of the strictly valid JSON blobs in six local repository histories has a duplicate key. Known limit: the check uses about one more call level, so a file nested exactly at the interpreter recursion limit (about 2,991 levels on Python 3.12.14) may now abort with RecursionError. The push stays blocked.
 - Fix commit: bf05e34e
 - Test evidence: 313 passed, 4 skipped (symlink privilege) in the three focused test files; 53 of the new cases failed before the fix.
 - Daily record: memory/2026-12-22.md (memory_record, commit bf05e34e)
