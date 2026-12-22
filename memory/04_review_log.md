@@ -6427,3 +6427,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: #567 CI run https://github.com/Gavin0099/ai-governance-framework/actions/runs/51015999131 succeeded at 6e42712d
 - Next action: 12-hour four-lane work package.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:3ef1801ec1a7ee1100cb92c55f08e6b59496fa602e89ffc10cc9f8233fa5c958 -->
+### Canonical memory checkpoint — cli-20261222-191758
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `3ef1801ec1a7ee1100cb92c55f08e6b59496fa602e89ffc10cc9f8233fa5c958`
+- Commit binding: `b3896e4c` (bound)
+- Record: Independent review (Codex gpt-6.1-sol) of a5ca0493: CHANGES_REQUESTED, three blocking (a null event invalidated a whole session through a G4 change; repeated-read kept its own Claude arithmetic; a codeburn-only copy failed to start), three should-fix and one nit. Resolution in b3896e4c: G4 restored to its previous bytes; repeated-read Claude totals measured equal to G4 on 12 local sessions, so left as is; the codeburn-only copy starts and reports UNKNOWN; known values stay visible and are marked incomplete; whole-file rereads are accepted for these manual tools.
+- Validation boundary: PASS: 441 passed, 1 skipped in the usage and CodeBurn test files at b3896e4c (author run). Local session comparisons are not archived. CI pending.
+- Next action: Exact-HEAD re-review, open PR, T0 watch for CI, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
