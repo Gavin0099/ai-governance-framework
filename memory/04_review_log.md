@@ -6339,3 +6339,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: #560 CI all required checks SUCCESS at d1b780a2 (CLEAN); 1192 related tests passed locally
 - Next action: Merge PLAN sync PR after Owner approval; dispatch FV-A1 and AUTO-04a.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:a3316bedb15c7bb540f753366fb5ff824c54f19f587618faed46b33074155191 -->
+### Canonical memory checkpoint — cli-20261221-203158
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `a3316bedb15c7bb540f753366fb5ff824c54f19f587618faed46b33074155191`
+- Commit binding: `8ea6b38b` (bound)
+- Record: Merged #561 FV-A1 (head 1ea8bf5b, merge 7e48eab2; reviews ACCEPT_WITH_FIXES 5e621d7d then ACCEPT 1ea8bf5b) and #562 PLAN four lanes plus dual enablement (head 0f1fdda2, merge 8ea6b38b; reviews ACCEPT 2691176b after CHANGES_REQUESTED 4e0dc2b1, ACCEPT_WITH_FIXES 65205a0d, ACCEPT 0f1fdda2) under Owner approval with green CI. Root cause fixed in #562: tests treated the live PLAN as frozen data (hard-coded date/line/bytes, and production default reading live PLAN when no plan is passed); behaviour tests now pass a frozen fd7e6d01 snapshot, live-PLAN tests derive values and one pins the Owner decision. Lane posts: #334 EFF-00 (insufficient for M6 baseline), #327 Consumer evidence (REUSE+GAP, INSUFFICIENT raw receipts), #527 FV-A2 NO_CHANGE.
+- Validation boundary: PASS: #562 CI all required checks SUCCESS at 0f1fdda2; 31 test files 2183 passed under both dual and old PLAN locally
+- Next action: Independent review of AUTO-04a head, open PR, Owner merge approval.
+- PLAN reconciliation: `not_applicable`

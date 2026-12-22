@@ -199,3 +199,5 @@ projection superseded them. History only; not current state.
 - Milestone: AUTO-02b merged (#558, head 3cd3b398, merge 192b2735) and AUTO-03a merged (#559, head 9940ad76, merge 50260760); both default-off, not enabled. WIP4 decisions: 4/4/8, disable restores old threshold 2. Next: WIP4-01/02. <!-- memory_record_projection:active-task-summary:3adffa01a19b8fc7f1f49357a5c2cc70eac9d26fb5a3cbec519c9e0d744fbcae -->
 
 - WIP4-01/02: review of c8981745 ACCEPT_WITH_FIXES (dual summary dropped blocking reasons); fixed in 33d86edf; scoped re-review pending. <!-- memory_record_projection:active-task-summary:535663eafcc2755e7382883c2e36a94c2de8d4cfe2512fee4079e95e90645abb -->
+
+- WIP4-01/02 merged (#560 head d1b780a2, merge ef8ab812); dual not enabled. Owner adopted four-lane rolling development 2026-12-21 (PLAN); first batch AUTO-04a + FV-A1. <!-- memory_record_projection:active-task-summary:93dd3d18f021b269f62a77d84561288f1b36e9b18c63e2a75b08dc9974fd37be -->
