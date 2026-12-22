@@ -898,3 +898,10 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 286c85f6, 09fd501a
 - Test evidence: 257 passed, 4 skipped (symlink privilege) in the three focused test files at 09fd501a; the independent review of 286c85f6 reproduced the gaps first.
 - Daily record: memory/2026-12-22.md (memory_record, commits 286c85f6, 09fd501a)
+
+## CANDIDATE / UNREVIEWED: Last-key-wins JSON parsing let a duplicate key hide an inventory (2026-12-22)
+- Root cause: `json.loads` keeps only the last value of a repeated key, so the guard never saw an external `entries` list that was followed by `"entries": []`.
+- Fix: Strict parsing rejects duplicate keys at any level with `json_unreadable:DuplicateKey`. No merging rule was needed: none of the strictly valid JSON blobs in six local repository histories has a duplicate key.
+- Fix commit: bf05e34e
+- Test evidence: 313 passed, 4 skipped (symlink privilege) in the three focused test files; 53 of the new cases failed before the fix.
+- Daily record: memory/2026-12-22.md (memory_record, commit bf05e34e)
