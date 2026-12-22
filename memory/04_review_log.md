@@ -6416,3 +6416,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: reviewer reran the three focused test files at a4a41e46, 313 passed, 4 skipped; removing the hook failed 53 tests. The depth boundary was reproduced on Python 3.12.14 only.
 - Next action: Re-review against the amended spec.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:d3147a34ed77ddb3e72882db693a45114d0d704ecb112dd6c96faf5f02aea002 -->
+### Canonical memory checkpoint — cli-20261222-184829
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `d3147a34ed77ddb3e72882db693a45114d0d704ecb112dd6c96faf5f02aea002`
+- Commit binding: `de6560ce` (bound)
+- Record: Independent review (Codex gpt-6.1-sol) of 1b0721df: CHANGES_REQUESTED. Blocking: aggregation cost grew cubically with the number of declared identities (2,000 took about 20 seconds). Should-fix: no test for two external sources that share only this repository's identity. Both fixed in de6560ce; no remaining bypass was found within the frozen spec.
+- Validation boundary: PASS: 336 passed, 4 skipped in the three focused test files at de6560ce (author run); 12,000 property cases without violation. Python 3.11 not run locally; CI pending.
+- Next action: Scoped re-review, open PR, T0 watch for CI, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
