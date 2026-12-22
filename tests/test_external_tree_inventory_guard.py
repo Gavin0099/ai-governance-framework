@@ -358,6 +358,32 @@ def test_aggregate_shared_large_collection_work_is_bounded(at_threshold: bool) -
     assert 0 < CountedPath.comparisons <= 4 * input_entries * visited_identities
 
 
+def test_identities_with_the_same_groups_share_one_union_below_threshold() -> None:
+    from governance_tools.external_tree_inventory_guard import _CollectionObservation, _aggregate_findings
+
+    class CountedPath(str):
+        comparisons = 0
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            type(self).comparisons += 1
+            return super().__eq__(other)
+
+    external = tuple(f"outside/{index:04d}" for index in range(256))
+    observations = [
+        _CollectionObservation(
+            f"$[{group}]",
+            frozenset((CountedPath(f"shared/{entry}"), "a" * 40) for entry in range(99)),
+            (*external, f"zother/{group}"),
+        )
+        for group in range(2)
+    ]
+    CountedPath.comparisons = 0
+    assert _aggregate_findings(observations, expected_identities={EXPECTED_REPOSITORY}, threshold=100) == ()
+    # Repeating the union per identity would need about 256 * 99 comparisons.
+    assert 0 < CountedPath.comparisons <= 4 * 99
+
+
 @pytest.mark.parametrize("repository", [None, "outside/existing", EXPECTED_REPOSITORY])
 def test_augmented_split_inventory_preserves_existing_findings(repository) -> None:
     original = {"entries": _entries(100)}

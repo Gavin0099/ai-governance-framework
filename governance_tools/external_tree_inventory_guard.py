@@ -470,11 +470,15 @@ def _aggregate_findings(
             if identity not in expected_identities:
                 external_groups.setdefault(identity, []).append(index)
 
-    # External-bearing groups are below threshold (otherwise returned above), so union work is <= threshold * identity declarations.
+    # External-bearing groups are below threshold (otherwise returned above), so
+    # union work is <= threshold * identity declarations, counted in entries.
+    # Identities with the same member groups would repeat an identical union.
+    seen_groups: set[tuple[int, ...]] = set()
     for identity in sorted(external_groups):
-        indexes = external_groups[identity]
-        if len(indexes) < 2:
+        indexes = tuple(external_groups[identity])
+        if len(indexes) < 2 or indexes in seen_groups:
             continue
+        seen_groups.add(indexes)
         document_entries = set().union(*(entry_unions[index] for index in indexes))
         if len(document_entries) < threshold:
             continue
