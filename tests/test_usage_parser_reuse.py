@@ -6,14 +6,13 @@ CodeBurn and the Codex report use G4; repeated-read Claude stays unchanged.
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 
 import pytest
 
 from codeburn.phase1.codeburn_session_display import (
-    _detect_provider, _ingest_into_persistent_db,
+    _detect_provider,
     _parse_claude_jsonl, _parse_codex_jsonl, display,
 )
 from governance_tools.repeated_read_report import analyze_transcript
@@ -127,7 +126,7 @@ def test_codex_unknown_and_partial_usage_remain_distinct(tmp_path, damage, capsy
         assert summary["visible_io_token_sum"] is None
     assert all(value is None for value in _report(tmp_path, [path])["totals"].values())
     monkeypatch.setenv("CODEBURN_SHOW_VISIBLE_IO_SUM", "1")
-    display("s", summary, None)
+    display("s", summary)
     assert ("不完整" if damage in {"foreign_thread", "inherited_legacy"} else "UNKNOWN") in capsys.readouterr().out
 
 
@@ -160,7 +159,7 @@ def test_claude_unknown_is_not_zero(tmp_path, damage, capsys):
     path = _write(tmp_path / "claude.jsonl", [] if damage == "no_rows" else [row])
     summary = _parse_claude_jsonl(path)
     assert summary["completion_tokens"] is None
-    display("s", summary, None)
+    display("s", summary)
     assert "UNKNOWN" in capsys.readouterr().out
 
 
@@ -179,15 +178,6 @@ def test_valid_zero_is_distinct_from_unknown(tmp_path):
     claude["message"]["usage"] = dict.fromkeys(claude["message"]["usage"], 0)
     path = _write(tmp_path / "claude.jsonl", [claude])
     assert _parse_claude_jsonl(path)["completion_tokens"] == 0
-
-
-def test_unknown_usage_does_not_enter_persistent_db(tmp_path):
-    row = _claude()
-    del row["message"]["usage"]["output_tokens"]
-    path = _write(tmp_path / "claude.jsonl", [row])
-    with sqlite3.connect(":memory:") as conn:
-        _ingest_into_persistent_db(conn, "claude", _parse_claude_jsonl(path))
-        assert conn.execute("SELECT name FROM sqlite_master").fetchall() == []
 
 
 @pytest.mark.parametrize("provider", ["codex", "claude"])
@@ -296,24 +286,8 @@ def test_claude_known_usage_survives_ambiguous_row_and_decreasing_replay(tmp_pat
     summary = _parse_claude_jsonl(path)
     assert summary["completion_tokens"] == 12
     assert summary["usage_incomplete"] is True
-    display("s", summary, None)
+    display("s", summary)
     assert "不完整" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("kind", ["unknown", "partial"])
-def test_rolling_window_discloses_current_session_gap(tmp_path, capsys, monkeypatch, kind):
-    import codeburn.phase1.codeburn_session_display as module
-    rows = [_claude(out=5), _claude(out=1)] if kind == "partial" else [_claude()]
-    if kind == "unknown":
-        del rows[0]["message"]["usage"]["output_tokens"]
-    path = _write(tmp_path / "claude.jsonl", rows)
-    summary = _parse_claude_jsonl(path)
-    monkeypatch.setattr(module, "_read_session_pct", lambda: None)
-    with module._ensure_db(tmp_path / "window.db") as conn:
-        display("s", summary, conn)
-        text = capsys.readouterr().out
-        assert "last 5h" in text and "last 7d" in text
-        assert ("未計入" if kind == "unknown" else "下限") in text
 
 
 @pytest.mark.parametrize("mode", ["help", "claude", "codex", "stdin"])
