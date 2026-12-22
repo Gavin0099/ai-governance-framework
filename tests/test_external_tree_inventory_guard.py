@@ -255,6 +255,91 @@ def test_split_inventory_without_shared_external_identity_remains_pass(identitie
     assert result.findings == ()
 
 
+def test_split_inventory_sharing_only_expected_identity_remains_pass() -> None:
+    entries = _entries(120)
+    result = assess_document(
+        {"repository": EXPECTED_REPOSITORY, "groups": [
+            {"repo": "outside/one", "entries": entries[:60]},
+            {"repo": "outside/two", "entries": entries[60:]},
+        ]},
+        expected_repository_identities=[EXPECTED_REPOSITORY],
+    )
+    assert result.status == STATUS_PASS
+    assert result.reason == "no_bulk_tree_inventory_detected"
+    assert result.findings == ()
+
+
+@pytest.mark.parametrize("count", [48, 96])
+def test_aggregate_identity_hash_work_is_linear_in_declared_memberships(count: int) -> None:
+    from governance_tools.external_tree_inventory_guard import _CollectionObservation, _aggregate_findings
+
+    class CountedIdentity(str):
+        hashes = 0
+
+        def __hash__(self):
+            type(self).hashes += 1
+            return super().__hash__()
+
+    identities = tuple(CountedIdentity(f"outside/{index:04d}") for index in range(count))
+    entries = frozenset({("same/path", "a" * 40)})
+    observations = [
+        _CollectionObservation(f"$[{index}]", entries, identities[:index] + identities[index + 1:])
+        for index in range(count)
+    ]
+    findings = _aggregate_findings(
+        observations, expected_identities={EXPECTED_REPOSITORY}, threshold=100,
+    )
+    assert findings == ()
+    # Count the otherwise hidden tuple-key hash cost, without a timing limit.
+    declarations = count * (count - 1)
+    assert CountedIdentity.hashes <= 8 * declarations
+
+
+@pytest.mark.parametrize("at_threshold", [False, True])
+def test_aggregate_shared_large_collections_are_not_reunited_per_identity(at_threshold: bool) -> None:
+    from governance_tools.external_tree_inventory_guard import _CollectionObservation, _aggregate_findings
+
+    class CountedPath(str):
+        comparisons = 0
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            type(self).comparisons += 1
+            return super().__eq__(other)
+
+    group_count, shared_count, identity_count = 8, 512, 128
+    external = tuple(f"outside/{index:04d}" for index in range(identity_count))
+    expected = {f"expected/{index}" for index in range(group_count)}
+    observations = [
+        _CollectionObservation(
+            f"$[{index}]",
+            frozenset(
+                [(CountedPath(f"shared/{entry}"), "a" * 40) for entry in range(shared_count)]
+                + [(CountedPath(f"unique/{index}"), "a" * 40)]
+            ),
+            (f"expected/{index}", *external),
+        )
+        for index in range(group_count)
+    ]
+    CountedPath.comparisons = 0
+    findings = _aggregate_findings(
+        observations, expected_identities=expected,
+        threshold=shared_count + group_count + (not at_threshold),
+    )
+    if at_threshold:
+        assert len(findings) == 1
+        assert findings[0].status == STATUS_BLOCKED
+        assert findings[0].distinct_entry_count == shared_count + group_count
+        assert len(findings[0].collection_entry_counts) == group_count
+        assert findings[0].source_repository_identities == tuple(sorted(expected | set(external)))
+    else:
+        assert findings == ()
+    # Independently allocated equal paths expose repeated set-union work even
+    # when frozensets reuse cached hashes. Allow slack for set implementation details.
+    input_entries = group_count * (shared_count + 1)
+    assert 0 < CountedPath.comparisons <= 4 * input_entries
+
+
 @pytest.mark.parametrize("repository", [None, "outside/existing", EXPECTED_REPOSITORY])
 def test_augmented_split_inventory_preserves_existing_findings(repository) -> None:
     original = {"entries": _entries(100)}

@@ -416,11 +416,17 @@ def _aggregate_findings(
     for observation in observations:
         grouped.setdefault(observation.source_repository_identities, []).append(observation)
 
+    groups = list(grouped.items())
+    # Resolve each group's union once. Integer indexes avoid repeatedly hashing
+    # long identity tuples for every declared external membership below.
+    entry_unions = [
+        set().union(*(observation.entries for observation in group))
+        for _, group in groups
+    ]
     findings: list[CollectionFinding] = []
-    entry_unions: dict[tuple[str, ...], set[tuple[str, str]]] = {}
-    for identities, group in sorted(grouped.items()):
-        document_entries = set().union(*(observation.entries for observation in group))
-        entry_unions[identities] = document_entries
+    for index in sorted(range(len(groups)), key=lambda index: groups[index][0]):
+        identities, group = groups[index]
+        document_entries = entry_unions[index]
         if len(document_entries) < threshold:
             continue
 
@@ -458,7 +464,6 @@ def _aggregate_findings(
     if any(finding.status != STATUS_PASS for finding in findings):
         return tuple(findings)
 
-    groups = list(grouped.items())
     external_groups: dict[str, list[int]] = {}
     for index, (identities, _) in enumerate(groups):
         for identity in identities:
@@ -466,13 +471,14 @@ def _aggregate_findings(
                 external_groups.setdefault(identity, []).append(index)
 
     # Index declared memberships only; never rescan all observations per identity.
+    # Identities sharing the same member groups must also share the union work.
     seen_groups: set[tuple[int, ...]] = set()
     for identity in sorted(external_groups):
         indexes = tuple(external_groups[identity])
         if len(indexes) < 2 or indexes in seen_groups:
             continue
         seen_groups.add(indexes)
-        document_entries = set().union(*(entry_unions[groups[index][0]] for index in indexes))
+        document_entries = set().union(*(entry_unions[index] for index in indexes))
         if len(document_entries) < threshold:
             continue
         identities = tuple(sorted({value for index in indexes for value in groups[index][0]}))
