@@ -92,6 +92,14 @@ def test_invalid_policy_fails_closed(tmp_path: Path, case: str):
     with pytest.raises(PrePushScanError): _scan(repo, tip, policy)
 
 
+def test_policy_document_still_requires_strict_json(tmp_path: Path):
+    repo, baseline, oid, tip = _fixture(tmp_path)
+    policy = _policy(repo, baseline, oid)
+    policy.write_bytes(b'// operator policy\n' + policy.read_bytes())
+    with pytest.raises(PrePushScanError):
+        _scan(repo, tip, policy)
+
+
 @pytest.mark.parametrize("raw", [b'{"safe":true}', _inventory_bytes(),
     json.dumps({"entries": [{"path": f"x/{i}", "oid": f"{i:040x}"} for i in range(120)]}).encode()])
 def test_valid_json_cannot_be_registered_as_unreadable_debt(tmp_path: Path, raw: bytes):
@@ -100,6 +108,26 @@ def test_valid_json_cannot_be_registered_as_unreadable_debt(tmp_path: Path, raw:
     oid = _git(repo, "rev-parse", "HEAD:old.json")
     with pytest.raises(PrePushScanError, match="not UNREADABLE"):
         _scan(repo, baseline, _policy(repo, baseline, oid))
+
+
+@pytest.mark.parametrize("raw,status", [
+    (b"/* metadata */{}", "PASS"),
+    (b"// metadata\n" + _inventory_bytes()[:-1] + b",}", "BLOCKED"),
+    (b"/* metadata */" + json.dumps({"entries": [{"path": f"x/{i}", "oid": f"{i:040x}"}
+        for i in range(120)]}).encode(), "UNATTRIBUTED_BULK_INVENTORY"),
+    (b"/* " + b"a" * 40 + b" */{}", "ACKNOWLEDGED_UNREADABLE"),
+    (b'/* metadata */{"key":1,"key":2}', "ACKNOWLEDGED_UNREADABLE"),
+    (b"/* " + br"\u0061" * 40 + b" */{}", "ACKNOWLEDGED_UNREADABLE"),
+    (b"/* metadata */" + b"[" * 10_000 + b"0" + b"]" * 10_000, "ACKNOWLEDGED_UNREADABLE"),
+    (b'/* metadata */{"number":' + b"1" * 10_000 + b"}", "ACKNOWLEDGED_UNREADABLE"),
+], ids=["safe", "external", "unattributed", "comment-oid", "duplicate-key",
+        "unicode-comment-oid", "parse-depth", "integer"])
+def test_registered_jsonc_is_classified_before_acknowledgement(tmp_path: Path, raw: bytes, status: str):
+    repo = _repository(tmp_path)
+    baseline = _commit_bytes(repo, "old.json", raw, "historical JSONC")
+    oid = _git(repo, "rev-parse", "HEAD:old.json")
+    scan = _scan(repo, baseline, _policy(repo, baseline, oid))
+    assert [(item.oid, item.result.status) for item in scan.assessments] == [(oid, status)]
 
 
 def test_worktree_policy_is_rejected_and_does_not_supply_allowance(tmp_path: Path):

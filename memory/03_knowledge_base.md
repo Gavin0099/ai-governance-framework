@@ -890,3 +890,11 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: ed0de2c02f4a6ac812b1b96e63c2428f5372213e
 - Test evidence: 1456 passed, 1 skipped at the fix commit; native test in https://github.com/Gavin0099/ai-governance-framework/issues/401#issuecomment-7934718897.
 - Daily record: memory/2026-12-22.md (memory_record, commit ed0de2c0)
+
+## CANDIDATE / UNREVIEWED: Pre-push blocked consumers over JSONC history and missing worktree config (2026-12-22)
+- Root cause: (1) The inventory guard parsed only strict JSON, so 17 JSONC blobs in fwupd's history became UNREADABLE and blocked every new-ref push. (2) A linked worktree on a branch that predates governance has no identity config, and the hook read only that worktree.
+- Fix: Parse JSONC only after strict parsing fails, then apply the same classification; the scan range is unchanged. Borrow the committed identity config from the installing worktree, then the main worktree. Existing or tracked-then-deleted target configs never borrow.
+- Gotcha: Reading more formats can open bypasses. Duplicate JSONC keys and object IDs in comments (also as \uXXXX) stay UNREADABLE. Deep JSONC does too once the strict parser reports a syntax error; if the strict parser itself hits the recursion limit first, the scan still aborts with a traceback and blocks, as before this fix. Compare a borrowed file by raw bytes or CRLF-to-LF only: `git diff` and filtered `hash-object` trust custom clean filters.
+- Fix commit: 286c85f6, 09fd501a
+- Test evidence: 257 passed, 4 skipped (symlink privilege) in the three focused test files at 09fd501a; the independent review of 286c85f6 reproduced the gaps first.
+- Daily record: memory/2026-12-22.md (memory_record, commits 286c85f6, 09fd501a)

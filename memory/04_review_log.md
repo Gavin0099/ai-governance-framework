@@ -6372,3 +6372,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: reviewer ran tests/test_shared_tool_hook.py, 205 passed, 1 skipped
 - Next action: Scoped exact-HEAD re-review, open PR, Owner merge approval.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:a4a7de5b44c6eb4c215530cfd368bb0384366383b9951ec128cdc8a123a91a63 -->
+### Canonical memory checkpoint — cli-20261222-151159
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `a4a7de5b44c6eb4c215530cfd368bb0384366383b9951ec128cdc8a123a91a63`
+- Commit binding: `286c85f6` (bound)
+- Record: Fixed #564 pre-push false blocks: JSONC is read after strict parsing fails, and linked worktrees may borrow a committed identity config. Independent review (Codex gpt-6.1-sol) of 286c85f6: CHANGES_REQUESTED with three blocking bypasses (clean filter hides uncommitted config; duplicate JSONC keys; escaped object IDs in comments) and one should-fix (RecursionError). An earlier design that queried the push destination was rejected in design review. Also merged: #565 (HEAD 1302a648, merge 1dbab2c7) after ACCEPT and Owner approval.
+- Validation boundary: FAIL at review: four findings reproduced against 286c85f6; focused files 192 passed, 4 skipped
+- Next action: Fix all four findings, then scoped re-review.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:13016209ffd7dcf29c551902002310f76ff9aa2efa71a15b5c4e6a18118ac739 -->
+### Canonical memory checkpoint — cli-20261222-152336
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `13016209ffd7dcf29c551902002310f76ff9aa2efa71a15b5c4e6a18118ac739`
+- Commit binding: `ca8bfb04` (bound)
+- Record: Independent re-review (Codex gpt-6.1-sol) of ca8bfb04: ACCEPT_WITH_FIXES, no blocking; the three bypasses are closed with the real hook. Correction to the previous 09fd501a record: the recursion fix is partial. Input deep enough that the strict parser itself hits the recursion limit still aborts with a traceback; the push stays blocked, as on main. Code left unchanged; the KB wording is narrowed.
+- Validation boundary: PASS: reviewer reran the three focused test files at ca8bfb04, 257 passed, 4 skipped; CI pending
+- Next action: Confirm the wording-only change, open PR, merge once CI is green under the Owner's advance approval.
+- PLAN reconciliation: `not_applicable`
