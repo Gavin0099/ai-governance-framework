@@ -214,6 +214,17 @@ projection superseded them. History only; not current state.
 
 - #566 merged (93cc0559); strict JSON duplicate key gap fixed in bf05e34e; review, CI and Owner merge approval pending. #564 open until consumer hooks are updated. <!-- memory_record_projection:active-task-summary:b09f3c448d29d60a5cd141292f5856de405f37e33c4d9e04dd1228ae938ed5c2 -->
 
+- #567 merged (dfbda0f2). Split-inventory guard fix 1618aa31 under review; #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:512d34f66c70d7fc8eaf80f76f7607bf04691f0414456a7330bb49da5473c319 -->
+
+- #567 merged (dfbda0f2). Split-inventory guard fix: review of 1b0721df CHANGES_REQUESTED, both findings fixed in de6560ce; re-review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:d3147a34ed77ddb3e72882db693a45114d0d704ecb112dd6c96faf5f02aea002 -->
+
+- #567 merged (dfbda0f2). Split-inventory guard fix: re-review of ad1a6105 CHANGES_REQUESTED on cost only; simplified in 0cbbe62c; third review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:1b25781d38c6fe1cde51cb963f524c0826a5b104c80424051cfdf6aa6c5c0117 -->
+
+
+- #566 merged (93cc0559); strict JSON duplicate key gap fixed in bf05e34e; review, CI and Owner merge approval pending. #564 open until consumer hooks are updated. <!-- memory_record_projection:active-task-summary:b09f3c448d29d60a5cd141292f5856de405f37e33c4d9e04dd1228ae938ed5c2 -->
+
 - #567 merged (dfbda0f2). 12-hour package running: usage parser fix 4784c652 under review; split-inventory guard fix in progress; #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:6d51ef8dbbcf120634213a319136e49912c8347ff598a8f77c2ff2c515257314 -->
 
 - #567 merged (dfbda0f2). Usage parser fix: review of a5ca0493 CHANGES_REQUESTED; rescoped to thin adapters in b3896e4c with G4 unchanged; re-review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:3ef1801ec1a7ee1100cb92c55f08e6b59496fa602e89ffc10cc9f8233fa5c958 -->
+
+- #567 merged (dfbda0f2). Usage parser fix: re-review of 680ff3a5 CHANGES_REQUESTED (missing Codex field shown as zero), fixed in aa7edcc8; final review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:cb8a80cb1f57835d0a491c6a8d7e2aa329b43596f5b96864ebcfe37015459308 -->

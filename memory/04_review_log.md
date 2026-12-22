@@ -6417,6 +6417,40 @@ boundary from which future accepted-design edits can be diffed.
 - Next action: Re-review against the amended spec.
 - PLAN reconciliation: `not_applicable`
 
+<!-- memory_record_projection:review-log:d3147a34ed77ddb3e72882db693a45114d0d704ecb112dd6c96faf5f02aea002 -->
+### Canonical memory checkpoint — cli-20261222-184829
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `d3147a34ed77ddb3e72882db693a45114d0d704ecb112dd6c96faf5f02aea002`
+- Commit binding: `de6560ce` (bound)
+- Record: Independent review (Codex gpt-6.1-sol) of 1b0721df: CHANGES_REQUESTED. Blocking: aggregation cost grew cubically with the number of declared identities (2,000 took about 20 seconds). Should-fix: no test for two external sources that share only this repository's identity. Both fixed in de6560ce; no remaining bypass was found within the frozen spec.
+- Validation boundary: PASS: 336 passed, 4 skipped in the three focused test files at de6560ce (author run); 12,000 property cases without violation. Python 3.11 not run locally; CI pending.
+- Next action: Scoped re-review, open PR, T0 watch for CI, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:1b25781d38c6fe1cde51cb963f524c0826a5b104c80424051cfdf6aa6c5c0117 -->
+### Canonical memory checkpoint — cli-20261222-191940
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `1b25781d38c6fe1cde51cb963f524c0826a5b104c80424051cfdf6aa6c5c0117`
+- Commit binding: `0cbbe62c` (bound)
+- Record: Independent re-review (Codex gpt-6.1-sol) of ad1a6105: CHANGES_REQUESTED. The earlier cost fix covered only inputs below the threshold; above it, listing every external identity was still cubic (1,600 took about 106 seconds). 0cbbe62c reports the first external source over the threshold and returns. Classification results are unchanged.
+- Validation boundary: PASS: 344 passed, 4 skipped in the three focused test files at 0cbbe62c (author run); 12,000 property cases without violation. Python 3.11 not run locally; CI pending.
+- Next action: Third scoped review, open PR, T0 watch for CI, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:a3d09a76ea0478e2378788a89ddeefd7c727097b6040481633e08942884b066c -->
+### Canonical memory checkpoint — cli-20261222-194352
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `a3d09a76ea0478e2378788a89ddeefd7c727097b6040481633e08942884b066c`
+- Commit binding: `8bc5ee09` (bound)
+- Record: Third independent review (Codex gpt-6.1-sol) of b9b35a12: CHANGES_REQUESTED. The simplification had dropped the shared-union step, so thousands of identities over the same two groups repeated the same work (40 MB file, about 4.4 seconds). 8bc5ee09 restores it. Correction to the previous records: the cost bound counts entry operations, not string comparison length. The coordinator set an explicit acceptance line for later reviews: bounded entry operations, and a 24 MB file within 10 seconds.
+- Validation boundary: PASS: 345 passed, 4 skipped in the three focused test files at 8bc5ee09 (author run). Python 3.11 not run locally; CI pending.
+- Next action: Final exact-HEAD review, open PR, T0 watch for CI, Owner merge approval.
+- PLAN reconciliation: `not_applicable`
+
+
 <!-- memory_record_projection:review-log:d90bed87906ac7c06cbf6e97a42d1075d29bf9198c64cbbfe1f7ae6d63420490 -->
 ### Canonical memory checkpoint — cli-20261222-180901
 

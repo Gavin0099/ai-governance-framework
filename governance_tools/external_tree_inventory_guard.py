@@ -416,9 +416,17 @@ def _aggregate_findings(
     for observation in observations:
         grouped.setdefault(observation.source_repository_identities, []).append(observation)
 
+    groups = list(grouped.items())
+    # Resolve each group's union once. Integer indexes avoid repeatedly hashing
+    # long identity tuples for every declared external membership below.
+    entry_unions = [
+        set().union(*(observation.entries for observation in group))
+        for _, group in groups
+    ]
     findings: list[CollectionFinding] = []
-    for identities, group in sorted(grouped.items()):
-        document_entries = set().union(*(observation.entries for observation in group))
+    for index in sorted(range(len(groups)), key=lambda index: groups[index][0]):
+        identities, group = groups[index]
+        document_entries = entry_unions[index]
         if len(document_entries) < threshold:
             continue
 
@@ -450,6 +458,45 @@ def _aggregate_findings(
                 reason=reason,
                 collection_entry_counts=collection_counts,
             )
+        )
+
+    # Preserve the status, reason and findings of already rejected documents.
+    if any(finding.status != STATUS_PASS for finding in findings):
+        return tuple(findings)
+
+    external_groups: dict[str, list[int]] = {}
+    for index, (identities, _) in enumerate(groups):
+        for identity in identities:
+            if identity not in expected_identities:
+                external_groups.setdefault(identity, []).append(index)
+
+    # External-bearing groups are below threshold (otherwise returned above), so
+    # union work is <= threshold * identity declarations, counted in entries.
+    # Identities with the same member groups would repeat an identical union.
+    seen_groups: set[tuple[int, ...]] = set()
+    for identity in sorted(external_groups):
+        indexes = tuple(external_groups[identity])
+        if len(indexes) < 2 or indexes in seen_groups:
+            continue
+        seen_groups.add(indexes)
+        document_entries = set().union(*(entry_unions[index] for index in indexes))
+        if len(document_entries) < threshold:
+            continue
+        identities = tuple(sorted({value for index in indexes for value in groups[index][0]}))
+        collection_counts = tuple(
+            CollectionEntryCount(observation.json_path, len(observation.entries))
+            for index in indexes for observation in groups[index][1]
+        )
+        return (
+            *findings,
+            CollectionFinding(
+                json_path="$",
+                distinct_entry_count=len(document_entries),
+                source_repository_identities=identities,
+                status=STATUS_BLOCKED,
+                reason="bulk_tree_inventory_explicitly_identifies_external_repository",
+                collection_entry_counts=collection_counts,
+            ),
         )
     return tuple(findings)
 
