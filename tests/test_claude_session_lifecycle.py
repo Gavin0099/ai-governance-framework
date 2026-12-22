@@ -356,6 +356,24 @@ def test_c02_all_empty_returns_latest_exit_without_extra_keys(repo, c02_adapter)
         "state": "exited_without_summary", "session_id": SID_B, "summary": None, "source": None}
 
 
+def test_c02_corrupt_checkpoint_uses_the_same_order_as_readable_ones(repo, c02_adapter):
+    """A second ordering let a corrupt record older than the summary hide it."""
+    adapter = c02_adapter
+    saved = _c02_exit(repo, adapter, SID_A, 1, saved=True)
+    empty = _c02_exit(repo, adapter, SID_B, 2)
+    for path, value in ((saved, "2026-12-01T01:00:00+00:00"), (empty, "2026-12-01T08:00:00+08:00")):
+        data = json.loads(path.read_bytes())
+        data["exited_at"] = value
+        path.write_text(json.dumps(data), encoding="utf-8")
+    before = adapter.build_readback(repo, SID_D, "startup")
+    assert before["session_id"] == SID_A and "skipped_without_summary" not in before
+    corrupt = _c02_exit(repo, adapter, SID_C, 0)
+    corrupt.write_text("{", encoding="utf-8")
+    stamp = datetime(2026, 12, 1, 0, 30, tzinfo=timezone.utc).timestamp()
+    os.utime(corrupt, (stamp, stamp))
+    assert adapter.build_readback(repo, SID_D, "startup") == before
+
+
 @pytest.mark.parametrize("corrupt_order", [0, 1, 2, 4])
 @pytest.mark.parametrize("has_candidate", [False, True])
 def test_c02_corrupt_checkpoint_is_ordered_by_mtime(repo, c02_adapter, corrupt_order, has_candidate):

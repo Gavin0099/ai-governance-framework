@@ -216,44 +216,37 @@ def _read_checkpoint(root: Path, sid: str) -> dict[str, Any] | None:
     return data
 
 
+def _exit_time(path: Path, checkpoint: dict[str, Any] | None) -> datetime | None:
+    """One order for all records: the recorded exit, else the file's own time."""
+    try:
+        when = datetime.fromisoformat(checkpoint["exited_at"]) if checkpoint is not None else None
+    except ValueError:
+        when = None
+    if when is not None:
+        return when if when.tzinfo is not None else when.replace(tzinfo=timezone.utc)
+    try:
+        return datetime.fromtimestamp(path.lstat().st_mtime, timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
 def _previous_session(root: Path, current: str) -> tuple[str | None, int]:
     """Walk exited sessions, skipping only checkpoints that prove no summary."""
     directory = root / CHECKPOINTS_DIR
     if not directory.is_dir():
         return None, 0
-    exited: list[tuple[str, str, dict | None]] = []
-    unreadable: tuple[datetime, str] | None = None
+    exited: list[tuple[datetime, str, dict | None]] = []
     for path in directory.glob("*.json"):
         sid = path.stem
         if sid == current or not is_valid_session_id(sid) or _bound_claude_envelope(root, sid) is None:
             continue
         checkpoint = _read_checkpoint(root, sid)
-        if checkpoint is None:
-            try:
-                modified = datetime.fromtimestamp(path.lstat().st_mtime, timezone.utc)
-            except (OSError, OverflowError, ValueError):
-                continue
-            if unreadable is None or modified > unreadable[0]:
-                unreadable = (modified, sid)
+        if checkpoint is not None and not isinstance(checkpoint.get("exited_at"), str):
             continue
-        if not isinstance(checkpoint.get("exited_at"), str):
-            continue
-        exited.append((checkpoint["exited_at"], sid, checkpoint))
-    exited.sort(key=lambda item: item[0], reverse=True)
-    if unreadable is not None:
-        # Preserve readable records' existing order, including malformed dates.
-        for index, (exited_at, _, _) in enumerate(exited):
-            try:
-                timestamp = datetime.fromisoformat(exited_at)
-                if timestamp.tzinfo is None:
-                    timestamp = timestamp.replace(tzinfo=timezone.utc)
-            except ValueError:
-                continue
-            if unreadable[0] > timestamp:
-                break
-        else:
-            index = len(exited)
-        exited.insert(index, ("", unreadable[1], None))
+        when = _exit_time(path, checkpoint)
+        if when is not None:
+            exited.append((when, sid, checkpoint))
+    exited.sort(key=lambda item: (item[0], item[2] is not None), reverse=True)
     for skipped, (_, sid, checkpoint) in enumerate(exited):
         if (checkpoint is None or checkpoint.get("schema_version") != "1.0"
                 or checkpoint.get("consumer_root") != str(root)
