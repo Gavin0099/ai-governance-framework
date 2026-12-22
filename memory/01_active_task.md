@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- AUTO-04a merged (#563, main@3793775e). #506 cannot auto-select on Codex Desktop 0.179 (encrypted task text); docs/401-codex-explicit-model requires explicit model and effort. Awaiting CI and Owner merge approval. <!-- memory_record_projection:active-task-summary:3830a313c79ed21b82cc7641935b62f18a8eb9ed66a32228822e67ddf1a934f9 -->
+- #564 pre-push fix: review of 286c85f6 CHANGES_REQUESTED, all four findings fixed in 09fd501a; re-review, CI and merge pending. <!-- memory_record_projection:active-task-summary:4c5b051d7491da8e73646060e8f366c12b6c48c4764e6bf7fa3d352202f2d759 -->

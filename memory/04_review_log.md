@@ -6372,3 +6372,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: reviewer ran tests/test_shared_tool_hook.py, 205 passed, 1 skipped
 - Next action: Scoped exact-HEAD re-review, open PR, Owner merge approval.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:a4a7de5b44c6eb4c215530cfd368bb0384366383b9951ec128cdc8a123a91a63 -->
+### Canonical memory checkpoint — cli-20261222-151159
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `a4a7de5b44c6eb4c215530cfd368bb0384366383b9951ec128cdc8a123a91a63`
+- Commit binding: `286c85f6` (bound)
+- Record: Fixed #564 pre-push false blocks: JSONC is read after strict parsing fails, and linked worktrees may borrow a committed identity config. Independent review (Codex gpt-6.1-sol) of 286c85f6: CHANGES_REQUESTED with three blocking bypasses (clean filter hides uncommitted config; duplicate JSONC keys; escaped object IDs in comments) and one should-fix (RecursionError). An earlier design that queried the push destination was rejected in design review. Also merged: #565 (HEAD 1302a648, merge 1dbab2c7) after ACCEPT and Owner approval.
+- Validation boundary: FAIL at review: four findings reproduced against 286c85f6; focused files 192 passed, 4 skipped
+- Next action: Fix all four findings, then scoped re-review.
+- PLAN reconciliation: `not_applicable`
