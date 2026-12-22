@@ -160,6 +160,12 @@ The native host controls model transport retries and tool permissions.
 
 ## Codex Desktop dispatch
 
+Before each native `spawn_agent` call, obtain the selected profile through
+Model Select and explicitly pass its `model` and `reasoning_effort`, including
+on the default route. Do not rely on the hook to infer them from task text.
+Only omit both arguments when the task authorizes inheriting the parent
+profile, and record that inheritance in the dispatch record.
+
 On a Codex host with function-tool input rewriting, a project can use its
 existing tool hook to apply Model Select. Install with
 `python -m governance_tools.hook_infra_installer install --repo <repo> --platform codex --enable-tool-hooks --enable-codex-model-select`
@@ -178,19 +184,29 @@ Set `spawn_agent.task_name` to the packet's task ID. When exactly one
 qualified route is READY, the bound route can supply the model and effort
 even for task text the classifier cannot read. Treat these environment values
 as controller inputs. A mismatched or ambiguous binding preserves the native
-arguments.
+arguments. This binding was not verified in the native run described below;
+it does not replace the explicit-argument rule.
 
-A `spawn_agent` call with `fork_turns: "none"` and no model or effort
-override gets the Router's model and effort when the task is classified and
-that profile is qualified. Calls with a custom role, explicit overrides, or
-inherited history keep their original parameters. Confirm effective model
-and effort from native evidence after dispatch.
+When the hook can read and classify the task text, it fills in the Router's
+qualified profile for a `fork_turns: "none"` call that has no overrides. Calls
+with a custom role, explicit overrides, or inherited history keep their
+original parameters. Confirm effective model and effort from native evidence
+after dispatch.
 
-To apply an explicitly selected profile on a session that exposes `spawn_agent`
-and permits overrides, use `fork_turns: "none"` and pass the profile in the
-tool's `model` and `reasoning_effort` arguments. For an authorized inherited
-or default route, omit both arguments. Give the agent its role, approved
-worktree, fixed target, scope, required checks, and return format.
+In the 2026-12-22 native test of Codex Desktop `0.179.0-alpha.5.1`,
+PreToolUse fired but received encrypted `tool_input.message` values starting
+with `gAAAA`. Text classification fell to the conservative fallback, emitted
+no routing hint, and preserved the native arguments. An isolated spawn with
+`fork_turns: "none"` and no overrides inherited the parent's
+`gpt-6.2-sol/xhigh`. Other versions remain unverified. See the
+[native test record](https://github.com/Gavin0099/ai-governance-framework/issues/401#issuecomment-7934718897).
+In [earlier natural dispatches](https://github.com/Gavin0099/ai-governance-framework/issues/401#issuecomment-7933655982),
+all seven explicit-profile calls with a readable child session ran the
+requested model and effort.
+
+For an isolated dispatch, use `fork_turns: "none"` with the selected profile's
+explicit arguments. Give the agent its role, approved worktree, fixed target,
+scope, required checks, and return format.
 
 For a task authorizing `gpt-6.2-sol` at `max`, a reviewer call uses these arguments.
 
@@ -211,7 +227,8 @@ use a fallback only if that profile also meets the task's explicit requirements.
 
 For review, pass the [reviewer role](roles/reviewer.md), the exact commit or
 frozen patch and base, and the in-scope verification evidence. Use
-`fork_turns: "none"` for independent review, including on the default route.
+`fork_turns: "none"` for independent review. The same explicit-profile rule
+applies to review, including on the default route.
 Require read-only work and an inline verdict, and verify the returned target
 before using it. A fresh subagent has separate conversation context and shares
 the workspace. Use the existing approved reviewer path or hold if the required
