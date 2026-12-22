@@ -100,6 +100,39 @@ def test_policy_document_still_requires_strict_json(tmp_path: Path):
         _scan(repo, tip, policy)
 
 
+@pytest.mark.parametrize("field", ["schema", "blobs", "path", "oid"])
+def test_duplicate_policy_key_fails_closed_with_reason(tmp_path: Path, field: str):
+    repo, baseline, oid, _tip = _fixture(tmp_path)
+    policy = _policy(repo, baseline, oid)
+    document = json.loads(policy.read_bytes())
+    if field in ("path", "oid"):
+        entry = json.dumps(document["blobs"][0])
+        duplicate = entry[:-1] + "," + json.dumps(field) + ":" + json.dumps(document["blobs"][0][field]) + "}"
+        raw = json.dumps(document).replace(entry, duplicate)
+    else:
+        raw = json.dumps(document)[:-1] + "," + json.dumps(field) + ":" + json.dumps(document[field]) + "}"
+    policy.write_bytes(raw.encode())
+    with pytest.raises(PrePushScanError, match="json_unreadable:DuplicateKey"):
+        load_historical_json_debt(policy, repository_root=repo,
+                                  expected_repository_identities=[EXPECTED_REPOSITORY])
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"key":1,"key":1}',
+    _inventory_bytes()[:-1] + b',"entries":[]}',
+    b'{"wrapper":[{"key":1,"key":2}]}',
+], ids=["equal-values", "external-inventory", "nested"])
+def test_registered_strict_duplicate_blob_is_acknowledged(tmp_path: Path, raw: bytes):
+    repo = _repository(tmp_path)
+    baseline = _commit_bytes(repo, "old.json", raw, "historical duplicate keys")
+    oid = _git(repo, "rev-parse", "HEAD:old.json")
+    strict_scan = _scan(repo, baseline, None)
+    assert strict_scan.assessments[0].result.status == "UNREADABLE"
+    assert strict_scan.assessments[0].result.reason == "json_unreadable:DuplicateKey"
+    scan = _scan(repo, baseline, _policy(repo, baseline, oid))
+    assert [(item.oid, item.result.status) for item in scan.assessments] == [(oid, "ACKNOWLEDGED_UNREADABLE")]
+
+
 @pytest.mark.parametrize("raw", [b'{"safe":true}', _inventory_bytes(),
     json.dumps({"entries": [{"path": f"x/{i}", "oid": f"{i:040x}"} for i in range(120)]}).encode()])
 def test_valid_json_cannot_be_registered_as_unreadable_debt(tmp_path: Path, raw: bytes):

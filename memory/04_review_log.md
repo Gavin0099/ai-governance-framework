@@ -6394,3 +6394,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: reviewer reran the three focused test files at ca8bfb04, 257 passed, 4 skipped; CI pending
 - Next action: Confirm the wording-only change, open PR, merge once CI is green under the Owner's advance approval.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:20e1b410425599bf9c864761a949e55739e425cbf3ac967603694a95ac3cf77d -->
+### Canonical memory checkpoint — cli-20261222-162957
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `20e1b410425599bf9c864761a949e55739e425cbf3ac967603694a95ac3cf77d`
+- Commit binding: `93cc0559` (bound)
+- Record: Merged #566 (HEAD 1d26aa7a, merge 93cc0559) under the Owner's advance approval. Final reviews: ACCEPT 64f2276b (records only) and ACCEPT 1d26aa7a (test-only fix: Python 3.11 reaches the parser recursion limit before the classifier). #564 stays open until installed consumer hooks are updated.
+- Validation boundary: PASS: all #566 CI checks at 1d26aa7a succeeded, one skipped; run https://github.com/Gavin0099/ai-governance-framework/pull/566/checks
+- Next action: Fix the strict-JSON duplicate key gap.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:63b9f0d8a7e6002354b5d19ea09e592e5ca1ada5c339e6726004485a50b20d0f -->
+### Canonical memory checkpoint — cli-20261222-164523
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `63b9f0d8a7e6002354b5d19ea09e592e5ca1ada5c339e6726004485a50b20d0f`
+- Commit binding: `a4a41e46` (bound)
+- Record: Independent review (Codex gpt-6.1-sol) of a4a41e46: CHANGES_REQUESTED, one blocking: the duplicate-key hook lowers the parse depth limit by about one level, contrary to the frozen spec's identical-behaviour rule. No bypass found; the push stays blocked. Coordinator decision: amend the spec and record the limit instead of changing the code; returned to the reviewer for a new verdict.
+- Validation boundary: PASS: reviewer reran the three focused test files at a4a41e46, 313 passed, 4 skipped; removing the hook failed 53 tests. The depth boundary was reproduced on Python 3.12.14 only.
+- Next action: Re-review against the amended spec.
+- PLAN reconciliation: `not_applicable`

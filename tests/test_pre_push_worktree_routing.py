@@ -109,6 +109,38 @@ def consumer_push(target, installed, repository=None, extra_env=None):
         f'refs/heads/new {tip} refs/heads/new {"0" * 40}\n')
 
 
+@pytest.mark.parametrize('location', ['owner', 'target'])
+def test_consumer_duplicate_identity_config_blocks_with_reason(consumer_worktrees, location):
+    _main, owner, target, installed = consumer_worktrees
+    source = owner if location == 'owner' else target
+    identity_config(source)
+    config = source / IDENTITY_CONFIG
+    config.write_bytes(config.read_bytes().rstrip()[:-1] + b',"repository_identities":["@repository-root"]}\n')
+    git(source, 'add', IDENTITY_CONFIG)
+    git(source, 'commit', '-m', 'duplicate identity keys')
+    result = consumer_push(target, installed)
+    assert result.returncode != 0
+    assert 'json_unreadable:DuplicateKey' in result.stderr
+    assert 'SMOKE_EXECUTED=' not in result.stdout
+
+
+def test_consumer_strict_duplicate_inventory_deleted_before_tip_blocks(consumer_worktrees):
+    import json
+
+    _main, _owner, target, installed = consumer_worktrees
+    text = json.dumps({'repository': 'outside/private-consumer',
+                       'entries': [{'path': f'x/{i}', 'oid': f'{i:040x}'} for i in range(120)]})
+    write(target / 'inventory.json', text[:-1] + ',"entries":[]}\n')
+    git(target, 'add', 'inventory.json')
+    git(target, 'commit', '-m', 'duplicate inventory keys')
+    git(target, 'rm', 'inventory.json')
+    git(target, 'commit', '-m', 'remove inventory')
+    result = consumer_push(target, installed)
+    assert result.returncode != 0
+    assert 'json_unreadable:DuplicateKey' in result.stdout
+    assert 'SMOKE_EXECUTED=' not in result.stdout
+
+
 @pytest.mark.parametrize('repository', [None, 'target', 'outside/private-consumer'])
 def test_consumer_missing_config_uses_installing_linked_worktree(consumer_worktrees, repository):
     _main, owner, target, installed = consumer_worktrees

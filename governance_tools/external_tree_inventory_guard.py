@@ -203,6 +203,13 @@ def _jsonc_text(text: str) -> str | None:
     return "".join(output)
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise ValueError("json_unreadable:DuplicateKey")
+    return document
+
+
 def _unique_jsonc_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     document: dict[str, Any] = {}
     for key, value in pairs:
@@ -229,7 +236,7 @@ def decode_json_bytes(raw: bytes, *, allow_jsonc: bool = True) -> Any:
     except UnicodeError as exc:
         raise ValueError(f"json_unreadable:{type(exc).__name__}") from exc
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=_unique_json_object)
     except json.JSONDecodeError as exc:
         if allow_jsonc:
             normalized = _jsonc_text(text)

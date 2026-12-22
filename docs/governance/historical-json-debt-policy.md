@@ -68,6 +68,10 @@ JSON cannot be registered as parse debt. Registered JSONC is still classified:
 only a final `UNREADABLE` result is acknowledged; readable external inventories
 remain `BLOCKED`, and unattributed inventories still block.
 
+Duplicate keys in strict JSON also count as strict parse failures and can receive
+`ACKNOWLEDGED_UNREADABLE` under this policy; reviewers must inspect the exact blob
+contents before registration, because registration allows those bytes through.
+
 The complete candidate closure is scanned as before. Only exact registered
 unreadable blob bytes receive `ACKNOWLEDGED_UNREADABLE`. This status explicitly
 reports the OID, observed path, baseline and review reference. All other
