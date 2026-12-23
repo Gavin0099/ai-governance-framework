@@ -568,6 +568,55 @@ def test_readiness_accepts_self_hosted_framework(tmp_path):
     assert manage.closeout_execution_readiness(root, root, self_hosted_supported=True)["ready"] is False
 
 
+@pytest.mark.parametrize("hooks_already_installed", [False, True])
+@pytest.mark.parametrize("missing", [None, "identity", "entry", "git"])
+def test_c02_self_hosted_install_preserves_instructions_only_with_full_identity(
+    adapter, tmp_path, hooks_already_installed, missing,
+):
+    root = tmp_path / "framework"
+    (root / "governance_tools").mkdir(parents=True)
+    (root / "governance").mkdir()
+    (root / ".git").mkdir()
+    originals = {name: f"# Framework {name}\r\nExisting owner rules.\r\n".encode()
+                 for name in ("AGENTS.md", "CLAUDE.md")}
+    for name, content in originals.items():
+        (root / name).write_bytes(content)
+    (root / "governance/framework.lock.json").write_text(
+        json.dumps({"_self_reference_note": "framework checkout"}), encoding="utf-8")
+    (root / "governance/agent-contract-template.md").write_bytes(
+        (FRAMEWORK / "governance/agent-contract-template.md").read_bytes())
+    for name in ("adoption_doctor.py", "hook_install_validator.py", "prepare_closeout_candidate.py"):
+        (root / "governance_tools" / name).touch()
+    if missing == "identity":
+        (root / "governance/framework.lock.json").unlink()
+    elif missing == "entry":
+        (root / "governance_tools/prepare_closeout_candidate.py").unlink()
+    elif missing == "git":
+        (root / ".git").rmdir()
+    if hooks_already_installed:
+        settings = root / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"hooks": {
+            event: [{"hooks": [hook]}] for event, hook in adapter._expected_hooks(root, root).items()
+        }}), encoding="utf-8")
+    result = adapter.install(root, root)
+    assert result["status"] == ("already_installed" if hooks_already_installed else "installed")
+    assert adapter.verify(root, root)["installed"] is True
+    if missing is None:
+        assert result["closeout_readiness"]["ready"] is True
+        assert {name: (root / name).read_bytes() for name in originals} == originals
+        assert not list(root.glob("*.bak*"))
+        assert "Formal closeout guidance is in CLAUDE.md and AGENTS.md." not in result["message"]
+        # A second install is still read-only on tracked instructions.
+        assert adapter.install(root, root)["status"] == "already_installed"
+        assert {name: (root / name).read_bytes() for name in originals} == originals
+    else:
+        assert result["closeout_readiness"]["ready"] is False
+        for name in originals:
+            assert b"Formal Closeout on Request" in (root / name).read_bytes()
+        assert "Formal closeout guidance is in CLAUDE.md and AGENTS.md." in result["message"]
+
+
 def test_readiness_rejects_same_path_without_self_hosted_identity(tmp_path):
     from governance_tools import manage_agent_closeout as manage
 

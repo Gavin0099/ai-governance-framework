@@ -932,3 +932,13 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 25e85b84
 - Test evidence: 1444 passed, 3 skipped in the 15 related test files; 15 new cases failed before the fix.
 - Daily record: memory/2026-12-23.md (memory_record, commit 25e85b84)
+
+## CANDIDATE / UNREVIEWED: An empty session hid the last saved handoff (2026-12-23)
+- Root cause: Read-back used only the most recently exited session. A later session that saved nothing, such as one opened for a single question, became the previous session, and the last verified summary was no longer delivered. Claude and Gemini shared the defect.
+- Fix: New sessions walk back over sessions that verifiably saved nothing and disclose how many were skipped. A newer doubtful state still stops the search. All records are ordered by one UTC clock; an unreadable record uses its file time.
+- Also fixed: Installing the Claude hooks on the framework's own checkout appended the consumer rule block to its tracked AGENTS.md and CLAUDE.md.
+- Method: Only a real save, closeout, empty session and new session sequence showed this. The new session had no tools, so a correct answer could come only from the delivered context.
+- Gotcha: A stale local checkout reported `FRAMEWORK_NOT_INSIDE_PROJECT` after main had already fixed it. Check the running version before diagnosing.
+- Fix commit: d7fb89d6, 2e7dfe38 (one ordering, after review found mixed string and time ordering)
+- Test evidence: 289 passed, 3 skipped in the four focused test files, plus the native Claude replay in a disposable clone.
+- Daily record: memory/2026-12-23.md (memory_record, commits d7fb89d6, 2e7dfe38)
