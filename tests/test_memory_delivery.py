@@ -195,6 +195,8 @@ def _data(result: dict) -> dict[str, str]:
     assert lines[0] == "[WORKING_STATE_DATA]"
     data = dict(line.split(": ", 1) for line in lines[1:])
     # The reading hint is optional and fixed; it never carries recorded prose.
+    if "path_use" in data:
+        assert data["source"] == "canonical_closeout" and json.loads(data["verified_paths"])
     assert data.pop("path_use", PATH_USE) == PATH_USE
     assert set(data) == {"format", "source", "source_sha256", "state", "active_summary", "pressure", "verified_paths", "verified_path_count"}
     assert data["format"] == "verified_working_state_data"
@@ -460,6 +462,15 @@ def test_the_reading_hint_needs_a_closeout_path_and_a_whole_session(repo: Path) 
     _canonical(repo)  # This id is not opaque, so no path is delivered.
     result = _run(repo)
     assert json.loads(_data(result)["verified_paths"]) == [] and "path_use" not in result["payload"]
+
+
+def test_inherited_trust_config_still_refuses_delivery(repo: Path, monkeypatch) -> None:
+    # The autouse fixture clears host settings, so this refusal needs its own case.
+    _canonical(repo)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.directory")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(repo))
+    _rejected(_run(repo), "verification_failed")
 
 
 def test_only_runtime_owned_path_with_opaque_id_is_rendered(repo: Path) -> None:
