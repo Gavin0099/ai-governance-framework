@@ -974,3 +974,19 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: ab42b6bf
 - Test evidence: 9 of 14 new tests failed on main. A real missing-PyYAML run in the sandbox still HOLDs with wide output.
 - Daily record: memory/2026-12-23.md (memory_record, commit ab42b6bf)
+
+## CANDIDATE / UNREVIEWED: An unauthorized review effort was refused only after the paid stages (2026-12-23)
+- Root cause: Route authorization runs per stage, just before that stage starts. A Packet with review effort `high` instead of the registered `xhigh` compiled, paid for implementation and tests, and then stopped at the review.
+- Fix: `advance_delivery` checks every selectable route once when the Run State has no attempt and no recorded dispatch, with the dispatcher's own `authorize`. Any other Run State is left to the scheduler.
+- Gotcha: Checking resumed Packets blocks valid work, because the scheduler may already have skipped the bad route.
+- Fix commit: a8d0968d (with a6255c06)
+- Test evidence: 7 of 12 new tests failed on main; 528 passed in the related files.
+- Daily record: memory/2026-12-23.md (memory_record, commit a8d0968d)
+
+## CANDIDATE / UNREVIEWED: SARIF evidence misread failed runs and suppressed findings (2026-12-23)
+- Root cause: `ingest_sarif` looked only at result levels. It ignored `executionSuccessful`, missing runs and `suppressions`.
+- Fix: No run or a failed execution is a failure. An accepted suppression is not counted. With mixed statuses, any `rejected` or `underReview` entry keeps the finding counted; SARIF 2.1.0 section 3.27.23 leaves that case open.
+- Gotcha: A clean Roslyn report has no `invocations`, so a missing key must stay valid. SARIF from Roslyn does not show how many files were scanned; check the build exit code too. External property files are not resolved.
+- Fix commit: 15fc4965
+- Test evidence: 10 of 18 new tests failed on main; 13 tool outputs went from 3 misreadings to 0.
+- Daily record: memory/2026-12-23.md (memory_record, commit 15fc4965)
