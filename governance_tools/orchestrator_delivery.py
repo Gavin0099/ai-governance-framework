@@ -21,7 +21,7 @@ from governance_tools.orchestrator_dispatch import _codex_sandbox_command, _git_
 from governance_tools.orchestrator_native_work import _MAX_EVIDENCE_BYTES, request_patch, review_patch
 from governance_tools.orchestrator_status import (
     TARGET, _dependencies, _json_block, _packet, _relative_parts, _route_key, _section, _section_match, _state_lock,
-    advance, repair_trigger,
+    advance, choose_route, repair_trigger,
 )
 from governance_tools.test_result_ingestor import classify_product_test_failure, ingest_pytest_text
 from runtime_hooks.core._bound_session_start import has_memory_delivery_opt_in
@@ -975,6 +975,21 @@ def advance_delivery(
         if (_digest(current_patch) != (last_patch or _digest(""))
                 or (last_patch is not None and current_files != last_files)):
             raise ValueError("engineering worktree differs from the last controller-applied candidate")
+        if not state.get("advance", {}).get("attempts"):
+            for route in routing["routes"]:
+                result = choose_route(route)
+                if result["status"] != "SELECT" or route["provider"] != "openai":
+                    continue
+                test_route = route["operation"] == "test_candidate"
+                if route["tier"] not in ({"T0"} if test_route else {"T2", "T3"}):
+                    continue
+                model_route = {**route, "task": route.get("task") or "preflight"}
+                if not authorize(task_id, model_route, result["profile"]):
+                    profile = result["profile"]
+                    raise ValueError(
+                        f"Stage {route['stage']}: dispatcher would refuse this route for model "
+                        f"{profile['model']} and requested effort {profile.get('effort')}; no worker was started"
+                    )
         return advance(packet, approved_packet_sha256=approved_packet_sha256,
                        authorize=authorize, dispatch=dispatch, o300=o300, authority_binding={
                            "controller": str(root), "worktree": str(worktree), "head": expected_head,

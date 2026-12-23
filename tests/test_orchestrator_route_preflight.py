@@ -5,12 +5,14 @@ implementation and the tests first, and then HOLD at the review.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from governance_tools import orchestrator_delivery as delivery, orchestrator_dispatch
 from governance_tools.orchestrator_packet import materialize_packet
+from governance_tools.orchestrator_status import _json_block, _section
 from tests.test_orchestrator_delivery import advance, product, route  # noqa: F401  (product is a fixture)
 from tests.test_orchestrator_patch_format_retry import MALFORMED, _run
 
@@ -121,3 +123,31 @@ def test_a_started_packet_is_left_to_the_scheduler(product, monkeypatch):
     again = {row["stage"]: row for row in advance(product, plan)["advance"]["routes"]}
     assert again["implement"]["status"] == stages["implement"]["status"]
     assert len(calls) == started and reviews == []
+
+
+def test_a_repair_route_without_task_text_does_not_block_the_primary_lane(product, monkeypatch):
+    plan = packet(product, lambda rows: rows["repair"].pop("task"), repair=True)
+    monkeypatch.setattr("tests.test_orchestrator_patch_format_retry.make_plan", lambda _: plan)
+    monkeypatch.setattr("tests.test_orchestrator_patch_format_retry.advance",
+                        lambda *args: advance(*args, allow_repair=True))
+    from tests.test_orchestrator_delivery import patch
+    _, stages, calls, reviews = _run(product, monkeypatch, [patch(1, 2)])
+    assert stages["review"]["status"] == "COMPLETED" and len(calls) == len(reviews) == 1
+
+
+def test_a_run_state_with_recorded_dispatches_is_not_fresh(product, monkeypatch):
+    plan = packet(product, effort("review", "high"))
+    monkeypatch.setattr("tests.test_orchestrator_patch_format_retry.make_plan", lambda _: plan)
+    path = Path(plan["run_state"])
+    state = _json_block(_section(path, "routing observations"))
+    main, now = state["main"], state["main"]["started_at"]
+    link = {"dispatch_id": "earlier", "parent_id": main["thread_id"]}
+    entry = {**link, "stage": "review", "role": "reviewer", "thread_id": "child", "started_at": now,
+             "ack": {**link, "thread_id": "child", "observed_at": now, "evidence_ref": "dispatch-tool"}}
+    text = path.read_text(encoding="utf-8")
+    assert text.count('"dispatches": []') == 1
+    path.write_text(text.replace('"dispatches": []', '"dispatches": [' + json.dumps(entry) + "]"),
+                    encoding="utf-8", newline="\n")
+    from tests.test_orchestrator_delivery import patch
+    _, stages, calls, reviews = _run(product, monkeypatch, [patch(1, 2)])
+    assert stages["implement"]["status"] == "COMPLETED" and len(calls) == 1 and reviews == []
