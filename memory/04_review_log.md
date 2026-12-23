@@ -6593,3 +6593,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 1489 passed, 2 skipped, 0 failed in 25 related test files; 6 new tests failed on main c9d04bbb
 - Next action: Independent review of the exact PR HEAD, CI, then owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:4175b13480e9b8b85a017b6b68e59c26a2191733b755faed3f9456b7e59cacfd -->
+### Canonical memory checkpoint — cli-20261223-223000
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `4175b13480e9b8b85a017b6b68e59c26a2191733b755faed3f9456b7e59cacfd`
+- Commit binding: `c8ed8080e4e59cb61124862dcf7b2875d25391ff` (bound)
+- Record: Independent review of e84709af: ACCEPT, two low findings, both fixed. A refused test route is no longer blamed on missing task text; two test cases that stopped in the compiler now assert that directly. Codex GAP02 ACCEPT 397312a5.
+- Validation boundary: PASS: 1352 passed, 2 skipped, 0 failed in 17 test files that use the dispatcher
+- Next action: CI on the final HEAD, then owner merge decision for PR 579.
+- PLAN reconciliation: `not_applicable`
