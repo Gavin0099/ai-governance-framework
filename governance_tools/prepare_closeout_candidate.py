@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -348,7 +349,12 @@ def main(argv: list[str] | None = None) -> int:
                               "prior_state_not_inspected": True,
                               "retry": "do_not_retry_same_layout"}, ensure_ascii=True))
             return 1
-        raw = args.input.read_text(encoding="utf-8-sig") if args.input else sys.stdin.read()
+        if args.input:
+            raw = args.input.read_text(encoding="utf-8-sig")
+        elif isinstance(sys.stdin, io.StringIO):
+            raw = sys.stdin.read()
+        else:
+            raw = sys.stdin.buffer.read().decode("utf-8-sig")
         result = prepare(args.consumer_root, args.framework_root, args.session_id, json.loads(raw))
         print(json.dumps(result, ensure_ascii=True))
         return 0

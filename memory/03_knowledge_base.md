@@ -942,3 +942,19 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: d7fb89d6, 2e7dfe38 (one ordering, after review found mixed string and time ordering)
 - Test evidence: 289 passed, 3 skipped in the four focused test files, plus the native Claude replay in a disposable clone.
 - Daily record: memory/2026-12-23.md (memory_record, commits d7fb89d6, 2e7dfe38)
+
+## CANDIDATE / UNREVIEWED: Console code page corrupted piped closeout summaries (2026-12-23)
+- Root cause: `prepare_closeout_candidate` read text from `sys.stdin`, which uses the console code page. On cp950 most UTF-8 Chinese was rejected, but some byte sequences are also valid cp950 and were stored as different characters without an error.
+- Fix: Piped bytes are decoded as strict UTF-8 with an optional BOM. Text streams injected by tests are still read as text.
+- Impact check: 1,788 stored candidate files on this machine, 121 with non-ASCII text, showed no corrupted summary.
+- Fix commit: 3b46732e
+- Test evidence: 619 passed, 3 skipped in the closeout and lifecycle test files; 19 of 28 new cases failed before the fix.
+- Daily record: memory/2026-12-23.md (memory_record, commit 3b46732e)
+
+## CANDIDATE / UNREVIEWED: Formal dispatch stopped for avoidable controller reasons (2026-12-23)
+- Root cause: A Packet compiled without a repair lane could not advance after review, and nothing reported it. T0 tests run with `python -I`, which hides packages in the user site directory, so PyYAML looked missing in the sandbox.
+- Fix: The compiler reports `repair_lane` and prints a note. Start the dispatcher from a venv that provides the test dependencies.
+- Method: The controller commits the failing acceptance test first and passes it with `--test-file`; the worker cannot edit it.
+- Fix commit: aa1fa034
+- Test evidence: 977 passed, 2 skipped in the dispatch, packet and Model Select test files.
+- Daily record: memory/2026-12-23.md (memory_record, commit aa1fa034)

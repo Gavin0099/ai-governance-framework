@@ -234,3 +234,5 @@ projection superseded them. History only; not current state.
 - #569 merged (1cd4cb87). CodeBurn 5h/7d windows removed on fix/334-remove-codeburn-rolling, review ACCEPT, merge needs the owner. #564 still waits for the real fwupd update (handoff posted). <!-- memory_record_projection:active-task-summary:568185129a045f44f1b5525f03f0af2ec473a09101fc6f13daf0e59303b14f20 -->
 
 - #569 merged (1cd4cb87). Waiting for the owner: #570 (CodeBurn windows removed) and the stacked Mission first-read fix on fix/499-mission-plan-readiness. Memory readback fix in progress. #564 waits for the real fwupd update (handoff posted). <!-- memory_record_projection:active-task-summary:6b545ac5877b57a85cedae0e83ec83d55fe11dfc774ba754c1258c467b123b9a -->
+
+- Waiting for the owner to merge in order: #570 (CodeBurn windows removed), #571 (Mission packets held when PLAN is unreadable; changes the default-old rule), then the read-back fix on fix/426-claude-closeout-self-binding. #564 waits for the real fwupd update (handoff posted). Mission grant stays disabled. <!-- memory_record_projection:active-task-summary:199d16b4dd72d72c1abd5fadf338471fac70f5ec74791c9f74abb9b409b3b0d6 -->
