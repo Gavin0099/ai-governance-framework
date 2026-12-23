@@ -29,6 +29,8 @@
 
 進一步了解 [完整五層架構圖、16 個模組與 Session Closeout 流程](docs/architecture-guide.zh-TW.md#full-architecture)。
 
+**最新能力狀態（2026-12-23 快照）**：[彩色架構圖 SVG](docs/images/architecture-status-2026-12-23.svg) · [互動版 HTML（下載後離線開啟）](docs/architecture-status-2026-12-23.html)。圖中 G3／G4 為工程收斂候選狀態，不代表正式 Gate 通過。
+
 ## 快速上手
 
 準備 Python 3.9+、Git 和有初始 commit、已設定正確 origin 的可寫入測試 repo。以下以獨立 clone 為例，先不要使用 linked worktree。核心以標準函式庫為主；部分 Hook 檢查與外部 Contract 需要 PyYAML 或領域工具（[相依與 Python 設定](docs/architecture-guide.zh-TW.md#hook-python)）。請先閱讀 [導入模式](docs/ADOPTION_MODEL.md)，確認屬於可修改且有意接入 runtime 的自有 repo；copy-based consumer 屬 audit-only。
@@ -120,6 +122,17 @@ python -m json.tool "artifacts/runtime/sessions/ACTUAL_SESSION_ID/session-envelo
 - **Owner Gate / Closeout**：保留版本綁定授權、交付證據、結案或可信交接。[交付與結案](docs/architecture-guide.zh-TW.md#delivery-closeout)
 - **CodeBurn / Metrics**：觀測用量、成本與實際執行證據。[CodeBurn](codeburn/)
 - **Adoption / F-7 / Fleet**：依 repo 類別管理導入、版本核對與多庫證據。[導入模式](docs/ADOPTION_MODEL.md)
+
+## Development Roadmap
+
+以下為對外開發方向，不是正式 Gate 判定。實際驗證範圍見 [Current Capability](PLAN.md#current-capability)。
+
+| Stage | Status | Focus |
+|---|---|---|
+| Foundation | Implemented · partially verified | 契約、原生事件接線、驗證器、證據、Owner 控制與記憶基礎；[能力索引](PLAN.md#current-capability) |
+| Reliable execution | In development | 有界派工、多代理協作、正式返工、可信交接與持續執行；[能力索引](PLAN.md#current-capability) |
+| Measured outcomes | Planned / evidence pending | 真實 Consumer 可重複採用、完整成本與時間對照；安全與品質不退化 |
+| Continuous learning | Long-term vision | 經驗與技能的可信晉升及遷移；依原研究契約驗證 |
 
 ## 本框架不保證的事
 
