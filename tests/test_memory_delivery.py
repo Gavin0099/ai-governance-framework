@@ -40,6 +40,14 @@ def _git(root: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_inherited_git_env(monkeypatch):
+    """Strip host GIT_* variables; the Codex sandbox injects ownership config that readers reject."""
+    for key in list(os.environ):
+        if key.upper().startswith("GIT_"):
+            monkeypatch.delenv(key, raising=False)
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     root = (tmp_path / "consumer").resolve()
