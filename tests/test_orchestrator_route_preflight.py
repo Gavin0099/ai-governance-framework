@@ -154,18 +154,26 @@ def test_a_run_state_with_recorded_dispatches_is_not_fresh(product, monkeypatch)
 
 
 @pytest.mark.parametrize("stage", ["implement", "review"])
-@pytest.mark.parametrize("missing", [{"task": None}, {"task": ""}])
-def test_a_primary_route_without_task_text_starts_no_worker(product, workers, stage, missing):
+def test_a_primary_route_without_task_text_starts_no_worker(product, workers, stage):
+    refused(product, packet(product, lambda rows: rows[stage].pop("task")), workers, stage,
+            "task text is missing")
+
+
+@pytest.mark.parametrize("stage", ["implement", "review"])
+def test_the_compiler_rejects_empty_task_text(product, stage):
+    with pytest.raises(ValueError):
+        packet(product, lambda rows: rows[stage].update(task=""))
+
+
+def test_a_refused_test_route_is_not_blamed_on_missing_task_text(product, workers):
     def edit(rows):
-        if missing["task"] is None:
-            rows[stage].pop("task")
-        else:
-            rows[stage].update(missing)
-    try:
-        plan = packet(product, edit)
-    except ValueError:
-        return  # refused even earlier, by the compiler
-    refused(product, plan, workers, stage, "task")
+        rows["test"].pop("task", None)
+        rows["test"]["provider"] = rows["test"]["candidates"][0]["provider"] = "anthropic"
+    plan = packet(product, edit)
+    refused(product, plan, workers, "test", "anthropic")
+    with pytest.raises(ValueError) as error:
+        advance(product, plan)
+    assert "task text" not in str(error.value)
 
 
 @pytest.mark.parametrize("stage", ["implement", "review"])
