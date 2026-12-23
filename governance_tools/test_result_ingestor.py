@@ -387,7 +387,12 @@ def ingest_sarif(text: str, require_rollback: bool = False) -> dict:
     for run in runs:
         if any(invocation.get("executionSuccessful") is False for invocation in (run.get("invocations") or [])):
             error_lines.append("Tool execution failed")
-        for entry in run.get("results", []):
+        entries = run.get("results")
+        if entries is None:
+            entries = []
+        if not isinstance(entries, list):
+            raise TypeError("SARIF results must be a list or null")
+        for entry in entries:
             level = str(entry.get("level", "warning")).lower()
             rule_id = entry.get("ruleId", "unknown-rule")
             message = ((entry.get("message") or {}).get("text") or "").strip()

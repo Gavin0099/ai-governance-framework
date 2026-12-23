@@ -103,3 +103,9 @@ def test_a_failed_run_without_results_is_a_structured_failure(results):
 
 def test_a_clean_run_with_null_results_passes():
     assert ingest_sarif(report({"tool": ROSLYN, "results": None}))["ok"] is True
+
+
+@pytest.mark.parametrize("results", [False, 0, "", {}])
+def test_malformed_results_never_pass(results):
+    with pytest.raises(TypeError):
+        ingest_sarif(report({"tool": ROSLYN, "results": results}))
