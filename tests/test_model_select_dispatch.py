@@ -144,6 +144,21 @@ def test_classify_description_without_profile_hints(text, tier):
     assert isinstance(result[1], str) and result[1]
 
 
+@pytest.mark.parametrize("text,tier", [
+    ("修正 stats.py 的 bug，然後執行 pytest", "T2"), ("資安審查 auth.py 並跑 pytest", "T3"),
+    ("fix 這個問題的根因", "T3"), ("查詢 ci status", "T0"),
+    ("列出 git status", "T0"), ("跑 pytest，不要修改檔案", "T0"),
+    ("執行 pytest，不修正任何東西", "T0"), ("不要修改測試，修正 bug 後跑 pytest", "T2"),
+    ("執行 pytest", "T0"), ("git status", "T0"),
+    ("分別修正登入與權限漏洞，然後執行測試", "T3"),
+    ("檢查登入驗證是否有漏洞，再執行 pytest", "T3"),
+    ("查詢 git status 中已修改的檔案", "T0"),
+    ("分別修正 a.py 與 b.py，然後執行 pytest", "T2"),
+])
+def test_classify_chinese_tier_precedence(text, tier):
+    assert dispatch.classify_task_tier(text)[0] == tier
+
+
 @pytest.mark.parametrize("value", [None, "", " \n\t", 0, False, [], {}, b"git sha"])
 def test_classify_empty_or_non_string_fails_closed(value):
     with pytest.raises(ValueError, match="task_description"):
