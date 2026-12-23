@@ -24,8 +24,8 @@
 
 Stop display 的 Claude／Codex 用量轉接 G4 公開解析器，需要完整 framework checkout。
 只複製 `codeburn/` 仍可啟動及使用 `--help`；缺依賴時用量為 `UNKNOWN`，stderr 說明原因。
-G4 有缺漏時保留已知值並標「不完整」；本 session 未入帳／不完整時，rolling window
-註明「未計入」／「下限」，不回補歷史缺漏、不改 DB schema。
+G4 有缺漏時保留已知值並標「不完整」。Stop display 僅顯示單次 session，
+不存取 persistent DB；`--no-db` 保留為已棄用的 no-op 相容參數。
 Repeated-read 僅 Codex rollout 改用 G4（允許重讀）；未傳 rollout 合計為 0，
 無效檔標 `UNKNOWN` 且合計為 null。Claude report 維持原有行為。
 

@@ -3,31 +3,25 @@
 CodeBurn Stop Hook ??Session Token Display (P6)
 
 Triggered by Claude Code Stop hook after each session.
-Displays per-session token reconstruction + rolling 5h/7d windows.
+Displays per-session token reconstruction.
 
 Epistemic contract (V-1, P6 Scope Constraints):
   - All displayed values are Class C: observer-reconstructed, not provider-measured
   - analysis_safe_for_decision = 0 ??display is for observability only
-  - Codex rate_limits.used_percent: read from JSONL, not stored in DB
-  - Claude 5h/7d: rolling window from DB (token counts, not % ??limit unknown)
+  - Codex rate_limits.used_percent: read from JSONL
   - Fail-silent by design (hook always exits 0)
 
 Usage:
   Called via Stop hook: python codeburn/phase1/codeburn_session_display.py
   Or manually: python codeburn/phase1/codeburn_session_display.py --transcript PATH
-
-DB path (persistent, for rolling windows):
-  Env CODEBURN_DB  ??override path
-  Default: ~/.codeburn/codeburn.db
 """
 from __future__ import annotations
 
 import argparse
 import json
-import sqlite3
 import sys
 import os
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -48,43 +42,6 @@ def _load_g4():
     except ImportError:
         print("CodeBurn: 用量 UNKNOWN；需要完整 framework checkout 才能載入 G4 解析器。", file=sys.stderr)
         return None
-
-
-# ---------------------------------------------------------------------------
-# Persistent DB helpers
-# ---------------------------------------------------------------------------
-
-def _get_db_path() -> Path:
-    env = os.environ.get("CODEBURN_DB")
-    if env:
-        return Path(env)
-    return Path.home() / ".codeburn" / "codeburn.db"
-
-
-def _ensure_db(db_path: Path) -> sqlite3.Connection:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
-    conn.executescript(schema)
-    conn.commit()
-    return conn
-
-
-def _rolling_window(conn: sqlite3.Connection, provider: str, hours: int) -> tuple[int, int]:
-    """Return (prompt_tokens, completion_tokens) for provider in last N hours."""
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-    row = conn.execute(
-        """
-        SELECT
-            COALESCE(SUM(prompt_tokens), 0)     AS pt,
-            COALESCE(SUM(completion_tokens), 0) AS ct
-        FROM steps
-        WHERE provider = ? AND started_at >= ?
-        """,
-        (provider, cutoff),
-    ).fetchone()
-    return (row["pt"] if row else 0), (row["ct"] if row else 0)
 
 
 # ---------------------------------------------------------------------------
@@ -213,61 +170,6 @@ def _detect_provider(path: Path) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Ingest session into persistent DB for rolling window tracking
-# ---------------------------------------------------------------------------
-
-def _ingest_into_persistent_db(
-    conn: sqlite3.Connection,
-    session_id: str,
-    summary: dict,
-) -> None:
-    """Write session token records into persistent DB for rolling window queries."""
-    provider = summary["provider"]
-    turns = summary["turns"]
-    if turns == 0 or any(summary[key] is None for key in ("prompt_tokens", "completion_tokens")):
-        return
-
-    # Ensure session row exists
-    existing = conn.execute(
-        "SELECT session_id FROM sessions WHERE session_id = ?", (session_id,)
-    ).fetchone()
-    if not existing:
-        conn.execute(
-            "INSERT INTO sessions (session_id, provider_summary) VALUES (?, ?)",
-            (session_id, f"provider={provider}"),
-        )
-
-    # Check if already ingested (avoid double-counting)
-    already = conn.execute(
-        "SELECT COUNT(*) as n FROM steps WHERE session_id = ? AND provider = ?",
-        (session_id, provider),
-    ).fetchone()
-    if already and already["n"] > 0:
-        return  # already ingested this session
-
-    # Write a single aggregate step for the session (not turn-by-turn)
-    # This is sufficient for rolling window queries
-    ts = summary.get("last_ts") or datetime.now(timezone.utc).isoformat()
-    conn.execute(
-        """
-        INSERT INTO steps
-            (session_id, provider, step_kind, started_at,
-             prompt_tokens, completion_tokens, total_tokens,
-             token_source, real_time_observed)
-        VALUES (?, ?, 'execution', ?, ?, ?, NULL, 'unknown', 0)
-        """,
-        (
-            session_id,
-            provider,
-            ts,
-            summary["prompt_tokens"],
-            summary["completion_tokens"],
-        ),
-    )
-    conn.commit()
-
-
-# ---------------------------------------------------------------------------
 # Display
 # ---------------------------------------------------------------------------
 
@@ -326,45 +228,6 @@ def _read_session_pct() -> Optional[dict]:
         return None
 
 
-def _get_warn_threshold(provider: str) -> Optional[int]:
-    """
-    Read advisory warning threshold from environment.
-
-    Env vars:
-      CODEBURN_CLAUDE_5H_ADVISORY_WARN_THRESHOLD
-      CODEBURN_CODEX_5H_ADVISORY_WARN_THRESHOLD
-
-    Epistemic status of this value:
-      - Derived from ONE observed calibration point (cache-inclusive tokens at X% session)
-      - cache_read_input_tokens accounting regime NOT verified against Anthropic quota semantics
-      - billing / rate-limiting / subscription accounting may differ for the same token category
-      - "same field name" (cache_read_input_tokens) ≠ "same accounting unit" across regimes
-      - This is an observed saturation heuristic, NOT a verified provider quota boundary
-
-    Permitted use: advisory warning / usage anomaly observation
-    Forbidden use: "X% of Anthropic limit" claims, decision authority
-    """
-    key = {
-        "claude": "CODEBURN_CLAUDE_5H_ADVISORY_WARN_THRESHOLD",
-        "codex":  "CODEBURN_CODEX_5H_ADVISORY_WARN_THRESHOLD",
-    }.get(provider)
-    if key is None:
-        return None
-    val = os.environ.get(key, "").strip()
-    if not val:
-        return None
-    try:
-        n = int(val)
-        return n if n > 0 else None
-    except ValueError:
-        return None
-
-
-def _warn_threshold_pct(tokens: int, threshold: int) -> float:
-    """Return how far past the warning threshold we are (0.0 = at threshold)."""
-    return max(0.0, (tokens - threshold) / threshold * 100)
-
-
 def _show_visible_io_sum_enabled() -> bool:
     return os.environ.get("CODEBURN_SHOW_VISIBLE_IO_SUM", "").strip().lower() in {
         "1",
@@ -377,7 +240,6 @@ def _show_visible_io_sum_enabled() -> bool:
 def display(
     session_id: str,
     summary: dict,
-    conn: Optional[sqlite3.Connection],
 ) -> None:
     provider = summary["provider"]
     turns = summary["turns"]
@@ -454,42 +316,7 @@ def display(
             src = f"  (provider-reported via notification hook)"
             print(f"|{src:<{W}}|")
 
-    # Rolling windows from DB
-    pt5 = ct5 = pt7d = ct7d = 0
-    if conn is not None:
-        print(f"+{sep}+")
-        print(f"|  Rolling windows (Class C | all sessions){' ' * (W - 42)}|")
-        pt5, ct5 = _rolling_window(conn, provider, 5)
-        pt7d, ct7d = _rolling_window(conn, provider, 24 * 7)
-        line5h = f"  last 5h : in={_fmt(pt5)}  out={_fmt(ct5)}"
-        line7d = f"  last 7d : in={_fmt(pt7d)}  out={_fmt(ct7d)}"
-        print(f"|{line5h:<{W}}|")
-        print(f"|{line7d:<{W}}|")
-        if pt is None or ct is None:
-            line = "  本 session 用量未知／不完整，未計入；rolling window 為下限"
-            print(f"|{line:<{W}}|")
-        elif summary.get("usage_incomplete"):
-            line = "  本 session 用量不完整；rolling window 為下限"
-            print(f"|{line:<{W}}|")
-
     print(f"+{sep}+")
-
-    # Advisory warning: cache-inclusive 5h tokens vs. observed saturation heuristic
-    # NOT a verified provider quota boundary. See _get_warn_threshold() docstring.
-    advisory_threshold = _get_warn_threshold(provider)
-    if conn is not None and advisory_threshold is not None and pt5 >= advisory_threshold:
-        over_pct = _warn_threshold_pct(pt5, advisory_threshold)
-        print(f"|{'!' * W}|")
-        warn1 = f"  !! ADVISORY: cache-inclusive 5h tokens {_fmt(pt5)} >= {_fmt(advisory_threshold)}"
-        warn2 = f"  !! Observed saturation heuristic -- NOT verified Anthropic quota boundary"
-        warn3 = f"  !! cache_read accounting regime not confirmed. Check claude.ai for actual %."
-        print(f"|{warn1:<{W}}|")
-        print(f"|{warn2:<{W}}|")
-        print(f"|{warn3:<{W}}|")
-        print(f"|{'!' * W}|")
-    elif conn is not None and advisory_threshold is None and provider == "claude":
-        hint = "  Tip: CODEBURN_CLAUDE_5H_ADVISORY_WARN_THRESHOLD=<n> (observed heuristic)"
-        print(f"|{hint:<{W}}|")
 
     print()
 
@@ -629,7 +456,7 @@ def main() -> int:
     )
     parser.add_argument("--transcript", help="Path to session JSONL (overrides stdin)")
     parser.add_argument("--session-id", help="Session ID (overrides detection)")
-    parser.add_argument("--no-db", action="store_true", help="Skip persistent DB (display only)")
+    parser.add_argument("--no-db", action="store_true", help="Deprecated no-op (accepted for compatibility)")
     parser.add_argument(
         "--verbose-reason",
         action="store_true",
@@ -681,27 +508,11 @@ def main() -> int:
     else:
         summary = _parse_claude_jsonl(transcript_path, metadata)
 
-    # 3. Persistent DB for rolling windows
-    conn = None
-    if not args.no_db:
-        try:
-            db_path = _get_db_path()
-            conn = _ensure_db(db_path)
-            _ingest_into_persistent_db(conn, session_id, summary)
-        except Exception:
-            conn = None  # fail-silent: display without DB
-
-    # 4. Display
+    # 3. Display
     try:
-        display(session_id, summary, conn)
+        display(session_id, summary)
     except Exception:
         pass  # fail-silent
-
-    if conn:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
     return 0
 

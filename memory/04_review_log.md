@@ -6494,3 +6494,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: #568 CI run https://github.com/Gavin0099/ai-governance-framework/actions/runs/51050225553 and #569 CI run https://github.com/Gavin0099/ai-governance-framework/actions/runs/51052240446 succeeded; the merged head still needs its own CI run
 - Next action: Scoped re-review of the merged head, T0 watch for CI, then merge #569.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:1434751bd89609bbf0ed2083bd2f2da078fde50c7b7daadece422b5d9fca120b -->
+### Canonical memory checkpoint — cli-20261223-005644
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `1434751bd89609bbf0ed2083bd2f2da078fde50c7b7daadece422b5d9fca120b`
+- Commit binding: `0a272271` (bound)
+- Record: Independent review ACCEPT for #569 at HEAD 0a272271; merged as 1cd4cb87 on 2026-12-22 under the owner's approval of both PRs. Recorded here because the merge happened after that branch closed.
+- Validation boundary: PASS: 11 GitHub checks SUCCESS and 1 SKIPPED at 0a272271; run https://github.com/Gavin0099/ai-governance-framework/actions/runs/51052240446 covers an earlier head
+- Next action: None for #569.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:80976de481caf547f7328a4147416c311a0dd598f232c520ff7456a08845e352 -->
+### Canonical memory checkpoint — cli-20261223-005644
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `80976de481caf547f7328a4147416c311a0dd598f232c520ff7456a08845e352`
+- Commit binding: `9666ac2765970d2543f6af551659dd7797fb4591` (bound)
+- Record: Independent Codex review ACCEPT for the CodeBurn 5h/7d rolling window removal (#334) at 9666ac27: the persistent DB insert always failed on sessions.task NOT NULL and the error was swallowed. Non-blocking: the historical html copy of the P7 threshold document still names the removed variable.
+- Validation boundary: PASS: 67 passed in tests/test_usage_parser_reuse.py and tests/test_codeburn_session_display_visible_io.py; reviewer compared 48 old/new fixture outputs with no difference
+- Next action: CI, then owner merge decision.
+- PLAN reconciliation: `not_applicable`

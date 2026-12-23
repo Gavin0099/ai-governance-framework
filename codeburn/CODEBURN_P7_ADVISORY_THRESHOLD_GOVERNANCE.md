@@ -10,6 +10,9 @@
 >   CODEBURN_ACQUISITION_SEMANTIC_FREEZE.md (TNP, Anti-Collapse Axiom)
 >   CODEBURN_TOKEN_PROVENANCE_ONTOLOGY.md (epistemic class definitions)
 
+> 2026-12-23: Removed the session display consumer of the 5h advisory thresholds
+> together with its persistent DB rolling windows; the rules and registry below are unchanged.
+
 ---
 
 ## 0. Purpose and Scope
