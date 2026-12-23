@@ -975,7 +975,7 @@ def advance_delivery(
         if (_digest(current_patch) != (last_patch or _digest(""))
                 or (last_patch is not None and current_files != last_files)):
             raise ValueError("engineering worktree differs from the last controller-applied candidate")
-        if not state.get("advance", {}).get("attempts"):
+        if not state.get("advance", {}).get("attempts") and not state.get("dispatches"):
             for route in routing["routes"]:
                 result = choose_route(route)
                 if result["status"] != "SELECT" or route["provider"] != "openai":
