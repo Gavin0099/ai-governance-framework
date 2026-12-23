@@ -27,13 +27,13 @@ from tests.test_orchestrator_patch_format_retry import MALFORMED, _receipt, _run
 LONG = "test_" + "a_product_rule_with_a_descriptive_name_" * 3 + "holds"
 
 
-def _t0(tmp_path, monkeypatch, body, columns="80"):
+def _t0(tmp_path, monkeypatch, body, columns="80", name=LONG):
     # Hosted CI turns the truncation off; the controller's machine does not.
-    for name in ("CI", "BUILD_NUMBER"):
-        monkeypatch.delenv(name, raising=False)
+    for variable in ("CI", "BUILD_NUMBER"):
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("COLUMNS", columns)
     (tmp_path / "tests").mkdir()
-    (tmp_path / "tests" / "test_rule.py").write_text(f"def {LONG}():\n    {body}\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_rule.py").write_text(f"def {name}():\n    {body}\n", encoding="utf-8")
     command = [sys.executable, "-B", "-m", "pytest", "-q", "--color=no", "-o", "addopts=",
                "-p", "no:cacheprovider", "--", "tests/test_rule.py"]
     return delivery._run_t0(tmp_path, command, timeout=60)
@@ -48,11 +48,18 @@ def test_long_named_product_failure_is_qualified(tmp_path, monkeypatch, columns)
     assert "assert 1 == 2" in failure["diagnostics"][0]
 
 
+def test_very_long_named_product_failure_is_qualified(tmp_path, monkeypatch):
+    # The classifier accepts node ids up to 2000 characters; the width must not be the tighter limit.
+    name = "test_" + "x" * 1500
+    failure = classify_product_test_failure(_t0(tmp_path, monkeypatch, "assert 1 == 2", name=name), ["tests/test_rule.py"])
+    assert failure is not None and failure["failed_tests"] == [f"tests/test_rule.py::{name}"]
+
+
 @pytest.mark.parametrize("body", ["raise PermissionError(13, 'denied')", "raise ModuleNotFoundError('yaml')",
                                   "raise RuntimeError('PyYAML is not installed')"])
 def test_long_named_environment_failure_is_still_not_a_product_failure(tmp_path, monkeypatch, body):
     audit = _t0(tmp_path, monkeypatch, body)
-    assert audit["status"] == "FAILED"
+    assert audit["status"] == "FAILED" and "1 failed" in audit["attempts"][0]["stdout"]
     assert classify_product_test_failure(audit, ["tests/test_rule.py"]) is None
 
 
@@ -88,13 +95,32 @@ def test_two_failed_requests_keep_both(product, monkeypatch):
     assert _superseded(receipt) == ["implementer-1"] and receipt["native"]["session_id"] == "implementer-2"
 
 
+def test_a_second_request_refused_before_dispatch_replaces_nothing(product, monkeypatch):
+    # Input validation raises before any native call, so the first request is still the only one spent.
+    original = _run.__globals__["native_completed"]
+    seen = []
+
+    def once(session, **payload):
+        seen.append(session)
+        if len(seen) == 2:
+            raise ValueError("task exceeds the native input limit")
+        return original(session, **payload)
+
+    monkeypatch.setitem(_run.__globals__, "native_completed", once)
+    result, stages, _, _ = _run(product, monkeypatch, [MALFORMED, patch(1, 2)])
+    receipt = _receipt(product, result)
+    assert stages["implement"]["status"] == "HOLD" and len(seen) == 2
+    assert receipt["native"]["session_id"] == "implementer-1" and "superseded_native" not in receipt
+
+
 def test_one_request_records_nothing_superseded(product, monkeypatch):
     result, _, _, _ = _run(product, monkeypatch, [patch(1, 2)])
     for stage in ("implement", "test", "review"):
         assert "superseded_native" not in _receipt(product, result, stage)
 
 
-def test_a_replaced_review_keeps_its_session_and_audit(product, monkeypatch):
+@pytest.mark.parametrize("refused", [False, True], ids=["dispatched", "refused-before-dispatch"])
+def test_a_replaced_review_keeps_its_session_and_audit(product, monkeypatch, refused):
     plan, git_exe, seen = make_plan(product), shutil.which("git"), []
     audit = {"attempts": [{"usage": {"input_tokens": 700, "output_tokens": 30}}]}
     monkeypatch.setattr(delivery, "_sandbox", lambda _cwd, _git, command=None, *, scratch=None:
@@ -106,10 +132,16 @@ def test_a_replaced_review_keeps_its_session_and_audit(product, monkeypatch):
         if len(seen) == 1:
             return {"status": "HOLD", "reason": "review result did not account for the exact supplied evidence",
                     "audit": audit, "session_id": "reviewer-1", "transport": None, "review": None}
+        if refused:
+            raise ValueError("task exceeds the native input limit")
         return accept_review("reviewer-2", task_id, target, evidence_refs)
 
     monkeypatch.setattr(delivery, "review_patch", review)
     result = advance(product, plan)
-    if len(seen) == 1:
-        pytest.skip("this fixture's review budget does not allow the extra request")
-    assert _receipt(product, result, "review")["superseded_native"] == [{"session_id": "reviewer-1", "audit": audit}]
+    assert len(seen) == 2
+    receipt = _receipt(product, result, "review")
+    if refused:
+        assert receipt["native"]["session_id"] == "reviewer-1" and "superseded_native" not in receipt
+    else:
+        assert receipt["native"]["session_id"] == "reviewer-2"
+        assert receipt["superseded_native"] == [{"session_id": "reviewer-1", "audit": audit}]
