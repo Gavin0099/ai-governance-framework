@@ -60,7 +60,8 @@ def route_hint(prompt: str, platform: str = "claude", *, native_assigned: bool =
             f"Standing project rule from the owner: unless your session model is `{profile}`, "
             f"hand the work to a subagent with the Agent tool and model `{profile}`, also when "
             "your session model is stronger. Give it the full task, scope and checks, verify "
-            "its result, and report the tier with the requested and effective model.")
+            "its result, and report the tier with the requested and effective model. "
+            "If the owner's own message assigns this work to another executor (for example Codex), follow that assignment instead.")
 
 
 def main() -> int:

@@ -330,6 +330,7 @@ def materialize_packet(
     return {
         "task_packet": str(output / "task-packet.md"), "run_state": str(output / "run-state.md"),
         "packet_sha256": sha256(task_packet).hexdigest(), "base_commit": head, "loop_mode": loop,
+        "repair_lane": any("repair_for" in row for row in proposed),
     }
 
 
@@ -378,6 +379,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(2, f"orchestrator packet: {error}\n")
+    if not result["repair_lane"] and any(row["operation"] == "implement_patch" for row in plan["routes"]):
+        print(
+            "no repair lane (repair_for): a changes-requested review or failed test "
+            "will stop at HOLD-style waiting for the controller",
+            file=sys.stderr,
+        )
     print(json.dumps(result))
     return 0
 

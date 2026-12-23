@@ -137,6 +137,9 @@ test runs in the native read-only sandbox and uses unchanged tracked tests
 supplied outside the worker plan. The independent reviewer receives the tested
 diff, its SHA-256, and named test evidence. This gives an engineering candidate
 when the review accepts.
+The compiler reports `repair_lane`. T0 tests run with `python -I`, so packages
+in the user site directory are invisible. Start the dispatcher from an environment
+(for example a venv) whose own site-packages provide the test dependencies.
 
 Compile the task with
 `python <framework>/governance_tools/orchestrator_packet.py`
