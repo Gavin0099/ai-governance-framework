@@ -6549,3 +6549,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 977 passed, 2 skipped in the dispatch, packet and Model Select test files; 6 new cases failed before the fix. CI pending.
 - Next action: CI, then owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:7841950cfafb9d9a130d4f1f4f2c18a5931b83e5e4484bb96f20e2e8e189cd61 -->
+### Canonical memory checkpoint — cli-20261223-170532
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `7841950cfafb9d9a130d4f1f4f2c18a5931b83e5e4484bb96f20e2e8e189cd61`
+- Commit binding: `ab42b6bfba95c0278abca169abd0d1130dc903d4` (bound)
+- Record: Formal dispatch keeps full failure reasons and the sessions replaced by a retry (#499, #334). Reviews by patch digest: YML01 ACCEPT 5c0cf635; EV01R4 CHANGES_REQUESTED ecd0da15 (a missing dependency worded as an assertion). An independent review of the combined branch 73ef5d07 accepted both changes and rejected a third, the zh-TW prohibition routing (#401): it lowered requests about a 類別 from T2 to T0. That change (b4913ddc) is on HOLD and not in this branch.
+- Validation boundary: PASS: 82 passed in the dispatch evidence, ingestor and retry files; 9 failed before the fix
+- Next action: Owner merge decision after #575. Do not extend the prohibition regex; five Codex rounds and one review each found new counterexamples.
+- PLAN reconciliation: `not_applicable`

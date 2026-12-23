@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- #570 to #574 are merged (main 0610bb57). Open: one PR with the controller dispatch guidance (aa1fa034) and closeout UTF-8 (3b46732e) fixes, waiting for CI and the owner. Claude memory A to B to C verified in a disposable clone. #564 still waits for the real fwupd update; Mission grant stays disabled. <!-- memory_record_projection:active-task-summary:24fc47697221467b0493f17e324d577f7638d023aaed21f461a03dd3c985588d -->
+- #570 to #574 are merged (main 0610bb57). #575 (2045d706) is reviewed and green, waiting for the owner. The Gate 3 convergence branch (dispatch evidence, PLAN snapshot without PyYAML) builds on #575 and waits for the owner. The zh-TW prohibition routing change is on HOLD (#401). #564 still waits for the real fwupd update; Mission grant stays disabled. <!-- memory_record_projection:active-task-summary:7841950cfafb9d9a130d4f1f4f2c18a5931b83e5e4484bb96f20e2e8e189cd61 -->

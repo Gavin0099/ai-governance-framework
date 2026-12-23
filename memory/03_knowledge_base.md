@@ -958,3 +958,19 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: aa1fa034
 - Test evidence: 977 passed, 2 skipped in the dispatch, packet and Model Select test files.
 - Daily record: memory/2026-12-23.md (memory_record, commit aa1fa034)
+
+## CANDIDATE / UNREVIEWED: New Codex sessions got no PLAN state (2026-12-23)
+- Root cause: The SessionStart adapter builds the PLAN snapshot with `python -I`, which hides user-site packages. `plan_current_state` imports `passive_maintenance`, which has imported PyYAML at module level since bc7f4fa6. Where PyYAML is a user-site install, every new session received `PLAN: UNKNOWN (snapshot unavailable)`.
+- Fix: PyYAML loads only when a maintenance workflow is compared. A missing PyYAML makes that comparison UNKNOWN and never frees capacity.
+- Gotcha: CI installs PyYAML globally, so the failing test was green there. The hook swallows the exception by design; check the delivered text, not the exit code.
+- Fix commit: eeb0107b
+- Test evidence: 3 session-start tests and 2 new tests failed before the fix. The real entry returned UNKNOWN on main and the current state on the fixed branch.
+- Daily record: memory/2026-12-23.md (memory_record, commit eeb0107b)
+
+## CANDIDATE / UNREVIEWED: Formal dispatch lost failure reasons and replaced sessions (2026-12-23)
+- Root cause: pytest drops the reason of long test names at 80 columns, so a real product failure was not qualified and the repair lane never opened. A retried implementer or reviewer overwrote the first outcome, so its usage left the receipts.
+- Fix: T0 runs with a wide terminal. Replaced outcomes stay under `superseded_native`, recorded only after the second request returns.
+- Gotcha: Recounting hunk headers would rescue some malformed patches but also accept truncated ones; the strict check is deliberate and stays. A worker that cannot read the acceptance tests may return no patch: say in the task that a separate stage runs them. Approve every file a likely repair needs. Wide output also reaches the product under test, so a test that checks terminal width can fail only here, and a long-named test that asserts a dependency is present now qualifies as a product failure, as short names already did.
+- Fix commit: ab42b6bf
+- Test evidence: 9 of 14 new tests failed on main. A real missing-PyYAML run in the sandbox still HOLDs with wide output.
+- Daily record: memory/2026-12-23.md (memory_record, commit ab42b6bf)
