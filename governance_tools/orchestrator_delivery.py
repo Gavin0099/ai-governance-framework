@@ -991,7 +991,7 @@ def advance_delivery(
                     model_route = route
                 if not authorize(task_id, model_route, result["profile"]):
                     profile = result["profile"]
-                    missing_task = "; task text is missing" if not route.get("task") else ""
+                    missing_task = "; task text is missing" if route["operation"] != "test_candidate" and not route.get("task") else ""
                     raise ValueError(
                         f"Stage {route['stage']}: dispatcher refused provider {route['provider']}, "
                         f"model {profile['model']}, requested effort {profile.get('effort')}"
