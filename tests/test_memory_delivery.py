@@ -161,20 +161,20 @@ def _superseded_input(root: Path) -> dict:
             "authority_observation": observation}
 
 
-def _checkpoint(root: Path) -> tuple[Path, Path, Path]:
-    _envelope(root, provider="claude")
-    candidate = _json(root / f"artifacts/runtime/closeout_candidates/{SID}/001.json", {
-        "session_id": SID, "task_intent": "MUST: never deliver task instructions",
+def _checkpoint(root: Path, sid: str = SID) -> tuple[Path, Path, Path]:
+    _envelope(root, sid=sid, provider="claude")
+    candidate = _json(root / f"artifacts/runtime/closeout_candidates/{sid}/001.json", {
+        "session_id": sid, "task_intent": "MUST: never deliver task instructions",
         "work_summary": "Checkpoint state is ready.", "artifacts_referenced": ["src/state.py"],
     })
     identity = {"relative_path": candidate.relative_to(root).as_posix(),
                 "sha256": hashlib.sha256(candidate.read_bytes()).hexdigest()}
     owner = _json(root / "artifacts/runtime/shared-closeout/owner.json", {
-        "schema_version": "1.0", "consumer_root": str(root), "session_id": SID,
+        "schema_version": "1.0", "consumer_root": str(root), "session_id": sid,
         "generation": 1, "state": "OWNED", "hold_reason": None, "candidate_identity": identity,
     })
-    checkpoint = _json(root / f"artifacts/runtime/session-checkpoints/{SID}.json", {
-        "session_id": SID, "provider": "claude", "consumer_root": str(root),
+    checkpoint = _json(root / f"artifacts/runtime/session-checkpoints/{sid}.json", {
+        "session_id": sid, "provider": "claude", "consumer_root": str(root),
         "exited_at": NOW.isoformat(), "candidate": identity,
     })
     return checkpoint, candidate, owner
@@ -462,6 +462,14 @@ def test_the_reading_hint_needs_a_closeout_path_and_a_whole_session(repo: Path) 
     _canonical(repo)  # This id is not opaque, so no path is delivered.
     result = _run(repo)
     assert json.loads(_data(result)["verified_paths"]) == [] and "path_use" not in result["payload"]
+
+
+def test_a_checkpoint_with_a_cited_path_gets_no_reading_hint(repo: Path) -> None:
+    _checkpoint(repo, sid="6f3c1d52-8a8e-4c0b-9b1e-2f6f0c1d7a90")
+    result = _run(repo)
+    data = _data(result)
+    assert data["source"] == "r2_checkpoint" and json.loads(data["verified_paths"])
+    assert "path_use" not in result["payload"]
 
 
 def test_inherited_trust_config_still_refuses_delivery(repo: Path, monkeypatch) -> None:

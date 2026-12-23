@@ -1004,7 +1004,7 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix: One fixed `path_use` line follows a cited canonical closeout. It is left out for scoped worker delivery and when the 600-character budget is short.
 - Gotcha: The line leads the agent to recorded prose. That prose is still data; a `next_step` in it is not authorization. An acceptance test that expected no hint while a valid closeout outranked the active task sent the implementer the wrong way.
 - Fix commit: f547e74a
-- Test evidence: 0 of 3 sessions used the closeout before, 3 of 3 after; 8 of 8 native generations passed on 853afeac.
+- Test evidence: 0 of 3 sessions used the closeout before, 3 of 3 after. With an explicit instruction to clear `GIT_*`, 8 of 8 native generations passed on 853afeac; without it, 2 of 2 stopped before closeout.
 - Daily record: memory/2026-12-24.md (memory_record, commit f547e74a)
 
 ## CANDIDATE / UNREVIEWED: Clearing injected Git settings only led to the next refusal (2026-12-24)
