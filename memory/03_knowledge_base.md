@@ -977,7 +977,7 @@ mechanism checks another, with the green result read as evidence for the prose.
 
 ## CANDIDATE / UNREVIEWED: An unauthorized review effort was refused only after the paid stages (2026-12-23)
 - Root cause: Route authorization runs per stage, just before that stage starts. A Packet with review effort `high` instead of the registered `xhigh` compiled, paid for implementation and tests, and then stopped at the review.
-- Fix: `advance_delivery` checks every selectable route once when the Run State has no attempt and no recorded dispatch, with the dispatcher's own `authorize`. Any other Run State is left to the scheduler.
+- Fix: `advance_delivery` checks selectable OpenAI routes (all primary routes since e84709af) once when the Run State has no attempt and no recorded dispatch, with the dispatcher's own `authorize`. Any other Run State is left to the scheduler.
 - Gotcha: Checking resumed Packets blocks valid work, because the scheduler may already have skipped the bad route.
 - Fix commit: a8d0968d (with a6255c06)
 - Test evidence: 7 of 12 new tests failed on main; 528 passed in the related files.
@@ -990,3 +990,11 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 15fc4965
 - Test evidence: 10 of 18 new tests failed on main; 13 tool outputs went from 3 misreadings to 0.
 - Daily record: memory/2026-12-23.md (memory_record, commit 15fc4965)
+
+## CANDIDATE / UNREVIEWED: The dispatch preflight skipped routes it could not judge (2026-12-23)
+- Root cause: The first preflight skipped other providers and used placeholder task text for every route. That leniency was meant for repair routes, which the scheduler may skip, but a bad primary route still paid for the earlier stages.
+- Fix: Primary routes go to `authorize` unchanged. Repair routes keep the leniency. `ingest_sarif` treats only a missing or null `results` as empty.
+- Gotcha: `value or []` also accepts `false`, `0` and `""`, so malformed evidence can pass. Tests that read UTF-8 output need an explicit encoding on Windows cp950.
+- Fix commit: e84709af
+- Test evidence: 6 of the new tests failed on main; 1489 passed in 25 related files.
+- Daily record: memory/2026-12-23.md (memory_record, commit e84709af)

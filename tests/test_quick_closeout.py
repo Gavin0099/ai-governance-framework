@@ -40,7 +40,7 @@ def call(root, **kwargs):
 
 
 def command(output, rc=0):
-    return [sys.executable, "-B", "-c", f"import sys; print({output!r}); sys.exit({rc})"]
+    return [sys.executable, "-B", "-c", f"import sys; sys.stdout.reconfigure(encoding='utf-8'); print({output!r}); sys.exit({rc})"]
 
 
 @pytest.fixture

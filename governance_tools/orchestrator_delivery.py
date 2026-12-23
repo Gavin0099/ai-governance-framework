@@ -978,17 +978,24 @@ def advance_delivery(
         if not state.get("advance", {}).get("attempts") and not state.get("dispatches"):
             for route in routing["routes"]:
                 result = choose_route(route)
-                if result["status"] != "SELECT" or route["provider"] != "openai":
+                if result["status"] != "SELECT":
                     continue
-                test_route = route["operation"] == "test_candidate"
-                if route["tier"] not in ({"T0"} if test_route else {"T2", "T3"}):
-                    continue
-                model_route = {**route, "task": route.get("task") or "preflight"}
+                if "repair_for" in route:
+                    if route["provider"] != "openai":
+                        continue
+                    test_route = route["operation"] == "test_candidate"
+                    if route["tier"] not in ({"T0"} if test_route else {"T2", "T3"}):
+                        continue
+                    model_route = {**route, "task": route.get("task") or "preflight"}
+                else:
+                    model_route = route
                 if not authorize(task_id, model_route, result["profile"]):
                     profile = result["profile"]
+                    missing_task = "; task text is missing" if route["operation"] != "test_candidate" and not route.get("task") else ""
                     raise ValueError(
-                        f"Stage {route['stage']}: dispatcher would refuse this route for model "
-                        f"{profile['model']} and requested effort {profile.get('effort')}; no worker was started"
+                        f"Stage {route['stage']}: dispatcher refused provider {route['provider']}, "
+                        f"model {profile['model']}, requested effort {profile.get('effort')}"
+                        f"{missing_task}; no worker was started"
                     )
         return advance(packet, approved_packet_sha256=approved_packet_sha256,
                        authorize=authorize, dispatch=dispatch, o300=o300, authority_binding={

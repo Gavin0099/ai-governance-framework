@@ -151,3 +151,33 @@ def test_a_run_state_with_recorded_dispatches_is_not_fresh(product, monkeypatch)
     from tests.test_orchestrator_delivery import patch
     _, stages, calls, reviews = _run(product, monkeypatch, [patch(1, 2)])
     assert stages["implement"]["status"] == "COMPLETED" and len(calls) == 1 and reviews == []
+
+
+@pytest.mark.parametrize("stage", ["implement", "review"])
+def test_a_primary_route_without_task_text_starts_no_worker(product, workers, stage):
+    refused(product, packet(product, lambda rows: rows[stage].pop("task")), workers, stage,
+            "task text is missing")
+
+
+@pytest.mark.parametrize("stage", ["implement", "review"])
+def test_the_compiler_rejects_empty_task_text(product, stage):
+    with pytest.raises(ValueError):
+        packet(product, lambda rows: rows[stage].update(task=""))
+
+
+def test_a_refused_test_route_is_not_blamed_on_missing_task_text(product, workers):
+    def edit(rows):
+        rows["test"].pop("task", None)
+        rows["test"]["provider"] = rows["test"]["candidates"][0]["provider"] = "anthropic"
+    plan = packet(product, edit)
+    refused(product, plan, workers, "test", "anthropic")
+    with pytest.raises(ValueError) as error:
+        advance(product, plan)
+    assert "task text" not in str(error.value)
+
+
+@pytest.mark.parametrize("stage", ["implement", "review"])
+def test_a_primary_route_for_another_provider_starts_no_worker(product, workers, stage):
+    def edit(rows):
+        rows[stage]["provider"] = rows[stage]["candidates"][0]["provider"] = "anthropic"
+    refused(product, packet(product, edit), workers, stage, "anthropic")

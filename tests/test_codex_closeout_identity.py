@@ -93,7 +93,7 @@ def test_explicit_A_ignores_B_pointer_and_links_receipt_to_HEAD(protected_repo, 
     assert data['closeout_status'] == 'valid'
     assert (repo/'artifacts/runtime/closeout-completions/session-A.json').exists()
     assert not (repo/'artifacts/runtime/closeout-completions/session-B.json').exists()
-    receipt = json.loads(Path(data['closeout_receipt_artifact']).read_text())
+    receipt = json.loads(Path(data['closeout_receipt_artifact']).read_text(encoding='utf-8'))
     head = subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
     assert receipt['linked_head_commit'] == head
 
@@ -219,7 +219,7 @@ def test_native_stop_rejects_unsupported_tool_claim_before_reservation(protected
     successor = prepare_with_tool_inventory(root, sid, 2, ['read', 'exec_command'], test_report=True)
     assert owner(root)['generation'] == 2
     assert original.is_file() and successor.is_file()
-    assert CALENDAR_CHECK in (root / ownership.TEXT).read_text()
+    assert CALENDAR_CHECK in (root / ownership.TEXT).read_text(encoding='utf-8')
     result = invoke(root, *native_stop)
     assert result.returncode == 0, result.stdout + result.stderr
     assert owner(root)['state'] == 'RELEASED'
