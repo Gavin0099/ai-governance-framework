@@ -453,8 +453,10 @@ def test_invalid_or_duplicate_enablement_is_unknown_and_cannot_dispatch(tmp_path
     assert result["mission_grant"]["mode"] == "UNKNOWN" and not calls and unchanged
 
 
-@pytest.mark.parametrize("source", ["missing", "directory", "permission", "decode", "changed"])
-def test_plan_read_failure_preserves_default_old_live_result_calls_and_state(tmp_path, monkeypatch, source, plan_policy):
+PLAN_READ_FAILURES = ["missing", "directory", "permission", "decode", "changed"]
+
+
+def unreadable_plan(tmp_path, monkeypatch, source):
     plan = tmp_path / "source.md"
     if source == "directory":
         plan.mkdir()
@@ -482,21 +484,132 @@ def test_plan_read_failure_preserves_default_old_live_result_calls_and_state(tmp
             scoped.setattr(current, "build_plan_summary", changed)
             return read_mode(plan)
     monkeypatch.setattr(current, "mission_grant_mode", query)
+    return plan
+
+
+@pytest.mark.parametrize("error", [OSError("fixture:PLAN inconsistent"), PermissionError("fixture:PLAN denied"),
+                                   UnicodeError("fixture:PLAN undecodable")])
+def test_mission_mode_first_source_exception_is_unknown(monkeypatch, error):
+    def query(_):
+        raise error
+    monkeypatch.setattr(current, "mission_grant_mode", query)
+    mode, basis = status._mission_grant_mode("## mission authorization\n- mission_id: broken\n")
+    assert mode == "UNKNOWN" and "source unavailable" in basis and str(error) in basis
+
+
+@pytest.mark.parametrize("source", PLAN_READ_FAILURES)
+@pytest.mark.parametrize("section_kind", ["valid", "malformed", "duplicate"])
+def test_first_plan_read_failure_holds_mission_without_reservation_or_state_write(
+        tmp_path, monkeypatch, source, section_kind, plan_policy):
+    unreadable_plan(tmp_path, monkeypatch, source)
+    payload = encode(specification())
+    section = "- mission_id: broken\n" if section_kind == "malformed" else reference(payload)
+    if section_kind == "duplicate":
+        section += "\n## mission authorization\n" + reference(payload)
+    path = packet(tmp_path / "p", section)
+    result, calls, unchanged = invoke(path, lambda: facts(payload))
+    report = result["mission_grant"]
+    assert report["mode"] == "UNKNOWN"
+    assert "source unavailable" in report["mode_basis"]
+    assert "cannot read consistent Mission grant mode source" in report["mode_basis"]
+    assert not calls and unchanged and not result["advance"]["attempts"]
+    assert [row["status"] for row in result["advance"]["routes"]] == ["HOLD", "HOLD"]
+    assert not result["commit_authorized"] and not result["push_authorized"]
+
+
+@pytest.mark.parametrize("source", PLAN_READ_FAILURES)
+@pytest.mark.parametrize("declaration", ["", "- Mission grant：停用；依據 2026-12-20 Owner 裁決。"])
+def test_plan_read_recovery_dispatches_same_packet_once(tmp_path, monkeypatch, source, declaration, plan_policy):
+    read_mode = current.mission_grant_mode
+    payload = encode(specification())
+    path = packet(tmp_path / "p", reference(payload))
+    approved = path.read_bytes()
+    with monkeypatch.context() as failure:
+        unreadable_plan(tmp_path, failure, source)
+        held, calls, unchanged = invoke(path, lambda: facts(payload))
+    assert held["mission_grant"]["mode"] == "UNKNOWN"
+    assert not calls and unchanged and not held["advance"]["attempts"]
+    recovered = plan_file(tmp_path, declaration)
+    monkeypatch.setattr(current, "mission_grant_mode", lambda _: read_mode(recovered))
+    result, calls, unchanged = invoke(path, lambda: facts(payload))
+    assert path.read_bytes() == approved
+    assert result["mission_grant"]["mode"] == "old" and not unchanged
+    assert sorted(call[1]["stage"] for call in calls) == ["build", "check"]
+    attempts = result["advance"]["attempts"]
+    assert len(attempts) == len({row["attempt_id"] for row in attempts}) == 2
+    assert {row["status"] for row in attempts} == {"COMPLETED"}
+    repeated, calls, unchanged = invoke(path, lambda: facts(payload))
+    assert not calls and unchanged and repeated["advance"]["attempts"] == attempts
+
+
+@pytest.mark.parametrize("source", PLAN_READ_FAILURES)
+def test_first_read_failure_observes_reserved_attempt_like_unknown(tmp_path, monkeypatch, source, plan_policy):
+    payload = encode(specification())
+    path = packet(tmp_path / "p", reference(payload))
+    with monkeypatch.context() as disabled:
+        disabled.setattr(current, "mission_grant_mode", lambda _: ("old", "fixture:disabled"))
+        invoke(path, lambda: facts(payload), authorize=lambda _, route, __: route["stage"] == "build")
+    state_path = path.parent / "run-state.md"
+    state = status._json_block(status._section(state_path, "routing observations"))
+    attempt = state["advance"]["attempts"][0]
+    attempt["status"] = "RESERVED"
+    state_path.write_text("## routing observations\n" + FENCE + "json\n" + json.dumps(state)
+                          + "\n" + FENCE + "\n", encoding="utf-8")
+    # Compare the same durable reservation with the pre-existing UNKNOWN path.
+    with monkeypatch.context() as failure:
+        unreadable_plan(tmp_path, failure, source)
+        actual, calls, unchanged = invoke(path, lambda: facts(payload))
+    assert actual["mission_grant"]["mode"] == "UNKNOWN" and not calls and unchanged
+    basis = actual["mission_grant"]["mode_basis"]
+    monkeypatch.setattr(current, "mission_grant_mode", lambda _: ("UNKNOWN", basis))
+    expected, calls, unchanged = invoke(path, lambda: facts(payload))
+    assert actual == expected and not calls and unchanged
+    assert actual["advance"]["attempts"] == [attempt]
+    # An unattached durable reservation is reported as HOLD for reconciliation.
+    assert [row["status"] for row in actual["advance"]["routes"]] == ["HOLD", "HOLD"]
+
+
+def test_source_failure_settles_running_attempts_like_unknown(tmp_path, monkeypatch, plan_policy):
+    from threading import Event
+
     monkeypatch.setattr(status, "_current_time", lambda _: NOW.isoformat())
     payload = encode(specification())
     snapshots = []
-    for name, section in (("legacy", None), ("shadow", reference(payload))):
+    for mode in ("UNKNOWN", "unreadable"):
+        release = Event()
+        queries, calls = [], []
+        path = packet(tmp_path / mode, reference(payload))
+        rewrite_routes(path, lambda routes: routes.append(dict(routes[1], stage="third", write_paths=["out/third"],
+            depends_on=[{"stage": "build", "role": "worker"}])))
         ids = iter([UUID(int=1), UUID(int=2)])
         monkeypatch.setattr(status, "uuid4", lambda: next(ids))
-        path = packet(tmp_path / name, section)
-        result, calls, _ = invoke(path)
-        if section:
-            report = result.pop("mission_grant")
-            assert report["mode"] == "old" and "source unavailable" in report["mode_basis"]
-        state = status._json_block(status._section(path.parent / "run-state.md", "routing observations"))
-        state["advance"].pop("packet_sha256")
-        snapshots.append((result, sorted(calls, key=lambda row: row[1]["stage"]), state))
-    assert snapshots[0] == snapshots[1] and len(snapshots[1][1]) == 2
+        def query(_):
+            queries.append(True)
+            if len(queries) == 1:
+                return "enabled", "fixture:Owner-enablement"
+            if mode == "unreadable":
+                raise PermissionError("fixture:PLAN denied")
+            return "UNKNOWN", "Mission grant mode source unavailable: fixture:PLAN denied"
+        monkeypatch.setattr(current, "mission_grant_mode", query)
+        def dispatch(*args):
+            calls.append(args)
+            if args[1]["stage"] == "check":
+                assert release.wait(5), "read failure observation must release the reserved invocation"
+            return {"status": "COMPLETED", "evidence_ref": "fixture:adapter"}
+        def context():
+            if len(queries) > 1:
+                release.set()
+            inputs = facts(payload)
+            inputs["estimated_usage"]["third/worker"] = {"tokens": 4}
+            return inputs
+        result = status.advance(path, approved_packet_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                                authorize=lambda *_: True, dispatch=dispatch, mission_context=context)
+        assert sorted(call[1]["stage"] for call in calls) == ["build", "check"]
+        assert [row["status"] for row in result["advance"]["routes"]] == ["COMPLETED", "COMPLETED", "HOLD"]
+        assert len(result["advance"]["attempts"]) == 2
+        snapshots.append((result, sorted(calls, key=lambda row: row[1]["stage"]),
+                          (path.parent / "run-state.md").read_bytes()))
+    assert snapshots[0] == snapshots[1]
 
 
 @pytest.mark.parametrize("declaration,mode,starts", [
@@ -723,25 +836,40 @@ class TestBlockingRereview:
         assert calls == ["build", "check"]
         assert result["mission_grant"]["mode"] == "old"
 
-    def test_first_unreadable_matches_fd7e6d01_live(self, tmp_path, monkeypatch, plan_policy):
+    @pytest.mark.parametrize("source", PLAN_READ_FAILURES + ["absent", "disabled", "enabled", "invalid", "duplicate"])
+    def test_legacy_packet_matches_fd7e6d01_in_every_plan_state(self, tmp_path, monkeypatch, source, plan_policy):
         import subprocess
         from types import ModuleType
         from pathlib import Path
 
         # Load exactly the historical implementation, without checking out or
         # mutating the current source, and compare all live outputs/side effects.
-        source = subprocess.run(["git", "show", "fd7e6d01:governance_tools/orchestrator_status.py"],
+        historical_source = subprocess.run(["git", "show", "fd7e6d01:governance_tools/orchestrator_status.py"],
                                 check=True, capture_output=True).stdout
         legacy = ModuleType("legacy_orchestrator_status")
         legacy.__file__ = str(Path(status.__file__))
-        exec(compile(source, legacy.__file__, "exec"), legacy.__dict__)
-        def unreadable(_):
-            raise PermissionError("fixture:PLAN unavailable before any enablement")
-        monkeypatch.setattr(current, "mission_grant_mode", unreadable)
-        payload = encode(specification())
+        exec(compile(historical_source, legacy.__file__, "exec"), legacy.__dict__)
+        if source in PLAN_READ_FAILURES:
+            unreadable_plan(tmp_path, monkeypatch, source)
+        else:
+            declaration = {
+                "absent": "", "disabled": "- Mission grant：停用；依據 2026-12-20 Owner 裁決。",
+                "enabled": "- Mission grant：啟用；依據 2026-12-20 Owner 裁決。",
+                "invalid": "- Mission grant: enabled",
+                "duplicate": "- Mission grant：啟用；依據 2026-12-20 Owner 裁決。\n" * 2,
+            }[source]
+            plan = plan_file(tmp_path, declaration)
+            read_mode = current.mission_grant_mode
+            monkeypatch.setattr(current, "mission_grant_mode", lambda _: read_mode(plan))
+        mode_reader = current.mission_grant_mode
+        mode_calls = []
+        def query(path):
+            mode_calls.append(path)
+            return mode_reader(path)
+        monkeypatch.setattr(current, "mission_grant_mode", query)
         snapshots = []
         for index, implementation in enumerate((legacy, status)):
-            path = packet(tmp_path / str(index), reference(payload))
+            path = packet(tmp_path / str(index))
             ids = iter([UUID(int=1), UUID(int=2)])
             monkeypatch.setattr(implementation, "uuid4", lambda: next(ids))
             monkeypatch.setattr(implementation, "_current_time", lambda _: NOW.isoformat())
@@ -750,14 +878,14 @@ class TestBlockingRereview:
                 calls.append(args)
                 return {"status": "COMPLETED", "evidence_ref": "fixture:adapter"}
             kwargs = {} if implementation is legacy else {
-                "mission_context": lambda: dict(facts(payload), revoked=True)}
+                "mission_context": lambda: pytest.fail("legacy packet must not read Mission facts")}
             result = implementation.advance(path, approved_packet_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                                             authorize=lambda *_: True, dispatch=dispatch, **kwargs)
-            result.pop("mission_grant", None)
             snapshots.append((result, sorted(calls, key=lambda row: row[1]["stage"]),
                               (path.parent / "run-state.md").read_bytes()))
         assert snapshots[0] == snapshots[1]
         assert len(snapshots[1][1]) == 2
+        assert not mode_calls
 
     @pytest.mark.parametrize("operations,serial,limit,expected", [
         (["retry"] * 3, True, 1, ["build"]),

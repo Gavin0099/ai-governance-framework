@@ -923,3 +923,12 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 4784c652, b3896e4c, aa7edcc8
 - Test evidence: 482 passed, 1 skipped in the usage and CodeBurn test files. On 14 local Claude sessions the reported output total fell from about 28.1M to 12.7M tokens.
 - Daily record: memory/2026-12-22.md (memory_record, commits 4784c652, b3896e4c, aa7edcc8)
+
+## CANDIDATE / UNREVIEWED: An unreadable switch was treated as switched off (2026-12-23)
+- Root cause: `_mission_grant_mode` returned the old mode when the first PLAN read of an `advance()` call failed. The memory of an earlier enabled state lived only inside that call, so a fresh process that could not read PLAN dispatched a Mission packet without the grant check.
+- Fix: A read, decode or consistency failure is UNKNOWN from the first read, so a Mission packet gets no new reservation. The per-call `grant_observed` tracking became redundant and was removed.
+- Contract change: The earlier text kept default-old on a first read failure on purpose. Only packets with a Mission section are affected; a readable PLAN without a declaration still means old.
+- Gotcha: Absence of a declaration and failure to read the source are different facts. Only the first one supports a default.
+- Fix commit: 25e85b84
+- Test evidence: 1444 passed, 3 skipped in the 15 related test files; 15 new cases failed before the fix.
+- Daily record: memory/2026-12-23.md (memory_record, commit 25e85b84)

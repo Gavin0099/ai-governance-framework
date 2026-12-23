@@ -6516,3 +6516,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 67 passed in tests/test_usage_parser_reuse.py and tests/test_codeburn_session_display_visible_io.py; reviewer compared 48 old/new fixture outputs with no difference
 - Next action: CI, then owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:6439a9383851e51c607abc86ad45e17856834c0249de31e8a019f15cef96e606 -->
+### Canonical memory checkpoint — cli-20261223-011004
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `6439a9383851e51c607abc86ad45e17856834c0249de31e8a019f15cef96e606`
+- Commit binding: `25e85b843200ba0b0304d3ca5ddb391db638222b` (bound)
+- Record: Independent Codex review ACCEPT for the Mission first-read fix (#499) at e4e04105, rebased unchanged as 25e85b84. No blocking findings; removing grant_observed did not weaken revocation.
+- Validation boundary: PASS: 1444 passed, 3 skipped in the 15 related test files; 15 new cases failed before the fix; reviewer reproduced 18 failing cases against the old code
+- Next action: CI, then owner merge decision.
+- PLAN reconciliation: `not_applicable`

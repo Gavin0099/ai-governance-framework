@@ -136,7 +136,7 @@ PLAN or a missing/ambiguous WIP section produce `mode=UNKNOWN` and hold new star
   every would-be Ready candidate, counts against the existing limit of two.
   Shadow failures cannot change the old admission verdict, count, reason or decision.
 * `mode=dual`: live counts reuse the verified shadow classification. A new start
-  requires Active < 2, Ready < 4 and the same complete, fresh inventory. A Ready
+  requires Active < 4, Ready < 4 and the same complete, fresh inventory. A Ready
   candidate beyond the four available slots stays Active. Unverifiable shadow
   classification gives UNKNOWN; rejected Ready evidence leaves the candidate
   Active. Neither case can free capacity. `global` retains the original total
@@ -618,14 +618,11 @@ instead of `啟用`, gives `mode=old`: all live dispatch results stay unchanged 
 only `mission_grant` shadow fields are added. Code-fenced examples do not enable
 anything. An observed malformed/duplicate declaration (including a declaration
 outside a single unambiguous WIP section) gives `mode=UNKNOWN` and prevents new
-Mission dispatches before reservation. Within one `advance`, observing enabled
-or UNKNOWN is remembered for that call. Any subsequent source read/decode
-failure or inconsistent query gives UNKNOWN and blocks new Mission reservations,
-even if the grant was revoked meanwhile. A source failure stays default-old
-only if this call has never observed enabled or UNKNOWN; `mode_basis` then
-reports the source error only in shadow. A readable explicit disable or removal
-returns to old for that observation. The call still remembers its earlier
-enabled/UNKNOWN observation if a later source query fails.
+Mission dispatches before reservation. Any source read/decode failure or
+inconsistent query gives UNKNOWN from the first read and blocks new Mission
+reservations, even if the grant was revoked meanwhile; `mode_basis` reports the
+source error. A readable explicit disable or removal returns to old for that
+observation.
 Absence of a Mission declaration stays default-old even without a WIP section.
 Enabling the dual queue does not enable grants.
 
