@@ -172,6 +172,10 @@ def _checkpoint(root: Path) -> tuple[Path, Path, Path]:
     return checkpoint, candidate, owner
 
 
+PATH_USE = ("when continuing earlier work, read this file first; "
+            "it records that work and any decisions for the next step")
+
+
 def _run(root: Path, **kwargs) -> dict:
     return delivery.build_memory_delivery(root, now=NOW, **kwargs)
 
@@ -182,6 +186,8 @@ def _data(result: dict) -> dict[str, str]:
     lines = result["payload"].splitlines()
     assert lines[0] == "[WORKING_STATE_DATA]"
     data = dict(line.split(": ", 1) for line in lines[1:])
+    # The reading hint is optional and fixed; it never carries recorded prose.
+    assert data.pop("path_use", PATH_USE) == PATH_USE
     assert set(data) == {"format", "source", "source_sha256", "state", "active_summary", "pressure", "verified_paths", "verified_path_count"}
     assert data["format"] == "verified_working_state_data"
     assert len(data["source_sha256"]) == 64
@@ -425,6 +431,25 @@ def test_task_scope_does_not_treat_active_task_pointer_as_artifact(repo: Path) -
     inputs = _base_input(repo)
     assert _data(_run(repo, active_task=inputs))["state"] == "base_current"
     _rejected(_run(repo, active_task=inputs, task_paths=["memory/01_active_task.md"]), "no_relevant_source")
+
+
+def test_session_delivery_says_when_to_read_the_previous_closeout(repo: Path) -> None:
+    # Codex sessions given only the path never opened it (#327).
+    source = _canonical(repo, sid="01a2a39b-5173-7ac3-ad16-e0122d19cb41", summary="Never send this text.")
+    result = _run(repo)
+    assert result["payload"].splitlines()[-2:] == [
+        "verified_paths: " + json.dumps([source.relative_to(repo).as_posix()]), "path_use: " + PATH_USE]
+    assert "Never send" not in result["payload"] and len(result["payload"]) <= 600
+
+
+def test_the_reading_hint_needs_a_closeout_path_and_a_whole_session(repo: Path) -> None:
+    source = _canonical(repo, sid="2026-11-28-01")
+    assert "path_use" not in _run(repo, task_paths=["src/state.py"])["payload"]
+    assert "path_use" not in _run(repo, active_task=_base_input(repo))["payload"]
+    source.unlink()
+    _canonical(repo)  # This id is not opaque, so no path is delivered.
+    result = _run(repo)
+    assert json.loads(_data(result)["verified_paths"]) == [] and "path_use" not in result["payload"]
 
 
 def test_only_runtime_owned_path_with_opaque_id_is_rendered(repo: Path) -> None:
@@ -737,7 +762,12 @@ def test_budget_omits_only_whole_citations_then_refuses_partial_facts(repo: Path
     full = _run(repo)
     assert len(full["payload"]) <= 600
     assert _run(repo, max_chars=len(full["payload"]))["payload"] == full["payload"]
-    smaller = _run(repo, max_chars=len(full["payload"]) - 1)
+    # The hint is dropped first, then the path; the path is worth more than the hint.
+    unhinted = _run(repo, max_chars=len(full["payload"]) - 1)
+    assert unhinted["payload"] == full["payload"].replace("\npath_use: " + PATH_USE, "")
+    assert json.loads(_data(unhinted)["verified_paths"]) == json.loads(_data(full)["verified_paths"])
+    smaller = _run(repo, max_chars=len(unhinted["payload"]) - 1)
+    assert "path_use" not in smaller["payload"]
     fields = _data(smaller)
     assert json.loads(fields["verified_paths"]) == []
     assert fields["active_summary"] == _data(full)["active_summary"]
