@@ -151,3 +151,25 @@ def test_a_run_state_with_recorded_dispatches_is_not_fresh(product, monkeypatch)
     from tests.test_orchestrator_delivery import patch
     _, stages, calls, reviews = _run(product, monkeypatch, [patch(1, 2)])
     assert stages["implement"]["status"] == "COMPLETED" and len(calls) == 1 and reviews == []
+
+
+@pytest.mark.parametrize("stage", ["implement", "review"])
+@pytest.mark.parametrize("missing", [{"task": None}, {"task": ""}])
+def test_a_primary_route_without_task_text_starts_no_worker(product, workers, stage, missing):
+    def edit(rows):
+        if missing["task"] is None:
+            rows[stage].pop("task")
+        else:
+            rows[stage].update(missing)
+    try:
+        plan = packet(product, edit)
+    except ValueError:
+        return  # refused even earlier, by the compiler
+    refused(product, plan, workers, stage, "task")
+
+
+@pytest.mark.parametrize("stage", ["implement", "review"])
+def test_a_primary_route_for_another_provider_starts_no_worker(product, workers, stage):
+    def edit(rows):
+        rows[stage]["provider"] = rows[stage]["candidates"][0]["provider"] = "anthropic"
+    refused(product, packet(product, edit), workers, stage, "anthropic")

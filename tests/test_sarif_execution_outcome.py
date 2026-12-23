@@ -93,3 +93,13 @@ def test_the_command_reports_a_failed_tool_run(tmp_path):
         [sys.executable, "-m", "governance_tools.test_result_ingestor", "--file", str(source), "--kind", "sarif"],
         cwd=Path(__file__).resolve().parents[1], capture_output=True, encoding="utf-8", timeout=60)
     assert done.returncode == 1 and json.loads(done.stdout)["ok"] is False
+
+
+@pytest.mark.parametrize("results", [None, []])
+def test_a_failed_run_without_results_is_a_structured_failure(results):
+    assert_not_a_pass(ingest_sarif(report({"tool": ROSLYN, "results": results,
+                                           "invocations": [{"executionSuccessful": False}]})))
+
+
+def test_a_clean_run_with_null_results_passes():
+    assert ingest_sarif(report({"tool": ROSLYN, "results": None}))["ok"] is True
