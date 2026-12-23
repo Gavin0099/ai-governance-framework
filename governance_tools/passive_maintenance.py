@@ -7,11 +7,11 @@ and base. Unknown evidence never qualifies. Action code safety is not assessed.
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
 import json
 import re
 from urllib.parse import quote
 
-import yaml
 
 
 UNKNOWN = "UNKNOWN"
@@ -28,37 +28,42 @@ MAX_WORKFLOW_BYTES = 1_000_000  # Contents API's complete base64 representation.
 PIN = re.compile(rf"(?P<action>{ACTION})@(?P<sha>{SHA})")
 
 
-class _WorkflowLoader(yaml.SafeLoader):
-    """Require a single, unambiguous tree before comparing workflow content."""
+@lru_cache(maxsize=None)
+def _workflow_loader():
+    import yaml
 
-    def compose_node(self, parent, index):
-        event = self.peek_event()
-        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
-            raise yaml.composer.ComposerError(
-                None, None, "workflow anchors and aliases are unsupported", event.start_mark)
-        return super().compose_node(parent, index)
+    class _WorkflowLoader(yaml.SafeLoader):
+        """Require a single, unambiguous tree before comparing workflow content."""
 
-    def construct_mapping(self, node, deep=False):
-        keys = set()
-        for key_node, _ in node.value:
-            if key_node.tag == "tag:yaml.org,2002:merge":
-                raise yaml.constructor.ConstructorError(
-                    None, None, "workflow merge keys are unsupported", key_node.start_mark)
-            key = self.construct_object(key_node, deep=deep)
-            if key == "<<":
-                raise yaml.constructor.ConstructorError(
-                    None, None, "workflow merge keys are unsupported", key_node.start_mark)
-            try:
-                duplicate = key in keys
-                keys.add(key)
-            except TypeError as exc:
-                raise yaml.constructor.ConstructorError(
-                    None, None, "unhashable workflow mapping key", key_node.start_mark) from exc
-            if duplicate:
-                raise yaml.constructor.ConstructorError(
-                    None, None, "duplicate workflow mapping key", key_node.start_mark)
-        return super().construct_mapping(node, deep=deep)
+        def compose_node(self, parent, index):
+            event = self.peek_event()
+            if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+                raise yaml.composer.ComposerError(
+                    None, None, "workflow anchors and aliases are unsupported", event.start_mark)
+            return super().compose_node(parent, index)
 
+        def construct_mapping(self, node, deep=False):
+            keys = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "workflow merge keys are unsupported", key_node.start_mark)
+                key = self.construct_object(key_node, deep=deep)
+                if key == "<<":
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "workflow merge keys are unsupported", key_node.start_mark)
+                try:
+                    duplicate = key in keys
+                    keys.add(key)
+                except TypeError as exc:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "unhashable workflow mapping key", key_node.start_mark) from exc
+                if duplicate:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "duplicate workflow mapping key", key_node.start_mark)
+            return super().construct_mapping(node, deep=deep)
+
+    return yaml, _WorkflowLoader
 
 def _bot(author, *, rest=False):
     if not isinstance(author, dict):
@@ -181,7 +186,8 @@ def _workflow(runner, repo, path, ref):
         raise ValueError("truncated workflow content or size mismatch")
     # yaml.load also requires a single document; the loader rejects ambiguity
     # before SafeLoader can overwrite duplicate keys or flatten merge keys.
-    return yaml.load(raw.decode("utf-8"), Loader=_WorkflowLoader)
+    yaml, loader = _workflow_loader()
+    return yaml.load(raw.decode("utf-8"), Loader=loader)
 
 
 def _without_pins(document):
