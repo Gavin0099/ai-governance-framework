@@ -6582,3 +6582,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 18 new tests, 10 failed on main; 13 tool outputs went from 3 misreadings to 0
 - Next action: Python analyzers stay on HOLD until the owner authorizes an install.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:d536bd0395e5faa57fadbdd8db4aae81313e0cf1e4ff179ac943d53b22727e42 -->
+### Canonical memory checkpoint — cli-20261223-215000
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `d536bd0395e5faa57fadbdd8db4aae81313e0cf1e4ff179ac943d53b22727e42`
+- Commit binding: `e84709aff88f6cf5684ed5120618d3b8441dd4ea` (bound)
+- Record: A fresh Packet whose primary route lacks task text or names a provider the dispatcher cannot run now stops before any worker (#499). SARIF results null reads as empty and other non-list results are rejected (#334). Two Windows-only test failures came from reading UTF-8 with the console code page. Codex review GAP01: CHANGES_REQUESTED once (malformed results could pass), then ACCEPT 3ce32e72.
+- Validation boundary: PASS: 1489 passed, 2 skipped, 0 failed in 25 related test files; 6 new tests failed on main c9d04bbb
+- Next action: Independent review of the exact PR HEAD, CI, then owner merge decision.
+- PLAN reconciliation: `not_applicable`
