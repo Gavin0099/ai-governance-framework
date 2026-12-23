@@ -12,7 +12,7 @@ import pytest
 from governance_tools import orchestrator_delivery as delivery, orchestrator_dispatch
 from governance_tools.orchestrator_packet import materialize_packet
 from tests.test_orchestrator_delivery import advance, product, route  # noqa: F401  (product is a fixture)
-from tests.test_orchestrator_patch_format_retry import _run
+from tests.test_orchestrator_patch_format_retry import MALFORMED, _run
 
 
 def packet(product, edit=None, repair=False):
@@ -109,3 +109,15 @@ def test_a_packet_without_budget_keeps_its_ordinary_hold(product, monkeypatch):
     _, stages, calls, reviews = _run(product, monkeypatch, [patch(1, 2)])
     assert stages["test"]["status"] == "COMPLETED" and stages["review"]["status"] == "HOLD"
     assert len(calls) == 1 and reviews == []
+
+
+def test_a_started_packet_is_left_to_the_scheduler(product, monkeypatch):
+    plan = packet(product)
+    monkeypatch.setattr("tests.test_orchestrator_patch_format_retry.make_plan", lambda _: plan)
+    _, stages, calls, reviews = _run(product, monkeypatch, [MALFORMED])
+    assert stages["implement"]["status"] != "COMPLETED" and reviews == []
+    monkeypatch.setattr(delivery, "select_route", lambda *args, **kwargs: {"decision": "HOLD"})
+    started = len(calls)
+    again = {row["stage"]: row for row in advance(product, plan)["advance"]["routes"]}
+    assert again["implement"]["status"] == stages["implement"]["status"]
+    assert len(calls) == started and reviews == []
