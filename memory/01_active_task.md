@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- #570 to #574 are merged (main 0610bb57). #575 (2045d706) is reviewed and green, waiting for the owner. The Gate 3 convergence branch (dispatch evidence, PLAN snapshot without PyYAML) builds on #575 and waits for the owner. The zh-TW prohibition routing change is on HOLD (#401). #564 still waits for the real fwupd update; Mission grant stays disabled. <!-- memory_record_projection:active-task-summary:7841950cfafb9d9a130d4f1f4f2c18a5931b83e5e4484bb96f20e2e8e189cd61 -->
+- 2026-12-23: fresh Packets with an unregistered model or effort now stop before any worker (#499), and SARIF tool failures no longer read as passes (#334); branch fix/dispatch-route-preflight awaits the owner merge decision. Still open: Codex hook trust for native A-B-C (#327), a qualifying natural task (#342), zh-TW negation routing on HOLD (#401), #564 waits for the real fwupd update; Mission grant stays disabled. <!-- memory_record_projection:active-task-summary:001eb92a55f655a5a9bf47e6e3ecf44a7f539e7f9963f0846926c854e5e972b9 -->
