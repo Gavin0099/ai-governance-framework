@@ -360,6 +360,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         error = str(exc)
+        overrides = inherited_git_overrides()
+        keys = [name for name in overrides if re.fullmatch(r"GIT_CONFIG_KEY_\d+", name)]
+        if (keys and error == "Git environment overrides unsupported: " + ", ".join(overrides)
+                and all(name == "GIT_CONFIG_COUNT" or re.fullmatch(r"GIT_CONFIG_(?:KEY|VALUE)_\d+", name)
+                        for name in overrides)
+                and all(os.environ[name].casefold() == "safe.directory" for name in keys)):
+            error += ". To retry for a checkout you trust, clear the inherited GIT_* variables and, in the same process, use a process-scoped HOME whose .gitconfig sets safe.directory for the consumer root and its framework submodule"
         if isinstance(exc, subprocess.CalledProcessError):
             stderr = (exc.stderr or "").casefold()
             if re.search(r"(?m)^(?:fatal: )?detected dubious ownership\b"
