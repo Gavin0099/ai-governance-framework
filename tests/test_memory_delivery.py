@@ -453,8 +453,10 @@ def test_session_delivery_says_when_to_read_the_previous_closeout(repo: Path) ->
 def test_the_reading_hint_needs_a_closeout_path_and_a_whole_session(repo: Path) -> None:
     source = _canonical(repo, sid="2026-11-28-01")
     assert "path_use" not in _run(repo, task_paths=["src/state.py"])["payload"]
-    assert "path_use" not in _run(repo, active_task=_base_input(repo))["payload"]
     source.unlink()
+    # A valid closeout outranks the active task, so check the active-task source on its own.
+    active = _run(repo, active_task=_base_input(repo))
+    assert _data(active)["source"] != "canonical_closeout" and "path_use" not in active["payload"]
     _canonical(repo)  # This id is not opaque, so no path is delivered.
     result = _run(repo)
     assert json.loads(_data(result)["verified_paths"]) == [] and "path_use" not in result["payload"]
