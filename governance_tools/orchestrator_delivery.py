@@ -536,6 +536,8 @@ def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str |
             for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH"):
                 env.pop(key, None)
             env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+            # Pytest omits failure reasons from its short summary when node IDs fill the terminal width.
+            env["COLUMNS"] = "4000"
         if scratch is not None:
             for key in ("TEMP", "TMP", "TMPDIR"):
                 env[key] = str(scratch)
@@ -848,7 +850,11 @@ def advance_delivery(
                     if "repair_for" in route:
                         common["task"] = repair_task(common["task"], route, items, patch, file_digest)
                     for attempt in range(2):
+                        previous_outcome = outcome if attempt else None
                         outcome = request_patch(**common, allowed_paths=tuple(route["write_paths"]))
+                        if previous_outcome is not None:
+                            record.setdefault("superseded_native", []).append(
+                                {"session_id": previous_outcome.get("session_id"), "audit": previous_outcome.get("audit")})
                         record["native"] = outcome
                         format_error = None
                         if outcome["status"] == "COMPLETED":
@@ -927,9 +933,13 @@ def advance_delivery(
                         retry_common = dict(common)
                         retry_common["task"] += ("\ninspected_evidence_refs must list exactly these refs: "
                                                  + ", ".join(frozen["evidence_refs"]) + ".")
+                        record["native"] = outcome
+                        previous_outcome = outcome
                         outcome = review_patch(**retry_common, target=frozen["target"], patch=patch,
                                                evidence_refs=tuple(frozen["evidence_refs"]),
                                                evidence_text={frozen["evidence_refs"][0]: summary})
+                        record.setdefault("superseded_native", []).append(
+                            {"session_id": previous_outcome.get("session_id"), "audit": previous_outcome.get("audit")})
                     record.update(native=outcome, scoped_files_sha256=file_digest)
                     if before != bound_snapshot():
                         raise ValueError("candidate drifted during independent review")
