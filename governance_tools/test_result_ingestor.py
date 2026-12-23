@@ -380,13 +380,24 @@ def ingest_sarif(text: str, require_rollback: bool = False) -> dict:
     warning_lines = []
     error_lines = []
 
-    for run in data.get("runs", []):
+    runs = data.get("runs") or []
+    if not runs:
+        error_lines.append("No analysis run was recorded")
+
+    for run in runs:
+        if any(invocation.get("executionSuccessful") is False for invocation in (run.get("invocations") or [])):
+            error_lines.append("Tool execution failed")
         for entry in run.get("results", []):
             level = str(entry.get("level", "warning")).lower()
             rule_id = entry.get("ruleId", "unknown-rule")
             message = ((entry.get("message") or {}).get("text") or "").strip()
             line = f"{rule_id}: {message}".strip()
             result["diagnostics"].append(line)
+            suppressions = entry.get("suppressions") or []
+            if suppressions and not any(
+                suppression.get("status") in ("underReview", "rejected") for suppression in suppressions
+            ):
+                continue
             if level == "error":
                 error_lines.append(line)
             else:
