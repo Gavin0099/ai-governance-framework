@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import hashlib
 import json
 import os
 import subprocess
@@ -102,11 +103,17 @@ def run_copilot_closeout(root, surface):
     return run_session_end_hook(root, hook_session_id=SID)
 
 
+def envelope_digest_line(root):
+    envelope = root / f"artifacts/runtime/sessions/{SID}/session-envelope.json"
+    return f"SESSION_ENVELOPE_SHA256: {hashlib.sha256(envelope.read_bytes()).hexdigest()}\n"
+
+
 def write_input(root, *, candidate=True):
     text = (
         f"TASK_INTENT: {TASK}\nWORK_COMPLETED: {WORK}\n"
         "FILES_TOUCHED: evidence.txt\nCHECKS_RUN: NONE\nOPEN_RISKS: NONE\n"
         "NOT_DONE: NONE\nRECOMMENDED_MEMORY_UPDATE: NO_UPDATE\n"
+        + envelope_digest_line(root)
     )
     (root / "artifacts" / "session-closeout.txt").write_text(text, encoding="utf-8")
     if candidate:
@@ -148,7 +155,7 @@ def test_copilot_closeout_never_projects_invalid_input_as_work(repo, surface, in
     start_copilot(repo, surface)
     if input_state == "invalid":
         (repo / "artifacts" / "session-closeout.txt").write_text(
-            "TASK_INTENT: Untrusted task input\n", encoding="utf-8",
+            "TASK_INTENT: Untrusted task input\n" + envelope_digest_line(repo), encoding="utf-8",
         )
     elif input_state in {"unbound", "mismatched"}:
         write_input(repo, candidate=input_state == "mismatched")
@@ -209,6 +216,43 @@ def test_valid_copilot_summary_keeps_the_existing_work_record(repo, surface):
     assert record["next_step"] == "Resume from the latest canonical closeout state (status=valid)."
     assert record["writer"] == WRITER_ID
     assert record["what_changed"] in memory_text(repo)
+
+
+@pytest.mark.parametrize("surface", ["vscode", "copilot"])
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [("invalid", "schema_invalid"), ("valid", "valid"),
+     ("missing", "stale_or_mismatched"), ("wrong", "stale_or_mismatched"),
+     ("duplicate", "stale_or_mismatched"), ("older", "stale_or_mismatched")],
+)
+def test_closeout_envelope_digest_at_equal_mtime(repo, surface, case, expected):
+    start_copilot(repo, surface)
+    write_input(repo)
+    path = repo / "artifacts" / "session-closeout.txt"
+    digest = envelope_digest_line(repo)
+    text = path.read_text(encoding="utf-8")
+    if case == "invalid":
+        text = "TASK_INTENT: Untrusted task input\n" + digest
+    elif case == "missing":
+        text = text.replace(digest, "")
+    elif case == "wrong":
+        text = text.replace(digest, "SESSION_ENVELOPE_SHA256: " + "0" * 64 + "\n")
+    elif case == "duplicate":
+        text += digest
+    path.write_text(text, encoding="utf-8")
+    envelope = repo / f"artifacts/runtime/sessions/{SID}/session-envelope.json"
+    mtime = envelope.stat().st_mtime_ns - (1_000_000_000 if case == "older" else 0)
+    os.utime(path, ns=(mtime, mtime))
+
+    result = run_copilot_closeout(repo, surface)
+    assert result["closeout_status"] == expected, result
+    if expected != "valid":
+        recorded = memory_text(repo)
+        assert_audit_only(recorded)
+        assert TASK not in recorded and WORK not in recorded
+        assert "Untrusted task input" not in recorded
+    if expected == "stale_or_mismatched":
+        assert not (repo / f"artifacts/runtime/closeout-completions/{SID}.json").exists()
 
 
 @pytest.mark.parametrize(
