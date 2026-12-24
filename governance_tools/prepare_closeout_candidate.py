@@ -52,6 +52,31 @@ def inherited_git_overrides() -> list[str]:
     return unsupported_git_overrides(os.environ)
 
 
+def _drop_codex_checkout_config(consumer_root: Path) -> None:
+    """Drop and never use Codex's own checkout entries; trust only process HOME."""
+    names = {name for name in os.environ if name.startswith("GIT_CONFIG_")}
+    n = (len(names) - 1) // 2
+    if n < 1 or os.environ.get("GIT_CONFIG_COUNT") != str(n):
+        return
+    expected = {"GIT_CONFIG_COUNT"}
+    for i in range(n):
+        expected.update({f"GIT_CONFIG_KEY_{i}", f"GIT_CONFIG_VALUE_{i}"})
+    if names != expected:
+        return
+    try:
+        for i in range(n):
+            key, value = os.environ[f"GIT_CONFIG_KEY_{i}"], os.environ[f"GIT_CONFIG_VALUE_{i}"]
+            if not key.isascii() or key.lower() != "safe.directory":
+                return
+            value = value[:-2] if value.endswith("/*") else value
+            if os.path.normcase(value) != os.path.normcase(str(consumer_root)) or not os.path.samefile(value, consumer_root):
+                return
+    except (OSError, ValueError):
+        return
+    for name in names:
+        del os.environ[name]
+
+
 def _git(root: Path, *args: str) -> str:
     child_env = isolated_git_environment()
     result = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root), "-c", "core.quotepath=false", *args], check=True,
@@ -341,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, help="JSON input file; omit to read stdin")
     args = parser.parse_args(argv)
     try:
+        _drop_codex_checkout_config(args.consumer_root)
         capability = preflight_r2_consumer_capability(args.consumer_root, args.framework_root)
         if capability["status"] == "R2_UNSUPPORTED_EXTERNAL_FRAMEWORK":
             print(json.dumps({"status": "UNSUPPORTED", "capability": capability["status"],
