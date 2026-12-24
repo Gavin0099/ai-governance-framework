@@ -23,6 +23,8 @@ from governance_tools.model_select_dispatch import classify_task_tier
     "Add retry support and run the tests",
     "create an export module, then run the tests",
     "Please create a CSV exporter. Run pytest when done.",
+    "run pytest, then add input validation", "I want to add a retry limit and run the tests",
+    "Can you create a CSV exporter and run pytest?",
     # The object only starts with a Git word; it is a feature, not a commit or branch.
     "Add commit validation and run pytest", "create a branch protection check, then run the tests",
     "新增分支覆蓋率後執行測試", "建立提交檢查，然後跑測試",
@@ -40,6 +42,11 @@ def test_creating_something_and_testing_it_is_engineering_work(text):
     "新增一個 commit 後跑 pytest", "建立 branch 後跑 pytest", "新增分支後執行測試",
     "先建立分支，然後跑測試", "create a new branch, then run pytest",
     "create a branch and run pytest", "create a commit then run the tests", "git add . and run pytest",
+    # A name, option or path that contains the verb is not a request to create.
+    "run pytest -k create", "run pytest --add-opens", "run pytest tests/create/", "run the tests for the create endpoint",
+    "run pytest; never create files", "run pytest; don\u2019t add files",
+    "執行測試，請勿新增檔案", "執行測試，不得新增檔案", "執行測試，不需新增檔案", "執行測試，不用新增檔案", "執行測試，無需新增檔案",
+    "建立新分支後跑測試", "create a git branch then run pytest", "create commits and run pytest", "add branches, then run pytest",
     "git status", "commit sha", "提交 sha",
 ])
 def test_a_plain_test_run_stays_deterministic(text):
