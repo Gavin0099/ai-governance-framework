@@ -83,6 +83,13 @@ _USAGE_ALIASES = {
     "cost_usd": ("cost_usd", "total_cost_usd"),
     "duration_ms": ("duration_ms",),
 }
+_CREATION_PATTERN = re.compile(
+    r"(?<!不要)(?<!已)(?<!git )(?<!don't )(?<!do not )"
+    r"(?:新增(?!的)|建立|加入|\b(?:add|create)\b)"
+    r"(?!\s*(?:(?:a|an|the|new|一個)\s*)*"
+    r"(?:commit|branch|分支|提交)(?=$|-(?!\w)|[^\w\s-]|\s*(?:後|並|再|然後|接著)|\s+(?:and|then)\b))"
+)
+
 
 
 def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> tuple[str, str]:
@@ -105,6 +112,9 @@ def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> 
         label = re.sub(r"[-\s]+", "_", description.strip())
         tier = next((tier for tier, kinds in _KINDS.items() if label in kinds), None)
         tier = tier or next((tier for tier, pattern in _PATTERNS if re.search(pattern, description)), None)
+        # Creation requests that also mention test execution require model work.
+        if kind is None and label not in _KINDS["T0"] and tier == "T0" and _CREATION_PATTERN.search(description):
+            tier = "T2"
         if tier is None and re.fullmatch(r"(?:calculate|compute)\s+[\d\s.+*/%()=-]+[?.]?", description):
             tier = "T0"
         if tier is None and re.fullmatch(r"[\d\s.+*/%()=-]+", description) and re.search(r"\d", description):
