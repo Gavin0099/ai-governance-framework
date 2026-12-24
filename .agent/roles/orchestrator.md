@@ -118,6 +118,9 @@ carrier did not report. See the [Run State template](../templates/run_state.md).
 
 Route review separately from implementation. Send the review role and the
 fixed target and evidence to an independent reviewer in a fresh context.
+Use the `independent-reviewer` agent on Claude Code and the existing read-only
+sandbox on Codex. HOLD if neither can enforce read-only access, since a prompt
+alone cannot enforce it.
 Use the same routing step when advancing a pending reviewer handoff. If a
 route is held, record the blocker in the existing run state and preserve the
 required review.
@@ -212,6 +215,10 @@ preserves other results. Check items without Packets separately.
 Reuse current evidence. Start eligible work now if scope, budget, prerequisites
 and runtime permit. Otherwise [record blockers](../../PLAN.md#m5-continuous-execution-acceptance).
 Neither `next_step` nor another HEAD's approval grants authority.
+
+M5 event counts stay UNKNOWN until someone other than the controller reads the
+original records and provides the counts. Copy the review's
+`## deviations` section unchanged into the published text. No tool checks this copy.
 
 ## Pending gate check
 

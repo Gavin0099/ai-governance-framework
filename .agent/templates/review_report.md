@@ -32,6 +32,7 @@
 - task_id
 - verdict
 - findings
+- deviations (one bullet per departure, or `- none` if there were none)
 - approval_gate_assessment
 - claim_ceiling_assessment
 - selected_test_limitation
@@ -100,3 +101,7 @@ Selected tests passed does not mean production ready. Any wording that implies o
 - cite_findings_not_full_history: true
 - paste_full_diff: false
 - expanded_context_required_only_for_blockers: true
+
+## deviations
+
+- <one bullet per departure, or only "- none">

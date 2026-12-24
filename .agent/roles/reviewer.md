@@ -25,6 +25,7 @@ Use `.agent/templates/review_report.md` and include:
 
 - reviewed scope
 - findings ordered by severity
+- Report every departure from the brief, including harmless or reverted writes, in the final section, `## deviations`. The reviewer never decides that a departure does not count.
 - approval-gate assessment
 - claim-ceiling assessment
 - selected-test limitation

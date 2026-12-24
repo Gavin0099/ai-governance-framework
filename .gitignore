@@ -136,6 +136,7 @@ ai-governance-framework/
 !.claude/README.md
 !.claude/skills/
 !.claude/skills/**
+!.claude/agents/
 .claude/settings.local.json
 .codex/hooks.json
 *.code-workspace

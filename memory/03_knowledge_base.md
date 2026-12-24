@@ -1046,3 +1046,19 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 849d66f8 (first version 0a414f0f)
 - Test evidence: 9 tests in `tests/test_antigravity_closeout_preparation.py`; replayed on main and on the fix.
 - Daily record: memory/2026-12-24.md (memory_record, commit 849d66f8)
+
+## CANDIDATE / UNREVIEWED: A compaction in another worktree lost the reminder to reload the rules (2026-12-24)
+- Root cause: The Claude SessionStart hook refuses to bind an identity when the shell stands outside the governed root, and exited 1. Claude Code drops the output of a failing hook, so the reload reminder was lost with the identity. 9 of 14 compactions of one session hit this.
+- Fix: `session_lifecycle.py` still refuses the identity, but a compact event now exits 0 with `identity=NOT_VERIFIED` and a recovery section. A successful compact or resume carries the same section.
+- Gotcha: Do not say "nothing was recorded" there; an in-root failure can come after a write. Look for `hook_non_blocking_error` in the transcript to see lost hook output.
+- Fix commit: d6be748c (first version e7e3e796)
+- Test evidence: 18 cases in `tests/test_claude_compact_recovery.py`; 7 of the first 14 fail on main.
+- Daily record: memory/2026-12-24.md (memory_record, commit d6be748c)
+
+## CANDIDATE / UNREVIEWED: A read-only reviewer wrote into the product copy, and the count said zero (2026-12-24)
+- Root cause: Only the prompt restricted the Claude reviewer, and a shared `node_modules` link led its test into the product copy. It reported the write, but the review template had no field for departures and nothing compared the published counts with the report.
+- Fix: The `independent-reviewer` agent is configured with a hook that refuses commands outside `review_sandbox.py`, which reuses the existing Codex sandbox with one writable scratch folder. A review ends with a `## deviations` section that must be copied unchanged into the published result, and M5 counts come from someone other than the controller.
+- Gotcha: The wrapper itself wrote `__pycache__` into the reviewed checkout at first. Codex from the Microsoft Store is not on PATH, and Windows looks for programs in the current folder first, so the wrapper removes the reviewed and the current folder from PATH first; judging a found path missed other names and links. Before Python 3.12 the current folder is still searched, and a launcher found there is refused. Folders above a Store installation cannot be read and must not count as the repository. Folders made owner-only by Python 3.13 (pytest temp) are unreadable inside the sandbox. An automatic check of the copy was tried and left out: it failed review eight times because Markdown can hide or drop text that a script still finds. The copy is a rule without a tool.
+- Fix commit: d6be748c (first version e7e3e796)
+- Test evidence: 62 tests in `tests/test_review_sandbox.py` including the real sandbox, and `tests/test_review_deviation_rule.py` for the wording. NOT CLAIMED: Claude Code applying the agent's hook in a native run.
+- Daily record: memory/2026-12-24.md (memory_record, commit d6be748c)
