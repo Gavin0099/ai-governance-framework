@@ -85,7 +85,7 @@ def _store_codex_install() -> str | None:
 
 def _is_local_launcher(launcher: Path, repo: Path | None) -> bool:
     cwd = Path.cwd().resolve()
-    for path in (launcher.absolute(), launcher.resolve()):
+    for path in (launcher.parent.resolve() / launcher.name, launcher.resolve()):
         if path.parent == cwd or (repo is not None and path.is_relative_to(repo)):
             return True
     return False
@@ -144,6 +144,9 @@ def _run(repo: Path, command: list[str]) -> int:
         from governance_tools.orchestrator_delivery import _sandbox
 
         _ensure_codex_on_path(repo)
+        launcher = shutil.which("codex")
+        if launcher is not None and _is_local_launcher(Path(launcher), repo):
+            raise ValueError("Refusing a Codex launcher in the reviewed repository or current directory")
         executable = shutil.which(command[0])
         if executable is None:
             raise ValueError(f"Command is unavailable: {command[0]}")

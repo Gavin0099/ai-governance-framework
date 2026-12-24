@@ -247,3 +247,24 @@ def test_a_codex_inside_the_reviewed_folder_is_never_started(shared_dir, cwd):
     # Either the genuine installation is used, or the run is refused before a start.
     assert (proc.returncode == 0 and proc.stdout.startswith(b"git version")) or b"Review sandbox" in proc.stderr
     assert b"is not a git command" not in proc.stderr
+
+
+@pytest.mark.parametrize("place", ["repo", "current folder"])
+def test_a_local_codex_that_links_elsewhere_is_never_started(shared_dir, monkeypatch, capsys, place):
+    # The shared resolver follows the link, so the final path alone looks foreign.
+    monkeypatch.syspath_prepend(str(ROOT))
+    from governance_tools import orchestrator_delivery, review_sandbox
+    repo, here = shared_dir / "reviewed", shared_dir / "here"
+    repo.mkdir()
+    here.mkdir()
+    outside = shutil.which("git")
+    local = (repo if place == "repo" else here) / "codex.exe"
+    original = shutil.which
+    monkeypatch.chdir(here)
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: str(local) if name == "codex" else original(name, *a, **k))
+    monkeypatch.setattr(review_sandbox, "_store_codex_install", lambda: None)
+    monkeypatch.setattr(orchestrator_delivery, "_sandbox", lambda *a, **k: [outside, "--version"])
+    started = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **k: started.append(argv) or subprocess.CompletedProcess(argv, 0))
+    assert review_sandbox._run(repo, ["git", "--version"]) == 1
+    assert started == [] and "Review sandbox" in capsys.readouterr().err

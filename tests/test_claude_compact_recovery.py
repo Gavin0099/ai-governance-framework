@@ -157,3 +157,25 @@ def test_an_unreadable_prompt_file_does_not_lose_the_reminder(repo, tmp_path, mo
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload)))
     assert lc.main(["--event", "session_start", "--project-root", str(repo)]) == 0
     assert_recovery(json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"])
+
+
+# An unbound resume never looks at that file, on main as well as here.
+@pytest.mark.parametrize("source", ["startup", "clear"])
+def test_an_unreadable_prompt_file_still_refuses_other_sources(repo, monkeypatch, capsys, source):
+    import io
+    sys.path.insert(0, str(ROOT))
+    from runtime_hooks.adapters.claude_code import session_lifecycle as lc
+    original = Path.is_file
+
+    def is_file(path):
+        if path.name == "SYSTEM_PROMPT.md":
+            raise PermissionError("denied")
+        return original(path)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    payload = json.dumps({"hook_event_name": "SessionStart", "source": source, "session_id": SID,
+                          "cwd": str(repo), "transcript_path": "t"}).encode()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload)))
+    code = lc.main(["--event", "session_start", "--project-root", str(repo)])
+    captured = capsys.readouterr()
+    assert code == 1 and captured.out == "" and "denied" in captured.err

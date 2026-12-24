@@ -323,11 +323,8 @@ _RECOVERY = (
 
 def _runtime_prompt(root: Path) -> Path:
     prompt = root / "governance/SYSTEM_PROMPT.md"
-    try:
-        if prompt.is_file():
-            return prompt
-    except OSError:
-        pass
+    if prompt.is_file():
+        return prompt
     return FRAMEWORK_ROOT / "governance/SYSTEM_PROMPT.md"
 
 
@@ -546,7 +543,10 @@ def main(argv: list[str] | None = None) -> int:
                 and payload.get("source") == "compact"
                 and is_valid_session_id(payload.get("session_id"))
                 and isinstance(payload.get("cwd"), str)):
-            prompt = _runtime_prompt(args.project_root).absolute()
+            try:
+                prompt = _runtime_prompt(args.project_root).absolute()
+            except OSError:
+                prompt = (FRAMEWORK_ROOT / "governance/SYSTEM_PROMPT.md").absolute()
             context = ("[AI Governance - Claude session lifecycle] identity=NOT_VERIFIED\n"
                        "This hook did not finish. Treat the session identity as not verified and assume no saved progress.\n"
                        f"SYSTEM_PROMPT: {prompt.as_posix()}\n\n{_RECOVERY}")
