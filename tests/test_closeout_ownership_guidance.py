@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -64,6 +65,7 @@ BEYOND_THIS_CHECKOUT = [
     {"GIT_CONFIG_VALUE_1": "SIBLING"}, {"GIT_CONFIG_VALUE_1": ""}, {"GIT_CONFIG_VALUE_1": None},
     {"GIT_CONFIG_COUNT": "1"}, {"GIT_CONFIG_COUNT": "3"}, {"GIT_CONFIG_COUNT": None},
     {"GIT_CONFIG_KEY_1": "core.hooksPath"}, {"GIT_DIR": "elsewhere"},
+    {"GIT_CONFIG_KEY_1": "\u017fafe.directory"}, {"GIT_CONFIG_VALUE_1": "."}, {"GIT_CONFIG_VALUE_1": "CONSUMER/absent"},
     {"GIT_CONFIG_PARAMETERS": "'safe.directory'='*'"}, {"GIT_CONFIG_GLOBAL": "elsewhere"},
 ]
 
@@ -77,13 +79,27 @@ def test_anything_beyond_this_checkout_is_still_refused(consumer):
             if value is None:
                 del env[name]
             else:
-                env[name] = value.replace("PARENT", str(consumer.parent)).replace("SIBLING", f"{consumer}-other")
+                env[name] = value.replace("PARENT", str(consumer.parent)).replace("SIBLING", f"{consumer}-other").replace("CONSUMER", str(consumer))
         result = invoke(consumer, env=env)
         report = json.loads(result.stdout)
         assert result.returncode == 1 and report["status"] == "REJECTED", change
         assert "Git environment overrides unsupported" in report["error"], change
         assert runtime_bytes(consumer) == before, change
     assert not (consumer / "artifacts/runtime/shared-closeout/owner.json").exists()
+
+
+def test_checkout_identity_comes_from_the_filesystem_not_from_spelling(consumer, monkeypatch):
+    """Two folders can differ only by letter case, so equal-looking text is not proof."""
+    from governance_tools import prepare_closeout_candidate as preparation
+
+    for name, value in _codex_sandbox_git_env(consumer).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(os.path, "samefile", lambda *a: False)
+    before = runtime_bytes(consumer)
+    code = preparation.main(["--consumer-root", str(consumer), "--framework-root", str(consumer / SUBMODULE),
+                             "--session-id", "session-A", "--input", str(consumer / "absent.json")])
+    assert code == 1 and "GIT_CONFIG_COUNT" in os.environ
+    assert runtime_bytes(consumer) == before
 
 
 def test_the_shared_check_used_by_other_platforms_is_unchanged(consumer):
