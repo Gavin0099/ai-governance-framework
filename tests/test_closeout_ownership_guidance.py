@@ -66,6 +66,8 @@ BEYOND_THIS_CHECKOUT = [
     {"GIT_CONFIG_COUNT": "1"}, {"GIT_CONFIG_COUNT": "3"}, {"GIT_CONFIG_COUNT": None},
     {"GIT_CONFIG_KEY_1": "core.hooksPath"}, {"GIT_DIR": "elsewhere"},
     {"GIT_CONFIG_KEY_1": "\u017fafe.directory"}, {"GIT_CONFIG_VALUE_1": "."}, {"GIT_CONFIG_VALUE_1": "CONSUMER/absent"},
+    {"GIT_CONFIG_VALUE_1": "CONSUMER/."}, {"GIT_CONFIG_VALUE_1": "CONSUMER/governance/.."},
+    {"GIT_CONFIG_VALUE_1": "CONSUMER/*/."}, {"GIT_CONFIG_VALUE_1": "CONSUMER/*/*"},
     {"GIT_CONFIG_PARAMETERS": "'safe.directory'='*'"}, {"GIT_CONFIG_GLOBAL": "elsewhere"},
 ]
 
