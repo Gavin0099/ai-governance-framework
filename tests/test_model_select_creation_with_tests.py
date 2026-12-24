@@ -6,6 +6,8 @@ not a parser for negated or mixed wording.
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from governance_tools.model_select_dispatch import classify_task_tier
@@ -54,3 +56,16 @@ def test_results_other_than_t0_do_not_change(text, tier):
 
 def test_an_explicit_kind_still_decides():
     assert classify_task_tier("新增輸入驗證後跑 pytest", task_kind="test_run")[0] == "T0"
+
+
+def test_an_unrecognized_kind_falls_back_to_the_same_text_rule():
+    tier, reason = classify_task_tier("add input validation then run pytest", task_kind="feature")
+    assert tier == "T2" and "unrecognized task_kind: feature" in reason
+
+
+def test_long_text_is_classified_quickly():
+    text = "add " + "a new the " * 20_000 + "commitment, then run pytest"
+    started = time.perf_counter()
+    assert classify_task_tier(text)[0] == "T2"
+    assert classify_task_tier("add " * 20_000 + "run pytest")[0] == "T2"
+    assert time.perf_counter() - started < 5
