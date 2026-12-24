@@ -1022,3 +1022,11 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: aeb2d2a2
 - Test evidence: 60 acceptance cases; 18 fail with the rule disabled. 22 of 930021 repository lines changed tier, all upwards.
 - Daily record: memory/2026-12-24.md (memory_record, commit aeb2d2a2)
+
+## CANDIDATE / UNREVIEWED: Correct trust still failed closeout because Codex adds its own (2026-12-24)
+- Root cause: Codex 0.179 on Windows adds `safe.directory` entries for its checkout to every sandboxed command after `shell_environment_policy` applies, so no launch setting removes them. Preparation refused every inherited override, even when the process `HOME` already held the right trust.
+- Fix: `prepare_closeout_candidate.py` drops a complete `GIT_CONFIG_*` bundle that names only the consumer root, spelled the same way and confirmed by `samefile`. It is never used; Git children still run without any `GIT_*`. Everything else is still refused.
+- Gotcha: Three attempts compared paths or names loosely and each review found another look-alike. Require the exact form the tool emits. A manual formal closeout in the same sandbox still refuses the bundle; the Stop hook is the supported route.
+- Fix commit: fd9ad949
+- Test evidence: 3 of 15 acceptance cases fail on main; eight of eight fresh native sessions (chains of three and five) whose prompts never mention `GIT_*` prepared, handed over and released; 0 of 2 did before.
+- Daily record: memory/2026-12-24.md (memory_record, commit fd9ad949)

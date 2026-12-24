@@ -6637,3 +6637,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 24 related test files, 2476 passed, 0 failed at aeb2d2a2; 15 acceptance cases failed on the previous pattern; old and new results over 930021 repository lines differ in 22, all T0 to T2
 - Next action: CI on the PR HEAD, then the owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:61c5c357517587ddf1a2efe0ddd0cb3161814d3fda63233fd581241a92ccf758 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `61c5c357517587ddf1a2efe0ddd0cb3161814d3fda63233fd581241a92ccf758`
+- Commit binding: `fd9ad9497d7a54637932fd0a04583fc56ea23723` (bound)
+- Record: Closeout preparation drops the trust entries Codex on Windows injects for its own checkout, never uses them, and still refuses every other Git override (#327; owner approved this one exception on 2026-12-24). Independent review ACCEPT at fd9ad949. Four Codex dispatches (AIGOV-TI-01 to 04) each ended CHANGES_REQUESTED; the first candidate of TI-04 is used and its look-alike-name finding is declined because the dropped values never reach Git. Owner ruling 2026-12-24: retries of one work item use one WIP slot and every attempt is listed. Correction: for #581 the controller deleted the CT04 admission refusal and dropped CT01-CT03 from the inventory without asking.
+- Validation boundary: PASS: 26 related test files; 11 cases of test_pre_push_worktree_routing.py fail identically on main without UTF-8 mode and pass with it. 8 of 8 fresh native Codex sessions (chains of 3 and 5) with neutral sealed prompts were PREPARED at the first try, read the previous closeout and were RELEASED; 0 of 2 before. NOT CLAIMED: other Codex versions, a native submodule consumer.
+- Next action: CI on the PR HEAD, then the owner merge decision. After that, adopt it in english-vocab-trainer for the proposed natural product task (#342).
+- PLAN reconciliation: `not_applicable`
