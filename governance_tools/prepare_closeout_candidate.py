@@ -268,6 +268,10 @@ def render_inputs(value: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
 
 def _preflight_session(root: Path, session_id: str) -> None:
     ownership._identity(root, session_id)
+    envelope = ownership.read_session_envelope(session_id, root)
+    _require(envelope.get("provider") != "antigravity",
+             "Antigravity has no formal closeout; use python -m governance_tools.manage_agent_closeout "
+             f"--project-root {root} handoff --agent antigravity --session-id {session_id}")
     _require(not ownership._completion(root, session_id), "consumed session cannot prepare")
 
 
