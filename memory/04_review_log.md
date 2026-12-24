@@ -6670,3 +6670,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 9 acceptance tests; 46 related test files at the first version (3519 passed, 0 failed); every test file using the preparation or quick closeout tool at 849d66f8 (1140 passed, 4 skipped, 0 failed); replay without a model: main gives OWNER_CONFLICT to a Codex session after Antigravity, the fix lets it prepare. NOT CLAIMED: a native Antigravity session on the fixed version; existing Antigravity locks are not cleared.
 - Next action: Open the PR, wait for CI, then the owner merge decision; after that rerun nothing for Antigravity and verify the VS Code retest.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:88349bf5809a6dc2b007024f6dfa1800ed9b8b4f7c9f0c8e4559a9aae1804b6c -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `88349bf5809a6dc2b007024f6dfa1800ed9b8b4f7c9f0c8e4559a9aae1804b6c`
+- Commit binding: `d6be748cca2d2645d4c20e0d251d7537d6e7ef4d` (bound)
+- Record: Addressed three gaps behind the failed G3-04 case (#342; owner ruling and authorization 2026-12-24). The new Claude independent-reviewer agent is configured with a hook that refuses commands outside the existing one-scratch sandbox (#426). A review ends with a deviations section that is copied unchanged into the published result, and M5 counts come from someone other than the controller; both are rules without a tool (#426). A compaction in another worktree still delivers the reload reminder while the identity stays refused, and a successful compact or resume carries the same reminder (#376). An automatic check of the copied section was written and left out after independent review refused it eight times; it stays on the local branch wip/g3-04-deviation-check. Implemented by Codex in twelve dispatches (requested gpt-6.2-sol, medium); tests, role sentences and small code edits by the controller. Reviews ran as separate Codex sessions in a read-only sandbox.
+- Validation boundary: PASS: 18 compaction, 62 sandbox and 2 wording cases; 7 of the first 14 compaction cases fail on main; the real Windows sandbox blocked writes to the repo and through a linked node_modules and allowed scratch. Related test files: 0 failed. NOT CLAIMED: a native Claude Code run applying the agent hook (blocked by the auto mode classifier); Codex and Copilot compaction in another worktree; automatic detection of a deviation left out of a published result.
+- Next action: The final review verdict on the PR HEAD is recorded in the PR; then CI and the owner merge decision; after that a natural product task approved by the owner re-tests G3-04.
+- PLAN reconciliation: `updated`
