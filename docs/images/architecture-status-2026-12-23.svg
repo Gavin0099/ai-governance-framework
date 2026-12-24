@@ -1,0 +1,269 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="2027" viewBox="0 0 1200 2027" role="img" aria-labelledby="diagram-title diagram-desc">
+<title id="diagram-title">AI Governance Framework｜架構與 Gate 收斂狀態</title><desc id="diagram-desc">2026-12-23 main 0610bb57，綠色已交付、黃色部分實證、紅色 Gate 3 缺口、藍紫色 Gate 4 候選延後。非正式 Gate 通過聲明。</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#7690a8"/></marker></defs>
+<style>
+text{font-family:"Noto Sans CJK TC","Microsoft JhengHei","PingFang TC",Arial,sans-serif;fill:#edf4fb}
+.heading{font-weight:700;letter-spacing:.2px}.label{font-weight:650}.sub{fill:#9db2c6}.small{fill:#adbed0}.connector{stroke:#7690a8;stroke-width:2;fill:none}.panel{stroke-width:1.2}.status{font-weight:700}.node{transition:opacity .15s}.muted{opacity:.18}
+</style>
+<rect x="0" y="0" width="1200" height="2027" rx="0" fill="#0c1422"/>
+<text x="44" y="52" font-size="39" class="heading" text-anchor="start">AI Governance Framework</text>
+<text x="44" y="85" font-size="25" class="heading" text-anchor="start">系統架構與 Gate 收斂狀態</text>
+<text x="1156" y="51" font-size="17" class="sub" text-anchor="end">2026.12.23  •  STATUS SNAPSHOT</text>
+<text x="1156" y="79" font-size="16" class="small" text-anchor="end">main 0610bb57  /  #575 OPEN</text>
+<rect x="44" y="106" width="260" height="38" rx="9" fill="#16382f" stroke="#3ba987"/>
+<circle cx="61" cy="125" r="5" fill="#3ba987"/>
+<text x="74" y="131" font-size="18" fill="#a8efd0" class="status" style="fill:#a8efd0">已交付</text>
+<rect x="326" y="106" width="260" height="38" rx="9" fill="#42351c" stroke="#d9a341"/>
+<circle cx="343" cy="125" r="5" fill="#d9a341"/>
+<text x="356" y="131" font-size="18" fill="#ffe3a2" class="status" style="fill:#ffe3a2">部分實證</text>
+<rect x="608" y="106" width="260" height="38" rx="9" fill="#492a32" stroke="#e16677"/>
+<circle cx="625" cy="125" r="5" fill="#e16677"/>
+<text x="638" y="131" font-size="18" fill="#ffc4cc" class="status" style="fill:#ffc4cc">G3 缺口</text>
+<rect x="890" y="106" width="260" height="38" rx="9" fill="#252d47" stroke="#8e99ca"/>
+<circle cx="907" cy="125" r="5" fill="#8e99ca"/>
+<text x="920" y="131" font-size="18" fill="#cbd3f7" class="status" style="fill:#cbd3f7">G4 延後</text>
+<text x="44" y="168" font-size="17" class="small" text-anchor="start">已交付 ≠ 跨平台驗收 ≠ Gate 通過｜黃色尚需限定入口的實證，紅色是本輪優先缺口。</text>
+<rect x="44" y="187" width="1112" height="66" rx="12" fill="#1c2d43" stroke="#3c526d"/>
+<text x="600" y="215" font-size="23" class="heading" text-anchor="middle">使用者／專案 Owner</text>
+<text x="600" y="238" font-size="16" class="sub" text-anchor="middle">目標 · 授權 · 預算 · 風險 · 合併決策</text>
+<path d="M600 253 L600 271" class="connector" marker-end="url(#arrow)"/>
+<rect x="44" y="275" width="1112" height="66" rx="12" fill="#1c2d43" stroke="#3c526d"/>
+<text x="600" y="303" font-size="23" class="heading" text-anchor="middle">原生平台轉接層  Native adapters</text>
+<text x="600" y="326" font-size="16" class="sub" text-anchor="middle">Codex · Claude Code · Copilot · Antigravity / Gemini CLI  ｜ 各入口證據分開</text>
+<path d="M600 341 L600 360" class="connector" marker-end="url(#arrow)"/>
+<rect x="44" y="365" width="1112" height="215" rx="13" fill="#111e2e" stroke="#394c62"/>
+<text x="60" y="393" font-size="23" class="heading" text-anchor="start">01  工作前治理</text>
+<text x="1140" y="392" font-size="16" class="sub" text-anchor="end">Pre-task governance</text>
+<g class="node" data-status="done" aria-label="已交付 權限與領域契約">
+<rect x="58.0" y="408" width="536.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="59.0" y="417" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="72.0" y="434" font-size="19" class="label" text-anchor="start">權限與領域契約</text>
+<text x="72.0" y="457" font-size="15" class="small" text-anchor="start">Authority / Domain Contract</text>
+<circle cx="581.0" cy="421" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="partial" aria-label="部分實證 可信記憶投遞">
+<rect x="606.0" y="408" width="536.0" height="60" rx="9" fill="#42351c" stroke="#d9a341"/>
+<rect x="607.0" y="417" width="4" height="42" rx="2" fill="#d9a341"/>
+<text x="620.0" y="434" font-size="19" class="label" text-anchor="start">可信記憶投遞</text>
+<text x="620.0" y="457" font-size="15" class="small" text-anchor="start">已接線；使用與語意品質仍待證</text>
+<circle cx="1129.0" cy="421" r="4" fill="#d9a341"/>
+</g>
+<g class="node" data-status="done" aria-label="已交付 任務契約與准入">
+<rect x="58.0" y="476" width="536.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="59.0" y="485" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="72.0" y="502" font-size="19" class="label" text-anchor="start">任務契約與准入</text>
+<text x="72.0" y="525" font-size="15" class="small" text-anchor="start">Task Contract / Pre-task Check</text>
+<circle cx="581.0" cy="489" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="partial" aria-label="部分實證 模型與 Effort 路由">
+<rect x="606.0" y="476" width="536.0" height="60" rx="9" fill="#42351c" stroke="#d9a341"/>
+<rect x="607.0" y="485" width="4" height="42" rx="2" fill="#d9a341"/>
+<text x="620.0" y="502" font-size="19" class="label" text-anchor="start">模型與 Effort 路由</text>
+<text x="620.0" y="525" font-size="15" class="small" text-anchor="start">已實作；實際指派仍有反例</text>
+<circle cx="1129.0" cy="489" r="4" fill="#d9a341"/>
+</g>
+<text x="60" y="569" font-size="15" class="small" text-anchor="start">G3-01 / G3-02 / G3-03  •  先確保授權、身份與派工正確</text>
+<path d="M600 580 L600 600" class="connector" marker-end="url(#arrow)"/>
+<rect x="44" y="604" width="1112" height="283" rx="13" fill="#111e2e" stroke="#394c62"/>
+<text x="60" y="632" font-size="23" class="heading" text-anchor="start">02  工程執行</text>
+<text x="1140" y="631" font-size="16" class="sub" text-anchor="end">Agent execution</text>
+<g class="node" data-status="done" aria-label="已交付 Controller / Agent Host">
+<rect x="58.0" y="647" width="536.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="59.0" y="656" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="72.0" y="673" font-size="19" class="label" text-anchor="start">Controller / Agent Host</text>
+<text x="72.0" y="696" font-size="15" class="small" text-anchor="start">正式派工入口已存在</text>
+<circle cx="581.0" cy="660" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="done" aria-label="已交付 T0 工具與 Quiet Watch">
+<rect x="606.0" y="647" width="536.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="607.0" y="656" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="620.0" y="673" font-size="19" class="label" text-anchor="start">T0 工具與 Quiet Watch</text>
+<text x="620.0" y="696" font-size="15" class="small" text-anchor="start">確定性操作與 CI 等待</text>
+<circle cx="1129.0" cy="660" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="partial" aria-label="部分實證 Agent / Sub-agent / Hooks">
+<rect x="58.0" y="715" width="536.0" height="60" rx="9" fill="#42351c" stroke="#d9a341"/>
+<rect x="59.0" y="724" width="4" height="42" rx="2" fill="#d9a341"/>
+<text x="72.0" y="741" font-size="19" class="label" text-anchor="start">Agent / Sub-agent / Hooks</text>
+<text x="72.0" y="764" font-size="15" class="small" text-anchor="start">實作、測試、審查已有局部實證</text>
+<circle cx="581.0" cy="728" r="4" fill="#d9a341"/>
+</g>
+<g class="node" data-status="done" aria-label="已交付 Dual Queue 4 / 4 / 8">
+<rect x="606.0" y="715" width="536.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="607.0" y="724" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="620.0" y="741" font-size="19" class="label" text-anchor="start">Dual Queue 4 / 4 / 8</text>
+<text x="620.0" y="764" font-size="15" class="small" text-anchor="start">已啟用；WIP UNKNOWN 不開工</text>
+<circle cx="1129.0" cy="728" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="gap" aria-label="G3 缺口 自主修正與持續交付">
+<rect x="58.0" y="783" width="536.0" height="60" rx="9" fill="#492a32" stroke="#e16677"/>
+<rect x="59.0" y="792" width="4" height="42" rx="2" fill="#e16677"/>
+<text x="72.0" y="809" font-size="19" class="label" text-anchor="start">自主修正與持續交付</text>
+<text x="72.0" y="832" font-size="15" class="small" text-anchor="start">M5 尚有停頓及入口外接手</text>
+<circle cx="581.0" cy="796" r="4" fill="#e16677"/>
+</g>
+<g class="node" data-status="later" aria-label="G4 延後 Mission Grant / 跨主控協調">
+<rect x="606.0" y="783" width="536.0" height="60" rx="9" fill="#252d47" stroke="#8e99ca"/>
+<rect x="607.0" y="792" width="4" height="42" rx="2" fill="#8e99ca"/>
+<text x="620.0" y="809" font-size="19" class="label" text-anchor="start">Mission Grant / 跨主控協調</text>
+<text x="620.0" y="832" font-size="15" class="small" text-anchor="start">Grant、被動維護關閉；另行啟用</text>
+<circle cx="1129.0" cy="796" r="4" fill="#8e99ca"/>
+</g>
+<text x="60" y="876" font-size="15" class="small" text-anchor="start">G3-03 / G3-04  •  不重建 Orchestrator；先解決真實反例</text>
+<path d="M600 887 L600 907" class="connector" marker-end="url(#arrow)"/>
+<rect x="44" y="911" width="1112" height="215" rx="13" fill="#111e2e" stroke="#394c62"/>
+<text x="60" y="939" font-size="23" class="heading" text-anchor="start">03  證據與決策</text>
+<text x="1140" y="938" font-size="16" class="sub" text-anchor="end">Post-task governance</text>
+<g class="node" data-status="done" aria-label="已交付 Artifact Evidence">
+<rect x="58.0" y="954" width="536.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="59.0" y="963" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="72.0" y="980" font-size="19" class="label" text-anchor="start">Artifact Evidence</text>
+<text x="72.0" y="1003" font-size="15" class="small" text-anchor="start">工程產物、測試與收據</text>
+<circle cx="581.0" cy="967" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="done" aria-label="已交付 Validator / 獨立 Review">
+<rect x="606.0" y="954" width="536.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="607.0" y="963" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="620.0" y="980" font-size="19" class="label" text-anchor="start">Validator / 獨立 Review</text>
+<text x="620.0" y="1003" font-size="15" class="small" text-anchor="start">機械驗證與非作者審查分開</text>
+<circle cx="1129.0" cy="967" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="done" aria-label="已交付 Decision Gate / Claim Ceiling">
+<rect x="58.0" y="1022" width="536.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="59.0" y="1031" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="72.0" y="1048" font-size="19" class="label" text-anchor="start">Decision Gate / Claim Ceiling</text>
+<text x="72.0" y="1071" font-size="15" class="small" text-anchor="start">放行、HOLD、完成聲明上限</text>
+<circle cx="581.0" cy="1035" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="gap" aria-label="G3 缺口 正式入口完整返工循環">
+<rect x="606.0" y="1022" width="536.0" height="60" rx="9" fill="#492a32" stroke="#e16677"/>
+<rect x="607.0" y="1031" width="4" height="42" rx="2" fill="#e16677"/>
+<text x="620.0" y="1048" font-size="19" class="label" text-anchor="start">正式入口完整返工循環</text>
+<text x="620.0" y="1071" font-size="15" class="small" text-anchor="start">#575 候選未合併；仍有環境缺口</text>
+<circle cx="1129.0" cy="1035" r="4" fill="#e16677"/>
+</g>
+<text x="60" y="1115" font-size="15" class="small" text-anchor="start">G3-01 / G3-03  •  不將局部測試、候選 PR 或作者自證視為正式交付</text>
+<path d="M600 1126 V1138 H316 V1150" class="connector" marker-end="url(#arrow)"/><path d="M600 1138 H884 V1150" class="connector" marker-end="url(#arrow)"/>
+<rect x="44" y="1154" width="544" height="283" rx="13" fill="#111e2e" stroke="#394c62"/>
+<text x="60" y="1182" font-size="23" class="heading" text-anchor="start">04A  產品交付</text>
+<text x="572" y="1181" font-size="16" class="sub" text-anchor="end">Delivery</text>
+<g class="node" data-status="done" aria-label="已交付 Commit / PR">
+<rect x="58.0" y="1197" width="516.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="59.0" y="1206" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="72.0" y="1223" font-size="19" class="label" text-anchor="start">Commit / PR</text>
+<text x="72.0" y="1246" font-size="15" class="small" text-anchor="start">已具正式交付案例</text>
+<circle cx="561.0" cy="1210" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="done" aria-label="已交付 Owner Gate / Merge Evidence">
+<rect x="58.0" y="1265" width="516.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="59.0" y="1274" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="72.0" y="1291" font-size="19" class="label" text-anchor="start">Owner Gate / Merge Evidence</text>
+<text x="72.0" y="1314" font-size="15" class="small" text-anchor="start">逐件 exact-HEAD 授權</text>
+<circle cx="561.0" cy="1278" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="gap" aria-label="G3 缺口 自然產品 V-05 驗收">
+<rect x="58.0" y="1333" width="516.0" height="60" rx="9" fill="#492a32" stroke="#e16677"/>
+<rect x="59.0" y="1342" width="4" height="42" rx="2" fill="#e16677"/>
+<text x="72.0" y="1359" font-size="19" class="label" text-anchor="start">自然產品 V-05 驗收</text>
+<text x="72.0" y="1382" font-size="15" class="small" text-anchor="start">獨立 oracle、自然樣本；仍待合格證據</text>
+<circle cx="561.0" cy="1346" r="4" fill="#e16677"/>
+</g>
+<text x="60" y="1426" font-size="15" class="small" text-anchor="start">G3-05  •  Draft PR ≠ 正式合併</text>
+<rect x="612" y="1154" width="544" height="283" rx="13" fill="#111e2e" stroke="#394c62"/>
+<text x="628" y="1182" font-size="23" class="heading" text-anchor="start">04B  工作階段收尾</text>
+<text x="1140" y="1181" font-size="16" class="sub" text-anchor="end">Closeout</text>
+<g class="node" data-status="partial" aria-label="部分實證 Native Stop / SessionEnd">
+<rect x="626.0" y="1197" width="516.0" height="60" rx="9" fill="#42351c" stroke="#d9a341"/>
+<rect x="627.0" y="1206" width="4" height="42" rx="2" fill="#d9a341"/>
+<text x="640.0" y="1223" font-size="19" class="label" text-anchor="start">Native Stop / SessionEnd</text>
+<text x="640.0" y="1246" font-size="15" class="small" text-anchor="start">入口與版本證據分開</text>
+<circle cx="1129.0" cy="1210" r="4" fill="#d9a341"/>
+</g>
+<g class="node" data-status="partial" aria-label="部分實證 Checkpoint / Receipt / Release">
+<rect x="626.0" y="1265" width="516.0" height="60" rx="9" fill="#42351c" stroke="#d9a341"/>
+<rect x="627.0" y="1274" width="4" height="42" rx="2" fill="#d9a341"/>
+<text x="640.0" y="1291" font-size="19" class="label" text-anchor="start">Checkpoint / Receipt / Release</text>
+<text x="640.0" y="1314" font-size="15" class="small" text-anchor="start">Claude A→B→C 有限實證</text>
+<circle cx="1129.0" cy="1278" r="4" fill="#d9a341"/>
+</g>
+<g class="node" data-status="gap" aria-label="G3 缺口 主力入口可信跨 Session 接續">
+<rect x="626.0" y="1333" width="516.0" height="60" rx="9" fill="#492a32" stroke="#e16677"/>
+<rect x="627.0" y="1342" width="4" height="42" rx="2" fill="#e16677"/>
+<text x="640.0" y="1359" font-size="19" class="label" text-anchor="start">主力入口可信跨 Session 接續</text>
+<text x="640.0" y="1382" font-size="15" class="small" text-anchor="start">仍須限定入口、正負控、原始收據</text>
+<circle cx="1129.0" cy="1346" r="4" fill="#e16677"/>
+</g>
+<text x="628" y="1426" font-size="15" class="small" text-anchor="start">G3-02  •  不補造歷史、不強拆 Session</text>
+<path d="M316 1437 V1449 H600 V1462" class="connector" marker-end="url(#arrow)"/><path d="M884 1437 V1449 H600" class="connector"/>
+<rect x="44" y="1466" width="1112" height="215" rx="13" fill="#111e2e" stroke="#394c62"/>
+<text x="60" y="1494" font-size="23" class="heading" text-anchor="start">05  長期記憶循環</text>
+<text x="1140" y="1493" font-size="16" class="sub" text-anchor="end">Durable memory</text>
+<g class="node" data-status="done" aria-label="已交付 Canonical Memory Record">
+<rect x="58.0" y="1509" width="536.0" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="59.0" y="1518" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="72.0" y="1535" font-size="19" class="label" text-anchor="start">Canonical Memory Record</text>
+<text x="72.0" y="1558" font-size="15" class="small" text-anchor="start">Daily / Active Task / Review</text>
+<circle cx="581.0" cy="1522" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="partial" aria-label="部分實證 可信讀取與內容接續">
+<rect x="606.0" y="1509" width="536.0" height="60" rx="9" fill="#42351c" stroke="#d9a341"/>
+<rect x="607.0" y="1518" width="4" height="42" rx="2" fill="#d9a341"/>
+<text x="620.0" y="1535" font-size="19" class="label" text-anchor="start">可信讀取與內容接續</text>
+<text x="620.0" y="1558" font-size="15" class="small" text-anchor="start">有實例；不等於全面語意正確</text>
+<circle cx="1129.0" cy="1522" r="4" fill="#d9a341"/>
+</g>
+<g class="node" data-status="later" aria-label="G4 延後 知識篩選／晉升品質">
+<rect x="58.0" y="1577" width="536.0" height="60" rx="9" fill="#252d47" stroke="#8e99ca"/>
+<rect x="59.0" y="1586" width="4" height="42" rx="2" fill="#8e99ca"/>
+<text x="72.0" y="1603" font-size="19" class="label" text-anchor="start">知識篩選／晉升品質</text>
+<text x="72.0" y="1626" font-size="15" class="small" text-anchor="start">#426 R12 等前置；另行授權</text>
+<circle cx="581.0" cy="1590" r="4" fill="#8e99ca"/>
+</g>
+<g class="node" data-status="later" aria-label="G4 延後 Learning Loop / Skill Transfer">
+<rect x="606.0" y="1577" width="536.0" height="60" rx="9" fill="#252d47" stroke="#8e99ca"/>
+<rect x="607.0" y="1586" width="4" height="42" rx="2" fill="#8e99ca"/>
+<text x="620.0" y="1603" font-size="19" class="label" text-anchor="start">Learning Loop / Skill Transfer</text>
+<text x="620.0" y="1626" font-size="15" class="small" text-anchor="start">原契約獨立；學習迴圈暫停</text>
+<circle cx="1129.0" cy="1590" r="4" fill="#8e99ca"/>
+</g>
+<text x="60" y="1670" font-size="15" class="small" text-anchor="start">G3：可靠接續  •  G4：知識品質及遷移候選；原 Skill / Learning Gate 不改寫</text>
+<path d="M600 1681 L600 1701" class="connector" marker-end="url(#arrow)"/>
+<rect x="44" y="1705" width="1112" height="118" rx="13" fill="#111e2e" stroke="#394c62"/>
+<text x="60" y="1733" font-size="22" class="heading" text-anchor="start">橫向支援  Cross-cutting services</text>
+<g class="node" data-status="done" aria-label="已交付 Diagnostics / T0">
+<rect x="58" y="1748" width="262" height="60" rx="9" fill="#16382f" stroke="#3ba987"/>
+<rect x="59" y="1757" width="4" height="42" rx="2" fill="#3ba987"/>
+<text x="72" y="1774" font-size="19" class="label" text-anchor="start">Diagnostics / T0</text>
+<text x="72" y="1797" font-size="15" class="small" text-anchor="start">已有核心工具</text>
+<circle cx="307" cy="1761" r="4" fill="#3ba987"/>
+</g>
+<g class="node" data-status="partial" aria-label="部分實證 CodeBurn / 用量">
+<rect x="332" y="1748" width="262" height="60" rx="9" fill="#42351c" stroke="#d9a341"/>
+<rect x="333" y="1757" width="4" height="42" rx="2" fill="#d9a341"/>
+<text x="346" y="1774" font-size="19" class="label" text-anchor="start">CodeBurn / 用量</text>
+<text x="346" y="1797" font-size="15" class="small" text-anchor="start">實扣歸屬有缺口</text>
+<circle cx="581" cy="1761" r="4" fill="#d9a341"/>
+</g>
+<g class="node" data-status="gap" aria-label="G3 缺口 基本成本對帳">
+<rect x="606" y="1748" width="262" height="60" rx="9" fill="#492a32" stroke="#e16677"/>
+<rect x="607" y="1757" width="4" height="42" rx="2" fill="#e16677"/>
+<text x="620" y="1774" font-size="19" class="label" text-anchor="start">基本成本對帳</text>
+<text x="620" y="1797" font-size="15" class="small" text-anchor="start">G3-06：未知不填零</text>
+<circle cx="855" cy="1761" r="4" fill="#e16677"/>
+</g>
+<g class="node" data-status="later" aria-label="G4 延後 效益比較 / Fleet">
+<rect x="880" y="1748" width="262" height="60" rx="9" fill="#252d47" stroke="#8e99ca"/>
+<rect x="881" y="1757" width="4" height="42" rx="2" fill="#8e99ca"/>
+<text x="894" y="1774" font-size="19" class="label" text-anchor="start">效益比較 / Fleet</text>
+<text x="894" y="1797" font-size="15" class="small" text-anchor="start">G4：自然可比樣本</text>
+<circle cx="1129" cy="1761" r="4" fill="#8e99ca"/>
+</g>
+<path d="M600 1823 L600 1843" class="connector" marker-end="url(#arrow)"/>
+<rect x="44" y="1847" width="1112" height="90" rx="12" fill="#1e344c" stroke="#6591bb"/>
+<text x="600" y="1877" font-size="25" class="heading" text-anchor="middle">M6  北極星：合格產品的完整交付效益</text>
+<text x="600" y="1903" font-size="18" class="body" text-anchor="middle">安全、授權、品質與獨立審查不退化；降低從開工到正式合併的時間與成本。</text>
+<text x="600" y="1924" font-size="15" class="sub" text-anchor="middle">G4 效益尚未證明｜G3 工程 DoD 仍待逐項證據與 Owner 裁決</text>
+<text x="44" y="1962" font-size="15" class="small" text-anchor="start">證據：PLAN.md · #334 Gate DoD · #499 10h Slice · #554 M5 · #342 V-05 · #575 OPEN</text>
+<text x="44" y="1984" font-size="15" class="small" text-anchor="start">G4 另留跨平台選模最佳化、完整原生覆蓋、形式驗證產品化評估；均須另行准入。</text>
+<text x="44" y="2006" font-size="15" class="small" text-anchor="start">快照導覽，非第二份 PLAN；G3 工程收斂 ≠ 原 Skill Gate 3 / Learning Loop Gate 3。</text>
+</svg>
