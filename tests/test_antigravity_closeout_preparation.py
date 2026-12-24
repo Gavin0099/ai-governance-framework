@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 
@@ -36,18 +39,24 @@ def test_antigravity_preparation_is_refused_without_writes_and_names_the_handoff
     assert not (consumer / "artifacts/runtime/shared-closeout").exists()
 
 
-def test_the_named_handoff_command_works_for_the_refused_session(consumer):
-    start_antigravity(consumer)
-    (consumer / "PLAN.md").write_text("# Plan\n", encoding="utf-8")
-    (consumer / "memory").mkdir()
-    (consumer / "memory/01_active_task.md").write_text("# Active Task\n", encoding="utf-8")
-    assert HANDOFF in json.loads(invoke(consumer, sid=AGY).stdout)["error"]
-    done = subprocess.run([sys.executable, "-B", str(FRAMEWORK / "governance_tools/manage_agent_closeout.py"),
-                           "--project-root", str(consumer), "--format", "json", *HANDOFF.split()],
-                          capture_output=True, text=True, encoding="utf-8", timeout=60, env=environment())
-    report = json.loads(done.stdout)
-    assert done.returncode == 0 and report["status"] == "manual_handoff", report
-    assert report["formal_closeout"] == "NOT_PERSISTED"
+@pytest.mark.parametrize("folder", ["plain", "with space"])
+def test_the_printed_handoff_command_runs_as_printed_from_the_project(consumer, tmp_path, folder):
+    root = tmp_path / "printed" / folder
+    shutil.copytree(consumer, root)
+    start_antigravity(root)
+    (root / "PLAN.md").write_text("# Plan\n", encoding="utf-8")
+    (root / "memory").mkdir()
+    (root / "memory/01_active_task.md").write_text("# Active Task\n", encoding="utf-8")
+    error = json.loads(invoke(root, sid=AGY).stdout)["error"]
+    command = error[error.index("python "):]
+    assert command.endswith(HANDOFF), error
+    # Backslashes are eaten by a POSIX shell; quoting must survive both shells.
+    assert "\\" not in command and root.as_posix() in shlex.split(command), command
+    shell = ["powershell", "-NoProfile", "-Command"] if os.name == "nt" else ["sh", "-c"]
+    done = subprocess.run([*shell, command], cwd=root, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=60, env=environment())
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "manual_handoff" in done.stdout and "NOT_PERSISTED" in done.stdout, done.stdout
 
 
 def test_a_later_session_on_another_platform_can_still_prepare(consumer):
