@@ -1068,11 +1068,12 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix: At the shared sandbox command builder, disable ancestor project discovery and mark the canonical command directory untrusted for this invocation. Both the scratch profile and the read-only probe retain the reviewed command directory.
 - Fix commit: 35152372 (baseline f684f788)
 - Test evidence: Both sandbox argument regressions fail on the baseline and pass with the fix. Owner-reported external Windows validation used real Codex 0.179.0 on the same host for baseline and fix. At `f684f788`, 5 of 8 trust configurations widened write access: direct trust, lowercase path, linked worktree, both worktree and main project trusted, and subdirectory of a trusted project. With the fix, writes were blocked in all 8. The native results came from the external run. The earlier repository executor hit `CreateRestrictedToken failed: 87` before the sandboxed child ran.
-- Daily record: memory/2026-12-25.md (memory_record, baseline f684f788)
+- Daily record: memory/2026-12-25.md (memory_record, commit 35152372)
 
 ## CANDIDATE / UNREVIEWED: Claude lifecycle Git lookup depended on the caller (2026-12-25)
 - Root cause: The hook and its shared helpers start Git by name. Windows can search the working directory when the caller has not disabled that search.
 - Fix: Set `NoDefaultCurrentDirectoryInExePath=1` in the hook process before importing process helpers.
 - Fix commit: 35152372 (baseline f684f788)
+- Limits: Only the implicit search of the current folder is off. A current folder that is itself on PATH is still searched. The setting applies on import, so `memory_delivery.py`, which imports the hook, gets it too.
 - Test evidence: The fresh-process import-order regression clears the inherited setting. It fails on the baseline and passes with the fix. For the companion Codex change, the owner-reported external run with real Codex 0.179.0 on the same Windows host found 5 of 8 trust configurations widened write access at `f684f788` and all 8 blocked writes with the fix. Those results were obtained outside this session and cover the Codex sandbox candidate above.
-- Daily record: memory/2026-12-25.md (memory_record, baseline f684f788)
+- Daily record: memory/2026-12-25.md (memory_record, commit 35152372)
