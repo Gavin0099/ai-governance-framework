@@ -6626,3 +6626,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 133 memory delivery tests; the mutated guard now fails the new test
 - Next action: CI on the final HEAD, then the owner merge decision for PR 580.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:49805b49abb880aa1d3d2f73afb2f30e7f273a52f7a7ec2af95655514c4f8662 -->
+### Canonical memory checkpoint — cli-20261224-040000
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `49805b49abb880aa1d3d2f73afb2f30e7f273a52f7a7ec2af95655514c4f8662`
+- Commit binding: `aeb2d2a2fe258fd70f319c1551561c6d4d37b281` (bound)
+- Record: Requests that create something and then run tests now route to T2 instead of T0 (#401). The rule only raises a T0 text result; explicit kinds still decide. Independent review: CHANGES_REQUESTED at d1829d7e (plain test runs that only mentioned creating were raised), ACCEPT at aeb2d2a2. The last Codex review (CT06) still asked for 'Now add X, then run pytest'; declined, it stays T0 as on main. Six Codex dispatches: two HOLD on malformed patches, two for wording gaps, one for a condition the controller had accepted by mistake.
+- Validation boundary: PASS: 24 related test files, 2476 passed, 0 failed at aeb2d2a2; 15 acceptance cases failed on the previous pattern; old and new results over 930021 repository lines differ in 22, all T0 to T2
+- Next action: CI on the PR HEAD, then the owner merge decision.
+- PLAN reconciliation: `not_applicable`
