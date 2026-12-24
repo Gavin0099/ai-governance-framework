@@ -89,6 +89,8 @@ Passing this checklist does NOT guarantee `closeout_status = "valid"`.
 
 If any checklist item fails, revise the field before writing.
 
+Antigravity: formal closeout is unavailable; do not prepare. Use the read-only handoff command printed by `manage_agent_closeout print-manual --agent antigravity` and report `NOT_PERSISTED`.
+
 ### Step 3 — Prepare through the registered submodule entry
 
 Use the existing native session ID and existing Codex v1.1 envelope. Do not
