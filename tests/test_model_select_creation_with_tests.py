@@ -21,6 +21,9 @@ from governance_tools.model_select_dispatch import classify_task_tier
     "Add retry support and run the tests",
     "create an export module, then run the tests",
     "Please create a CSV exporter. Run pytest when done.",
+    # The object only starts with a Git word; it is a feature, not a commit or branch.
+    "Add commit validation and run pytest", "create a branch protection check, then run the tests",
+    "新增分支覆蓋率後執行測試", "建立提交檢查，然後跑測試",
 ])
 def test_creating_something_and_testing_it_is_engineering_work(text):
     tier, reason = classify_task_tier(text)
@@ -33,6 +36,7 @@ def test_creating_something_and_testing_it_is_engineering_work(text):
     "對新增的模組跑 pytest", "跑 pytest 檢查已新增的欄位", "run pytest on the added module",
     "不要新增任何檔案，只跑 pytest", "don't add anything, just run pytest", "do not create files; run the tests",
     "新增一個 commit 後跑 pytest", "建立 branch 後跑 pytest", "新增分支後執行測試",
+    "先建立分支，然後跑測試", "create a new branch, then run pytest",
     "create a branch and run pytest", "create a commit then run the tests", "git add . and run pytest",
     "git status", "commit sha", "提交 sha",
 ])
