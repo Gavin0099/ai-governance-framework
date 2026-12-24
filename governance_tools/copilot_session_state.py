@@ -86,8 +86,9 @@ def validate_transcript(transcript_path, session_id: str, consumer_root: Path, *
 
     Checks: the path is <session-state>/<session id>/events.jsonl; the same directory's
     workspace.yaml names this session and a client mapping to expected_provider; the first
-    record is session.start for this session; every session id the transcript names is this
-    one; and every working directory and git root it names is the consumer worktree or its
+    record is session.start for this session; nested input session ids may also name an
+    earlier introduced subagent with consistent agent and parent links; all other session
+    ids name this session; and every working directory and git root is the consumer worktree or its
     registered framework submodule (the #296 rule, resolved through Git, so drive-letter
     case does not matter but another repository still does).
     """
@@ -119,6 +120,7 @@ def validate_transcript(transcript_path, session_id: str, consumer_root: Path, *
         return checked[value]
 
     first = True
+    subagents: set[str] = set()
     with path.open("rb") as stream:
         for line in stream:
             if not line.strip():
@@ -140,14 +142,28 @@ def validate_transcript(transcript_path, session_id: str, consumer_root: Path, *
                 first = False
             inner = data.get("input")
             inner = inner if isinstance(inner, dict) else {}
-            for holder in (data, inner):
-                if "sessionId" in holder:
-                    _require(holder["sessionId"] == session_id, "COPILOT_TRANSCRIPT_SESSION_MISMATCH")
+            if "sessionId" in data:
+                _require(data["sessionId"] == session_id, "COPILOT_TRANSCRIPT_SESSION_MISMATCH")
+            if "sessionId" in inner:
+                inner_id = inner["sessionId"]
+                parent = inner.get("parentAgentId")
+                _require(
+                    inner_id == session_id or (
+                        isinstance(inner_id, str) and record.get("agentId") == inner_id
+                        and inner_id in subagents
+                        and ("agentId" not in inner or inner["agentId"] == inner_id)
+                        and ("parentAgentId" not in inner or (
+                            isinstance(parent, str) and (parent == session_id or parent in subagents)
+                        ))
+                    ), "COPILOT_TRANSCRIPT_SESSION_MISMATCH")
             for holder, keys in ((inner, ("cwd",)), (data, ("workingDirectory",)),
                                  (data.get("context") if isinstance(data.get("context"), dict) else {},
                                   ("cwd", "gitRoot"))):
                 for key in keys:
                     if key in holder:
                         _require(in_consumer(holder[key]), "COPILOT_TRANSCRIPT_REPOSITORY_MISMATCH")
+            agent_id = record.get("agentId")
+            if record.get("type") in ("subagent.configured", "subagent.started") and isinstance(agent_id, str):
+                subagents.add(agent_id)
     _require(not first, "COPILOT_TRANSCRIPT_EMPTY")
     return path
