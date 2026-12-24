@@ -83,6 +83,11 @@ def test_a_subagent_the_transcript_never_introduced_is_refused(repo):
     refused(repo, [prompt(repo), tool(repo)])
 
 
+@pytest.mark.parametrize("kind", ["subagent.completed", "hook.end", "tool.execution_start"])
+def test_only_a_runtime_introduction_record_introduces_a_subagent(repo, kind):
+    refused(repo, [{"type": kind, "agentId": SUB, "data": {}}, tool(repo)])
+
+
 def test_an_introduction_after_the_record_does_not_count(repo):
     refused(repo, [tool(repo), *introduced()])
 
