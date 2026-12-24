@@ -6648,3 +6648,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 26 related test files; 11 cases of test_pre_push_worktree_routing.py fail identically on main without UTF-8 mode and pass with it. 8 of 8 fresh native Codex sessions (chains of 3 and 5) with neutral sealed prompts were PREPARED at the first try, read the previous closeout and were RELEASED; 0 of 2 before. NOT CLAIMED: other Codex versions, a native submodule consumer.
 - Next action: CI on the PR HEAD, then the owner merge decision. After that, adopt it in english-vocab-trainer for the proposed natural product task (#342).
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:af175182b8c4b0ca911e849ca4f1cca5dcb2b833569da5d316ff47b4f2834fda -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `af175182b8c4b0ca911e849ca4f1cca5dcb2b833569da5d316ff47b4f2834fda`
+- Commit binding: `e61831ae582e9179594d4d4e2a5910bb42c7ed67` (bound)
+- Record: A Copilot session that used a subagent can close out again (#376; owner authorized the fix on 2026-12-24). Found in the first native VS Code Gate 3 run: the closeout was prepared but Stop refused it with COPILOT_TRANSCRIPT_SESSION_MISMATCH and the lock stayed OWNED. A foreign input sessionId is accepted only when the record names the same agent and an earlier subagent.configured or subagent.started record in the same transcript introduced it. Implemented by Codex in one dispatch (requested gpt-6.1-terra, medium). Independent review: ACCEPT at e61831ae. Known effect: a prepared closeout can now complete while a background subagent is still running; the old mismatch blocked that by accident.
+- Validation boundary: PASS: 19 new tests, 6 of the first 16 fail without the fix; the owner's real 2026-12-24 transcript replayed with adjusted paths is refused on main and RELEASED with the fix; of 117 real local transcripts 10 changed from refused to accepted and 107 are unchanged. 42 related test files: 5 failures, 3 pass alone and 2 in test_codex_windows_hook_command.py fail identically on main. NOT CLAIMED: a native VS Code Stop on the fixed version.
+- Next action: Open the PR with the Antigravity fix, wait for CI, then the owner merge decision.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:fd1c6abe264aba602f1d379c4f9a5516acfedab284cf343da4a642c146ccc543 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `fd1c6abe264aba602f1d379c4f9a5516acfedab284cf343da4a642c146ccc543`
+- Commit binding: `849d66f830456ad472e6768696528d8aae5ac69e` (bound)
+- Record: Closeout preparation refuses Antigravity sessions before any write and prints a manual handoff command that runs as shown (#376). Antigravity has no event that can release a prepared closeout, so its lock refused every later session with OWNER_CONFLICT. Owner ruling 2026-12-24: Antigravity supports manual handoff only, and Gemini CLI leaves the engineering Gate 3 scope. Implemented by Codex in two dispatches (requested gpt-6.1-terra, medium); the controller copied one identical line into .agents, which the Codex sandbox could not write. Independent review: CHANGES_REQUIRED at 0a414f0f (the printed command broke on spaces and outside the framework folder), ACCEPT at 849d66f8.
+- Validation boundary: PASS: 9 acceptance tests; 46 related test files at the first version (3519 passed, 0 failed); every test file using the preparation or quick closeout tool at 849d66f8 (1140 passed, 4 skipped, 0 failed); replay without a model: main gives OWNER_CONFLICT to a Codex session after Antigravity, the fix lets it prepare. NOT CLAIMED: a native Antigravity session on the fixed version; existing Antigravity locks are not cleared.
+- Next action: Open the PR, wait for CI, then the owner merge decision; after that rerun nothing for Antigravity and verify the VS Code retest.
+- PLAN reconciliation: `not_applicable`

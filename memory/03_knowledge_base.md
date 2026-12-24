@@ -1030,3 +1030,19 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: fd9ad949
 - Test evidence: 3 of 15 acceptance cases fail on main; eight of eight fresh native sessions (chains of three and five) whose prompts never mention `GIT_*` prepared, handed over and released; 0 of 2 did before.
 - Daily record: memory/2026-12-24.md (memory_record, commit fd9ad949)
+
+## CANDIDATE / UNREVIEWED: A Copilot session that used a subagent could not close out (2026-12-24)
+- Root cause: Copilot writes a subagent's hook records into its parent's `events.jsonl` with the subagent's id as `data.input.sessionId`. `validate_transcript` took any other id for another session and refused, so the prepared closeout stayed OWNED.
+- Fix: Accept such an id only when the record's own `agentId` matches and an earlier `subagent.configured` or `subagent.started` record in the same file introduced it. `data.sessionId` must still be the parent.
+- Gotcha: The hook's error text is not stored by Copilot, only "Hook command failed with code 1". Run the read-only checks one by one to find the refusal.
+- Fix commit: e61831ae
+- Test evidence: 19 tests in `tests/test_copilot_subagent_transcript.py`; the real transcript is refused on main and released with the fix.
+- Daily record: memory/2026-12-24.md (memory_record, commit e61831ae)
+
+## CANDIDATE / UNREVIEWED: An Antigravity session kept the closeout lock forever (2026-12-24)
+- Root cause: Preparation accepted any root-bound session, but Antigravity has no event that can release a prepared closeout. Every later session in the project got `OWNER_CONFLICT`.
+- Fix: `_preflight_session` refuses provider `antigravity` before any write and prints the read-only handoff command.
+- Gotcha: A command in an error message needs a test that runs it exactly as printed. The first version failed on spaces and outside the framework folder. Locks taken before this fix are not cleared; releasing one needed the old framework pin.
+- Fix commit: 849d66f8 (first version 0a414f0f)
+- Test evidence: 9 tests in `tests/test_antigravity_closeout_preparation.py`; replayed on main and on the fix.
+- Daily record: memory/2026-12-24.md (memory_record, commit 849d66f8)
