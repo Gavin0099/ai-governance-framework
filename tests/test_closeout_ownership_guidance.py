@@ -102,6 +102,23 @@ def test_checkout_identity_comes_from_the_filesystem_not_from_spelling(consumer,
     assert runtime_bytes(consumer) == before
 
 
+@pytest.mark.parametrize("name", ["git_config_value_1", "G\u0131T_CONFIG_VALUE_1"])
+def test_names_git_would_not_read_leave_the_bundle_incomplete(consumer, tmp_path, monkeypatch, capsys, name):
+    """On case-sensitive hosts Git reads only the exact names."""
+    from governance_tools import prepare_closeout_candidate as preparation
+
+    inputs = tmp_path / "inputs.json"
+    inputs.write_text(json.dumps(INPUT), encoding="utf-8")
+    env = {**environment(), **_codex_sandbox_git_env(consumer)}
+    env[name] = env.pop("GIT_CONFIG_VALUE_1")
+    monkeypatch.setattr(os, "environ", env)
+    code = preparation.main(["--consumer-root", str(consumer), "--framework-root", str(consumer / SUBMODULE),
+                             "--session-id", "session-A", "--input", str(inputs)])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 1 and "Git environment overrides unsupported" in report["error"]
+    assert env[name] and env["GIT_CONFIG_COUNT"] == "2"
+
+
 def test_the_shared_check_used_by_other_platforms_is_unchanged(consumer):
     from runtime_hooks.core._git_environment import unsupported_git_overrides
 
