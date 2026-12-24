@@ -229,3 +229,21 @@ def test_store_lookup_does_not_run_a_powershell_from_the_current_folder(monkeypa
     monkeypatch.setattr(subprocess, "run", lambda argv, **kw: seen.append(argv[0]) or (_ for _ in ()).throw(OSError()))
     assert review_sandbox._store_codex_install() is None
     assert len(seen) == 1 and Path(seen[0]).is_absolute() and Path(seen[0]).is_file()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows executable lookup")
+@pytest.mark.parametrize("cwd", ["repo", "elsewhere"])
+def test_a_codex_inside_the_reviewed_folder_is_never_started(shared_dir, cwd):
+    # Windows looks in the current folder first, and this program would run unsandboxed.
+    repo, elsewhere = shared_dir / "reviewed", shared_dir / "elsewhere"
+    elsewhere.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    here = repo if cwd == "repo" else elsewhere
+    shutil.copyfile(shutil.which("git"), here / "codex.exe")  # harmless stand-in
+    # Some shells switch that lookup off; the default is on.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+    proc = subprocess.run([sys.executable, "-B", str(TOOL), "run", "--repo", str(repo), "--", "git", "--version"],
+                          cwd=here, env=env, capture_output=True, timeout=120)
+    # Either the genuine installation is used, or the run is refused before a start.
+    assert (proc.returncode == 0 and proc.stdout.startswith(b"git version")) or b"Review sandbox" in proc.stderr
+    assert b"is not a git command" not in proc.stderr

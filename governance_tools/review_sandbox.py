@@ -83,12 +83,21 @@ def _store_codex_install() -> str | None:
         return None
 
 
-def _ensure_codex_on_path() -> None:
+def _is_local_launcher(launcher: Path, repo: Path | None) -> bool:
+    cwd = Path.cwd().resolve()
+    for path in (launcher.absolute(), launcher.resolve()):
+        if path.parent == cwd or (repo is not None and path.is_relative_to(repo)):
+            return True
+    return False
+
+
+def _ensure_codex_on_path(repo: Path | None = None) -> None:
     try:
         import os
         import shutil
 
-        if shutil.which("codex"):
+        found = shutil.which("codex")
+        if found and not _is_local_launcher(Path(found), repo):
             return
         install = _store_codex_install()
         if not install:
@@ -134,11 +143,13 @@ def _run(repo: Path, command: list[str]) -> int:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from governance_tools.orchestrator_delivery import _sandbox
 
-        _ensure_codex_on_path()
+        _ensure_codex_on_path(repo)
         executable = shutil.which(command[0])
         if executable is None:
             raise ValueError(f"Command is unavailable: {command[0]}")
         argv = _sandbox(repo, "git", [str(Path(executable).absolute()), *command[1:]], scratch=scratch)
+        if _is_local_launcher(Path(argv[0]), repo):
+            raise ValueError("Refusing a Codex launcher in the reviewed repository or current directory")
         scratch.mkdir(mode=0o700, exist_ok=True)
         env = os.environ.copy()
         env.update(dict.fromkeys(("REVIEW_SCRATCH", "TEMP", "TMP", "TMPDIR"), str(scratch)))

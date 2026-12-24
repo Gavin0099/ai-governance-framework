@@ -323,7 +323,12 @@ _RECOVERY = (
 
 def _runtime_prompt(root: Path) -> Path:
     prompt = root / "governance/SYSTEM_PROMPT.md"
-    return prompt if prompt.is_file() else FRAMEWORK_ROOT / "governance/SYSTEM_PROMPT.md"
+    try:
+        if prompt.is_file():
+            return prompt
+    except OSError:
+        pass
+    return FRAMEWORK_ROOT / "governance/SYSTEM_PROMPT.md"
 
 
 def _emit_session_start(context: str) -> None:
@@ -541,11 +546,12 @@ def main(argv: list[str] | None = None) -> int:
                 and payload.get("source") == "compact"
                 and is_valid_session_id(payload.get("session_id"))
                 and isinstance(payload.get("cwd"), str)):
-            sys.stderr.write("[governance] Claude session_start failed: compact did not finish; only the recovery reminder was sent\n")
             prompt = _runtime_prompt(args.project_root).absolute()
-            _emit_session_start(f"[AI Governance - Claude session lifecycle] identity=NOT_VERIFIED\n"
-                                "This hook did not finish. Treat the session identity as not verified and assume no saved progress.\n"
-                                f"SYSTEM_PROMPT: {prompt.as_posix()}\n\n{_RECOVERY}")
+            context = ("[AI Governance - Claude session lifecycle] identity=NOT_VERIFIED\n"
+                       "This hook did not finish. Treat the session identity as not verified and assume no saved progress.\n"
+                       f"SYSTEM_PROMPT: {prompt.as_posix()}\n\n{_RECOVERY}")
+            _emit_session_start(context)
+            sys.stderr.write("[governance] Claude session_start failed: compact did not finish; only the recovery reminder was sent\n")
             return 0
         sys.stderr.write(f"[governance] Claude {args.event} failed: {exc}\n")
         return 1

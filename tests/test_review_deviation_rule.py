@@ -24,6 +24,6 @@ def test_roles_state_who_reports_who_copies_and_who_counts():
     reviewer, orchestrator = _read(".agent/roles/reviewer.md"), _read(".agent/roles/orchestrator.md")
     assert "Report every departure from the brief, including harmless or reverted writes" in reviewer
     assert "never decides that a departure does not count" in reviewer
-    assert "`## deviations` section unchanged into the published text" in orchestrator
+    assert "`## deviations` section unchanged into the published text. No tool checks this copy." in orchestrator
     assert "counts stay UNKNOWN until someone other than the controller" in orchestrator
     assert "沒有造成影響的事件照樣計入" in _read("PLAN.md")

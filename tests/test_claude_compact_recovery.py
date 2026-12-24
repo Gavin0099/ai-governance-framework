@@ -138,3 +138,22 @@ def test_a_refusal_after_writes_does_not_claim_that_nothing_was_recorded(repo, m
     text = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
     assert_recovery(text)
     assert "identity=NOT_VERIFIED" in text and "othing was recorded" not in text
+
+
+def test_an_unreadable_prompt_file_does_not_lose_the_reminder(repo, tmp_path, monkeypatch, capsys):
+    import io
+    sys.path.insert(0, str(ROOT))
+    from runtime_hooks.adapters.claude_code import session_lifecycle as lc
+    original = Path.is_file
+
+    def is_file(path):
+        if path.name == "SYSTEM_PROMPT.md":
+            raise PermissionError("denied")
+        return original(path)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    payload = json.dumps({"hook_event_name": "SessionStart", "source": "compact", "session_id": SID,
+                          "cwd": str(tmp_path / "gone"), "transcript_path": "t"}).encode()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload)))
+    assert lc.main(["--event", "session_start", "--project-root", str(repo)]) == 0
+    assert_recovery(json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"])
