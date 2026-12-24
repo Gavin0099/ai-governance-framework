@@ -268,3 +268,46 @@ def test_a_local_codex_that_links_elsewhere_is_never_started(shared_dir, monkeyp
     monkeypatch.setattr(subprocess, "run", lambda argv, **k: started.append(argv) or subprocess.CompletedProcess(argv, 0))
     assert review_sandbox._run(repo, ["git", "--version"]) == 1
     assert started == [] and "Review sandbox" in capsys.readouterr().err
+
+
+def _link_dir(link, target):
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("entry", ["plain", "linked", "parent linked", "repo through a link", "relative", "current folder"])
+def test_the_reviewed_folder_is_not_searched_for_the_launcher(shared_dir, monkeypatch, entry):
+    # Judging one found path missed other names and links; so nothing there may be found at all.
+    monkeypatch.syspath_prepend(str(ROOT))
+    from governance_tools import orchestrator_delivery, review_sandbox
+    repo, here, trusted, outside = (shared_dir / n for n in ("reviewed", "here", "trusted", "outside"))
+    for folder in (repo / "plain", here, trusted, outside / "sub"):
+        folder.mkdir(parents=True)
+    _link_dir(repo / "linked", outside)
+    _link_dir(shared_dir / "alias", repo)
+    names = ["codex.cmd", "codex.exe", "codex"]
+    bad = {"plain": repo / "plain", "linked": repo / "linked", "parent linked": repo / "linked/sub",
+           "repo through a link": shared_dir / "alias/linked", "relative": Path("../reviewed/plain"),
+           "current folder": here}[entry]
+    monkeypatch.chdir(here)
+    for folder in (bad, trusted):
+        for name in names[1:] if folder == trusted else names:
+            shutil.copyfile(sys.executable, folder / name)
+            (folder / name).chmod(0o755)
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bad), str(trusted), str(bad), os.environ["PATH"]]))
+    monkeypatch.setattr(review_sandbox, "_store_codex_install", lambda: None)
+    seen = {}
+
+    def sandbox(*args, **kwargs):
+        seen.update({name: shutil.which(name) for name in ("codex.cmd", "codex")})
+        return [str(trusted / "codex.exe")]
+
+    monkeypatch.setattr(orchestrator_delivery, "_sandbox", sandbox)
+    monkeypatch.setattr(subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(argv, 0))
+    assert review_sandbox._run(repo, ["git", "--version"]) == 0
+    assert Path(seen["codex"]).parent == trusted
+    for found in filter(None, seen.values()):
+        assert not Path(found).absolute().is_relative_to(shared_dir) or Path(found).parent == trusted

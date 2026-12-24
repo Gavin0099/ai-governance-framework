@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -63,7 +64,6 @@ def _store_codex_install() -> str | None:
         return None
 
     try:
-        import os
         import subprocess
 
         powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -83,27 +83,41 @@ def _store_codex_install() -> str | None:
         return None
 
 
-def _is_local_launcher(launcher: Path, repo: Path | None) -> bool:
-    cwd = Path.cwd().resolve()
-    for path in (launcher.parent.resolve() / launcher.name, launcher.resolve()):
-        if path.parent == cwd or (repo is not None and path.is_relative_to(repo)):
-            return True
-    return False
+def _is_repo(path: Path, repo: Path) -> bool:
+    try:
+        return path.resolve(strict=True) == repo
+    except (OSError, RuntimeError):
+        return False  # The repository is readable, so an unreadable folder is another one.
+
+
+def _exclude_directory(path: Path, repo: Path | None, cwd: Path) -> bool:
+    if not path.is_absolute():
+        return True
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return resolved == cwd or (repo is not None and (
+        resolved.is_relative_to(repo) or any(_is_repo(parent, repo) for parent in path.parents)))
+
+
+def _is_local_launcher(launcher: Path, repo: Path, cwd: Path) -> bool:
+    return (_exclude_directory(launcher.parent, repo, cwd)
+            or _exclude_directory(launcher.resolve(strict=True).parent, repo, cwd))
 
 
 def _ensure_codex_on_path(repo: Path | None = None) -> None:
     try:
-        import os
         import shutil
 
-        found = shutil.which("codex")
-        if found and not _is_local_launcher(Path(found), repo):
+        if shutil.which("codex"):
             return
         install = _store_codex_install()
         if not install:
             return
         codex_dir = Path(install) / "app" / "resources"
-        if (codex_dir / "codex.exe").is_file():
+        if (not _exclude_directory(codex_dir, repo, Path.cwd().resolve())
+                and (codex_dir / "codex.exe").is_file()):
             current_path = os.environ.get("PATH")
             os.environ["PATH"] = os.pathsep.join([str(codex_dir), current_path] if current_path else [str(codex_dir)])
     except Exception:
@@ -114,7 +128,6 @@ def _ensure_codex_on_path(repo: Path | None = None) -> None:
 def _run(repo: Path, command: list[str]) -> int:
     try:
         import hashlib
-        import os
         import shutil
         import subprocess
 
@@ -143,15 +156,21 @@ def _run(repo: Path, command: list[str]) -> int:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from governance_tools.orchestrator_delivery import _sandbox
 
+        cwd = Path.cwd().resolve(strict=True)
+        os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+        os.environ["PATH"] = os.pathsep.join(
+            entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+            if not _exclude_directory(Path(entry), repo, cwd)
+        )
         _ensure_codex_on_path(repo)
         launcher = shutil.which("codex")
-        if launcher is not None and _is_local_launcher(Path(launcher), repo):
+        if launcher is not None and _is_local_launcher(Path(launcher), repo, cwd):
             raise ValueError("Refusing a Codex launcher in the reviewed repository or current directory")
         executable = shutil.which(command[0])
         if executable is None:
             raise ValueError(f"Command is unavailable: {command[0]}")
         argv = _sandbox(repo, "git", [str(Path(executable).absolute()), *command[1:]], scratch=scratch)
-        if _is_local_launcher(Path(argv[0]), repo):
+        if _is_local_launcher(Path(argv[0]), repo, cwd):
             raise ValueError("Refusing a Codex launcher in the reviewed repository or current directory")
         scratch.mkdir(mode=0o700, exist_ok=True)
         env = os.environ.copy()
