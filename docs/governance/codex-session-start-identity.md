@@ -234,8 +234,12 @@ closeout. Claude Code's `Stop` fires after every response.
   `GIT_SEQUENCE_EDITOR`, `GIT_PAGER`) are tolerated and dropped from every child
   Git environment: they name a program Git may launch, cannot redirect what Git
   reads, and an agent harness sets `GIT_EDITOR` unconditionally, which made the
-  declared command impossible to run as declared (#257). Every other `GIT_*` name
-  is still rejected before any runtime write.
+  declared command impossible to run as declared (#257). Codex on Windows also
+  injects `safe.directory` entries for its own checkout into every sandboxed
+  command. `prepare_closeout_candidate.py` drops a bundle that names only the
+  consumer root (optionally followed by `/*`) and never uses it: trust still has
+  to come from the process `HOME` (#327). Every other `GIT_*` name, apart from the
+  shared host hardening allowlist, is still rejected before any runtime write.
 
 ## Event boundary and evidence
 
