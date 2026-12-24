@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-25: R7 sandbox and Claude hook fixes validated locally (267 passed, 5 skipped). Baseline f684f788; fix commit pending. Native Codex child execution blocked by the host. <!-- memory_record_projection:active-task-summary:3202eb4a5c3926967ee7c1199de729cf00627fc707563da01c226d04295494be -->
+- 2026-12-25: independent review of main f684f788 found that a Codex-trusted project could widen the review sandbox. Branch fix/r7-review-sandbox (35152372) fixes it (#342) and awaits review and the owner merge decision; G3-04 stays on HOLD until the dark mode case is counted <!-- memory_record_projection:active-task-summary:29659ae858558328b7e1c02fa8e3c22f516f2d4ca6cbda7dab07603e09a31b75 -->
