@@ -12,7 +12,7 @@ import sys
 import pytest
 
 from tests.test_prepare_closeout_candidate import (  # noqa: F401 - fixtures
-    FRAMEWORK, _isolate_inherited_git_env, consumer, environment, framework_source, invoke, owner,
+    FRAMEWORK, SUBMODULE, _isolate_inherited_git_env, consumer, environment, framework_source, invoke, owner,
     runtime_bytes, script, start,
 )
 
@@ -52,6 +52,10 @@ def test_the_printed_handoff_command_runs_as_printed_from_the_project(consumer, 
     assert command.endswith(HANDOFF), error
     # Backslashes are eaten by a POSIX shell; quoting must survive both shells.
     assert "\\" not in command and root.as_posix() in shlex.split(command), command
+    # The fixture's framework is a subset; a real checkout has the tool the command names.
+    for folder_name in ("governance_tools", "runtime_hooks"):
+        shutil.copytree(FRAMEWORK / folder_name, root / SUBMODULE / folder_name, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
     shell = ["powershell", "-NoProfile", "-Command"] if os.name == "nt" else ["sh", "-c"]
     done = subprocess.run([*shell, command], cwd=root, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=60, env=environment())
