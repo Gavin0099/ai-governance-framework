@@ -91,7 +91,6 @@ _CREATION_PATTERN = re.compile(
 )
 
 
-
 def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> tuple[str, str]:
     """Use explicit task kinds, then conservative text heuristics, without a model.
 
@@ -113,7 +112,7 @@ def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> 
         tier = next((tier for tier, kinds in _KINDS.items() if label in kinds), None)
         tier = tier or next((tier for tier, pattern in _PATTERNS if re.search(pattern, description)), None)
         # Creation requests that also mention test execution require model work.
-        if kind is None and label not in _KINDS["T0"] and tier == "T0" and _CREATION_PATTERN.search(description):
+        if label not in _KINDS["T0"] and tier == "T0" and _CREATION_PATTERN.search(description):
             tier = "T2"
         if tier is None and re.fullmatch(r"(?:calculate|compute)\s+[\d\s.+*/%()=-]+[?.]?", description):
             tier = "T0"
