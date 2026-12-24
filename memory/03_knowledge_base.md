@@ -1014,3 +1014,11 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: d546d45a
 - Test evidence: 3 of 8 new tests failed before; wrong-repo trust, `GIT_DIR` and `core.hooksPath` are still refused in the real sandbox.
 - Daily record: memory/2026-12-24.md (memory_record, commit d546d45a)
+
+## CANDIDATE / UNREVIEWED: A mention of pytest decided the tier of a feature request (2026-12-24)
+- Root cause: The first matching text pattern wins and no pattern covered creating something, so "add input validation then run pytest" matched only the test-run rule and got T0, meaning no model.
+- Fix: After a T0 text result, a request to create (新增, 建立, 加入, add, create) raises it to T2. English verbs count only where an instruction starts; creating a commit or branch stays T0.
+- Gotcha: The first version matched the verb anywhere and raised `run pytest -k create`. Say where a verb counts instead of listing exclusions. Unusual wording ("Now add X", 不可新增) can still go either way; do not grow this into a grammar parser.
+- Fix commit: aeb2d2a2
+- Test evidence: 60 acceptance cases; 18 fail with the rule disabled. 22 of 930021 repository lines changed tier, all upwards.
+- Daily record: memory/2026-12-24.md (memory_record, commit aeb2d2a2)

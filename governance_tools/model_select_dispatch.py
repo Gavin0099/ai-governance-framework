@@ -83,6 +83,15 @@ _USAGE_ALIASES = {
     "cost_usd": ("cost_usd", "total_cost_usd"),
     "duration_ms": ("duration_ms",),
 }
+_CREATION_PATTERN = re.compile(
+    r"(?:"
+    r"(?<!不)(?<!勿)(?<!已)(?<!不要)(?<!不得)(?<!不需)(?<!不用)(?<!無需)"
+    r"(?:新增(?!的)|建立|加入)"
+    r"|(?:^\s*|[.,;:!?\n][^\S\n]*|\b(?:please|then|and|also|to|you|first) )"
+    r"(?:add|create)\b"
+    r")(?!\s*(?:(?:a|an|the|new|git|一個|新)\s*)*"
+    r"(?:commits|commit|branches|branch|分支|提交)(?=$|-(?!\w)|[^\w\s-]|\s*(?:後|並|再|然後|接著)|\s+(?:and|then)\b))"
+)
 
 
 def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> tuple[str, str]:
@@ -105,6 +114,9 @@ def classify_task_tier(task_description, *, task_kind=None, risk_level=None) -> 
         label = re.sub(r"[-\s]+", "_", description.strip())
         tier = next((tier for tier, kinds in _KINDS.items() if label in kinds), None)
         tier = tier or next((tier for tier, pattern in _PATTERNS if re.search(pattern, description)), None)
+        # Creation requests that also mention test execution require model work.
+        if label not in _KINDS["T0"] and tier == "T0" and _CREATION_PATTERN.search(description):
+            tier = "T2"
         if tier is None and re.fullmatch(r"(?:calculate|compute)\s+[\d\s.+*/%()=-]+[?.]?", description):
             tier = "T0"
         if tier is None and re.fullmatch(r"[\d\s.+*/%()=-]+", description) and re.search(r"\d", description):
