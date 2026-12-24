@@ -84,10 +84,13 @@ _USAGE_ALIASES = {
     "duration_ms": ("duration_ms",),
 }
 _CREATION_PATTERN = re.compile(
-    r"(?<!不要)(?<!已)(?<!git )(?<!don't )(?<!do not )"
-    r"(?:新增(?!的)|建立|加入|\b(?:add|create)\b)"
-    r"(?!\s*(?:(?:a|an|the|new|一個)\s*)*"
-    r"(?:commit|branch|分支|提交)(?=$|-(?!\w)|[^\w\s-]|\s*(?:後|並|再|然後|接著)|\s+(?:and|then)\b))"
+    r"(?:"
+    r"(?<!不)(?<!勿)(?<!已)(?<!不要)(?<!不得)(?<!不需)(?<!不用)(?<!無需)"
+    r"(?:新增(?!的)|建立|加入)"
+    r"|(?:^\s*|[.,;:!?\n][^\S\n]*|\b(?:please|then|and|also|to|you|first) )"
+    r"(?:add|create)\b"
+    r")(?!\s*(?:(?:a|an|the|new|git|一個|新)\s*)*"
+    r"(?:commits|commit|branches|branch|分支|提交)(?=$|-(?!\w)|[^\w\s-]|\s*(?:後|並|再|然後|接著)|\s+(?:and|then)\b))"
 )
 
 
