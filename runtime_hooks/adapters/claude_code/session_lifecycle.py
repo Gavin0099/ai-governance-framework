@@ -313,6 +313,25 @@ def _owner_note(root: Path, sid: str) -> str | None:
     return None
 
 
+_RECOVERY = (
+    "[Context Recovery Required]\n"
+    "Before acting or emitting a [Governance Contract], verify the Git worktree against the "
+    "authorized task, reload governance/SYSTEM_PROMPT.md (see 2.2.1), recheck the PLAN.md "
+    "boundary and memory/01_active_task.md, and measure context pressure."
+)
+
+
+def _runtime_prompt(root: Path) -> Path:
+    prompt = root / "governance/SYSTEM_PROMPT.md"
+    return prompt if prompt.is_file() else FRAMEWORK_ROOT / "governance/SYSTEM_PROMPT.md"
+
+
+def _emit_session_start(context: str) -> None:
+    # ASCII-only JSON: valid whatever the console code page (e.g. cp950).
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                             "additionalContext": context}}, ensure_ascii=True))
+
+
 def _runtime_digest(root: Path, sid: str) -> str:
     """Measure startup facts; this hint never establishes read or gate evidence."""
     memory = "memory/01_active_task.md"
@@ -340,10 +359,7 @@ def _runtime_digest(root: Path, sid: str) -> str:
         except ValueError:  # Different Windows drives require an absolute path.
             return path.as_posix()
 
-    prompt = root / "governance/SYSTEM_PROMPT.md"
-    if not prompt.is_file():
-        prompt = FRAMEWORK_ROOT / "governance/SYSTEM_PROMPT.md"
-    details = [f"SYSTEM_PROMPT: {relative(prompt)}"]
+    details = [f"SYSTEM_PROMPT: {relative(_runtime_prompt(root))}"]
     if (FRAMEWORK_ROOT / "governance_tools/quick_closeout.py").is_file():
         command = "python " + shlex.join([
             relative(FRAMEWORK_ROOT / "governance_tools/quick_closeout.py"),
@@ -394,6 +410,8 @@ def _context(root: Path, sid: str, source: str, binding: str, readback: dict[str
     if binding == "root_bound":
         lines += [f"Runtime paths/command are relative to {root.as_posix()}; "
                   "replace <intent>/<summary> with factual task text.", _runtime_digest(root, sid)]
+    if source in CONTINUING_SOURCES:
+        lines.extend(("", _RECOVERY))
     return "\n".join(lines)
 
 
@@ -470,6 +488,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    payload = None
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
         if args.event == "session_start":
@@ -511,15 +530,23 @@ def main(argv: list[str] | None = None) -> int:
                     print(json.dumps(result), file=sys.stderr)
                 except OSError:
                     pass
-            # ASCII-only JSON: valid whatever the console code page (e.g. cp950).
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                                     "additionalContext": additional_context}},
-                             ensure_ascii=True))
+            _emit_session_start(additional_context)
         else:
             session_end(payload, args.project_root)
         return 0
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         # Visible, never exit 2: these hooks must not steer Claude.
+        if (args.event == "session_start" and isinstance(payload, dict)
+                and payload.get("hook_event_name") == "SessionStart"
+                and payload.get("source") == "compact"
+                and is_valid_session_id(payload.get("session_id"))
+                and isinstance(payload.get("cwd"), str)):
+            sys.stderr.write("[governance] Claude session_start failed: compact did not finish; only the recovery reminder was sent\n")
+            prompt = _runtime_prompt(args.project_root).absolute()
+            _emit_session_start(f"[AI Governance - Claude session lifecycle] identity=NOT_VERIFIED\n"
+                                "This hook did not finish. Treat the session identity as not verified and assume no saved progress.\n"
+                                f"SYSTEM_PROMPT: {prompt.as_posix()}\n\n{_RECOVERY}")
+            return 0
         sys.stderr.write(f"[governance] Claude {args.event} failed: {exc}\n")
         return 1
 
