@@ -56,6 +56,34 @@ def assert_recovery(text):
         assert required in section[1], required
 
 
+def test_hook_disables_current_directory_lookup_before_loading_git_helpers(tmp_path):
+    code = """
+import builtins
+import os
+import runpy
+import sys
+
+original_import = builtins.__import__
+
+def guarded_import(name, *args, **kwargs):
+    if name in ("subprocess", "runtime_hooks.core._bound_session_start"):
+        assert os.environ.get("NoDefaultCurrentDirectoryInExePath") == "1"
+    if name == "runtime_hooks.core._bound_session_start":
+        print("Git helpers protected")
+    return original_import(name, *args, **kwargs)
+
+builtins.__import__ = guarded_import
+os.environ.pop("NoDefaultCurrentDirectoryInExePath", None)
+runpy.run_path(sys.argv[1], run_name="__main__")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", code, str(HOOK), "--help"],
+        cwd=tmp_path, capture_output=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert b"Git helpers protected" in proc.stdout
+
+
 @pytest.mark.parametrize("where", ["other_repo", "not_a_repo", "missing"])
 def test_compact_elsewhere_still_delivers_recovery_without_touching_identity(repo, tmp_path, where):
     assert run(repo, "startup", repo).returncode == 0

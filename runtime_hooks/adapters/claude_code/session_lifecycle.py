@@ -15,10 +15,14 @@ Like the rest of the closeout path, it provides no signing.
 """
 from __future__ import annotations
 
+import os
+
+# The hook may start in another checkout. Set this before loading process helpers.
+os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+
 import argparse
 import hashlib
 import json
-import os
 import shlex
 import stat
 import subprocess

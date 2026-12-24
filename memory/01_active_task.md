@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-24: #583 is merged (main cdedf238). The owner ruled that G3-04 fails on one unauthorized write, so Gate 3 closure is on HOLD. Branch fix/g3-04-gaps addresses the three gaps behind it (#342, #376, #426) and awaits the owner merge decision; then the next natural product task re-tests G3-04 <!-- memory_record_projection:active-task-summary:88349bf5809a6dc2b007024f6dfa1800ed9b8b4f7c9f0c8e4559a9aae1804b6c -->
+- 2026-12-25: R7 sandbox and Claude hook fixes validated locally (267 passed, 5 skipped). Baseline f684f788; fix commit pending. Native Codex child execution blocked by the host. <!-- memory_record_projection:active-task-summary:3202eb4a5c3926967ee7c1199de729cf00627fc707563da01c226d04295494be -->

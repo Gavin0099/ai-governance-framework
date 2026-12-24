@@ -574,6 +574,33 @@ def test_t0_scratch_profile_grants_write_to_one_directory_only(monkeypatch, tmp_
     assert ":read-only" not in argv[argv.index("--permission-profile") + 1]
 
 
+@pytest.mark.parametrize("writable_scratch", [False, True])
+def test_sandbox_disables_project_config_before_selecting_permissions(monkeypatch, tmp_path, writable_scratch):
+    import tomllib
+
+    from governance_tools import orchestrator_dispatch
+
+    launcher = tmp_path / "codex.exe"
+    launcher.touch()
+    monkeypatch.setattr(orchestrator_dispatch, "_cli", lambda name: str(launcher))
+    repo = tmp_path / "Reviewed copy.v1"
+    repo.mkdir()
+    scratch = tmp_path / "scratch" if writable_scratch else None
+    argv = delivery._sandbox(repo, "git", scratch=scratch)
+    options = argv[2:argv.index("--")]
+    config = [value for flag, value in zip(options, options[1:]) if flag == "-c"]
+    config = tomllib.loads("\n".join(config))
+    assert config["project_root_markers"] == []
+    trust_key = str(repo.resolve())
+    if os.name == "nt":
+        trust_key = trust_key.lower()
+    assert config["projects"] == {trust_key: {"trust_level": "untrusted"}}
+    assert options[options.index("--cd") + 1] == str(repo)
+    assert options[options.index("--permission-profile") + 1] == (
+        delivery._T0_SCRATCH_PROFILE if writable_scratch else ":read-only"
+    )
+
+
 def test_t0_scratch_points_temp_variables_at_the_granted_directory(monkeypatch, tmp_path):
     seen = {}
 
