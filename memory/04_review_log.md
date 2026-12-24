@@ -6604,3 +6604,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 1352 passed, 2 skipped, 0 failed in 17 test files that use the dispatcher
 - Next action: CI on the final HEAD, then owner merge decision for PR 579.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:f554768abbe1d22c458b38ae6d841d4ee87fc7f3f8282d6d79b979bb8b68ab1f -->
+### Canonical memory checkpoint — cli-20261224-010500
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `f554768abbe1d22c458b38ae6d841d4ee87fc7f3f8282d6d79b979bb8b68ab1f`
+- Commit binding: `f547e74ac53a96c6036f802309b99bc35182e3a8` (bound)
+- Record: Session start now tells a continuing session to read the delivered closeout first (#327). Without the line, native Codex sessions received the path but 0 of 3 opened it; with it 3 of 3 did. On candidate 853afeac two blind chains passed all 8 native generations (A-B-C and A-B-C-D-E): previous closeout read, answers correct, RELEASED each time. Codex review HINT03 ACCEPT 69772628; independent review ACCEPT 853afeac.
+- Validation boundary: PASS: 32 related test files on the combined change; 2 first-generation runs without the clearing instruction stopped safely with no closeout and stay in the count
+- Next action: CI on the PR HEAD, then the owner merge decision.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:57978fba90ed6e8255ac1a982b0838263d797c324b42c3f145ec77a255104343 -->
+### Canonical memory checkpoint — cli-20261224-013000
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `57978fba90ed6e8255ac1a982b0838263d797c324b42c3f145ec77a255104343`
+- Commit binding: `4c5066a2e5c21d3c8222f070dce5f6d07e372ef3` (bound)
+- Record: Second independent check of PR 580: later commits touch only tests and memory; 8 of 8 native generations confirmed from raw logs, as assisted passes because the prompts were resealed with a clearing step after 2 of 2 natural first generations stopped. One test gap (a checkpoint could gain the hint unnoticed) was proven by mutation and is now closed.
+- Validation boundary: PASS: 133 memory delivery tests; the mutated guard now fails the new test
+- Next action: CI on the final HEAD, then the owner merge decision for PR 580.
+- PLAN reconciliation: `not_applicable`

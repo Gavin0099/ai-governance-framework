@@ -345,6 +345,10 @@ def _project(root: Path, source: dict, max_chars: int, task_paths: set[str] | No
         "pressure: " + source["pressure"], f"verified_path_count: {len(existing)}",
     ]
     # Drop an optional citation as a unit. Never truncate a timestamp or commit.
+    if source["source"] == "canonical_closeout" and task_paths is None and paths:
+        payload = "\n".join([*fields, "verified_paths: " + json.dumps(paths), "path_use: when continuing earlier work, read this file first; it records that work and any decisions for the next step"])
+        if len(payload) <= max_chars:
+            return payload
     for citations in (paths, []):
         payload = "\n".join([*fields, "verified_paths: " + json.dumps(citations)])
         if len(payload) <= max_chars:

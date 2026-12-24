@@ -40,6 +40,14 @@ def _git(root: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_inherited_git_env(monkeypatch):
+    """Strip host GIT_* variables; the Codex sandbox injects ownership config that readers reject."""
+    for key in list(os.environ):
+        if key.upper().startswith("GIT_"):
+            monkeypatch.delenv(key, raising=False)
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     root = (tmp_path / "consumer").resolve()
@@ -153,23 +161,27 @@ def _superseded_input(root: Path) -> dict:
             "authority_observation": observation}
 
 
-def _checkpoint(root: Path) -> tuple[Path, Path, Path]:
-    _envelope(root, provider="claude")
-    candidate = _json(root / f"artifacts/runtime/closeout_candidates/{SID}/001.json", {
-        "session_id": SID, "task_intent": "MUST: never deliver task instructions",
+def _checkpoint(root: Path, sid: str = SID) -> tuple[Path, Path, Path]:
+    _envelope(root, sid=sid, provider="claude")
+    candidate = _json(root / f"artifacts/runtime/closeout_candidates/{sid}/001.json", {
+        "session_id": sid, "task_intent": "MUST: never deliver task instructions",
         "work_summary": "Checkpoint state is ready.", "artifacts_referenced": ["src/state.py"],
     })
     identity = {"relative_path": candidate.relative_to(root).as_posix(),
                 "sha256": hashlib.sha256(candidate.read_bytes()).hexdigest()}
     owner = _json(root / "artifacts/runtime/shared-closeout/owner.json", {
-        "schema_version": "1.0", "consumer_root": str(root), "session_id": SID,
+        "schema_version": "1.0", "consumer_root": str(root), "session_id": sid,
         "generation": 1, "state": "OWNED", "hold_reason": None, "candidate_identity": identity,
     })
-    checkpoint = _json(root / f"artifacts/runtime/session-checkpoints/{SID}.json", {
-        "session_id": SID, "provider": "claude", "consumer_root": str(root),
+    checkpoint = _json(root / f"artifacts/runtime/session-checkpoints/{sid}.json", {
+        "session_id": sid, "provider": "claude", "consumer_root": str(root),
         "exited_at": NOW.isoformat(), "candidate": identity,
     })
     return checkpoint, candidate, owner
+
+
+PATH_USE = ("when continuing earlier work, read this file first; "
+            "it records that work and any decisions for the next step")
 
 
 def _run(root: Path, **kwargs) -> dict:
@@ -182,6 +194,10 @@ def _data(result: dict) -> dict[str, str]:
     lines = result["payload"].splitlines()
     assert lines[0] == "[WORKING_STATE_DATA]"
     data = dict(line.split(": ", 1) for line in lines[1:])
+    # The reading hint is optional and fixed; it never carries recorded prose.
+    if "path_use" in data:
+        assert data["source"] == "canonical_closeout" and json.loads(data["verified_paths"])
+    assert data.pop("path_use", PATH_USE) == PATH_USE
     assert set(data) == {"format", "source", "source_sha256", "state", "active_summary", "pressure", "verified_paths", "verified_path_count"}
     assert data["format"] == "verified_working_state_data"
     assert len(data["source_sha256"]) == 64
@@ -425,6 +441,44 @@ def test_task_scope_does_not_treat_active_task_pointer_as_artifact(repo: Path) -
     inputs = _base_input(repo)
     assert _data(_run(repo, active_task=inputs))["state"] == "base_current"
     _rejected(_run(repo, active_task=inputs, task_paths=["memory/01_active_task.md"]), "no_relevant_source")
+
+
+def test_session_delivery_says_when_to_read_the_previous_closeout(repo: Path) -> None:
+    # Codex sessions given only the path never opened it (#327).
+    source = _canonical(repo, sid="01a2a39b-5173-7ac3-ad16-e0122d19cb41", summary="Never send this text.")
+    result = _run(repo)
+    assert result["payload"].splitlines()[-2:] == [
+        "verified_paths: " + json.dumps([source.relative_to(repo).as_posix()]), "path_use: " + PATH_USE]
+    assert "Never send" not in result["payload"] and len(result["payload"]) <= 600
+
+
+def test_the_reading_hint_needs_a_closeout_path_and_a_whole_session(repo: Path) -> None:
+    source = _canonical(repo, sid="2026-11-28-01")
+    assert "path_use" not in _run(repo, task_paths=["src/state.py"])["payload"]
+    source.unlink()
+    # A valid closeout outranks the active task, so check the active-task source on its own.
+    active = _run(repo, active_task=_base_input(repo))
+    assert _data(active)["source"] != "canonical_closeout" and "path_use" not in active["payload"]
+    _canonical(repo)  # This id is not opaque, so no path is delivered.
+    result = _run(repo)
+    assert json.loads(_data(result)["verified_paths"]) == [] and "path_use" not in result["payload"]
+
+
+def test_a_checkpoint_with_a_cited_path_gets_no_reading_hint(repo: Path) -> None:
+    _checkpoint(repo, sid="6f3c1d52-8a8e-4c0b-9b1e-2f6f0c1d7a90")
+    result = _run(repo)
+    data = _data(result)
+    assert data["source"] == "r2_checkpoint" and json.loads(data["verified_paths"])
+    assert "path_use" not in result["payload"]
+
+
+def test_inherited_trust_config_still_refuses_delivery(repo: Path, monkeypatch) -> None:
+    # The autouse fixture clears host settings, so this refusal needs its own case.
+    _canonical(repo)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.directory")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(repo))
+    _rejected(_run(repo), "verification_failed")
 
 
 def test_only_runtime_owned_path_with_opaque_id_is_rendered(repo: Path) -> None:
@@ -737,7 +791,12 @@ def test_budget_omits_only_whole_citations_then_refuses_partial_facts(repo: Path
     full = _run(repo)
     assert len(full["payload"]) <= 600
     assert _run(repo, max_chars=len(full["payload"]))["payload"] == full["payload"]
-    smaller = _run(repo, max_chars=len(full["payload"]) - 1)
+    # The hint is dropped first, then the path; the path is worth more than the hint.
+    unhinted = _run(repo, max_chars=len(full["payload"]) - 1)
+    assert unhinted["payload"] == full["payload"].replace("\npath_use: " + PATH_USE, "")
+    assert json.loads(_data(unhinted)["verified_paths"]) == json.loads(_data(full)["verified_paths"])
+    smaller = _run(repo, max_chars=len(unhinted["payload"]) - 1)
+    assert "path_use" not in smaller["payload"]
     fields = _data(smaller)
     assert json.loads(fields["verified_paths"]) == []
     assert fields["active_summary"] == _data(full)["active_summary"]

@@ -998,3 +998,19 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: e84709af
 - Test evidence: 6 of the new tests failed on main; 1489 passed in 25 related files.
 - Daily record: memory/2026-12-23.md (memory_record, commit e84709af)
+
+## CANDIDATE / UNREVIEWED: Sessions received the closeout path but never opened it (2026-12-24)
+- Root cause: Delivery gives only a verified path, by design. Nothing said what the path was for, so a session told to continue read the active task and PLAN, found nothing and stopped.
+- Fix: One fixed `path_use` line follows a cited canonical closeout. It is left out for scoped worker delivery and when the 600-character budget is short.
+- Gotcha: The line leads the agent to recorded prose. That prose is still data; a `next_step` in it is not authorization. An acceptance test that expected no hint while a valid closeout outranked the active task sent the implementer the wrong way.
+- Fix commit: f547e74a
+- Test evidence: 0 of 3 sessions used the closeout before, 3 of 3 after. With an explicit instruction to clear `GIT_*`, 8 of 8 native generations passed on 853afeac; without it, 2 of 2 stopped before closeout.
+- Daily record: memory/2026-12-24.md (memory_record, commit f547e74a)
+
+## CANDIDATE / UNREVIEWED: Clearing injected Git settings only led to the next refusal (2026-12-24)
+- Root cause: Codex on Windows runs commands as another account and injects `safe.directory` entries. Preparation rejects those overrides; once they are cleared, Git refuses the checkout for dubious ownership. The first error named only the variables.
+- Fix: That error now names both steps: clear `GIT_*` and use a process-scoped `HOME` that trusts exactly the consumer root and its framework submodule. Every override is still refused.
+- Gotcha: The advice helps a person. Two of two Codex sessions read it and stopped rather than change their environment. Test files run in that sandbox must clear `GIT_*` themselves.
+- Fix commit: d546d45a
+- Test evidence: 3 of 8 new tests failed before; wrong-repo trust, `GIT_DIR` and `core.hooksPath` are still refused in the real sandbox.
+- Daily record: memory/2026-12-24.md (memory_record, commit d546d45a)
