@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from typing import Any
@@ -268,10 +269,11 @@ def render_inputs(value: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
 
 def _preflight_session(root: Path, session_id: str) -> None:
     ownership._identity(root, session_id)
-    envelope = ownership.read_session_envelope(session_id, root)
+    envelope = ownership.read_session_envelope(session_id, root) or {}
     _require(envelope.get("provider") != "antigravity",
-             "Antigravity has no formal closeout; use python -m governance_tools.manage_agent_closeout "
-             f"--project-root {root} handoff --agent antigravity --session-id {session_id}")
+             "Antigravity has no formal closeout; use python "
+             f"{shlex.quote((Path(__file__).resolve().parent / 'manage_agent_closeout.py').as_posix())} "
+             f"--project-root {shlex.quote(root.as_posix())} handoff --agent antigravity --session-id {session_id}")
     _require(not ownership._completion(root, session_id), "consumed session cannot prepare")
 
 
