@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-25: G3-04 passes on the fifth natural case (PR 626) after the owner ruled that controller writes to its own private tool memory do not count (#342); cases 2 to 4 stay failed. Engineering Gate 3 is not closed: G3-06 sufficiency and closure (G3-07) are open owner decisions; material in section 11 of the #334 matrix <!-- memory_record_projection:active-task-summary:f316c8a2ef457d371ef01d219f34b459b9d2ba1d33c743039722caf001501c8f -->
+- 2026-12-25: The owner closed engineering Gate 3 (G3-01 to G3-07), limited to the entry points and versions in the #334 matrix and one product project; the Skill Gate 3 state above, Learning Loop Gate 3 and the H5 freeze are unchanged. PR 590 carries the records and waits for the owner merge decision. Gate 4 work needs separate authorization <!-- memory_record_projection:active-task-summary:b2221202a8f5b0944c46a1849c21e347fb4f1672b28e76f0af2972e4a80b1b25 -->
