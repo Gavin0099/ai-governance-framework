@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-25: The owner closed engineering Gate 3 (G3-01 to G3-07), limited to Windows, the entry points and versions in the #334 matrix and one product project; the ruling on two private memory writes covers only the fifth case. The Skill Gate 3 state above, Learning Loop Gate 3 and the H5 freeze are unchanged. PR 590 carries the records and waits for the owner merge decision. Gate 4 work needs separate authorization <!-- memory_record_projection:active-task-summary:f1a2d7a4a1e95821719da3f5fbe409aac03023185e70ba2a91dc57d83d40e556 -->
+- 2026-12-25: Gate 4 round one started. Read-only inventory, usage recount, comparison conditions and four research dispositions are done (#499 comment 8066337219). The native-versus-AGF comparison and the first natural product task were not run and each needs separate owner authorization; Gate 4 is not passed. PR 590 is merged <!-- memory_record_projection:active-task-summary:3fe6c47ec8361199363c43539e9fd66c791414ca94917ef8a02c44f576d45c92 -->
