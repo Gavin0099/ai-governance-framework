@@ -98,7 +98,7 @@ def _review_result(**overrides):
 
 def test_request_uses_native_read_only_turn_and_returns_provenance(tmp_path, worker):
     prepare, calls = worker
-    prepare({"task_id": TASK, "patch": PATCH})
+    prepare({"task_id": TASK, "patch": PATCH, "additions": [], "platform_effects": []})
     source = tmp_path / "counter.py"
     source.write_text("total = 0\n", encoding="utf-8")
 
@@ -206,7 +206,7 @@ def test_review_rejects_author_or_controller_native_session(tmp_path, worker, se
 ])
 def test_carrier_requires_one_complete_fresh_read_only_turn(tmp_path, worker, transform):
     prepare, calls = worker
-    prepare({"task_id": TASK, "patch": PATCH}, alter=transform)
+    prepare({"task_id": TASK, "patch": PATCH, "additions": [], "platform_effects": []}, alter=transform)
 
     result = _request(tmp_path)
 
@@ -246,7 +246,7 @@ def _warning(message=CONFIG_WARNING):
 def test_carrier_tolerates_only_pre_turn_codex_config_warnings(tmp_path, worker, transform, expected):
     # Live C3 run: an ignored user config key was emitted as an error item and voided a valid patch.
     prepare, calls = worker
-    prepare({"task_id": TASK, "patch": PATCH}, alter=transform)
+    prepare({"task_id": TASK, "patch": PATCH, "additions": [], "platform_effects": []}, alter=transform)
 
     result = _request(tmp_path)
 
@@ -267,7 +267,7 @@ def test_carrier_tolerates_only_pre_turn_codex_config_warnings(tmp_path, worker,
 ])
 def test_carrier_binds_commentary_and_unique_final_to_native_rollout(tmp_path, worker, rollout_case, expected_status):
     prepare, calls = worker
-    result_text = json.dumps({"task_id": TASK, "patch": PATCH})
+    result_text = json.dumps({"task_id": TASK, "patch": PATCH, "additions": [], "platform_effects": []})
     commentary = "I'm checking the approved file."
 
     def assistant(phase, text):
@@ -291,7 +291,7 @@ def test_carrier_binds_commentary_and_unique_final_to_native_rollout(tmp_path, w
             events = events[1:]
         return [*events, *([last, first] if rollout_case == "changed_order" else [first, last])]
 
-    prepare({"task_id": TASK, "patch": PATCH}, alter=stdout, alter_rollout=rollout)
+    prepare({"task_id": TASK, "patch": PATCH, "additions": [], "platform_effects": []}, alter=stdout, alter_rollout=rollout)
     result = _request(tmp_path)
     assert result["status"] == expected_status
     assert result["patch"] == (PATCH if expected_status == "COMPLETED" else None)
@@ -301,7 +301,7 @@ def test_carrier_binds_commentary_and_unique_final_to_native_rollout(tmp_path, w
 @pytest.mark.parametrize("phase", [None, "commentary"])
 def test_single_message_still_requires_a_bound_final_answer(tmp_path, worker, phase):
     prepare, calls = worker
-    payload = {"task_id": TASK, "patch": PATCH}
+    payload = {"task_id": TASK, "patch": PATCH, "additions": [], "platform_effects": []}
 
     def rollout(events):
         if phase is None:
@@ -320,10 +320,10 @@ def test_single_message_still_requires_a_bound_final_answer(tmp_path, worker, ph
 
 
 @pytest.mark.parametrize("proposal", [
-    {"task_id": TASK, "patch": PATCH.replace("counter.py", "unauthorized.py")},
-    {"task_id": TASK, "patch": PATCH + PATCH},
-    {"task_id": "other", "patch": PATCH},
-    {"task_id": TASK, "patch": PATCH + "a" * (96 * 1024)},
+    {"task_id": TASK, "patch": PATCH.replace("counter.py", "unauthorized.py"), "additions": [], "platform_effects": []},
+    {"task_id": TASK, "patch": PATCH + PATCH, "additions": [], "platform_effects": []},
+    {"task_id": "other", "patch": PATCH, "additions": [], "platform_effects": []},
+    {"task_id": TASK, "patch": PATCH + "a" * (96 * 1024), "additions": [], "platform_effects": []},
 ])
 def test_request_refuses_unbound_or_oversized_patch(tmp_path, worker, proposal):
     prepare, calls = worker
@@ -338,7 +338,7 @@ def test_request_refuses_unbound_or_oversized_patch(tmp_path, worker, proposal):
 
 def test_model_mismatch_and_timeout_hold_without_replacement(tmp_path, worker):
     prepare, calls = worker
-    prepare({"task_id": TASK, "patch": PATCH}, model="gpt-6.2-sol")
+    prepare({"task_id": TASK, "patch": PATCH, "additions": [], "platform_effects": []}, model="gpt-6.2-sol")
     mismatch = _request(tmp_path)
     assert mismatch["status"] == "HOLD" and mismatch["session_id"] is None
     assert "telemetry_verification_failed" in mismatch["reason"]

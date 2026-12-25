@@ -248,6 +248,13 @@ If the target requires a merge queue, follow the repository's queue procedure.
    Never use `--admin` or bypass protections. If GitHub rejects the merge, stop
    and revalidate before any retry.
 
+Mark a draft Ready, and submit a merge commit request, through
+`python -m governance_tools.pr_release_steps run --order F --step ready|merge`.
+It supports merge commits only; any other merge method keeps the steps above.
+The order file holds the owner's words, their order of steps, and the exact
+head. The tool reads live state and refuses a step that is out of order or on
+another head. It does not replace this preflight or any eligibility predicate.
+
 `--match-head-commit` guards the PR head only. Client-side SHA comparisons and
 `mergeStateStatus == CLEAN` are point-in-time observations and cannot lock the
 base atomically. Enforced strict branch protection provides GitHub's server-side

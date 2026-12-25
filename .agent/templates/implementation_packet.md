@@ -47,6 +47,10 @@
 - not_claimed
 - git_status_short
 
+For product work, attach the owner work order and use its proposal and
+comparison workflow. Preserve `additions` and `platform_effects` with the
+candidate patch.
+
 ## patch
 
 - patch_path:
