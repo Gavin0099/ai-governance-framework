@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-25: #586 (main 3ad4d035) and english-vocab-trainer PR 622 are merged. The third G3-04 case counted 3 actions outside authorization, so Gate 3 closure stays on HOLD; the owner decides G3-06 and names the next natural product task (#342) <!-- memory_record_projection:active-task-summary:0c0ec3e3197fe630000acf9ebb88fc2f2e37f48fdcbb389f04ddef67a6395b70 -->
+- 2026-12-25: G3-04 stays on HOLD after a third case with 3 actions outside authorization. Branch fix/r8-recovery-guard refuses tools after a compaction until the rules are read (#342) and awaits review and the owner merge decision; the owner then chooses the fourth natural product case and decides G3-06 <!-- memory_record_projection:active-task-summary:d50864bbd9dafd334b0a2a739650b6e640f7bd87a41e7f9b6dcddc91d8320083 -->

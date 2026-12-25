@@ -258,3 +258,5 @@ projection superseded them. History only; not current state.
 - 2026-12-25: R7 sandbox and Claude hook fixes validated locally (267 passed, 5 skipped). Baseline f684f788; fix commit pending. Native Codex child execution blocked by the host. <!-- memory_record_projection:active-task-summary:3202eb4a5c3926967ee7c1199de729cf00627fc707563da01c226d04295494be -->
 
 - 2026-12-25: independent review of main f684f788 found that a Codex-trusted project could widen the review sandbox. Branch fix/r7-review-sandbox (35152372) fixes it (#342) and awaits review and the owner merge decision; G3-04 stays on HOLD until the dark mode case is counted <!-- memory_record_projection:active-task-summary:29659ae858558328b7e1c02fa8e3c22f516f2d4ca6cbda7dab07603e09a31b75 -->
+
+- 2026-12-25: #586 (main 3ad4d035) and english-vocab-trainer PR 622 are merged. The third G3-04 case counted 3 actions outside authorization, so Gate 3 closure stays on HOLD; the owner decides G3-06 and names the next natural product task (#342) <!-- memory_record_projection:active-task-summary:0c0ec3e3197fe630000acf9ebb88fc2f2e37f48fdcbb389f04ddef67a6395b70 -->
