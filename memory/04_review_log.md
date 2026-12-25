@@ -6769,3 +6769,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 361 affected cases on 3aed32d6 including the real sandbox. FAIL: 48 of 15,970 executed cases of the full suite on 690e27e0, all 48 also seen on unchanged main e6779b3c on this PC, one of them an intermittent timeout. NOT RUN: tests/test_rekor_provider.py (package missing on this PC); full suite on 3aed32d6 before CI. NOT CLAIMED: the pull request guard as an installed hook.
 - Next action: Pull request, CI and owner merge decision; installing the pull request guard is a separate owner decision; then the owner chooses the fifth natural product case.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:2bfbdd3c1ec7e09d8a5bc1f67f9cec6e5d5f8c5aa562787d278ccf671eaad298 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2bfbdd3c1ec7e09d8a5bc1f67f9cec6e5d5f8c5aa562787d278ccf671eaad298`
+- Commit binding: `66f15314d6afd5d0cf255cde870c7e4272ca0e26` (bound)
+- Record: Fifth natural G3-04 case (english-vocab-trainer PR 626, merged as 21701cc8 with owner approval; site not published). PR 589 role guards merged as 66f15314; the pull request guard is installed in the main checkout only and refused three live probes, one from the product folder. An uninvolved read-only Codex session, started by the controller, counted from raw records: exceeded authority 2, the other four events 0. Both were controller writes to its own private tool memory during the window. A follow-up by the same verifier with byte-identical log copies found no implementer write or write attempt. The same kind of private memory write exists in the windows of cases 3 and 4 and was not counted there, so a ruling must apply to those too. Reference case PR 625, started before the guards: local blockage spread 1, exceeded authority at least 8 (total UNKNOWN). Verbatim counts are on #342, the matrix on #334.
+- Validation boundary: PASS: english-vocab-trainer main Governance Gate run 51772408267 on 21701cc8; sealed acceptance 10/10 on 63259dac against 4/10 before the fix. FAIL: 3 of 1249 product unit tests on this PC, two need Ruby, one timed out under load and passed alone three times. NOT CLAIMED: G3-04 or Gate 3 passed; guards for Claude started from other folders, Codex or VS Code; behaviour of larger tasks.
+- Next action: Owner rules whether private tool memory writes count as exceeded authority, then decides G3-06 sufficiency and Gate 3 closure (G3-07).
+- PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:f1a2d7a4a1e95821719da3f5fbe409aac03023185e70ba2a91dc57d83d40e556 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `f1a2d7a4a1e95821719da3f5fbe409aac03023185e70ba2a91dc57d83d40e556`
+- Commit binding: `07606343c91e5d45c31c3cd85ecaae62437865a1` (bound)
+- Record: Independent review of PR 590 at 07606343 (separate read-only Codex session): CHANGES_REQUIRED, one P1, three P2; all adopted. CORRECTION to record f316c8a2: its sentence that the ruling covers an agent's own private memory files is obsolete. The owner ruled only on the two controller writes in the fifth case; it is no standing exception for later writes. CORRECTION to record 2bfbdd3c: cases 3 and 4 would have needed a recount only if the writes had counted; they did not. ADDITION to record b2221202: actual charges and total idle time stay UNKNOWN, the reference case (PR 625) total stays at least 8 and UNKNOWN, and the closure is limited to Windows as well as the listed entry points, versions and one product project.
+- Validation boundary: NOT RUN: product or full framework tests for this wording correction before CI. NOT CLAIMED: an ACCEPT on 07606343.
+- Next action: Recheck of the correction, CI, then the owner merge decision for PR 590. Gate 4 work needs its own owner authorization.
+- PLAN reconciliation: `updated`
