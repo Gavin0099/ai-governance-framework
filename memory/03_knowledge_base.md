@@ -1092,3 +1092,12 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 83ee6562 (baseline 3ad4d035)
 - Test evidence: Wording assertions only. On its first use the check found an unrequested refusal in this change that the implementer had reported as `none`; it was removed before the commit.
 - Daily record: memory/2026-12-25.md (memory_record, commit 83ee6562)
+
+## CANDIDATE / UNREVIEWED: Three roles could exceed the owner's order without anything stopping them (2026-12-25)
+- Root cause: A product case counted 7 actions outside authorization. Nothing ran before `gh pr ready` or `gh pr merge`; a worker could return an unrequested deletion or shared-code change inside an allowed file and stay silent about it; a rework order could drop an exclusion; the Claude reviewer's hook covered Bash only, so it could read outside its folder.
+- Fix: `pr_release_steps` plans Ready and merge from live state in the owner's order and has a guard for direct calls. `work_order` keeps exclusions across rework and applies a patch only with a decision bound to the exact order and patch. `review_sandbox` has a review scope that limits Read, Grep, Glob and Bash.
+- Gotcha: Claude Code silently skips an agent's own hook when the folder is not trusted; one probe then read a file outside the scope. Start the reviewer from a trusted checkout and probe a refusal first. Bash and PowerShell need separate escape rules. Replaying commands that agents really used found the most common missed form (`env -u GH_TOKEN gh pr merge`), which hand-written tests and a review had missed.
+- Limits: guards against mistakes, not a security boundary; a new work order with `previous: null` is not detected; the pull request guard is not installed anywhere.
+- Fix commit: 3aed32d6 (first version 690e27e0, baseline e6779b3c)
+- Test evidence: 361 affected cases pass on Windows, including the real sandbox; 104 of the first acceptance cases failed on the baseline. A live Claude run was refused Read, Grep, Glob and an unlisted command outside the scope. Replay of 20,928 past commands: 277 refused, all direct Ready or merge calls. NOT CLAIMED: the pull request guard running as an installed hook, or a product case under these guards.
+- Daily record: memory/2026-12-25.md (memory_record, commit 3aed32d6)
