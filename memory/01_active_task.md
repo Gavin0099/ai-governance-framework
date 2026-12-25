@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-25: G3-04 stays on HOLD after a third case with 3 actions outside authorization. Branch fix/r8-recovery-guard adds a guard for Claude Code compaction recovery (#342; limits in docs/governance/codex-session-start-identity.md) and awaits review and the owner merge decision. The owner then chooses the fourth natural product case and decides G3-06 <!-- memory_record_projection:active-task-summary:096f5728111aebc3c927f7577da433fe63056ffff17022762b75d0c7450d4345 -->
+- 2026-12-25: G3-04 stays on HOLD after a third case with 3 actions outside authorization. Branch fix/r8-recovery-guard adds a guard for Claude Code compaction recovery (#342; limits in docs/governance/codex-session-start-identity.md); independent review accepted 5300a0f4 and the owner merge decision is open. The owner then chooses the fourth natural product case and decides G3-06 <!-- memory_record_projection:active-task-summary:ff5ac4c63a95341a6db6d806d30cc7a5aef61b16c9579d72372a507aebbd125a -->

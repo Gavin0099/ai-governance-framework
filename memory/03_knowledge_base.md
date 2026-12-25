@@ -1083,7 +1083,7 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix: SessionStart (`compact`) marks recovery pending. A PreToolUse hook checks calls while it is pending. PostToolBatch, which runs after the whole batch, records the returned reads. Exact behaviour and limits: docs/governance/codex-session-start-identity.md (Compact recovery).
 - Fix commit: 83ee6562 (baseline 3ad4d035)
 - Open limit, not in that document: a batch result that arrived after a later compaction would count for it; the hook reference does not rule that order out.
-- Test evidence: 86 acceptance cases by the controller: 68 before the fix, 18 added before the reworks; 85 pass on Windows and the symbolic-link case is skipped there. The 74 cases of commit 83ee6562 were run again on an export of the baseline: all 74 failed, because the guard did not exist. NOT CLAIMED: a native Claude Code compaction with the guard installed.
+- Test evidence: 86 acceptance cases by the controller: 68 before the fix, 18 added after it, each before the rework that it checks; 85 pass on Windows and the symbolic-link case is skipped there. The 74 cases of commit 83ee6562 were run again on an export of the baseline: all 74 failed, because the guard did not exist. NOT CLAIMED: a native Claude Code compaction with the guard installed.
 - Daily record: memory/2026-12-25.md (memory_record, commit 83ee6562)
 
 ## CANDIDATE / UNREVIEWED: Unrequested changes were committed before review saw them (2026-12-25)

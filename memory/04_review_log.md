@@ -6747,3 +6747,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 85 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); compact recovery and hook binding tests 0 failed. NOT CLAIMED: a native Claude Code compaction with the guard installed.
 - Next action: Review of the delta, pull request, CI and owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:ff5ac4c63a95341a6db6d806d30cc7a5aef61b16c9579d72372a507aebbd125a -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `ff5ac4c63a95341a6db6d806d30cc7a5aef61b16c9579d72372a507aebbd125a`
+- Commit binding: `5300a0f40e519d2b0194b3f802a0e73bd024610d` (bound)
+- Record: Fifth independent review, of 5300a0f4 (separate read-only Codex session): ACCEPT, no open P0/P1. For this round the controller defined wording as P0/P1 only when a reader would act wrongly; earlier rounds had no such line. Open P2: the installation paragraph names only home settings, but a conflicting governance hook in .claude/settings.local.json also blocks installation; a batch result that arrives after a later compaction could count for it. The third P2, the dating of the added test cases, is corrected in the knowledge base after the reviewed commit. Reviewer deviation: listed filenames beyond the review scope.
+- Validation boundary: PASS: 85 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine), run by the controller. NOT CLAIMED: a native Claude Code compaction with the guard installed; full test suite before CI.
+- Next action: Pull request, CI and owner merge decision; after the merge install the hooks in the controller checkout and check the next real compaction.
+- PLAN reconciliation: `not_applicable`
