@@ -204,13 +204,14 @@ closeout. Claude Code's `Stop` fires after every response.
 - **Compact recovery.** After compaction, the guard refuses calls Claude Code passes to
   PreToolUse except Read, Grep, Glob, ToolSearch, and a fixed set of Git status queries.
   Refusals stop when PostToolBatch sees returned text from each required file:
-  SYSTEM_PROMPT with the 2.2.1 heading (the framework copy if the project has none),
+  SYSTEM_PROMPT with the 2.2.1 heading (the framework copy if no project copy has that heading),
   and some text from PLAN and the active task if they exist and are nonempty.
   This gives no proof of a complete read or understanding. Background work already
   running and subagents are outside its scope. `git status` may refresh Git's index
   and run a configured file-system monitor. If a hook is missing or fails, the guard
-  may allow calls or keep refusing. Rereading usually clears it. Otherwise, the owner
-  deletes the session's file under `artifacts/runtime/compact-recovery/`.
+  may allow calls or keep refusing. Rereading clears it only once PostToolBatch works.
+  Otherwise, the owner deletes the session's file under `artifacts/runtime/compact-recovery/`.
+  A resume does not start a recovery; one that is already pending continues.
   An existing install is reported as stale until `install --agent claude` runs again.
   The owner must first remove any hand-made binding from their home settings.
 - **Read-back**: SessionStart injects at most 800 characters of the latest

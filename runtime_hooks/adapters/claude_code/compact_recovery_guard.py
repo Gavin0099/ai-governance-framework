@@ -53,7 +53,10 @@ def eligible(path, name):
     if not path.is_file():
         return False
     if name != FILES[0]:
-        return bool(path.stat().st_size)
+        try:
+            return bool(path.stat().st_size)
+        except FileNotFoundError:
+            return False
     try:
         return re.search(r"(?m)^" + RECOVERY_HEADING, path.read_text(encoding="utf-8-sig")) is not None
     except (OSError, UnicodeError):

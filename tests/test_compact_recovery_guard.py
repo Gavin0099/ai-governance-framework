@@ -429,3 +429,21 @@ def test_a_required_file_that_can_no_longer_satisfy_the_guard_does_not_lock(arme
         assert (ROOT / name).as_posix() in refusal(armed, "Edit")
         finish_batch(armed, read_call(ROOT / name))
     assert refusal(armed, "Edit") is None
+
+
+def test_a_file_that_vanishes_during_the_check_is_not_an_error():
+    """An exception here would end the hook, and Claude Code would let the call through."""
+    from runtime_hooks.adapters.claude_code import compact_recovery_guard as module
+
+    class Vanishing:
+        def is_file(self):
+            return True
+
+        def stat(self):
+            raise FileNotFoundError("gone")
+
+        def read_text(self, **_):
+            raise FileNotFoundError("gone")
+
+    for name in FILES:
+        assert module.eligible(Vanishing(), name) is False
