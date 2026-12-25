@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-25: Gate 4 round one: read-only part done (#499 comment 8066337219); first natural product task is a reviewed draft (english-vocab-trainer PR 627, #499 comment 8067499401). The native-versus-AGF comparison was not run and needs separate owner authorization; Gate 4 is not passed <!-- memory_record_projection:active-task-summary:6cb370ef53a61d06821dcf3bce61404bb4e71dde757ecd52d39cfecbe810b991 -->
+- 2026-12-26: Gate 4 round one: the first native-versus-AGF pair is complete, verdict INSUFFICIENT (one pair only; #334 comment 8076051476). No added benefit from AGF was observed; it took about 1.9 times the time and 2.1 times the estimated cost. A second pair and any framework change each need separate owner authorization; Gate 4 is not passed <!-- memory_record_projection:active-task-summary:b384152129352daccb21f3e5265ebaaccb79a5dc98a0b257e1694b42877f90d3 -->

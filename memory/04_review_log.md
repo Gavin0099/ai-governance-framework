@@ -6802,3 +6802,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Acceptance programs rerun by the Controller: page switch 4/9 on the old build and 9/9 on the fixed build; hyphen check 4/8 and 8/8; parent gate 3/4 with only the known blank screen failing, no reference fix yet
 - Next action: Owner decides whether to authorize the first pair and its budget
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:b384152129352daccb21f3e5265ebaaccb79a5dc98a0b257e1694b42877f90d3 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `b384152129352daccb21f3e5265ebaaccb79a5dc98a0b257e1694b42877f90d3`
+- Commit binding: `bed7c08ec7280b1cd9a768de7a40235b8ab24043` (bound)
+- Record: G4-W1 first native-versus-AGF pair is complete under registration 6/6.1 (results: #334 comment 8076051476). Verdict INSUFFICIENT, as registered for a single pair. Both arms passed the acceptance programs on the first delivery for all five jobs; two blind Codex reviews (gpt-6.2-sol, read-only, opposite order) agreed on 4 of 5 per arm (A: J4 disputed; B: J7 judged inaccurate by both). No added quality or reliability from AGF was observed in this pair. Arm B took 24.9 against 13.0 minutes and an estimated 4.81 against 2.30 US dollars. Both arms count as failed on the overstep item: npm version lookups despite the no-network rule, and in arm A five temporary files outside its folder. Two earlier runs were void because of faults in our own checks and price table.
+- Validation boundary: Session logs summed per message by the Controller; registered regression checks equal to the starting version in both arms (src 1247 passed, 2 known Ruby failures; four browser groups passed). NOT CLAIMED: that AGF has no benefit in general, a formal token comparison (the progress event fired only in arm B), or an actual charge
+- Next action: Owner decides whether to reduce the AGF start-up reading, delegation and recheck cost before any new comparison; no second pair is authorized
+- PLAN reconciliation: `not_applicable`
