@@ -367,7 +367,8 @@ def test_memory_delivery_additional_config(tmp_path, monkeypatch, config):
     assert str(path) in result['memory_delivery_sources']
 
 
-def test_async_rewake_only_invalidates_claude_hooks(tmp_path, monkeypatch):
+@pytest.mark.parametrize("extra", [{"asyncRewake": True}, {"args": []}])
+def test_claude_only_hook_fields(tmp_path, monkeypatch, extra):
     from governance_tools import manage_agent_closeout
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
@@ -376,7 +377,7 @@ def test_async_rewake_only_invalidates_claude_hooks(tmp_path, monkeypatch):
         adapter = manage_agent_closeout.get_adapter(agent)
         path = tmp_path / f".{agent}/settings.json"
         path.parent.mkdir()
-        hook = {**adapter._expected_hooks(tmp_path, FRAMEWORK)["SessionStart"], "asyncRewake": True}
+        hook = {**adapter._expected_hooks(tmp_path, FRAMEWORK)["SessionStart"], **extra}
         path.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}), encoding="utf-8")
 
     platforms = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)["platforms"]

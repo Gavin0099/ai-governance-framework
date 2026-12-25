@@ -397,3 +397,35 @@ def test_the_refusal_names_the_framework_rules_when_the_project_has_none(tmp_pat
     start(repo, "startup")
     start(repo)
     assert (ROOT / "governance/SYSTEM_PROMPT.md").as_posix() in refusal(repo, "Edit")
+
+
+def test_a_required_file_that_disappears_does_not_lock_the_session(armed):
+    finish_batch(armed, *(read_call(armed / n) for n in FILES if n != "PLAN.md"))
+    assert "PLAN.md" in refusal(armed, "Edit")
+    (armed / "PLAN.md").unlink()  # for example removed before the session was resumed
+    assert refusal(armed, "Edit") is None
+
+
+def test_rules_that_disappear_are_replaced_by_the_framework_copy(armed):
+    (armed / "governance/SYSTEM_PROMPT.md").unlink()
+    finish_batch(armed, *(read_call(armed / n) for n in FILES if n != "governance/SYSTEM_PROMPT.md"))
+    assert (ROOT / "governance/SYSTEM_PROMPT.md").as_posix() in refusal(armed, "Edit")
+    finish_batch(armed, read_call(ROOT / "governance/SYSTEM_PROMPT.md"))
+    assert refusal(armed, "Edit") is None
+
+
+def test_a_remaining_file_is_still_required_when_another_disappears(armed):
+    (armed / "PLAN.md").unlink()
+    reason = refusal(armed, "Edit")
+    assert "memory/01_active_task.md" in reason and "PLAN.md" not in reason
+
+
+@pytest.mark.parametrize("name,text", [("PLAN.md", ""), ("memory/01_active_task.md", ""),
+                                       ("governance/SYSTEM_PROMPT.md", "# SYSTEM_PROMPT\nold\n")])
+def test_a_required_file_that_can_no_longer_satisfy_the_guard_does_not_lock(armed, name, text):
+    (armed / name).write_text(text, encoding="utf-8")
+    finish_batch(armed, *(read_call(armed / n) for n in FILES if n != name))
+    if name == "governance/SYSTEM_PROMPT.md":
+        assert (ROOT / name).as_posix() in refusal(armed, "Edit")
+        finish_batch(armed, read_call(ROOT / name))
+    assert refusal(armed, "Edit") is None

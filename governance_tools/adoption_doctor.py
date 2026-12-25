@@ -1338,11 +1338,12 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
                             found.append(
                                 hook.get("type", "command") == "command"
                                 and hook.get("command") == expected["command"]
-                                and hook.get("args") == expected.get("args")
                                 and hook.get("timeout") == expected.get("timeout")
-                                and ("args" not in expected or "onFailure" not in hook)
                                 and not hook.get("async", False)
-                                and (agent != "claude" or not hook.get("asyncRewake", False))
+                                and (agent != "claude" or (
+                                    hook.get("args") == expected.get("args")
+                                    and ("args" not in expected or "onFailure" not in hook)
+                                    and not hook.get("asyncRewake", False)))
                                 and not hook.get("if") and not group.get("matcher"))
             valid = len(found) == 1 and found[0]
             if result.get("binding_state") == "DISABLED_BY_SETTINGS":

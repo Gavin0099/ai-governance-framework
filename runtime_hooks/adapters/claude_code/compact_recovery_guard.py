@@ -47,19 +47,20 @@ def framework_prompt():
     return Path(__file__).resolve().parents[3] / FILES[0]
 
 
-def required_files(root, worktree):
+def eligible(path, name):
     import re
 
-    def eligible(path, name):
-        if not path.is_file():
-            return False
-        if name != FILES[0]:
-            return bool(path.stat().st_size)
-        try:
-            return re.search(r"(?m)^" + RECOVERY_HEADING, path.read_text(encoding="utf-8-sig")) is not None
-        except (OSError, UnicodeError):
-            return False
+    if not path.is_file():
+        return False
+    if name != FILES[0]:
+        return bool(path.stat().st_size)
+    try:
+        return re.search(r"(?m)^" + RECOVERY_HEADING, path.read_text(encoding="utf-8-sig")) is not None
+    except (OSError, UnicodeError):
+        return False
 
+
+def required_files(root, worktree):
     paths = {}
     for name in FILES:
         choices = [str(base / name) for base in dict.fromkeys((root, worktree))
@@ -179,7 +180,8 @@ def main():
         return
 
     try:
-        names_in_order = (FILES[0], framework_prompt().as_posix(), *FILES[1:])
+        fallback = framework_prompt()
+        names_in_order = (FILES[0], fallback.as_posix(), *FILES[1:])
         pending = json.loads(path.read_text(encoding="utf-8"))
         if (not isinstance(pending, dict) or not pending
                 or any(name not in names_in_order or not isinstance(choices, list) or not choices
@@ -193,23 +195,32 @@ def main():
             return
 
     event = payload.get("hook_event_name")
+    if event not in ("PreToolUse", "PostToolBatch"):
+        return
+
+    existing = {}
+    for name, choices in pending.items():
+        file_name = name if name in FILES else FILES[0]
+        paths = [choice for choice in choices if eligible(Path(choice), file_name)]
+        if paths:
+            existing[name] = paths
+        elif name == FILES[0] and eligible(fallback, name):
+            existing[fallback.as_posix()] = [str(fallback)]
+
     if event == "PostToolBatch":
-        seen = set(observed_reads(payload.get("tool_calls"), pending))
-        if seen:
-            remaining = {name: choices for name, choices in pending.items() if name not in seen}
+        seen = set(observed_reads(payload.get("tool_calls"), existing))
+        remaining = {name: choices for name, choices in existing.items() if name not in seen}
+        if remaining != pending:
             try:
-                if remaining:
-                    write_state(path, remaining)
-                else:
-                    path.unlink()
+                write_state(path, remaining)
             except (OSError, ValueError, RuntimeError):
                 print("Could not update compact recovery state.", file=sys.stderr)
-    elif event == "PreToolUse":
+    elif existing:
         tool = payload.get("tool_name")
         if isinstance(tool, str) and (tool in LOOKUPS or (
                 tool == "Bash" and git_lookup(payload.get("tool_input")))):
             return
-        names = ", ".join(name for name in names_in_order if name in pending)
+        names = ", ".join(name for name in names_in_order if name in existing)
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
