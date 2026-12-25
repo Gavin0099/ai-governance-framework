@@ -247,6 +247,13 @@ def hook(monkeypatch, tool, tool_input, raw=None):
     ("Bash", "timeout -k 5 2m env -u GH_TOKEN gh pr merge 5"),
     ("Bash", "timeout --foreground 60s gh pr ready 5"),
     ("Bash", 'echo "open; gh pr merge 5'),
+    ("Bash", "echo $((1<<4))\ngh pr merge 5"),
+    ("Bash", "(( x = 1 << 4 ))\ngh pr merge 5"),
+    ("Bash", 'timeout "$T" gh pr merge 5'),
+    ("Bash", "2>/dev/null gh pr merge 5"),
+    ("Bash", "> out.txt gh pr ready 5"),
+    ("PowerShell", "[string]$out = gh pr merge 5"),
+    ("PowerShell", "return gh pr merge 5"),
 ])
 def test_guard_refuses_direct_ready_and_merge(monkeypatch, capsys, tool, command):
     assert hook(monkeypatch, tool, {"command": command}) == 2
@@ -458,6 +465,46 @@ def test_inspection_lists_every_removal_and_platform():
     assert seen["platforms"] == ["Android"] and seen["undeclared_platforms"] == ["Android"]
     named = work().inspect_patch(work_data(), reply(diff("src/shared.js", RENAME), platform_effects=["android label"]))
     assert named["platforms"] == ["Android"] and named["undeclared_platforms"] == []
+
+
+@pytest.mark.parametrize("effect, declared", [
+    ("Android版的按鈕也會改變", True), ("會影響android", True), ("(Android)", True),
+    ("AndroidX library", False), ("iOS only", False)])
+def test_a_platform_named_in_chinese_text_is_declared(effect, declared):
+    seen = work().inspect_patch(work_data(), reply(diff("src/shared.js", RENAME), platform_effects=[effect]))
+    assert (seen["undeclared_platforms"] == []) is declared
+
+
+def test_an_empty_context_line_is_accepted_as_git_does(web, tmp_path):
+    base = "first\nold\n\nlast\n"
+    (web / "src/web.js").write_bytes(base.encode())
+    subprocess.run(["git", "-c", "user.name=F", "-c", "user.email=f@example.invalid", "commit", "-qam", "blank"],
+                   cwd=web, check=True, capture_output=True)
+    apply(web, tmp_path, reply(diff("src/web.js", "@@ -1,4 +1,4 @@\n first\n-old\n+new\n\n last\n")))
+    assert (web / "src/web.js").read_bytes() == b"first\nnew\n\nlast\n"
+
+
+def test_apply_needs_the_root_of_the_worktree(web, tmp_path):
+    (web / "docs").mkdir()
+    (web / "docs/web.md").write_bytes(BASE.encode())
+    run = ["git", "-c", "user.name=F", "-c", "user.email=f@example.invalid"]
+    subprocess.run([*run, "add", "-A"], cwd=web, check=True, capture_output=True)
+    subprocess.run([*run, "commit", "-qm", "docs"], cwd=web, check=True, capture_output=True)
+    data = work_data(allowed_paths=["src/web.js", "docs/web.md"], shared_paths={})
+    both = reply(diff("src/web.js", RENAME) + diff("docs/web.md", RENAME))
+    with pytest.raises(ValueError):
+        apply(web / "src", tmp_path, both, data)
+    assert unchanged(web)
+    apply(web, tmp_path, both, data)
+    assert (web / "docs/web.md").read_text().splitlines()[1] == "Start"
+
+
+def test_a_git_timeout_is_a_refusal_that_says_to_check_the_worktree(web, tmp_path, monkeypatch):
+    def slow(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired("git", 1)
+    monkeypatch.setattr(work(), "_apply", slow)
+    with pytest.raises(ValueError, match="worktree"):
+        apply(web, tmp_path, reply(diff("src/web.js", RENAME)))
 
 
 def test_an_unrequested_removal_is_refused_until_the_order_supports_it(web, tmp_path):

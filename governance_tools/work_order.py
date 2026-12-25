@@ -12,11 +12,13 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 from itertools import groupby
 
 from governance_tools.model_select_dispatch import _unique_fields
 from governance_tools.orchestrator_delivery import _apply
+from governance_tools.orchestrator_dispatch import _git_root
 from governance_tools.orchestrator_native_work import _proposal, request_patch
 from governance_tools.orchestrator_status import _relative_parts
 
@@ -137,10 +139,12 @@ def _file_removals(path, lines):
         hunk = []
         previous = ""
         for line in chunk:
+            if line == "":
+                line = " "
             if line == r"\ No newline at end of file" and previous[:1] in (" ", "+", "-"):
                 previous = ""
                 continue
-            if not line or line[0] not in " +-":
+            if line[0] not in " +-":
                 raise ValueError("malformed patch hunk line")
             hunk.append(line)
             previous = line
@@ -183,7 +187,8 @@ def inspect_patch(order, proposal):
     declared = [effect.casefold() for effect in payload["platform_effects"]]
     return {"files": files, "removals": removals, "platforms": list(platforms.values()),
             "undeclared_platforms": [name for key, name in platforms.items() if not any(
-                re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", effect) for effect in declared)]}
+                re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", effect, re.ASCII)
+                for effect in declared)]}
 
 
 def _approval(rows, key, field, expected, valid):
@@ -223,8 +228,12 @@ def apply_proposal(worktree, order_path, proposal_path, decision_path):
     _approval(decision["removals"], "id", "order_quote", [item["id"] for item in seen["removals"]], quote)
     _approval(decision["platforms"], "platform", "order_quote", seen["platforms"], quote)
     try:
+        if _git_root(root) != root:
+            raise ValueError("worktree must be the root of its Git worktree")
         _apply(root, patch, set(order["allowed_paths"]))
-    except OSError as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Git timed out; check the worktree for changes before retrying") from exc
+    except (OSError, subprocess.CalledProcessError) as exc:
         raise ValueError(f"cannot apply proposal: {exc}") from exc
     return seen
 

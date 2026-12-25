@@ -112,7 +112,8 @@ def plan_step(order, step, runner=None):
     return result
 
 
-_HEREDOC = r"""(?P<heredoc><<-?(?!<)[ \t]*(?:'[^'\n]+'|"[^"\n]+"|\\?[\w.-]+))|<<<|<|"""
+_HEREDOC = r"""(?P<heredoc><<-?(?!<)[ \t]*(?:'[^'\n]+'|"[^"\n]+"|\\?[\w.-]+))|<<<|"""
+_BASH_REDIRECTION = r"(?P<redirection>[0-9]*(?:>>|>&|>\||>|<>|<&|<(?!<)))|"
 _HERE_STRING = r"""(?P<here_string>@(?P<here_quote>["'])\r?\n.*?\n(?P=here_quote)@)|"""
 _ESCAPE = {"Bash": r"\\", "PowerShell": r"\x60"}
 
@@ -121,7 +122,8 @@ def _tokenizer(shell):
     powershell = shell == "PowerShell"
     return re.compile(
         (_HERE_STRING if powershell else "")
-        + (r"(?P<assignment>\$[A-Za-z_]\w*[ \t]*=)|" if powershell else _HEREDOC)
+        + (r"(?P<assignment>(?:\[[\w.]+\][ \t]*)?\$[A-Za-z_]\w*[ \t]*=)|"
+           if powershell else r"(?P<arithmetic>\$?\(\()|" + _HEREDOC + _BASH_REDIRECTION)
         + r"(?P<escape>" + _ESCAPE[shell] + r"(?:\r?\n|.))|"
         + (r"(?P<single>'(?:''|[^'])*')|" if powershell
            else r"(?P<single>\$'(?:\\.|[^'\\])*'|'[^']*')|")
@@ -134,7 +136,7 @@ def _tokenizer(shell):
 
 _TOKENS = {shell: _tokenizer(shell) for shell in _ESCAPE}
 _DOUBLE = {
-    "Bash": re.compile(r'\\(?:\r?\n|[$\x60"\\])|\$\(|"|.', re.DOTALL),
+    "Bash": re.compile(r'\\(?:\r?\n|[$\x60"\\])|\$\(\(?|"|.', re.DOTALL),
     "PowerShell": re.compile(r'\x60(?:\r?\n|.)|""|\"|.', re.DOTALL),
 }
 _API_WRITE = re.compile(
@@ -144,7 +146,7 @@ _API_WRITE = re.compile(
 _PREFIXES = {"then", "do", "else", "elif", "if", "while", "until", "!", "{",
              "time", "command", "exec"}
 _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
-_DURATION = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)[smhd]?")
+_DURATION = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)[smhd]?|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
 _GH_TEXT = re.compile(r"""(?<![\w.-])gh(?:\.exe)?['"]?\s+""", re.I)
 _PR_WRITE_TEXT = re.compile(
     r"""pr['"]?\s+(?:(?:-R|--repo)\s+\S+\s+|--repo=\S+\s+)*"""
@@ -167,8 +169,8 @@ def _commands(command, shell):
             position = token.end()
             if value == '"':
                 return "".join(parts)
-            if value == "$(":
-                for _ in scan(nested=True):
+            if value in ("$(", "$(("):
+                for _ in scan(nested=True, arithmetic=value == "$(("):
                     pass
                 parts.append("$()")
             elif len(value) > 1 and value.startswith(escape):
@@ -178,10 +180,11 @@ def _commands(command, shell):
                 parts.append('"' if value == '""' else value)
         raise ValueError("unterminated double quote")
 
-    def scan(nested=False):
+    def scan(nested=False, arithmetic=False):
         nonlocal position
         words, parts, heredocs = [], [], []
-        depth = 0
+        depth = int(arithmetic)
+        redirect = False
         while position < len(command):
             token = tokens.match(command, position)
             kind, value = token.lastgroup, token[0]
@@ -197,16 +200,25 @@ def _commands(command, shell):
                 parts.append(value)
             elif kind == "assignment" and not words and not parts:
                 continue
-            elif kind == "heredoc":
+            elif kind == "arithmetic":
+                yield from scan(nested=True, arithmetic=True)
+                parts.append(value + "))")
+            elif kind == "heredoc" and not arithmetic:
                 marker = value[2:]
                 heredocs.append((marker.startswith("-"), marker.lstrip("-").strip().lstrip("\\").strip("'\"")))
+            elif kind == "redirection" and not arithmetic and not words and (redirect or not parts):
+                parts.clear()
+                redirect = True
             elif kind in ("space", "separator"):
                 if parts:
-                    words.append("".join(parts))
+                    if not redirect:
+                        words.append("".join(parts))
                     parts.clear()
+                    redirect = False
                 if kind == "separator":
                     yield words
                     words = []
+                    redirect = False
                     if nested and value in ("(", ")"):
                         if value == ")" and depth == 0:
                             return
@@ -227,7 +239,7 @@ def _commands(command, shell):
                     parts.append("#")
             elif kind is not None:
                 parts.append(value)
-        if parts:
+        if parts and not redirect:
             words.append("".join(parts))
         yield words
 
@@ -238,7 +250,8 @@ def _parsed_write(command, shell):
     for words in _commands(command, shell):
         while words:
             prefix, *rest = words
-            if prefix in _PREFIXES or _ASSIGNMENT.match(prefix):
+            if (prefix in _PREFIXES or _ASSIGNMENT.match(prefix)
+                    or (shell == "PowerShell" and prefix.lower() == "return")):
                 words = rest
             elif prefix == "env":
                 words = rest
