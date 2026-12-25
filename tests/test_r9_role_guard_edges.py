@@ -4,15 +4,36 @@ import pytest
 from governance_tools import pr_release_steps, work_order
 
 
-@pytest.mark.parametrize(("command", "blocked"), [
-    ("cat<<EOF\n; gh pr merge 1\nEOF", False),
-    ("cat<<-EOF\n\tgh pr merge 1\n\tEOF\n/path/gh.exe pr ready 1", True),
-    ('VAR="x y" /path/gh.exe pr merge 1', True),
-    ("cat <<\\EOF\ngh pr merge 1\nEOF", False),
-    ('Write-Output @"\nsaid "hello"\ngh pr merge 1\n"@', False),
+@pytest.mark.parametrize(("shell", "command", "blocked"), [
+    ("Bash", "cat<<EOF\n; gh pr merge 1\nEOF", False),
+    ("Bash", "cat<<-EOF\n\tgh pr merge 1\n\tEOF\n/path/gh.exe pr ready 1", True),
+    ("Bash", 'VAR="x y" /path/gh.exe pr merge 1', True),
+    ("Bash", "cat <<\\EOF\ngh pr merge 1\nEOF", False),
+    ("PowerShell", 'Write-Output @"\nsaid "hello"\ngh pr merge 1\n"@', False),
 ])
-def test_command_positions_and_attached_heredocs(command, blocked):
-    assert pr_release_steps._direct_write(command) is blocked
+def test_command_positions_and_attached_heredocs(shell, command, blocked):
+    assert pr_release_steps._direct_write(command, shell) is blocked
+
+
+@pytest.mark.parametrize(("command", "blocked"), [
+    ("env - A=b gh pr merge 1", True),
+    ("timeout -s TERM --foreground --preserve-status --kill-after=5s 2m gh pr merge 1", True),
+    ("timeout --signal=INT 0.5s gh pr ready 1", True),
+    ("timeout -s TERM --preserve-status 2m gh pr view 1", False),
+])
+def test_wrapper_options(command, blocked):
+    assert pr_release_steps._direct_write(command, "Bash") is blocked
+
+
+@pytest.mark.parametrize("shell", ["Bash", "PowerShell"])
+@pytest.mark.parametrize(("command", "blocked"), [
+    ('echo "unfinished', False),
+    ('echo "gh pr view 1', False),
+    ('echo "gh pr --repo o/r ready 1', True),
+    ('echo "gh.exe api repos/o/r/pulls/1/merge', True),
+])
+def test_unparseable_command_falls_back_to_pr_write_text(shell, command, blocked):
+    assert pr_release_steps._direct_write(command, shell) is blocked
 
 
 def test_inspection_refuses_forged_file_headers():

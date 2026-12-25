@@ -1,7 +1,9 @@
 """Plan owner-ordered PR steps and guard against accidental direct PR writes.
 
-The guard does not see $(...) inside double quotes, commands run through
-timeout or other unsupported wrappers, or commands inside scripts and aliases.
+This is a guard against mistakes, not a security boundary.
+The guard recognizes direct commands wrapped by env or timeout with supported
+options. It does not inspect double-quoted substitutions, unsupported
+wrappers, or commands inside scripts and aliases.
 """
 import argparse
 import json
@@ -110,24 +112,39 @@ def plan_step(order, step, runner=None):
     return result
 
 
-# Keep quoted arguments intact, and split only on unquoted command separators.
-_CONTINUATION = re.compile(r"[\\\x60]\r?\n")
-_TOKEN = re.compile(
-    r"""(?P<heredoc><<-?(?!<)[ \t]*(?:'[^'\n]+'|"[^"\n]+"|\\?[\w.-]+))"""
-    r"""|(?P<here_string>@(?P<here_quote>["'])\r?\n.*?\n(?P=here_quote)@)"""
-    r"""|<<<|<|(?P<separator>[;&|()\n])|(?P<comment>\#[^\n]*)"""
-    r"""|(?P<word>(?:\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"|"""
-    + _CONTINUATION.pattern
-    + r"""|\\['";&|()]|[^\s'";&|()<])+)|[ \t\r]+""",
-    re.DOTALL,
-)
+_HEREDOC = r"""(?P<heredoc><<-?(?!<)[ \t]*(?:'[^'\n]+'|"[^"\n]+"|\\?[\w.-]+))|<<<|<|"""
+_HERE_STRING = r"""(?P<here_string>@(?P<here_quote>["'])\r?\n.*?\n(?P=here_quote)@)|"""
+_ESCAPE = {"Bash": r"\\", "PowerShell": r"\x60"}
+
+
+def _tokenizer(shell):
+    powershell = shell == "PowerShell"
+    return re.compile(
+        (_HERE_STRING if powershell else "")
+        + (r"(?P<assignment>\$[A-Za-z_]\w*[ \t]*=)|" if powershell else _HEREDOC)
+        + r"(?P<escape>" + _ESCAPE[shell] + r"(?:\r?\n|.))|"
+        + (r"(?P<single>'(?:''|[^'])*')|" if powershell
+           else r"(?P<single>\$'(?:\\.|[^'\\])*'|'[^']*')|")
+        + r"""(?P<double>")|(?P<separator>[;&|()\n"""
+        + (r"{}" if powershell else r"\x60") + r"])|"
+        + r"(?P<space>[ \t\r]+)|(?P<comment>#[^\n]*)|(?P<text>.)",
+        re.DOTALL,
+    )
+
+
+_TOKENS = {shell: _tokenizer(shell) for shell in _ESCAPE}
+_DOUBLE = {
+    "Bash": re.compile(r'\\(?:\r?\n|[$\x60"\\])|\$\(|"|.', re.DOTALL),
+    "PowerShell": re.compile(r'\x60(?:\r?\n|.)|""|\"|.', re.DOTALL),
+}
 _API_WRITE = re.compile(
     r"(?:^|/)pulls/[^/\s]+/merge(?:$|[?\s])|"
     r"\b(?:mergePullRequest|markPullRequestReadyForReview|enablePullRequestAutoMerge)\b", re.I
 )
 _PREFIXES = {"then", "do", "else", "elif", "if", "while", "until", "!", "{",
-             "time", "command", "exec", "env"}
+             "time", "command", "exec"}
 _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
+_DURATION = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)[smhd]?")
 _GH_TEXT = re.compile(r"""(?<![\w.-])gh(?:\.exe)?['"]?\s+""", re.I)
 _PR_WRITE_TEXT = re.compile(
     r"""pr['"]?\s+(?:(?:-R|--repo)\s+\S+\s+|--repo=\S+\s+)*"""
@@ -135,39 +152,118 @@ _PR_WRITE_TEXT = re.compile(
 )
 
 
-def _commands(command):
-    words, heredocs = [], []
+def _commands(command, shell):
     position = 0
-    while position < len(command):
-        token = _TOKEN.match(command, position)
-        if token is None:
-            raise ValueError("unreadable command")
-        position = token.end()
-        if token.lastgroup == "word":
-            word = _CONTINUATION.sub("", token[0])
-            if word:
-                words.append(word.strip("'\""))
-        elif token.lastgroup == "heredoc":
-            marker = token[0][2:]
-            heredocs.append((marker.startswith("-"), marker.lstrip("-").strip().lstrip("\\").strip("'\"")))
-        elif token.lastgroup == "separator":
-            yield words
-            words = []
-            if token[0] == "\n":
-                for strip_tabs, marker in heredocs:
-                    while position < len(command):
-                        line, _, _ = command[position:].partition("\n")
-                        position += len(line) + 1
-                        if (line.lstrip("\t") if strip_tabs else line).rstrip("\r") == marker:
-                            break
-                heredocs.clear()
-    yield words
+    tokens = _TOKENS[shell]
+    double = _DOUBLE[shell]
+    escape = "\x60" if shell == "PowerShell" else "\\"
+
+    def quoted():
+        nonlocal position
+        parts = []
+        while position < len(command):
+            token = double.match(command, position)
+            value = token[0]
+            position = token.end()
+            if value == '"':
+                return "".join(parts)
+            if value == "$(":
+                for _ in scan(nested=True):
+                    pass
+                parts.append("$()")
+            elif len(value) > 1 and value.startswith(escape):
+                if not value.endswith("\n"):
+                    parts.append(value[1:])
+            else:
+                parts.append('"' if value == '""' else value)
+        raise ValueError("unterminated double quote")
+
+    def scan(nested=False):
+        nonlocal position
+        words, parts, heredocs = [], [], []
+        depth = 0
+        while position < len(command):
+            token = tokens.match(command, position)
+            kind, value = token.lastgroup, token[0]
+            position = token.end()
+            if kind == "escape":
+                if not value.endswith("\n"):
+                    parts.append(value[1:])
+            elif kind == "single":
+                parts.append(value[2:-1] if value.startswith("$") else value[1:-1])
+            elif kind == "double":
+                parts.append(quoted())
+            elif kind == "here_string":
+                parts.append(value)
+            elif kind == "assignment" and not words and not parts:
+                continue
+            elif kind == "heredoc":
+                marker = value[2:]
+                heredocs.append((marker.startswith("-"), marker.lstrip("-").strip().lstrip("\\").strip("'\"")))
+            elif kind in ("space", "separator"):
+                if parts:
+                    words.append("".join(parts))
+                    parts.clear()
+                if kind == "separator":
+                    yield words
+                    words = []
+                    if nested and value in ("(", ")"):
+                        if value == ")" and depth == 0:
+                            return
+                        depth += 1 if value == "(" else -1
+                    if value == "\n":
+                        for strip_tabs, marker in heredocs:
+                            while position < len(command):
+                                end = command.find("\n", position)
+                                end = len(command) if end == -1 else end
+                                line = command[position:end].rstrip("\r")
+                                position = end + 1
+                                if (line.lstrip("\t") if strip_tabs else line) == marker:
+                                    break
+                        heredocs.clear()
+            elif kind == "comment":
+                if parts:
+                    position = token.start() + 1
+                    parts.append("#")
+            elif kind is not None:
+                parts.append(value)
+        if parts:
+            words.append("".join(parts))
+        yield words
+
+    yield from scan()
 
 
-def _parsed_write(command):
-    for words in _commands(command):
-        while words and (words[0] in _PREFIXES or _ASSIGNMENT.match(words[0])):
-            words = words[1:]
+def _parsed_write(command, shell):
+    for words in _commands(command, shell):
+        while words:
+            prefix, *rest = words
+            if prefix in _PREFIXES or _ASSIGNMENT.match(prefix):
+                words = rest
+            elif prefix == "env":
+                words = rest
+                while words:
+                    option = words[0]
+                    if option == "-u":
+                        words = words[2:]
+                    elif option in ("-i", "-") or option.startswith("--unset="):
+                        words = words[1:]
+                    else:
+                        break
+            elif prefix == "timeout":
+                words = rest
+                while words:
+                    option = words[0]
+                    if option in ("-k", "-s"):
+                        words = words[2:]
+                    elif (option in ("--foreground", "--preserve-status")
+                          or option.startswith(("--kill-after=", "--signal="))):
+                        words = words[1:]
+                    else:
+                        break
+                words = words[1:] if words and _DURATION.fullmatch(words[0]) else []
+            else:
+                break
         if not words or re.split(r"[/\\]", words[0])[-1].lower() not in ("gh", "gh.exe"):
             continue
         args = [word.lower() for word in words[1:]]
@@ -188,14 +284,14 @@ def _parsed_write(command):
     return False
 
 
-def _direct_write(command):
+def _direct_write(command, shell):
     if not isinstance(command, str) or not command.strip():
         raise ValueError("expected a shell command")
     try:
-        return _parsed_write(command)
+        return _parsed_write(command, shell)
     except ValueError:
         # With incomplete quoting, look for recognizable PR writes in the text.
-        command = _CONTINUATION.sub("", command)
+        command = re.sub(_ESCAPE[shell] + r"\r?\n", "", command)
         for gh in _GH_TEXT.finditer(command):
             tail = command[gh.end():].lstrip("'\"")
             if _PR_WRITE_TEXT.match(tail):
@@ -213,7 +309,7 @@ def _guard():
         if not isinstance(name, str) or not name or not isinstance(data, dict):
             raise ValueError("unreadable hook input")
         if name.endswith("set_auto_merge") or (
-                name in ("Bash", "PowerShell") and _direct_write(data["command"])):
+                name in ("Bash", "PowerShell") and _direct_write(data["command"], name)):
             raise ValueError("use the owner-ordered run command")
     except (AttributeError, KeyError, TypeError, ValueError, OSError) as exc:
         print(f"pr_release_steps: {exc}", file=sys.stderr)

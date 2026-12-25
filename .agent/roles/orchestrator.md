@@ -133,11 +133,10 @@ after review. When review requires enforced read limits, use the Claude
 
 ## Bounded product delivery
 
-Use `python -m governance_tools.work_order` for worker product changes.
+Use `python -m governance_tools.work_order` for standalone owner-ordered worker patches that need explicit comparison and approval, and use the existing `implement_patch` route for packet-based delivery with a `test_candidate` step that runs tracked pytest tests.
 Propose against the owner order, compare the result and exclusions with
 `inspect` and independent review, then use `apply` with a decision bound
-to the exact order and patch. Keep work order continuity on rework.
-For products outside the pytest route, use the applicable scoped test commands.
+to the exact order and patch. Rework must always name the previous order.
 
 Use the product request to write the DONE line and a plan containing the
 existing routing entries. Apply only the rules selected by the existing

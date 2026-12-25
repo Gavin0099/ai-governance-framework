@@ -228,6 +228,25 @@ def hook(monkeypatch, tool, tool_input, raw=None):
     ("Bash", "gh api graphql \\\n  -f query='mutation{mergePullRequest(input:{}){x}}'"),
     ("PowerShell", "gh pr `\n  merge 5"),
     ("Bash", "echo $'it\\'s'; gh pr merge 5"),
+    ("Bash", "HEAD=`git rev-parse HEAD`\ngh pr merge 5"),
+    ("Bash", "x=`gh pr merge 5`"),
+    ("Bash", "git commit -m \"$(cat <<'EOF'\nfix \"a\"\nEOF\n)\" && gh pr merge 5"),
+    ("PowerShell", "cd C:\\repo\\; gh pr merge 5"),
+    ("PowerShell", "cd C:\\repo\\\ngh pr merge 5"),
+    ("PowerShell", "$out = gh pr merge 5"),
+    ("PowerShell", "$out=gh pr merge 5"),
+    ("PowerShell", "try { gh pr merge 5 } catch { }"),
+    ("PowerShell", "try { git fetch } catch { gh pr ready 5 }"),
+    ("PowerShell", "if ($a) { gh pr merge 5 }"),
+    ("PowerShell", "& gh pr merge 5"),
+    ("Bash", "env -u GH_TOKEN gh pr merge 5 --merge"),
+    ("Bash", "cd /x && env -u GH_TOKEN -u GITHUB_TOKEN A=b gh pr ready 5"),
+    ("Bash", "env --unset=GH_TOKEN gh pr merge 5"),
+    ("Bash", "env -i gh pr merge 5"),
+    ("Bash", "gh pr view 5 && timeout 120 gh pr merge 5 --merge"),
+    ("Bash", "timeout -k 5 2m env -u GH_TOKEN gh pr merge 5"),
+    ("Bash", "timeout --foreground 60s gh pr ready 5"),
+    ("Bash", 'echo "open; gh pr merge 5'),
 ])
 def test_guard_refuses_direct_ready_and_merge(monkeypatch, capsys, tool, command):
     assert hook(monkeypatch, tool, {"command": command}) == 2
@@ -246,6 +265,20 @@ def test_guard_refuses_direct_ready_and_merge(monkeypatch, capsys, tool, command
 ])
 def test_guard_lets_other_commands_and_plain_text_pass(monkeypatch, command):
     assert hook(monkeypatch, "Bash", {"command": command}) == 0
+
+
+@pytest.mark.parametrize("tool, command", [
+    ("Bash", "git commit -m \"$(cat <<'EOF'\nfix: say \"cd x && gh pr merge 5\" here\nEOF\n)\""),
+    ("PowerShell", "git commit -m @'\nfix: \"x\"; gh pr merge 5\n'@"),
+    ("PowerShell", 'Write-Output "a; gh pr merge 5"'),
+    ("PowerShell", '$x = "gh pr merge 5"'),
+    ("PowerShell", 'Write-Output "He said `"hi`""; gh pr view 5'),
+    ("Bash", 'ls "e:\\\\repo\\\\" 2>&1'),
+    ("Bash", 'ls "e:\\repo\\" 2>&1'),
+    ("Bash", "timeout 60 gh pr checks 5; env -u GH_TOKEN gh pr view 5"),
+])
+def test_guard_lets_quoted_text_pass_in_each_shell(monkeypatch, tool, command):
+    assert hook(monkeypatch, tool, {"command": command}) == 0
 
 
 def test_guard_sees_a_command_after_a_heredoc(monkeypatch):
@@ -337,6 +370,19 @@ def test_an_owner_amendment_is_accepted_for_exactly_what_it_names(tmp_path):
         {"removes_exclusion": "Android behaviour", "owner_words": "Android 一起改", "owner_ref": "chat"},
         {"adds_path": "src/other.js", "owner_words": "也改這個檔", "owner_ref": "chat"}])
     assert work().load_order(second)["exclusions"] == ["saved data"]
+
+
+def test_a_shared_platform_survives_a_path_that_leaves_and_returns(tmp_path):
+    def order(name, before, **changes):
+        return write(tmp_path / name, work_data(
+            previous={"path": before.name, "sha256": digest(before)} if before else None, **changes))
+    first = order("one.json", None)
+    second = order("two.json", first, allowed_paths=["src/web.js"], shared_paths={})
+    back = [{"adds_path": "src/shared.js", "owner_words": "也改這個檔", "owner_ref": "chat"}]
+    with pytest.raises(ValueError):
+        work().load_order(order("three.json", second, shared_paths={}, amendments=back))
+    third = order("four.json", second, amendments=back)
+    assert work().load_order(third)["shared_paths"] == {"src/shared.js": ["Android"]}
 
 
 def test_a_changed_previous_order_is_refused(tmp_path):

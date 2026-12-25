@@ -94,6 +94,7 @@ def test_guard_blocks_everything_else(review_scope, command):
     proc = guard(review_scope, command)
     assert proc.returncode == 2, (command, proc.stdout, proc.stderr)  # 2 is the only blocking exit code
     assert proc.stderr.strip()
+    assert b"Repository and command must match the review scope" not in proc.stderr
 
 
 @pytest.mark.parametrize("raw", [b"", b"[]", b"{", b"\xff\xfe", b'{"tool_name":"Bash"}',

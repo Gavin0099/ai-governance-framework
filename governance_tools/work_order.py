@@ -2,6 +2,8 @@
 
 This tool cannot judge meaning. An equal-length replacement can hide a
 deletion. Comparison and independent review stay necessary.
+A new order with `previous: null` for the same work goes undetected, so
+exclusions can be lost that way.
 """
 from __future__ import annotations
 
@@ -40,7 +42,7 @@ def _json(raw):
     return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
 
 
-def _load(path, raw, seen):
+def _load(path, raw, seen, shared_history):
     if path in seen:
         raise ValueError("work order continuation contains a cycle")
     data = _json(raw)
@@ -69,12 +71,12 @@ def _load(path, raw, seen):
         prior_raw = prior_path.read_bytes()
         if _digest(prior_raw) != previous["sha256"]:
             raise ValueError("previous order digest mismatch")
-        prior = _load(prior_path, prior_raw, seen | {path})
+        prior = _load(prior_path, prior_raw, seen | {path}, shared_history)
         effects.update(("removes_exclusion", value) for value in set(prior["exclusions"]) - set(data["exclusions"]))
         effects.update(("adds_path", name) for name in set(paths) - set(prior["allowed_paths"]))
-        for name, platforms in prior["shared_paths"].items():
-            if name in paths and set(platforms) - set(shared.get(name, [])):
-                raise ValueError("retained paths must preserve their shared platforms")
+        for name in paths:
+            if shared_history.get(name, set()) - set(shared.get(name, [])):
+                raise ValueError("allowed paths must preserve their shared platforms")
     if not isinstance(data["amendments"], list):
         raise ValueError("invalid amendments")
     for amendment in data["amendments"]:
@@ -88,6 +90,7 @@ def _load(path, raw, seen):
         effects.remove(effect)
     if effects:
         raise ValueError("continuation changes need exact owner amendments")
+    shared_history.update((name, set(platforms)) for name, platforms in shared.items())
     return data
 
 
@@ -95,7 +98,7 @@ def _read_order(path):
     try:
         path = Path(path).resolve(strict=True)
         raw = path.read_bytes()
-        return _load(path, raw, set()), _digest(raw)
+        return _load(path, raw, set(), {}), _digest(raw)
     except (OSError, RuntimeError, TypeError) as exc:
         raise ValueError(f"unusable work order: {exc}") from exc
 
