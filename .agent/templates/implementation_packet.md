@@ -26,6 +26,7 @@
 
 - changed_files:
 - diff_summary:
+- `additions`: list everything the change does beyond the original request, including attributes, defaults, dependencies, and effects on other platforms or modes. Write `none` if there are no additions. If the task needs an unrequested change, leave it out, report it, and continue with the rest.
 
 ## validation
 
@@ -39,6 +40,7 @@
 - status
 - changed_files
 - diff_summary
+- additions
 - validation
 - patch_path_or_inline_diff
 - risks

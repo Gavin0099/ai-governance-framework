@@ -323,6 +323,8 @@ _RECOVERY = (
     "authorized task, reload governance/SYSTEM_PROMPT.md (see 2.2.1), recheck the PLAN.md "
     "boundary and memory/01_active_task.md, and measure context pressure."
 )
+_COMPACT_RECOVERY = _RECOVERY.replace(
+    "\n", "\nUse the Read tool for the recovery files before taking other actions.\n", 1)
 
 
 def _runtime_prompt(root: Path) -> Path:
@@ -416,7 +418,10 @@ def _context(root: Path, sid: str, source: str, binding: str, readback: dict[str
     if binding == "root_bound":
         lines += [f"Runtime paths/command are relative to {root.as_posix()}; "
                   "replace <intent>/<summary> with factual task text.", _runtime_digest(root, sid)]
-    if source in CONTINUING_SOURCES:
+    if source == "compact":
+        prompt = _runtime_prompt(root)
+        lines[:0] = [_COMPACT_RECOVERY, f"SYSTEM_PROMPT: {prompt.as_posix()}", ""]
+    elif source in CONTINUING_SOURCES:
         lines.extend(("", _RECOVERY))
     return "\n".join(lines)
 
@@ -431,6 +436,21 @@ def session_start(payload: dict, project_root: Path) -> dict[str, Any]:
     sid = payload.get("session_id")
     if not is_valid_session_id(sid):
         raise ValueError("Missing or unsafe session_id; identity is never generated here")
+    if source == "compact":
+        try:
+            from runtime_hooks.adapters.claude_code import compact_recovery_guard as guard
+
+            if guard.is_claude_transcript(payload.get("transcript_path")):
+                worktree = root
+                cwd = payload.get("cwd")
+                if isinstance(cwd, str):
+                    try:
+                        worktree = git_toplevel(cwd)
+                    except (ValueError, OSError, subprocess.SubprocessError):
+                        pass  # The existing identity check handles an unverified cwd.
+                guard.write_state(guard.state_path(root, sid), guard.required_files(root, worktree))
+        except (ImportError, OSError, ValueError, RuntimeError) as exc:
+            print(f"[governance] Compact recovery guard is not active: {exc}", file=sys.stderr)
     if source in CONTINUING_SOURCES and not (root / SESSIONS_DIR / sid / "session-envelope.json").exists():
         _require_root(payload.get("cwd"), root)
         binding, identity_status = "UNKNOWN", "not_established"
@@ -551,9 +571,10 @@ def main(argv: list[str] | None = None) -> int:
                 prompt = _runtime_prompt(args.project_root).absolute()
             except OSError:
                 prompt = (FRAMEWORK_ROOT / "governance/SYSTEM_PROMPT.md").absolute()
-            context = ("[AI Governance - Claude session lifecycle] identity=NOT_VERIFIED\n"
+            context = (f"{_COMPACT_RECOVERY}\n\n"
+                       "[AI Governance - Claude session lifecycle] identity=NOT_VERIFIED\n"
                        "This hook did not finish. Treat the session identity as not verified and assume no saved progress.\n"
-                       f"SYSTEM_PROMPT: {prompt.as_posix()}\n\n{_RECOVERY}")
+                       f"SYSTEM_PROMPT: {prompt.as_posix()}")
             _emit_session_start(context)
             sys.stderr.write("[governance] Claude session_start failed: compact did not finish; only the recovery reminder was sent\n")
             return 0

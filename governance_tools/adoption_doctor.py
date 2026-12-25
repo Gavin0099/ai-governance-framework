@@ -1335,7 +1335,14 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
                         raise ValueError("invalid hook group")
                     for hook in group.get("hooks", []):
                         if adapter._is_governance_hook(hook):
-                            found.append(hook.get("type", "command") == "command" and hook.get("command") == expected["command"] and hook.get("timeout") == expected.get("timeout") and not hook.get("async", False) and not hook.get("if") and not group.get("matcher"))
+                            found.append(
+                                hook.get("type", "command") == "command"
+                                and hook.get("command") == expected["command"]
+                                and hook.get("args") == expected.get("args")
+                                and hook.get("timeout") == expected.get("timeout")
+                                and ("args" not in expected or "onFailure" not in hook)
+                                and not hook.get("async", False)
+                                and not hook.get("if") and not group.get("matcher"))
             valid = len(found) == 1 and found[0]
             if result.get("binding_state") == "DISABLED_BY_SETTINGS":
                 valid = False
@@ -1346,9 +1353,11 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
         except (OSError, ValueError, UnicodeError, TypeError, KeyError, AttributeError) as exc:
             return surface("UNKNOWN", f"Invalid {event} configuration: {exc}")
 
-    claude["hooks"] = {"UserPromptSubmit": child_copy(claude),
-                       "SessionStart": event_surface("claude", "SessionStart"),
-                       "SessionEnd": event_surface("claude", "SessionEnd")}
+    claude["hooks"] = {
+        "UserPromptSubmit": child_copy(claude),
+        **{event: event_surface("claude", event)
+           for event in ("SessionStart", "SessionEnd", *manage_agent_closeout.ClaudeAdapter.RECOVERY_EVENTS)},
+    }
     aggregate_hooks(claude)
     if lifecycle["claude"].get("installed") is False:
         claude["installed"] = "FAIL"

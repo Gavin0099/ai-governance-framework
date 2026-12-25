@@ -450,7 +450,7 @@ class ClaudeAdapter(AgentAdapter):
     Claude Code (claude.ai/code, VS Code extension, CLI).
 
     Integration surface: .claude/settings.json or ~/.claude/settings.json
-    Hook keys: hooks.SessionStart / hooks.SessionEnd [].hooks[].command
+    Hook events: SessionStart, SessionEnd, PreToolUse and PostToolBatch.
 
     Claude Code's Stop fires every time Claude finishes a response, not at
     session end, so governance no longer closes out on Stop (a legacy
@@ -461,8 +461,10 @@ class ClaudeAdapter(AgentAdapter):
     """
 
     LIFECYCLE_SCRIPT = "runtime_hooks/adapters/claude_code/session_lifecycle.py"
+    RECOVERY_SCRIPT = "runtime_hooks/adapters/claude_code/compact_recovery_guard.py"
+    RECOVERY_EVENTS = ("PreToolUse", "PostToolBatch")
     SESSION_END_TIMEOUT = 5
-    MANAGED_EVENTS = ("SessionStart", "SessionEnd", "Stop")
+    MANAGED_EVENTS = ("SessionStart", "SessionEnd", *RECOVERY_EVENTS, "Stop")
 
     @property
     def agent_id(self) -> str:
@@ -479,8 +481,8 @@ class ClaudeAdapter(AgentAdapter):
     @property
     def surface_description(self) -> str:
         return (
-            "Claude Code SessionStart (identity, read-back) and SessionEnd (resumable "
-            "checkpoint) hooks in .claude/settings.json; formal closeout is explicit."
+            "Claude Code identity, checkpoint and compact recovery hooks in "
+            ".claude/settings.json. Formal closeout is explicit."
         )
 
     def detect(self, project_root: Path) -> dict[str, Any]:
@@ -498,6 +500,11 @@ class ClaudeAdapter(AgentAdapter):
 
     @classmethod
     def _expected_hooks(cls, project_root: Path, framework_root: Path) -> dict[str, dict[str, Any]]:
+        recovery = {
+            "type": "command", "command": "python", "timeout": 5,
+            "args": ["-I", "-S", (framework_root.resolve() / cls.RECOVERY_SCRIPT).as_posix(),
+                     "--project-root", project_root.resolve().as_posix()],
+        }
         return {
             "SessionStart": {"type": "command",
                              "command": cls._command(project_root, framework_root, "session_start"),
@@ -505,24 +512,36 @@ class ClaudeAdapter(AgentAdapter):
             "SessionEnd": {"type": "command",
                            "command": cls._command(project_root, framework_root, "session_end"),
                            "timeout": cls.SESSION_END_TIMEOUT},
+            **{event: recovery for event in cls.RECOVERY_EVENTS},
         }
 
     @classmethod
     def _is_governance_hook(cls, hook: Any) -> bool:
-        """Governance-owned hooks: the lifecycle entry, or the legacy Stop closeout."""
+        """Recognize governance lifecycle, recovery and legacy closeout hooks."""
         if not isinstance(hook, dict) or hook.get("type", "command") != "command":
             return False
         try:
             tokens = shlex.split(hook.get("command", ""))
         except (ValueError, TypeError):
             return False
-        if len(tokens) < 2 or tokens[0] not in ("python", "python3"):
+        if not tokens or tokens[0] not in ("python", "python3"):
+            return False
+        args = hook.get("args", [])
+        if isinstance(args, list) and all(isinstance(arg, str) for arg in args):
+            tokens.extend(args)
+        if len(tokens) < 2:
             return False
         if len(tokens) == 3 and tokens[1] == "-c":
             return tokens[2].startswith("# governance:claude-closeout-v1\n")
-        target = tokens[1].replace("\\", "/")
+        index = 1
+        while index < len(tokens) and tokens[index] in ("-I", "-S", "-B"):
+            index += 1
+        if index == len(tokens):
+            return False
+        target = tokens[index].replace("\\", "/")
         return (target.endswith("/governance_tools/session_closeout_entry.py")
-                or target.endswith("/" + cls.LIFECYCLE_SCRIPT))
+                or target.endswith("/" + cls.LIFECYCLE_SCRIPT)
+                or target.endswith("/" + cls.RECOVERY_SCRIPT))
 
     def _binding_state(self, project_root: Path, framework_root: Path) -> tuple[str, str | None]:
         expected = self._expected_hooks(project_root, framework_root)
@@ -546,12 +565,14 @@ class ClaudeAdapter(AgentAdapter):
                         want = expected.get(event)
                         current = (want is not None
                                    and hook.get("command") == want["command"]
+                                   and hook.get("args") == want.get("args")
                                    and hook.get("timeout") == want.get("timeout")
+                                   and (event not in self.RECOVERY_EVENTS or "onFailure" not in hook)
                                    and not hook.get("async", False)
                                    and not hook.get("if") and not group.get("matcher"))
                         found[event].append((current, str(path)))
         complete = (not found["Stop"] and all(
-            len(found[event]) == 1 and found[event][0][0] for event in ("SessionStart", "SessionEnd")))
+            len(found[event]) == 1 and found[event][0][0] for event in expected))
         if complete:
             return "CORRECTLY_INSTALLED", found["SessionStart"][0][1]
         for event in self.MANAGED_EVENTS:
@@ -656,7 +677,7 @@ class ClaudeAdapter(AgentAdapter):
         if state == "CORRECTLY_INSTALLED":
             return {"status": "already_installed", "location": loc,
                     "closeout_readiness": readiness,
-                    "message": "Governance SessionStart/SessionEnd hooks match the requested binding."
+                    "message": "Governance lifecycle and compact recovery hooks match the requested binding."
                                + guidance + _readiness_note(readiness)}
         hooks = data.setdefault("hooks", {})
         removed = self._remove_governance_hooks(hooks)
@@ -665,7 +686,7 @@ class ClaudeAdapter(AgentAdapter):
         _write_json(settings_path, data)
         return {"status": "installed", "previous_binding_state": state,
                 "location": str(settings_path), "closeout_readiness": readiness,
-                "message": ("Governance SessionStart/SessionEnd hooks installed"
+                "message": ("Governance lifecycle and compact recovery hooks installed"
                             + ("; previous governance hooks (incl. any Stop closeout) replaced." if removed else ".")
                             + guidance + _readiness_note(readiness))}
 
@@ -723,7 +744,7 @@ class ClaudeAdapter(AgentAdapter):
             f"    {base} --authorization-ref <path>@<commit> --condition-met \"<condition met>\"\n\n"
             f"Never close out on a plan line, a memory next_step, task DONE alone, or an "
             f"authorization you wrote yourself. manual_fallback stays rejected.\n\n"
-            f"Install the SessionStart/SessionEnd hooks:\n\n"
+            f"Install the lifecycle and compact recovery hooks:\n\n"
             f"    python -m governance_tools.manage_agent_closeout install --agent claude"
         )
 

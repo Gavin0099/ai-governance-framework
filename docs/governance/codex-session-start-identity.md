@@ -191,7 +191,7 @@ adoption, run this from the registered framework checkout:
 python -m governance_tools.manage_agent_closeout --project-root <repo> install --agent claude
 ```
 
-It installs SessionStart and SessionEnd, projects the formal closeout guidance
+It installs SessionStart, SessionEnd, PreToolUse and PostToolBatch, projects the formal closeout guidance
 into `CLAUDE.md` and `AGENTS.md`, and removes any legacy governance Stop
 closeout. Claude Code's `Stop` fires after every response.
 
@@ -201,6 +201,15 @@ closeout. Claude Code's `Stop` fires after every response.
   context says saving is unavailable. The cwd is matched by Git worktree root, so
   Claude may start in a subdirectory. Another provider's identity is never
   adopted.
+- **Compact recovery**: Claude Code SessionStart with source `compact` marks
+  recovery pending, including when identity cannot be verified. PreToolUse
+  permits recovery lookups and refuses other tools until PostToolBatch confirms
+  that the required Read results were returned. The reads include the
+  SYSTEM_PROMPT recovery heading and the project PLAN and active task when present
+  and nonempty. If the session cannot complete the reads, the owner deletes that
+  session's file under `artifacts/runtime/compact-recovery/`. A crashing or
+  missing hook lets tools through. The guard confirms that Read returned text.
+  Whether Claude understood that text is outside the guard's checks.
 - **Read-back**: SessionStart injects at most 800 characters of the latest
   checkpointed summary, used only when the candidate's SHA-256 matches the
   checkpoint, marked as data, from this worktree's Claude sessions only.

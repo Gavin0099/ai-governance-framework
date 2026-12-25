@@ -25,6 +25,7 @@ Use `.agent/templates/review_report.md` and include:
 
 - reviewed scope
 - findings ordered by severity
+- Compare the change with the original request as part of the review. Report each unrequested behavior as a blocking finding, even when it is also listed under deviations.
 - Report every departure from the brief, including harmless or reverted writes, in the final section, `## deviations`. The reviewer never decides that a departure does not count.
 - approval-gate assessment
 - claim-ceiling assessment

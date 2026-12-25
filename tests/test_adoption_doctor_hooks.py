@@ -182,6 +182,8 @@ def test_claude_lifecycle_events_are_independent(tmp_path, monkeypatch):
     assert platform['installed'] == 'FAIL'
     assert platform['hooks']['SessionStart']['installed'] == 'FAIL'
     assert platform['hooks']['SessionEnd']['installed'] == 'PASS'
+    assert platform['hooks']['PreToolUse']['installed'] == 'FAIL'
+    assert platform['hooks']['PostToolBatch']['installed'] == 'FAIL'
 
 
 def _bound_evidence(root, provider="codex"):
