@@ -1082,8 +1082,8 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Root cause: After a compaction the reload reminder is only text. The controller sent other calls before the reads had returned, once in the same batch. Nothing refused them.
 - Fix: SessionStart (`compact`) marks recovery pending. A PreToolUse hook refuses everything except lookups, and only PostToolBatch, which runs after the whole batch, clears the state when numbered file text came back.
 - Fix commit: 83ee6562 (baseline 3ad4d035)
-- Limits: Claude Code only. A crashing or missing hook lets tools through. The guard shows that the text was returned, not that it was understood. Resume is not covered. Existing installs need `manage_agent_closeout install --agent claude`.
-- Test evidence: 74 acceptance cases, written before the fix (6 of them added before the rework), pass; the file did not run on the baseline because the guard did not exist. NOT CLAIMED: a native Claude Code compaction with the guard installed.
+- Limits: Claude Code only. A crashing or missing hook lets tools through. The guard shows that some text of each file was returned (for SYSTEM_PROMPT the 2.2.1 heading), not that the files were read completely or understood. `git status` stays allowed and may refresh the Git index. Resume is not covered. Existing installs need `manage_agent_closeout install --agent claude`.
+- Test evidence: 77 acceptance cases by the controller: 68 before the fix, 6 before the first rework, 3 before the second; 76 pass on Windows and the symbolic-link case is skipped there. On the baseline all 68 failed because the guard did not exist. NOT CLAIMED: a native Claude Code compaction with the guard installed.
 - Daily record: memory/2026-12-25.md (memory_record, commit 83ee6562)
 
 ## CANDIDATE / UNREVIEWED: Unrequested changes were committed before review saw them (2026-12-25)

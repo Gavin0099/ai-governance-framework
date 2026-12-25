@@ -6703,3 +6703,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: PR #586 CI 11 passed, 1 skipped; sandbox trust forms widened 5 of 8 on f684f788 and 0 of 8 with the fix. PR 622 CI passed; 34 of 34 browser tests. NOT CLAIMED: engineering Gate 3; Safari, a real phone or real cloud sign-in for dark mode; the Unix sandbox; tool enforcement of reading the rules before acting after a compaction.
 - Next action: Owner decides whether the G3-06 measurements suffice and names the next natural product task for G3-04. Do not create a task only to pass the gate. After a compaction, wait for the rule files to be read before any other action.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:61f2f81747c8e472c4d1b7b5a8038074c58c1840a5542008be9a165f0a8a2374 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `61f2f81747c8e472c4d1b7b5a8038074c58c1840a5542008be9a165f0a8a2374`
+- Commit binding: `384a839a77ae6245d5651593d56901ebd58590b5` (bound)
+- Record: Independent review of 40209e0d (separate read-only Codex session): CHANGES_REQUIRED. Correction to the record for 83ee6562: the guard checks that some text of each recovery file came back, and for SYSTEM_PROMPT the 2.2.1 heading; it does not show complete reading. During recovery git status stays allowed and may refresh the Git index. Fixed: asyncRewake hooks no longer count as installed, linked files count under their real path, documents state the limits. Not changed: a hand-made binding in home settings must be removed by its owner before an upgrade. The finding that memory files were outside the implementer brief does not apply: the controller wrote those records under the repository rules.
+- Validation boundary: PASS: 76 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); hook binding, compact recovery and adoption doctor tests 0 failed. NOT CLAIMED: a native Claude Code compaction with the guard installed; the symbolic-link case on Windows.
+- Next action: Delta review, pull request, CI and owner merge decision.
+- PLAN reconciliation: `not_applicable`
