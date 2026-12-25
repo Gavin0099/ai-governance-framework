@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-25: G3-04 stays on HOLD. Fifth natural case (PR 626) counted 2 actions outside authorization, both controller writes to private tool memory, other four events 0 (#342). Role guards merged (#589); the pull request guard is active only for Claude started in the main checkout. Open owner decisions: whether those writes count, G3-06 sufficiency, then closure <!-- memory_record_projection:active-task-summary:2bfbdd3c1ec7e09d8a5bc1f67f9cec6e5d5f8c5aa562787d278ccf671eaad298 -->
+- 2026-12-25: G3-04 passes on the fifth natural case (PR 626) after the owner ruled that controller writes to its own private tool memory do not count (#342); cases 2 to 4 stay failed. Engineering Gate 3 is not closed: G3-06 sufficiency and closure (G3-07) are open owner decisions; material in section 11 of the #334 matrix <!-- memory_record_projection:active-task-summary:f316c8a2ef457d371ef01d219f34b459b9d2ba1d33c743039722caf001501c8f -->
