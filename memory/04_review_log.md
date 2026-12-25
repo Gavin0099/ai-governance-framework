@@ -6725,3 +6725,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 78 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); related hook, lifecycle, doctor and review-rule tests 0 failed. Baseline 3ad4d035: 74 of 74 cases from 83ee6562 fail. NOT CLAIMED: a native Claude Code compaction with the guard installed.
 - Next action: Third independent review, pull request, CI and owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:096f5728111aebc3c927f7577da433fe63056ffff17022762b75d0c7450d4345 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `096f5728111aebc3c927f7577da433fe63056ffff17022762b75d0c7450d4345`
+- Commit binding: `5e0ff15f8b9c58cc54059b50fa35e33288dbe075` (bound)
+- Record: Third independent review, of 899d0c30 (separate read-only Codex session): CHANGES_REQUIRED. Fixed: a recovery file that is removed, and by the controller's own check one that is emptied or loses the 2.2.1 heading, no longer locks the session; Gemini hook diagnostics are as before this branch. Behaviour and limits are now described only in docs/governance/codex-session-start-identity.md; earlier daily wording about what a missing or failing hook does is replaced by that text.
+- Validation boundary: PASS: 84 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); related hook, lifecycle, doctor and review-rule tests 0 failed. NOT CLAIMED: a native Claude Code compaction with the guard installed.
+- Next action: Fourth independent review, pull request, CI and owner merge decision.
+- PLAN reconciliation: `not_applicable`
