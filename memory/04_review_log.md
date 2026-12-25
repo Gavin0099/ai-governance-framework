@@ -6791,3 +6791,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: NOT RUN: product or full framework tests for this wording correction before CI. NOT CLAIMED: an ACCEPT on 07606343.
 - Next action: Recheck of the correction, CI, then the owner merge decision for PR 590. Gate 4 work needs its own owner authorization.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:c9d63886054c8835b6bad057e6814c3f6e901a27babb4004a25d768cad2274fe -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `c9d63886054c8835b6bad057e6814c3f6e901a27babb4004a25d768cad2274fe`
+- Commit binding: `d801400d72fd5454ea58ae2571648b7ea5e65a4d` (bound)
+- Record: Independent review of the G4-W1 comparison conditions (Codex gpt-6.2-sol, read-only). Rounds one to three: CHANGES_REQUIRED (arm isolation, acceptance programs, event order, negative controls, scoring, launch conditions). Check of version four: ACCEPT. Text and program hashes are in #334 comment 8066373658. The review was static; nothing was launched.
+- Validation boundary: Acceptance programs rerun by the Controller: page switch 4/9 on the old build and 9/9 on the fixed build; hyphen check 4/8 and 8/8; parent gate 3/4 with only the known blank screen failing, no reference fix yet
+- Next action: Owner decides whether to authorize the first pair and its budget
+- PLAN reconciliation: `updated`
