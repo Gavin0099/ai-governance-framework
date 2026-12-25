@@ -6714,3 +6714,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 76 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); hook binding, compact recovery and adoption doctor tests 0 failed. NOT CLAIMED: a native Claude Code compaction with the guard installed; the symbolic-link case on Windows.
 - Next action: Delta review, pull request, CI and owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:3565cd8f54c1e26635e159593417bd34ef4aac589e45a775862946f17892e1c9 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `3565cd8f54c1e26635e159593417bd34ef4aac589e45a775862946f17892e1c9`
+- Commit binding: `6d5749456875e58bdee9ee43de4f05d12c8ca4e9` (bound)
+- Record: Second independent review, of f3d828fc (separate read-only Codex session): CHANGES_REQUIRED. Fixed: project rules without the 2.2.1 heading no longer lock the session (the framework copy is used); the asyncRewake check applies to Claude only, it had changed Gemini diagnostics without being requested; the document no longer says that any missing hook lets tools through. The active-task summary is replaced because it said more than the guard checks.
+- Validation boundary: PASS: 78 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); related hook, lifecycle, doctor and review-rule tests 0 failed. Baseline 3ad4d035: 74 of 74 cases from 83ee6562 fail. NOT CLAIMED: a native Claude Code compaction with the guard installed.
+- Next action: Third independent review, pull request, CI and owner merge decision.
+- PLAN reconciliation: `not_applicable`
