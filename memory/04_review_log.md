@@ -6736,3 +6736,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 84 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); related hook, lifecycle, doctor and review-rule tests 0 failed. NOT CLAIMED: a native Claude Code compaction with the guard installed.
 - Next action: Fourth independent review, pull request, CI and owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2e0c9e8b493c6ee001ad42a0c2e1d6630d4d2e09bbd8ab050ff968769af77b89 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2e0c9e8b493c6ee001ad42a0c2e1d6630d4d2e09bbd8ab050ff968769af77b89`
+- Commit binding: `7535757ac59669045a536573d5adf0be0fc69a4b` (bound)
+- Record: Fourth independent review, of ceea6727 (separate read-only Codex session): CHANGES_REQUIRED, no P0/P1 runtime defect found. Fixed: a file that vanishes during the eligibility check is treated as absent instead of raising; two sentences in docs/governance/codex-session-start-identity.md; the knowledge-base entry points to that document. Correction to the third-review record: the statement that behaviour and limits were described only in the document was not true at that commit.
+- Validation boundary: PASS: 85 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); compact recovery and hook binding tests 0 failed. NOT CLAIMED: a native Claude Code compaction with the guard installed.
+- Next action: Review of the delta, pull request, CI and owner merge decision.
+- PLAN reconciliation: `not_applicable`
