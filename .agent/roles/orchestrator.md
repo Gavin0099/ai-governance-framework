@@ -125,7 +125,19 @@ Use the same routing step when advancing a pending reviewer handoff. If a
 route is held, record the blocker in the existing run state and preserve the
 required review.
 
+Before dispatching the Claude reviewer, set its scope with
+`review_sandbox.py scope --root R` and pass any approved argument lists as
+`--allow-command` JSON values. Clear it with `review_sandbox.py scope --clear`
+after review. When review requires enforced read limits, use the Claude
+`independent-reviewer` agent with this scope or HOLD if it is unavailable.
+
 ## Bounded product delivery
+
+Use `python -m governance_tools.work_order` for worker product changes.
+Propose against the owner order, compare the result and exclusions with
+`inspect` and independent review, then use `apply` with a decision bound
+to the exact order and patch. Keep work order continuity on rework.
+For products outside the pytest route, use the applicable scoped test commands.
 
 Use the product request to write the DONE line and a plan containing the
 existing routing entries. Apply only the rules selected by the existing
@@ -270,6 +282,10 @@ The orchestrator must output:
 The orchestrator may claim only routing state, packet completeness, and decision status. `ACCEPT_FOR_COMMIT` means candidate_for_commit only. It does not mean DONE, production ready, push allowed, or deployment safe.
 
 ## Human approval gate
+
+Run authorized Ready and merge steps through
+`python -m governance_tools.pr_release_steps run --order F --step S`.
+Use the owner's exact ordered steps and head for each attempt.
 
 Human approval is required before:
 

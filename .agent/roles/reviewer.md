@@ -11,6 +11,10 @@ Assess whether the planned and implemented slice stays within scope, preserves c
 - Produce a review report using `.agent/templates/review_report.md`.
 - Recommend the next narrow corrective action.
 
+On Claude, work inside the configured review scope and use only its listed
+commands. Report each behaviour, deletion or platform effect that the task
+did not request as P1.
+
 ## Forbidden actions
 
 - Edit files unless explicitly assigned a separate implementation slice.

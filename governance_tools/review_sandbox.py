@@ -1,12 +1,19 @@
-"""Run independent review checks with a single writable scratch directory."""
+"""Scope Claude review tools and run checks with one writable scratch directory.
+
+An allowed test program can read elsewhere. A Codex reviewer has no read
+restriction on hosts where every user can read the disk. Hard links are not
+detected.
+"""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
 import shlex
+import stat
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 
 def _is_script_path(word: str) -> bool:
@@ -18,12 +25,105 @@ def _is_script_path(word: str) -> bool:
     return path.is_absolute() and path.resolve() == Path(__file__).resolve()
 
 
+_FRAMEWORK = Path(__file__).resolve().parents[1]
+_SCOPE = _FRAMEWORK / "artifacts/runtime/review-scope.json"
+_GUIDANCE = frozenset(_FRAMEWORK / name for name in (
+    ".agent/roles/reviewer.md", ".agent/templates/review_report.md", "governance/REVIEW_CRITERIA.md",
+))
+
+
+def _ordinary(path):
+    info = path.lstat()
+    if (stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError("Review scope may not contain links or reparse points")
+    return stat.S_ISDIR(info.st_mode)
+
+
+def _scope_root(path):
+    path = path.absolute()
+    for parent in (*reversed(path.parents), path):
+        _ordinary(parent)
+    root = path.resolve(strict=True)
+    if (not root.is_dir() or root == root.parent or root.is_relative_to(_FRAMEWORK)
+            or _FRAMEWORK.is_relative_to(root)):
+        raise ValueError("Review scope must be a separate directory")
+    pending = [root]
+    while pending:
+        pending.extend(child for child in pending.pop().iterdir() if _ordinary(child))
+    return root
+
+
+def _commands(values):
+    if not isinstance(values, list) or any(
+        not isinstance(value, list) or not value or any(not isinstance(word, str) for word in value)
+        for value in values
+    ):
+        raise ValueError("Allowed commands must be JSON lists of strings")
+    return values
+
+
+def _scope_file():
+    for path in (_SCOPE.parent.parent, _SCOPE.parent, _SCOPE):
+        if path.exists() or path.is_symlink():
+            _ordinary(path)
+    return _SCOPE
+
+
+def _scope(args):
+    parser = argparse.ArgumentParser()
+    choice = parser.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--root", type=Path)
+    choice.add_argument("--clear", action="store_true")
+    parser.add_argument("--allow-command", nargs="+")
+    opts = parser.parse_args(args)
+    try:
+        path = _scope_file()
+        if opts.clear:
+            if opts.allow_command is not None:
+                raise ValueError("Cannot allow commands when clearing scope")
+            path.unlink(missing_ok=True)
+        else:
+            root = _scope_root(opts.root)
+            commands = _commands([json.loads(value) for value in opts.allow_command or []])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"root": str(root), "allowed_commands": commands}), encoding="utf-8")
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Review scope refused: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _guard() -> int:
     try:
-        payload = json.load(sys.stdin)
-        if payload["tool_name"] != "Bash":
-            raise ValueError("Only Bash commands are allowed")
-        command = payload["tool_input"]["command"]
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        scope = json.loads(_scope_file().read_text(encoding="utf-8"))
+        if not isinstance(scope, dict) or scope.keys() != {"root", "allowed_commands"}:
+            raise ValueError("Invalid review scope")
+        configured = Path(scope["root"])
+        if not configured.is_absolute():
+            raise ValueError("Expected an absolute scope root")
+        root = _scope_root(configured)
+        allowed = _commands(scope["allowed_commands"])
+        tool, data = payload["tool_name"], payload["tool_input"]
+        if tool in ("Read", "Grep", "Glob"):
+            path = Path(data["file_path" if tool == "Read" else "path"])
+            if not path.is_absolute():
+                raise ValueError("Expected an absolute review path")
+            resolved = path.resolve(strict=True)
+            if not resolved.is_relative_to(root) and not (
+                tool == "Read" and path == resolved and resolved in _GUIDANCE
+            ):
+                raise ValueError("Path is outside review scope")
+            if tool == "Glob" or (tool == "Grep" and "glob" in data):
+                pattern = data["pattern" if tool == "Glob" else "glob"]
+                if (not isinstance(pattern, str) or not pattern
+                        or PureWindowsPath(pattern).anchor or ".." in pattern):
+                    raise ValueError("Pattern must stay inside review scope")
+            return 0
+        if tool != "Bash":
+            raise ValueError("Tool is outside review scope")
+        command = data["command"]
         if not isinstance(command, str) or any(char in command for char in "$`\0"):
             raise ValueError("Expected a shell command without substitutions")
 
@@ -53,6 +153,8 @@ def _guard() -> int:
                 or words[2:4] != ["run", "--repo"] or not words[4]
                 or words[5] != "--" or not words[6]):
             raise ValueError("Expected python <review_sandbox.py> run --repo R -- CMD...")
+        if Path(words[4]).resolve(strict=True) != root or words[6:] not in allowed:
+            raise ValueError("Repository and command must match the review scope")
     except Exception as exc:
         print(f"Review sandbox guard refused: {exc}", file=sys.stderr)
         return 2
@@ -186,7 +288,9 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["guard"]:
         raise SystemExit(_guard())
+    if args[:1] == ["scope"]:
+        raise SystemExit(_scope(args[1:]))
     if len(args) >= 5 and args[:2] == ["run", "--repo"] and args[2] and args[3] == "--":
         raise SystemExit(_run(Path(args[2]), args[4:]))
-    print("Usage: review_sandbox.py guard | run --repo R -- CMD...", file=sys.stderr)
+    print("Usage: review_sandbox.py scope (--root R | --clear) | guard | run --repo R -- CMD...", file=sys.stderr)
     raise SystemExit(2)

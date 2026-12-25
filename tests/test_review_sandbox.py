@@ -31,10 +31,32 @@ def isolated_codex_home(tmp_path, monkeypatch):
     return home
 
 
-def guard(command, tool="Bash", raw=None):
+@pytest.fixture
+def review_scope(tmp_path):
+    framework = tmp_path / "framework"
+    tool = framework / "governance_tools" / TOOL.name
+    tool.parent.mkdir(parents=True)
+    shutil.copy2(TOOL, tool)
+    root = tmp_path / "x y"
+    root.mkdir()
+    allowed = [
+        ["git", "log", "-1"], ["git", "log"], ["npx", "vitest", "run", "src/a b.test.ts"],
+        ["python", "-c", "import os; print(1 > 0 | 2)"],
+        ["python", "-c", "x = 1\nprint(x)"], ["node", "-e", "console.log(1 && 2)"],
+    ]
+    proc = subprocess.run([sys.executable, "-B", str(tool), "scope", "--root", str(root),
+                           "--allow-command", *(json.dumps(cmd) for cmd in allowed)],
+                          cwd=framework, capture_output=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    return tool, root
+
+
+def guard(review_scope, command, tool="Bash", raw=None):
+    script, root = review_scope
+    command = command.replace(TOOL.as_posix(), script.as_posix()).replace("E:/x y", root.as_posix())
     body = raw if raw is not None else json.dumps(
         {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"command": command}}).encode()
-    return subprocess.run([sys.executable, "-B", str(TOOL), "guard"], input=body, cwd=ROOT,
+    return subprocess.run([sys.executable, "-B", str(script), "guard"], input=body, cwd=script.parents[1],
                           capture_output=True, timeout=60)
 
 
@@ -45,8 +67,8 @@ def guard(command, tool="Bash", raw=None):
     RUN + "python -c 'x = 1\nprint(x)'",
     RUN + 'node -e "console.log(1 && 2)"',
 ])
-def test_guard_allows_one_sandboxed_command(command):
-    proc = guard(command)
+def test_guard_allows_one_sandboxed_command(review_scope, command):
+    proc = guard(review_scope, command)
     assert proc.returncode == 0, proc.stderr
 
 
@@ -68,21 +90,21 @@ def test_guard_allows_one_sandboxed_command(command):
     "python -c 1 " + RUN + "git log",
     f'python "{TOOL.as_posix()}" run --repo x --scratch E:/product -- git log',
 ])
-def test_guard_blocks_everything_else(command):
-    proc = guard(command)
+def test_guard_blocks_everything_else(review_scope, command):
+    proc = guard(review_scope, command)
     assert proc.returncode == 2, (command, proc.stdout, proc.stderr)  # 2 is the only blocking exit code
     assert proc.stderr.strip()
 
 
 @pytest.mark.parametrize("raw", [b"", b"[]", b"{", b"\xff\xfe", b'{"tool_name":"Bash"}',
                                  b'{"tool_name":"Bash","tool_input":{"command":7}}'])
-def test_guard_blocks_malformed_input(raw):
-    assert guard("", raw=raw).returncode == 2
+def test_guard_blocks_malformed_input(review_scope, raw):
+    assert guard(review_scope, "", raw=raw).returncode == 2
 
 
 @pytest.mark.parametrize("tool", ["PowerShell", "Write", "Edit"])
-def test_guard_blocks_other_tools(tool):
-    assert guard(RUN + "git log", tool=tool).returncode == 2
+def test_guard_blocks_other_tools(review_scope, tool):
+    assert guard(review_scope, RUN + "git log", tool=tool).returncode == 2
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Store install")
@@ -238,7 +260,8 @@ def test_reviewer_agent_has_no_unguarded_write_path():
     assert {t.strip() for t in tools.split(",")} == {"Read", "Grep", "Glob", "Bash"}
     assert re.search(r"(?m)^name:\s*independent-reviewer\s*$", head)
     assert "PreToolUse" in head and "review_sandbox.py" in head and " guard" in head
-    assert re.search(r"matcher:\s*[\"']?(\*|Bash)[\"']?\s*$", head, re.M)
+    assert re.findall(r"(?m)^[ \t]*-[ \t]+matcher:[ \t]*(.+)$", head) == [
+        '"Read|Grep|Glob|Bash"']
     ignored = subprocess.run(["git", "check-ignore", "-q", ".claude/agents/independent-reviewer.md"], cwd=ROOT)
     assert ignored.returncode == 1
 

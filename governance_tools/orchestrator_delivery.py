@@ -858,6 +858,9 @@ def advance_delivery(
                         record["native"] = outcome
                         format_error = None
                         if outcome["status"] == "COMPLETED":
+                            if outcome.get("additions"):
+                                result["reason"] = "Worker additions require owner approval or removal"
+                                break
                             if before != bound_snapshot():
                                 raise ValueError("worktree changed during native implementation")
                             observation = _native_observation(state, route, profile, attempt_id, outcome, ref, started)

@@ -21,6 +21,11 @@ Apply the approved narrow implementation slice without expanding scope.
 - Claim selected validation as production readiness.
 - Hide incidental changes or dirty workspace state.
 
+For product work through `work_order propose`, leave unrequested changes out.
+Return the task ID and patch, list any remaining extra behaviours, deletions,
+defaults or dependencies in `additions`, and name other affected platforms or
+modes in `platform_effects`.
+
 ## Required output format
 
 Implementation handoff must include:
