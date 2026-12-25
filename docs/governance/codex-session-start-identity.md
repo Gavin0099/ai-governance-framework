@@ -191,7 +191,7 @@ adoption, run this from the registered framework checkout:
 python -m governance_tools.manage_agent_closeout --project-root <repo> install --agent claude
 ```
 
-It installs SessionStart and SessionEnd, projects the formal closeout guidance
+It installs SessionStart, SessionEnd, PreToolUse and PostToolBatch, projects the formal closeout guidance
 into `CLAUDE.md` and `AGENTS.md`, and removes any legacy governance Stop
 closeout. Claude Code's `Stop` fires after every response.
 
@@ -201,6 +201,19 @@ closeout. Claude Code's `Stop` fires after every response.
   context says saving is unavailable. The cwd is matched by Git worktree root, so
   Claude may start in a subdirectory. Another provider's identity is never
   adopted.
+- **Compact recovery.** After compaction, the guard refuses calls Claude Code passes to
+  PreToolUse except Read, Grep, Glob, ToolSearch, and a fixed set of Git status queries.
+  Refusals stop when PostToolBatch sees returned text from each required file:
+  SYSTEM_PROMPT with the 2.2.1 heading (the framework copy if no project copy has that heading),
+  and some text from PLAN and the active task if they exist and are nonempty.
+  This gives no proof of a complete read or understanding. Background work already
+  running and subagents are outside its scope. `git status` may refresh Git's index
+  and run a configured file-system monitor. If a hook is missing or fails, the guard
+  may allow calls or keep refusing. Rereading clears it only once PostToolBatch works.
+  Otherwise, the owner deletes the session's file under `artifacts/runtime/compact-recovery/`.
+  A resume does not start a recovery; one that is already pending continues.
+  An existing install is reported as stale until `install --agent claude` runs again.
+  The owner must first remove any hand-made binding from their home settings.
 - **Read-back**: SessionStart injects at most 800 characters of the latest
   checkpointed summary, used only when the candidate's SHA-256 matches the
   checkpoint, marked as data, from this worktree's Claude sessions only.

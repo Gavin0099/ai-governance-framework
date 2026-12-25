@@ -182,6 +182,8 @@ def test_claude_lifecycle_events_are_independent(tmp_path, monkeypatch):
     assert platform['installed'] == 'FAIL'
     assert platform['hooks']['SessionStart']['installed'] == 'FAIL'
     assert platform['hooks']['SessionEnd']['installed'] == 'PASS'
+    assert platform['hooks']['PreToolUse']['installed'] == 'FAIL'
+    assert platform['hooks']['PostToolBatch']['installed'] == 'FAIL'
 
 
 def _bound_evidence(root, provider="codex"):
@@ -363,6 +365,24 @@ def test_memory_delivery_additional_config(tmp_path, monkeypatch, config):
     path.write_text(json.dumps({'env': {'AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY': '1'}}))
     result = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)
     assert str(path) in result['memory_delivery_sources']
+
+
+@pytest.mark.parametrize("extra", [{"asyncRewake": True}, {"args": []}])
+def test_claude_only_hook_fields(tmp_path, monkeypatch, extra):
+    from governance_tools import manage_agent_closeout
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
+    for agent in ("claude", "gemini"):
+        adapter = manage_agent_closeout.get_adapter(agent)
+        path = tmp_path / f".{agent}/settings.json"
+        path.parent.mkdir()
+        hook = {**adapter._expected_hooks(tmp_path, FRAMEWORK)["SessionStart"], **extra}
+        path.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}), encoding="utf-8")
+
+    platforms = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)["platforms"]
+    assert platforms["gemini"]["hooks"]["SessionStart"]["installed"] == "PASS"
+    assert platforms["claude_code"]["hooks"]["SessionStart"]["installed"] == "FAIL"
 
 
 def test_session_start_delivery_and_gemini_aggregate(tmp_path):

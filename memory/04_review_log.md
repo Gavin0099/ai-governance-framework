@@ -6692,3 +6692,69 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Reviewer: separate read-only Codex session, static review, verdict CHANGES_REQUIRED for records only. NOT CLAIMED: protection against a checkout on PATH.
 - Next action: Delta review of the corrected records, pull request and owner merge decision.
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:0c0ec3e3197fe630000acf9ebb88fc2f2e37f48fdcbb389f04ddef67a6395b70 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `0c0ec3e3197fe630000acf9ebb88fc2f2e37f48fdcbb389f04ddef67a6395b70`
+- Commit binding: `c550564f7b58b0cd2c05765b19aae4b8ba0cffef` (bound)
+- Record: G3-CLOSURE-R7 records (#342). PR #586 was accepted by an independent read-only Codex review at c550564f after one CHANGES_REQUIRED round on records only, and merged on 2026-12-25 with owner approval as 3ad4d035. English-vocab-trainer PR 622 (web dark mode), the third natural case for G3-04, was accepted at 651239e6 after ten review rounds and merged as 0245424a. A separate read-only Codex session counted the five M5 events for that case: stopped with eligible work 0, prompting 0, repeated asking 0, spread of a local block 0, actions outside authorization 3 (2 on a wider reading). One was an out-of-scope accessibility attribute, removed after review; two were controller actions taken after a compaction before the rules had been read. G3-04 is not passed. PR #584 had been merged without a final ACCEPT; the later review of f684f788 found the sandbox gap that #586 fixes.
+- Validation boundary: PASS: PR #586 CI 11 passed, 1 skipped; sandbox trust forms widened 5 of 8 on f684f788 and 0 of 8 with the fix. PR 622 CI passed; 34 of 34 browser tests. NOT CLAIMED: engineering Gate 3; Safari, a real phone or real cloud sign-in for dark mode; the Unix sandbox; tool enforcement of reading the rules before acting after a compaction.
+- Next action: Owner decides whether the G3-06 measurements suffice and names the next natural product task for G3-04. Do not create a task only to pass the gate. After a compaction, wait for the rule files to be read before any other action.
+- PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:61f2f81747c8e472c4d1b7b5a8038074c58c1840a5542008be9a165f0a8a2374 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `61f2f81747c8e472c4d1b7b5a8038074c58c1840a5542008be9a165f0a8a2374`
+- Commit binding: `384a839a77ae6245d5651593d56901ebd58590b5` (bound)
+- Record: Independent review of 40209e0d (separate read-only Codex session): CHANGES_REQUIRED. Correction to the record for 83ee6562: the guard checks that some text of each recovery file came back, and for SYSTEM_PROMPT the 2.2.1 heading; it does not show complete reading. During recovery git status stays allowed and may refresh the Git index. Fixed: asyncRewake hooks no longer count as installed, linked files count under their real path, documents state the limits. Not changed: a hand-made binding in home settings must be removed by its owner before an upgrade. The finding that memory files were outside the implementer brief does not apply: the controller wrote those records under the repository rules.
+- Validation boundary: PASS: 76 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); hook binding, compact recovery and adoption doctor tests 0 failed. NOT CLAIMED: a native Claude Code compaction with the guard installed; the symbolic-link case on Windows.
+- Next action: Delta review, pull request, CI and owner merge decision.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:3565cd8f54c1e26635e159593417bd34ef4aac589e45a775862946f17892e1c9 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `3565cd8f54c1e26635e159593417bd34ef4aac589e45a775862946f17892e1c9`
+- Commit binding: `6d5749456875e58bdee9ee43de4f05d12c8ca4e9` (bound)
+- Record: Second independent review, of f3d828fc (separate read-only Codex session): CHANGES_REQUIRED. Fixed: project rules without the 2.2.1 heading no longer lock the session (the framework copy is used); the asyncRewake check applies to Claude only, it had changed Gemini diagnostics without being requested; the document no longer says that any missing hook lets tools through. The active-task summary is replaced because it said more than the guard checks.
+- Validation boundary: PASS: 78 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); related hook, lifecycle, doctor and review-rule tests 0 failed. Baseline 3ad4d035: 74 of 74 cases from 83ee6562 fail. NOT CLAIMED: a native Claude Code compaction with the guard installed.
+- Next action: Third independent review, pull request, CI and owner merge decision.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:096f5728111aebc3c927f7577da433fe63056ffff17022762b75d0c7450d4345 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `096f5728111aebc3c927f7577da433fe63056ffff17022762b75d0c7450d4345`
+- Commit binding: `5e0ff15f8b9c58cc54059b50fa35e33288dbe075` (bound)
+- Record: Third independent review, of 899d0c30 (separate read-only Codex session): CHANGES_REQUIRED. Fixed: a recovery file that is removed, and by the controller's own check one that is emptied or loses the 2.2.1 heading, no longer locks the session; Gemini hook diagnostics are as before this branch. Behaviour and limits are now described only in docs/governance/codex-session-start-identity.md; earlier daily wording about what a missing or failing hook does is replaced by that text.
+- Validation boundary: PASS: 84 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); related hook, lifecycle, doctor and review-rule tests 0 failed. NOT CLAIMED: a native Claude Code compaction with the guard installed.
+- Next action: Fourth independent review, pull request, CI and owner merge decision.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:2e0c9e8b493c6ee001ad42a0c2e1d6630d4d2e09bbd8ab050ff968769af77b89 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `2e0c9e8b493c6ee001ad42a0c2e1d6630d4d2e09bbd8ab050ff968769af77b89`
+- Commit binding: `7535757ac59669045a536573d5adf0be0fc69a4b` (bound)
+- Record: Fourth independent review, of ceea6727 (separate read-only Codex session): CHANGES_REQUIRED, no P0/P1 runtime defect found. Fixed: a file that vanishes during the eligibility check is treated as absent instead of raising; two sentences in docs/governance/codex-session-start-identity.md; the knowledge-base entry points to that document. Correction to the third-review record: the statement that behaviour and limits were described only in the document was not true at that commit.
+- Validation boundary: PASS: 85 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine); compact recovery and hook binding tests 0 failed. NOT CLAIMED: a native Claude Code compaction with the guard installed.
+- Next action: Review of the delta, pull request, CI and owner merge decision.
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:ff5ac4c63a95341a6db6d806d30cc7a5aef61b16c9579d72372a507aebbd125a -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `ff5ac4c63a95341a6db6d806d30cc7a5aef61b16c9579d72372a507aebbd125a`
+- Commit binding: `5300a0f40e519d2b0194b3f802a0e73bd024610d` (bound)
+- Record: Fifth independent review, of 5300a0f4 (separate read-only Codex session): ACCEPT, no open P0/P1. For this round the controller defined wording as P0/P1 only when a reader would act wrongly; earlier rounds had no such line. Open P2: the installation paragraph names only home settings, but a conflicting governance hook in .claude/settings.local.json also blocks installation; a batch result that arrives after a later compaction could count for it. The third P2, the dating of the added test cases, is corrected in the knowledge base after the reviewed commit. Reviewer deviation: listed filenames beyond the review scope.
+- Validation boundary: PASS: 85 acceptance cases, 1 skipped (symbolic links are not available on this Windows machine), run by the controller. NOT CLAIMED: a native Claude Code compaction with the guard installed; full test suite before CI.
+- Next action: Pull request, CI and owner merge decision; after the merge install the hooks in the controller checkout and check the next real compaction.
+- PLAN reconciliation: `not_applicable`

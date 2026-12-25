@@ -1077,3 +1077,18 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Limits: Only the implicit search of the current folder is off. A current folder that is itself on PATH is still searched. The setting applies on import, so `memory_delivery.py`, which imports the hook, gets it too.
 - Test evidence: The fresh-process import-order regression clears the inherited setting. It fails on the baseline and passes with the fix. For the companion Codex change, the owner-reported external run with real Codex 0.179.0 on the same Windows host found 5 of 8 trust configurations widened write access at `f684f788` and all 8 blocked writes with the fix. Those results were obtained outside this session and cover the Codex sandbox candidate above.
 - Daily record: memory/2026-12-25.md (memory_record, commit 35152372)
+
+## CANDIDATE / UNREVIEWED: A delivered reminder did not stop actions before the rules were read (2026-12-25)
+- Root cause: After a compaction the reload reminder is only text. The controller sent other calls before the reads had returned, once in the same batch. Nothing refused them.
+- Fix: SessionStart (`compact`) marks recovery pending. A PreToolUse hook checks calls while it is pending. PostToolBatch, which runs after the whole batch, records the returned reads. Exact behaviour and limits: docs/governance/codex-session-start-identity.md (Compact recovery).
+- Fix commit: 83ee6562 (baseline 3ad4d035)
+- Open limit, not in that document: a batch result that arrived after a later compaction would count for it; the hook reference does not rule that order out.
+- Test evidence: 86 acceptance cases by the controller: 68 before the fix, 18 added after it, each before the rework that it checks; 85 pass on Windows and the symbolic-link case is skipped there. The 74 cases of commit 83ee6562 were run again on an export of the baseline: all 74 failed, because the guard did not exist. NOT CLAIMED: a native Claude Code compaction with the guard installed.
+- Daily record: memory/2026-12-25.md (memory_record, commit 83ee6562)
+
+## CANDIDATE / UNREVIEWED: Unrequested changes were committed before review saw them (2026-12-25)
+- Root cause: The implementer did not have to list additions, and the controller committed before the review. The reviewer noted the attribute only under deviations.
+- Fix: Implementer reports carry `additions`; the controller compares the diff with the request before a commit; the reviewer treats unrequested behaviour as blocking. These are rules without a tool.
+- Fix commit: 83ee6562 (baseline 3ad4d035)
+- Test evidence: Wording assertions only. On its first use the check found an unrequested refusal in this change that the implementer had reported as `none`; it was removed before the commit.
+- Daily record: memory/2026-12-25.md (memory_record, commit 83ee6562)

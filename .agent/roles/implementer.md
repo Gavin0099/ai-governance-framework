@@ -28,6 +28,7 @@ Implementation handoff must include:
 - done condition
 - changed files
 - implementation summary
+- `additions`: list everything the change does beyond the original request, including attributes, defaults, dependencies, and effects on other platforms or modes. Write `none` if there are no additions. If the task needs an unrequested change, leave it out, report it, and continue with the rest.
 - validation performed
 - validation not run
 - claim ceiling

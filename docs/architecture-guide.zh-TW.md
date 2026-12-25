@@ -322,7 +322,7 @@ Copy-based consumer 以 audit / reporting 為主，不宣稱自動完整更新�
 | 執行入口 | 現有路徑與限制 |
 |---|---|
 | Codex | SessionStart identity；已準備且綁定的 Stop 可完成適用正式 Closeout。Desktop / CLI 與不同版本須分開驗收。 |
-| Claude Code | SessionStart、SessionEnd checkpoint；正式 Closeout 依明確入口與 Owner attestation。 |
+| Claude Code | SessionStart、SessionEnd checkpoint、PreToolUse 與 PostToolBatch 恢復檢查。正式 Closeout 依明確入口與 Owner attestation。 |
 | GitHub Copilot CLI | CLI lifecycle bridge；已準備且綁定的 sessionEnd callback 路徑。 |
 | VS Code Copilot | 與 CLI 獨立驗收；啟用時可走原生 Memory Delivery；準備且綁定的 Stop 才可釋放 closeout。 |
 | Gemini CLI | Trusted SessionStart 與 SessionEnd checkpoint；正式 Closeout 有明確入口。 |

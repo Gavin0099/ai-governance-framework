@@ -220,6 +220,8 @@ M5 event counts stay UNKNOWN until someone other than the controller reads the
 original records and provides the counts. Copy the review's
 `## deviations` section unchanged into the published text. No tool checks this copy.
 
+Before committing a worker's change, compare the diff with the original request and the worker's `additions` list. Remove every unrequested change or obtain owner approval for it before committing. Continue other independent approved work.
+
 ## Pending gate check
 
 Before any user-visible status response, the orchestrator must check the current run state when one exists.

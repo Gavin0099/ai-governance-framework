@@ -1,9 +1,9 @@
-"""Claude Code hook installation: SessionStart/SessionEnd, no governance Stop closeout.
+"""Claude Code lifecycle and recovery hook installation, with no Stop closeout.
 
 Claude Code's Stop fires after every response, not at session end (a real
-session here ran the old Stop closeout 44 times).  The installer now manages a
-SessionStart (identity, read-back) and a SessionEnd (resumable checkpoint, 5 s)
-hook and removes any legacy governance Stop hook.  The safety properties of
+session here ran the old Stop closeout 44 times). The installer manages
+SessionStart and SessionEnd for lifecycle, plus PreToolUse and PostToolBatch
+for compact recovery. It removes any legacy governance Stop hook. The safety properties of
 the previous installer are kept: unreadable settings are never rewritten,
 installation is idempotent, user hooks are preserved, and a governance hook in
 another settings scope blocks installation.
@@ -146,7 +146,7 @@ def test_valid_utf8_settings_preserved_and_install_idempotent(adapter, tmp_path,
         if key != "hooks":
             assert data[key] == value
     for event, groups in original.get("hooks", {}).items():
-        if event == "SessionStart":
+        if event in ("SessionStart", "PreToolUse"):
             assert data["hooks"][event][:-1] == groups  # user hook kept, ours appended
         else:
             assert data["hooks"][event] == groups  # custom Stop untouched
