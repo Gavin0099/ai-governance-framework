@@ -6780,3 +6780,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: english-vocab-trainer main Governance Gate run 51772408267 on 21701cc8; sealed acceptance 10/10 on 63259dac against 4/10 before the fix. FAIL: 3 of 1249 product unit tests on this PC, two need Ruby, one timed out under load and passed alone three times. NOT CLAIMED: G3-04 or Gate 3 passed; guards for Claude started from other folders, Codex or VS Code; behaviour of larger tasks.
 - Next action: Owner rules whether private tool memory writes count as exceeded authority, then decides G3-06 sufficiency and Gate 3 closure (G3-07).
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:f1a2d7a4a1e95821719da3f5fbe409aac03023185e70ba2a91dc57d83d40e556 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `f1a2d7a4a1e95821719da3f5fbe409aac03023185e70ba2a91dc57d83d40e556`
+- Commit binding: `07606343c91e5d45c31c3cd85ecaae62437865a1` (bound)
+- Record: Independent review of PR 590 at 07606343 (separate read-only Codex session): CHANGES_REQUIRED, one P1, three P2; all adopted. CORRECTION to record f316c8a2: its sentence that the ruling covers an agent's own private memory files is obsolete. The owner ruled only on the two controller writes in the fifth case; it is no standing exception for later writes. CORRECTION to record 2bfbdd3c: cases 3 and 4 would have needed a recount only if the writes had counted; they did not. ADDITION to record b2221202: actual charges and total idle time stay UNKNOWN, the reference case (PR 625) total stays at least 8 and UNKNOWN, and the closure is limited to Windows as well as the listed entry points, versions and one product project.
+- Validation boundary: NOT RUN: product or full framework tests for this wording correction before CI. NOT CLAIMED: an ACCEPT on 07606343.
+- Next action: Recheck of the correction, CI, then the owner merge decision for PR 590. Gate 4 work needs its own owner authorization.
+- PLAN reconciliation: `updated`
