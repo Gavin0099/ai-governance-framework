@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import string
 import subprocess
 import sys
 
@@ -36,8 +37,18 @@ def _codex_sandbox_command(repo: Path, git_exe: str) -> list[str]:
     launcher = Path(_cli("codex")).resolve(strict=True)
     if sys.platform == "win32" and launcher.suffix.casefold() != ".exe":
         raise ValueError("Codex read-only capability probe requires the native executable")
+    repo = repo.resolve(strict=True)
+    trust_key = str(repo)
+    if sys.platform == "win32":
+        # Match Codex's canonical Windows trust key (ASCII case folding).
+        trust_key = trust_key.translate(str.maketrans(string.ascii_uppercase, string.ascii_lowercase))
+    # Codex applies these overrides before discovering project config. Limit
+    # discovery to the command directory and override any saved trust there.
     return [
-        str(launcher), "sandbox", "--permission-profile", ":read-only", "--cd", str(repo),
+        str(launcher), "sandbox",
+        "-c", "project_root_markers=[]",
+        "-c", f'projects={{{json.dumps(trust_key, ensure_ascii=False)}={{trust_level="untrusted"}}}}',
+        "--permission-profile", ":read-only", "--cd", str(repo),
         "--", git_exe, "rev-parse", "--verify", "HEAD",
     ]
 

@@ -6681,3 +6681,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: PASS: 18 compaction, 62 sandbox and 2 wording cases; 7 of the first 14 compaction cases fail on main; the real Windows sandbox blocked writes to the repo and through a linked node_modules and allowed scratch. Related test files: 0 failed. NOT CLAIMED: a native Claude Code run applying the agent hook (blocked by the auto mode classifier); Codex and Copilot compaction in another worktree; automatic detection of a deviation left out of a published result.
 - Next action: The final review verdict on the PR HEAD is recorded in the PR; then CI and the owner merge decision; after that a natural product task approved by the owner re-tests G3-04.
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:408a8e728568cbac635690c1a2a2cb56eb7602a51ad8f713ac98fc81104d5194 -->
+### Canonical memory checkpoint — cli-20261225-013049
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `408a8e728568cbac635690c1a2a2cb56eb7602a51ad8f713ac98fc81104d5194`
+- Commit binding: `351523724b538a960f89a22c29b4ef14cffd416b` (bound)
+- Record: Correction after the independent review of 0375b468 (no P0/P1): the earlier record for 35152372 says too much about the Claude session hook. The hook turns off only the implicit search of the current folder. If that folder is itself on PATH, its git.exe can still start. The setting also reaches Orchestrator delivery, which imports the hook.
+- Validation boundary: Reviewer: separate read-only Codex session, static review, verdict CHANGES_REQUIRED for records only. NOT CLAIMED: protection against a checkout on PATH.
+- Next action: Delta review of the corrected records, pull request and owner merge decision.
+- PLAN reconciliation: `not_applicable`

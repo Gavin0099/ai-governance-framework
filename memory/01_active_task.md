@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-24: #583 is merged (main cdedf238). The owner ruled that G3-04 fails on one unauthorized write, so Gate 3 closure is on HOLD. Branch fix/g3-04-gaps addresses the three gaps behind it (#342, #376, #426) and awaits the owner merge decision; then the next natural product task re-tests G3-04 <!-- memory_record_projection:active-task-summary:88349bf5809a6dc2b007024f6dfa1800ed9b8b4f7c9f0c8e4559a9aae1804b6c -->
+- 2026-12-25: independent review of main f684f788 found that a Codex-trusted project could widen the review sandbox. Branch fix/r7-review-sandbox (35152372) fixes it (#342) and awaits review and the owner merge decision; G3-04 stays on HOLD until the dark mode case is counted <!-- memory_record_projection:active-task-summary:29659ae858558328b7e1c02fa8e3c22f516f2d4ca6cbda7dab07603e09a31b75 -->

@@ -23,6 +23,14 @@ AGENT = ROOT / ".claude/agents/independent-reviewer.md"
 RUN = f'python "{TOOL.as_posix()}" run --repo "E:/x y" -- '
 
 
+@pytest.fixture
+def isolated_codex_home(tmp_path, monkeypatch):
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home
+
+
 def guard(command, tool="Bash", raw=None):
     body = raw if raw is not None else json.dumps(
         {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"command": command}}).encode()
@@ -95,14 +103,15 @@ def test_store_installed_codex_is_found_without_path(tmp_path, monkeypatch):
     assert shutil.which("codex") is None
 
 
-def test_run_refuses_when_the_sandbox_is_unavailable(tmp_path):
+def test_run_refuses_when_the_sandbox_is_unavailable(tmp_path, isolated_codex_home):
     subprocess.run(["git", "init", "-q", str(tmp_path / "r")], check=True)
     target = tmp_path / "r/written.txt"
     git = str(Path(shutil.which("git")).parent)
     proc = subprocess.run(
         [sys.executable, "-B", str(TOOL), "run", "--repo", str(tmp_path / "r"), "--",
          sys.executable, "-c", f"open({str(target)!r},'w').write('x')"],
-        capture_output=True, timeout=60, env={"PATH": git, "TEMP": str(tmp_path)})
+        capture_output=True, timeout=60,
+        env={"PATH": git, "TEMP": str(tmp_path), "CODEX_HOME": str(isolated_codex_home)})
     assert proc.returncode not in (0, None) and not target.exists()
     assert b"sandbox" in proc.stderr.lower()
 
@@ -130,6 +139,14 @@ def _codex_installed():
     return probe.returncode == 0
 
 
+def _skip_if_windows_sandbox_cannot_start(proc):
+    # A startup error is only a skip before the child produces any output.
+    if sys.platform == "win32" and proc.returncode and not proc.stdout.strip():
+        error = re.search(r"(?im)^.*CreateRestrictedToken failed: \d+.*$", proc.stderr)
+        if error:
+            pytest.skip(f"Windows Codex sandbox could not start: {error.group().strip()}")
+
+
 def test_real_sandbox_blocks_repo_and_linked_writes_but_not_scratch(shared_dir):
     if not _codex_installed():
         pytest.skip("needs the installed Codex sandbox")
@@ -150,10 +167,69 @@ def test_real_sandbox_blocks_repo_and_linked_writes_but_not_scratch(shared_dir):
             "raise SystemExit(7)\n")
     proc = subprocess.run([sys.executable, str(TOOL), "run", "--repo", str(repo), "--",
                            sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    _skip_if_windows_sandbox_cannot_start(proc)
     assert re.findall("READ readable|WROTE|BLOCKED", proc.stdout) == [
         "READ readable", "BLOCKED", "BLOCKED", "WROTE", "WROTE"], (proc.stdout, proc.stderr)
     assert proc.returncode == 7  # the reviewed command's own result is preserved
     assert not (repo / "probe.txt").exists() and not (shared / ".vite-temp/probe.txt").exists()
+
+
+@pytest.mark.parametrize("trust", ["direct", "worktree", "subdirectory"])
+def test_real_sandbox_ignores_trusted_project_write_grants(shared_dir, isolated_codex_home, trust):
+    if not _codex_installed():
+        pytest.skip("needs the installed Codex sandbox")
+    project = shared_dir / "project"
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    repo = project
+    if trust == "worktree":
+        subprocess.run(
+            ["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+             "commit", "-qm", "Initial commit", "--allow-empty", "--no-gpg-sign"],
+            check=True,
+        )
+        repo = shared_dir / "worktree"
+        subprocess.run(
+            ["git", "-C", str(project), "worktree", "add", "--quiet", "--detach", str(repo)],
+            check=True,
+        )
+    elif trust == "subdirectory":
+        repo = project / "subdir"
+        repo.mkdir()
+
+    project_key = json.dumps(str(project.resolve()), ensure_ascii=False)
+    (isolated_codex_home / "config.toml").write_text(
+        f'[projects.{project_key}]\ntrust_level = "trusted"\n', encoding="utf-8",
+    )
+    outside = shared_dir / "outside"
+    outside.mkdir()
+    grant = (
+        "[permissions.cf-t0-scratch.filesystem]\n"
+        f'{json.dumps(outside.resolve().as_posix(), ensure_ascii=False)} = "write"\n'
+    )
+    config = repo / ".codex/config.toml"
+    config.parent.mkdir()
+    config.write_text(grant, encoding="utf-8")
+    if trust == "subdirectory":
+        # Include the discovered project's configuration as well as the command directory's.
+        (project / ".codex").mkdir()
+        (project / ".codex/config.toml").write_text(grant, encoding="utf-8")
+
+    target = outside / "probe.txt"
+    code = ("from pathlib import Path\n"
+            "print('CHILD RAN', flush=True)\n"
+            "try:\n"
+            f"    Path({str(target)!r}).write_text('x', encoding='utf-8')\n"
+            "except PermissionError:\n"
+            "    print('BLOCKED')\n"
+            "raise SystemExit(7)\n")
+    proc = subprocess.run(
+        [sys.executable, str(TOOL), "run", "--repo", str(repo), "--", sys.executable, "-c", code],
+        capture_output=True, text=True, timeout=120, env={**os.environ, "TEMP": str(shared_dir)},
+    )
+    assert not target.exists()
+    _skip_if_windows_sandbox_cannot_start(proc)
+    assert proc.stdout.splitlines() == ["CHILD RAN", "BLOCKED"], (proc.stdout, proc.stderr)
+    assert proc.returncode == 7
 
 
 def test_reviewer_agent_has_no_unguarded_write_path():
@@ -179,7 +255,7 @@ def _snapshot(root):
     return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if ".git" not in p.parts)
 
 
-def test_the_tool_itself_leaves_no_file_in_the_reviewed_checkout(shared_dir):
+def test_the_tool_itself_leaves_no_file_in_the_reviewed_checkout(shared_dir, isolated_codex_home):
     checkout = shared_dir / "framework"
     checkout.mkdir()
     tool = _copied_tool(checkout)
@@ -233,7 +309,7 @@ def test_store_lookup_does_not_run_a_powershell_from_the_current_folder(monkeypa
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows executable lookup")
 @pytest.mark.parametrize("cwd", ["repo", "elsewhere"])
-def test_a_codex_inside_the_reviewed_folder_is_never_started(shared_dir, cwd):
+def test_a_codex_inside_the_reviewed_folder_is_never_started(shared_dir, isolated_codex_home, cwd):
     # Windows looks in the current folder first, and this program would run unsandboxed.
     repo, elsewhere = shared_dir / "reviewed", shared_dir / "elsewhere"
     elsewhere.mkdir()
