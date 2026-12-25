@@ -569,6 +569,7 @@ class ClaudeAdapter(AgentAdapter):
                                    and hook.get("timeout") == want.get("timeout")
                                    and (event not in self.RECOVERY_EVENTS or "onFailure" not in hook)
                                    and not hook.get("async", False)
+                                   and not hook.get("asyncRewake", False)
                                    and not hook.get("if") and not group.get("matcher"))
                         found[event].append((current, str(path)))
         complete = (not found["Stop"] and all(

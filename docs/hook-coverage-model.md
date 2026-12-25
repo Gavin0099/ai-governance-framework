@@ -43,7 +43,7 @@ is needed to confirm what actually ran.
 | Execution surface | Startup and check | End or explicit alternative |
 |---|---|---|
 | Codex | Verify `codex`, including SessionStart identity and Stop wiring. | A prepared, bound Stop can finish closeout. An ordinary turn ending alone supplies no closeout obligation. |
-| Claude Code | Verify `claude` for SessionStart, SessionEnd, PreToolUse and PostToolBatch. | The tool hooks enforce recovery after compaction. SessionEnd checkpoints the session. Use `print-manual --agent claude` for explicit formal closeout with owner attestation. |
+| Claude Code | Verify `claude` for SessionStart, SessionEnd, PreToolUse and PostToolBatch. | After compaction, the tool hooks allow recovery lookups and refuse other tools until the recovery files have been read at least in part. SessionEnd checkpoints the session. Use `print-manual --agent claude` for explicit formal closeout with owner attestation. |
 | Copilot CLI | Verify `copilot` and inspect the CLI-specific `cli_session_end` binding. The lifecycle bridge handles startup. | The CLI sessionEnd callback can close a prepared, bound session. |
 | VS Code Copilot | Verify `copilot` and inspect `vscode_stop` independently. The native session-start path carries verified memory when enabled. | Only a prepared, bound Stop can release the closeout. |
 | Gemini CLI | Verify `gemini` and use its trusted SessionStart binding. See [opt-in working state and resume checks](status/batch-a-gemini-memory-delivery.md). | SessionEnd writes a checkpoint. `print-manual --agent gemini` shows the explicit formal closeout path. |

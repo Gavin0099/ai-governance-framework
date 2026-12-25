@@ -126,7 +126,8 @@ def observed_reads(calls, pending):
             continue
         key = path_key(path)
         for name, choices in pending.items():
-            if not any(key == path_key(choice) for choice in choices):
+            if not any(key in (path_key(choice), path_key(os.path.realpath(choice)))
+                       for choice in choices):
                 continue
             if name != FILES[0] or re.search(r"(?m)^[0-9]+\t[ \t]*#{1,6}[ \t]+2\.2\.1(?:\s|$)", response):
                 yield name

@@ -202,14 +202,18 @@ closeout. Claude Code's `Stop` fires after every response.
   Claude may start in a subdirectory. Another provider's identity is never
   adopted.
 - **Compact recovery**: Claude Code SessionStart with source `compact` marks
-  recovery pending, including when identity cannot be verified. PreToolUse
-  permits recovery lookups and refuses other tools until PostToolBatch confirms
-  that the required Read results were returned. The reads include the
-  SYSTEM_PROMPT recovery heading and the project PLAN and active task when present
-  and nonempty. If the session cannot complete the reads, the owner deletes that
-  session's file under `artifacts/runtime/compact-recovery/`. A crashing or
-  missing hook lets tools through. The guard confirms that Read returned text.
-  Whether Claude understood that text is outside the guard's checks.
+  recovery pending even if identity verification fails. The guard requires Read
+  results containing the SYSTEM_PROMPT section 2.2.1 heading and at least part of
+  PLAN and the active task when those files are present and nonempty. It checks
+  for returned text only, without verifying complete reads or understanding.
+  During recovery it allows Read, Grep, Glob, ToolSearch, and a fixed set of Git
+  status queries. `git status` may refresh Git's index and run a file-system
+  monitor configured by the user. Background work already running and subagents
+  continue. A missing or crashing hook lets tools through. If recovery cannot
+  finish, the owner can delete the session's file under
+  `artifacts/runtime/compact-recovery/`. An existing install is reported as stale
+  until `install --agent claude` is run again. The owner must first remove any
+  hand-made binding from their home settings, which the installer leaves alone.
 - **Read-back**: SessionStart injects at most 800 characters of the latest
   checkpointed summary, used only when the candidate's SHA-256 matches the
   checkpoint, marked as data, from this worktree's Claude sessions only.

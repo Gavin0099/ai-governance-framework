@@ -353,3 +353,28 @@ def test_an_older_install_is_reported_and_upgraded_in_place(adapter, repo):
     for event in ("SessionStart", "SessionEnd", "PreToolUse", "PostToolBatch"):
         assert len([h for g in data["hooks"][event] for h in g["hooks"]]) == 1
     assert adapter.verify(repo, ROOT)["installed"]
+
+
+@pytest.mark.parametrize("event", ["PreToolUse", "PostToolBatch"])
+def test_a_guard_that_runs_in_the_background_is_not_reported_as_installed(adapter, repo, event):
+    adapter.install(repo, ROOT)
+    data = settings(repo)
+    ((_, entry),) = guard_hooks(data, event)
+    entry["asyncRewake"] = True  # Claude Code would no longer wait for the decision
+    (repo / ".claude/settings.json").write_text(json.dumps(data))
+    assert adapter.verify(repo, ROOT)["installed"] is False
+
+
+def test_a_linked_file_counts_under_its_real_path_too(tmp_path):
+    repo = make_repo(tmp_path / "linked")
+    real = tmp_path / "shared plan.md"
+    real.write_text("# PLAN\n", encoding="utf-8")
+    (repo / "PLAN.md").unlink()
+    try:
+        (repo / "PLAN.md").symlink_to(real)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    start(repo, "startup")
+    start(repo)
+    finish_batch(repo, read_call(real), *(read_call(repo / n) for n in FILES if n != "PLAN.md"))
+    assert refusal(repo, "Edit") is None
