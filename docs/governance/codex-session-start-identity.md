@@ -204,13 +204,16 @@ closeout. Claude Code's `Stop` fires after every response.
 - **Compact recovery**: Claude Code SessionStart with source `compact` marks
   recovery pending even if identity verification fails. The guard requires Read
   results containing the SYSTEM_PROMPT section 2.2.1 heading and at least part of
-  PLAN and the active task when those files are present and nonempty. It checks
-  for returned text only, without verifying complete reads or understanding.
+  PLAN and the active task when present and nonempty. For SYSTEM_PROMPT it uses
+  the framework copy if only it has the heading and skips the requirement if
+  none has it. It checks returned text only, without verifying complete reads
+  or understanding.
   During recovery it allows Read, Grep, Glob, ToolSearch, and a fixed set of Git
   status queries. `git status` may refresh Git's index and run a file-system
   monitor configured by the user. Background work already running and subagents
-  continue. A missing or crashing hook lets tools through. If recovery cannot
-  finish, the owner can delete the session's file under
+  continue. Without a working SessionStart or PreToolUse hook, tools are not
+  refused. If only PostToolBatch is missing or fails, refusal continues after
+  successful reads until the owner deletes the session's state file under
   `artifacts/runtime/compact-recovery/`. An existing install is reported as stale
   until `install --agent claude` is run again. The owner must first remove any
   hand-made binding from their home settings, which the installer leaves alone.

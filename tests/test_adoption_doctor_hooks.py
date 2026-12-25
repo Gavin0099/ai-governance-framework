@@ -367,6 +367,23 @@ def test_memory_delivery_additional_config(tmp_path, monkeypatch, config):
     assert str(path) in result['memory_delivery_sources']
 
 
+def test_async_rewake_only_invalidates_claude_hooks(tmp_path, monkeypatch):
+    from governance_tools import manage_agent_closeout
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
+    for agent in ("claude", "gemini"):
+        adapter = manage_agent_closeout.get_adapter(agent)
+        path = tmp_path / f".{agent}/settings.json"
+        path.parent.mkdir()
+        hook = {**adapter._expected_hooks(tmp_path, FRAMEWORK)["SessionStart"], "asyncRewake": True}
+        path.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}), encoding="utf-8")
+
+    platforms = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)["platforms"]
+    assert platforms["gemini"]["hooks"]["SessionStart"]["installed"] == "PASS"
+    assert platforms["claude_code"]["hooks"]["SessionStart"]["installed"] == "FAIL"
+
+
 def test_session_start_delivery_and_gemini_aggregate(tmp_path):
     platforms = adoption_doctor.diagnose_hooks(tmp_path, FRAMEWORK)['platforms']
     for name in ('claude_code', 'gemini'):

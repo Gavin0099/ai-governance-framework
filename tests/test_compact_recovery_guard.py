@@ -378,3 +378,22 @@ def test_a_linked_file_counts_under_its_real_path_too(tmp_path):
     start(repo)
     finish_batch(repo, read_call(real), *(read_call(repo / n) for n in FILES if n != "PLAN.md"))
     assert refusal(repo, "Edit") is None
+
+
+def test_local_rules_without_the_recovery_section_do_not_lock_the_session(tmp_path):
+    """An older or own SYSTEM_PROMPT.md cannot show the heading; the framework copy can."""
+    repo = make_repo(tmp_path / "old rules", {**FILES, "governance/SYSTEM_PROMPT.md": "# SYSTEM_PROMPT\nold\n"})
+    start(repo, "startup")
+    start(repo)
+    finish_batch(repo, *(read_call(repo / n) for n in FILES))
+    reason = refusal(repo, "Edit")
+    assert (ROOT / "governance/SYSTEM_PROMPT.md").as_posix() in reason  # tells which file to read
+    finish_batch(repo, read_call(ROOT / "governance/SYSTEM_PROMPT.md"))
+    assert refusal(repo, "Edit") is None
+
+
+def test_the_refusal_names_the_framework_rules_when_the_project_has_none(tmp_path):
+    repo = make_repo(tmp_path / "no rules", {"PLAN.md": "# PLAN\n"})
+    start(repo, "startup")
+    start(repo)
+    assert (ROOT / "governance/SYSTEM_PROMPT.md").as_posix() in refusal(repo, "Edit")

@@ -7,6 +7,7 @@ import sys
 
 STATE_DIR = "artifacts/runtime/compact-recovery"
 FILES = ("governance/SYSTEM_PROMPT.md", "PLAN.md", "memory/01_active_task.md")
+RECOVERY_HEADING = r"[ \t]*#{1,6}[ \t]+2\.2\.1(?:\s|$)"
 LOOKUPS = {"Read", "Grep", "Glob", "ToolSearch"}
 
 
@@ -40,19 +41,35 @@ def state_path(root, sid):
     return root / STATE_DIR / (sid + ".json")
 
 
-def required_files(root, worktree):
+def framework_prompt():
     from pathlib import Path
+
+    return Path(__file__).resolve().parents[3] / FILES[0]
+
+
+def required_files(root, worktree):
+    import re
+
+    def eligible(path, name):
+        if not path.is_file():
+            return False
+        if name != FILES[0]:
+            return bool(path.stat().st_size)
+        try:
+            return re.search(r"(?m)^" + RECOVERY_HEADING, path.read_text(encoding="utf-8-sig")) is not None
+        except (OSError, UnicodeError):
+            return False
 
     paths = {}
     for name in FILES:
         choices = [str(base / name) for base in dict.fromkeys((root, worktree))
-                   if (base / name).is_file() and (base / name).stat().st_size]
+                   if eligible(base / name, name)]
         if choices:
             paths[name] = choices
-    if not (root / FILES[0]).is_file():
-        fallback = Path(__file__).resolve().parents[3] / FILES[0]
-        if fallback.is_file() and fallback.stat().st_size:
-            paths.setdefault(FILES[0], []).append(str(fallback))
+    if FILES[0] not in paths:
+        fallback = framework_prompt()
+        if eligible(fallback, FILES[0]):
+            paths = {fallback.as_posix(): [str(fallback)], **paths}
     return paths
 
 
@@ -129,7 +146,7 @@ def observed_reads(calls, pending):
             if not any(key in (path_key(choice), path_key(os.path.realpath(choice)))
                        for choice in choices):
                 continue
-            if name != FILES[0] or re.search(r"(?m)^[0-9]+\t[ \t]*#{1,6}[ \t]+2\.2\.1(?:\s|$)", response):
+            if name in FILES[1:] or re.search(r"(?m)^[0-9]+\t" + RECOVERY_HEADING, response):
                 yield name
 
 
@@ -162,9 +179,10 @@ def main():
         return
 
     try:
+        names_in_order = (FILES[0], framework_prompt().as_posix(), *FILES[1:])
         pending = json.loads(path.read_text(encoding="utf-8"))
         if (not isinstance(pending, dict) or not pending
-                or any(name not in FILES or not isinstance(choices, list) or not choices
+                or any(name not in names_in_order or not isinstance(choices, list) or not choices
                        or any(not isinstance(choice, str) for choice in choices)
                        for name, choices in pending.items())):
             raise ValueError("Invalid recovery state")
@@ -191,7 +209,7 @@ def main():
         if isinstance(tool, str) and (tool in LOOKUPS or (
                 tool == "Bash" and git_lookup(payload.get("tool_input")))):
             return
-        names = ", ".join(name for name in FILES if name in pending)
+        names = ", ".join(name for name in names_in_order if name in pending)
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
