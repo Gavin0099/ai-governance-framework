@@ -6835,3 +6835,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Windows, on e4abec36: 36 sealed cases, 68 native-work passed and 1 skipped, 194 role-guard, 27 dispatch and format-retry, 4 delivery-retry passed; the new cases fail on the versions before them. Measured in a copy without the file-based proof: both original patches are still repaired, the one natural repair of this round would not be. NOT RUN: the full test suite locally; CI runs it on the pull request
 - Next action: Owner decides how to settle the open review point of the header repair
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:30dda608d4f2aa42bc0761abf6db51260e3f48e9fe24cdc4e598e1e590b7608d -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `30dda608d4f2aa42bc0761abf6db51260e3f48e9fe24cdc4e598e1e590b7608d`
+- Commit binding: `360424958b25480badfc16945ef2ef2a5f782905` (bound)
+- Record: Codex made request_patch hand the committed governance/SYSTEM_PROMPT.md, with its SHA-256, to an implementation worker, so that the worker meets the startup rule without opening the file. It is added only when checkout, index and HEAD agree, apart from a uniform LF to CRLF checkout; otherwise the prompt stays as before. No governance rule was changed: reads that the rules or the task require stay open, and the patch scope stays the approved paths. Four independent Codex reviews (gpt-6.2-sol, read-only): three CHANGES_REQUIRED, all P1 closed, then ACCEPT for ac37079a; 36042495 is the same change moved onto a memory commit (git range-diff: equal). Open notes: a delivery worker's read of other memory files outside approved paths stays ambiguous, as before the change; an unsmudged Git LFS pointer would be delivered as text. The change is stacked on the header repair e4abec36, which has no accepted review.
+- Validation boundary: Windows, on ac37079a: 50 sealed cases, 78 native-work passed and 1 skipped, 194 role-guard, 27 dispatch and format-retry, 4 delivery-retry passed; the new cases fail on the version before. Observation, not a controlled comparison: the last 6 workers with the text did not open SYSTEM_PROMPT.md, 2 earlier ones with a former wording did, and 4 workers without it did. Other governance files still make up a large part of what workers read. NOT CLAIMED: lower total cost. NOT RUN: the full test suite locally; CI runs it on the pull request
+- Next action: Owner decides how to settle the open review point of the header repair; then the stacked change can be considered
+- PLAN reconciliation: `not_applicable`
