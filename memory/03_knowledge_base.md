@@ -1101,3 +1101,12 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 3aed32d6 (first version 690e27e0, baseline e6779b3c)
 - Test evidence: 361 affected cases pass on Windows, including the real sandbox; 104 of the first acceptance cases failed on the baseline. A live Claude run was refused Read, Grep, Glob and an unlisted command outside the scope. Replay of 20,928 past commands: 277 refused, all direct Ready or merge calls. NOT CLAIMED: the pull request guard running as an installed hook, or a product case under these guards.
 - Daily record: memory/2026-12-25.md (memory_record, commit 3aed32d6)
+
+## CANDIDATE / UNREVIEWED: Two header mistakes made a whole worker patch unusable (2026-12-26)
+- Root cause: A worker returns its patch as text. Twice a correct change was refused because of its headers only: a space before a `diff --git` line, and a new file without its `new file mode` line. The only answer was to run the worker again.
+- Fix: `request_patch` repairs exactly these two mistakes before the usual checks and reports each repair with the digests before and after. A spaced header is repaired only when it cannot be file content: a mode or index line follows it, or the earlier file has no such line. A mode line is added only when disk, index and HEAD all lack the file. Anything unclear stays as it came and is refused as before.
+- Gotcha: The first version trusted the hunk counts. A hunk with a too small count could turn file content into a second file section; an independent review found it.
+- Limits: The earlier file is read when the answer arrives, so a file changed after the worker read it is outside the proof; delivery refuses a changed worktree and a standalone proposal is inspected before it is applied. Patches with carriage returns are not repaired. A header text split by a form feed or similar separator is left unrepaired.
+- Fix commit: 1ff2e2bd (first version 63525404, baseline e468785c)
+- Test evidence: Both original patches are repaired and apply; 36 sealed cases by the controller, 61 native-work, 194 role-guard, 27 dispatch and format-retry and 4 delivery-retry cases pass on Windows. NOT CLAIMED: fewer reruns or lower cost in general; one natural repair was seen in this round.
+- Daily record: memory/2026-12-26.md (memory_record, commit 1ff2e2bd)

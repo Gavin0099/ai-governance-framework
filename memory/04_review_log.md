@@ -6813,3 +6813,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Session logs summed per message by the Controller; registered regression checks equal to the starting version in both arms (src 1247 passed, 2 known Ruby failures; four browser groups passed). NOT CLAIMED: that AGF has no benefit in general, a formal token comparison (the progress event fired only in arm B), or an actual charge
 - Next action: Owner decides whether to reduce the AGF start-up reading, delegation and recheck cost before any new comparison; no second pair is authorized
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:aee9b360994f96dcaf0ac7d408905460845fa9ecf9226c32eb8e414a1dc4f572 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `aee9b360994f96dcaf0ac7d408905460845fa9ecf9226c32eb8e414a1dc4f572`
+- Commit binding: `1ff2e2bd8b4b6119acea41e8313938bde3cfe1b3` (bound)
+- Record: G4-W2 (owner approved five items on 2026-12-26). request_patch repairs two header mistakes in worker patches and reports each repair; Codex implemented it from work orders and the controller compared and applied it. Independent Codex reviews (gpt-6.2-sol, read-only): the first version was CHANGES_REQUIRED because a short hunk could turn file content into a second file section; that case is closed in 1ff2e2bd. The second review was CHANGES_REQUIRED again and nothing was changed for it: its P1 needs a file that changes between the worker's read and the repair, which delivery refuses and which the controller sees in a standalone proposal; its P2 points leave a patch unrepaired or refused, never wrongly applied. The same review round found no problem in the added release-steps test (db152d75, separate pull request).
+- Validation boundary: Windows, on 1ff2e2bd: 36 sealed cases, 61 native-work, 194 role-guard, 27 dispatch and format-retry, 4 delivery-retry passed. NOT RUN: the full framework test suite locally; CI runs it on the pull request. NOT CLAIMED: an ACCEPT for 1ff2e2bd
+- Next action: Owner decides on merging the G4-W2 pull requests
+- PLAN reconciliation: `not_applicable`
