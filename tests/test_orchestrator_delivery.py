@@ -506,6 +506,35 @@ def test_apply_accepts_git_generated_text_patch(product, eol, ending):
     assert target.read_bytes() == after
 
 
+_NO_NEWLINE = "\\ No newline at end of file\n"
+
+
+@pytest.mark.parametrize("body", [
+    f"@@ -0,0 +1,2 @@\n+first\n{_NO_NEWLINE}+second\n",
+    f"@@ -1,2 +0,0 @@\n-first\n{_NO_NEWLINE}-second\n",
+    f"@@ -1,2 +1,2 @@\n-old\n{_NO_NEWLINE}+new\n context\n",
+    f"@@ -1,2 +1,2 @@\n-old\n+new\n{_NO_NEWLINE} context\n",
+    f"@@ -1,2 +1,2 @@\n context\n{_NO_NEWLINE}-old\n+new\n",
+    f"@@ -1 +1 @@\n-old\n{_NO_NEWLINE}+new\n@@ -3 +3 @@\n-old\n+new\n",
+    f"@@ -1 +1 @@\n-old\n+new\n{_NO_NEWLINE}@@ -3,0 +4 @@\n+later\n",
+    f"@@ -1,2 +1,2 @@\n-old\n+new\n context\n{_NO_NEWLINE}@@ -3,0 +4 @@\n+later\n",
+])
+def test_file_removals_refuses_rows_after_no_newline_marker(body):
+    lines = ["--- a/counter.txt", "+++ b/counter.txt", *body.splitlines()]
+    with pytest.raises(ValueError, match="malformed patch hunk line"):
+        delivery._file_removals("counter.txt", lines)
+
+
+@pytest.mark.parametrize("body", [
+    f"@@ -1 +1 @@\n-old\n{_NO_NEWLINE}+new\n",
+    f"@@ -1 +1 @@\n-old\n{_NO_NEWLINE}+new\n{_NO_NEWLINE}",
+    f"@@ -1,2 +1,2 @@\n-old\n+new\n context\n{_NO_NEWLINE}",
+])
+def test_file_removals_accepts_final_no_newline_markers(body):
+    lines = ["--- a/counter.txt", "+++ b/counter.txt", *body.splitlines()]
+    assert delivery._file_removals("counter.txt", lines) == []
+
+
 @pytest.mark.parametrize("body", [
     "",
     "new file mode 100644\n\n",

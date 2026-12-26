@@ -217,6 +217,7 @@ def _file_removals(path: str, lines: list[str]) -> list[dict]:
         raise ValueError("malformed patch file headers")
     removals = []
     expected = None
+    blocked_prefixes = set()
     for is_header, chunk in groupby(lines[2:], lambda line: line.startswith("@@ ")):
         if is_header:
             headers = list(chunk)
@@ -230,17 +231,18 @@ def _file_removals(path: str, lines: list[str]) -> list[dict]:
         if expected is None:
             raise ValueError("missing patch hunk header")
         hunk = []
-        previous = ""
+        previous_prefix = ""
         for line in chunk:
             if line == "":
                 line = " "
-            if line == r"\ No newline at end of file" and previous[:1] in (" ", "+", "-"):
-                previous = ""
+            if line == r"\ No newline at end of file" and previous_prefix in (" ", "+", "-"):
+                blocked_prefixes.update({" ", "+", "-"} if previous_prefix == " " else {" ", previous_prefix})
+                previous_prefix = ""
                 continue
-            if line[0] not in " +-":
+            if line[0] not in " +-" or line[0] in blocked_prefixes:
                 raise ValueError("malformed patch hunk line")
             hunk.append(line)
-            previous = line
+            previous_prefix = line[0]
         if (not any(line[0] != " " for line in hunk)
                 or expected != (sum(line[0] != "+" for line in hunk), sum(line[0] != "-" for line in hunk))):
             raise ValueError("patch hunk length mismatch")
