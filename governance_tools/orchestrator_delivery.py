@@ -199,6 +199,7 @@ _EMPTY_BLOB_IDS = (
 
 
 def _file_removals(path: str, lines: list[str]) -> list[dict]:
+    index_offset = 0
     if lines and re.fullmatch(r"new file mode 100644", lines[0]):
         lines = lines[1:]
         # Git omits unified headers and hunks when adding an empty file.
@@ -211,8 +212,12 @@ def _file_removals(path: str, lines: list[str]) -> list[dict]:
         source = "--- /dev/null"
     else:
         source = f"--- a/{path}"
-    if lines and re.fullmatch(r"index [0-9a-f]+\.\.[0-9a-f]+(?: 100644| 100755)?", lines[0]):
-        lines = lines[1:]
+        if lines and re.fullmatch(r"dissimilarity index (?:0|[1-9][0-9]?|100)%", lines[0]):
+            index_offset = 1
+    if len(lines) > index_offset and re.fullmatch(
+        r"index [0-9a-f]+\.\.[0-9a-f]+(?: 100644| 100755)?", lines[index_offset],
+    ):
+        lines = lines[index_offset + 1:]
     if len(lines) < 3 or lines[0].rstrip("\t") != source or lines[1].rstrip("\t") != f"+++ b/{path}":
         raise ValueError("malformed patch file headers")
     removals = []

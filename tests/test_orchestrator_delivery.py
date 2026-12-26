@@ -506,6 +506,44 @@ def test_apply_accepts_git_generated_text_patch(product, eol, ending):
     assert target.read_bytes() == after
 
 
+def test_apply_accepts_git_rewrite_with_dissimilarity_index(product):
+    _, candidate, _ = product
+    target = candidate / "counter.txt"
+    before = b"obsolete\n" * 100
+    after = b"replacement\n" * 50
+    target.write_bytes(before)
+    git(candidate, "add", "--", "counter.txt")
+    target.write_bytes(after)
+    git_patch = subprocess.run(
+        ["git", "diff", "-B", "--no-color", "--no-ext-diff", "--no-textconv", "--", "counter.txt"],
+        cwd=candidate, capture_output=True, check=True,
+    ).stdout.decode("utf-8")
+    target.write_bytes(before)
+
+    assert "\ndissimilarity index 100%\nindex " in git_patch
+    delivery._apply(candidate, git_patch, {"counter.txt"})
+    assert target.read_bytes() == after
+    assert delivery._patch_file_removals(git_patch, {"counter.txt"}) == {
+        "counter.txt": [{"id": "counter.txt#1", "path": "counter.txt", "lines": ["obsolete"] * 100}],
+    }
+
+
+@pytest.mark.parametrize("headers", [
+    "new file mode 100644\ndissimilarity index 50%\nindex 0000000..1234567",
+    "dissimilarity index 50%\ndissimilarity index 50%\nindex 1234567..89abcde 100644",
+    "dissimilarity index 50%",
+    "index 1234567..89abcde 100644\ndissimilarity index 50%",
+    "dissimilarity index 101%\nindex 1234567..89abcde 100644",
+], ids=["new-file", "duplicate", "missing-index", "after-index", "over-100"])
+def test_file_removals_refuses_invalid_dissimilarity_index(headers):
+    if headers.startswith("new file mode "):
+        body = "--- /dev/null\n+++ b/counter.txt\n@@ -0,0 +1 @@\n+2"
+    else:
+        body = "--- a/counter.txt\n+++ b/counter.txt\n@@ -1 +1 @@\n-1\n+2"
+    with pytest.raises(ValueError, match="malformed patch file headers"):
+        delivery._file_removals("counter.txt", (headers + "\n" + body).splitlines())
+
+
 _NO_NEWLINE = "\\ No newline at end of file\n"
 
 
