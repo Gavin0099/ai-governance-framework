@@ -164,7 +164,8 @@ def _file_removals(path, lines):
 def inspect_patch(order, proposal):
     if not isinstance(proposal, dict):
         raise ValueError("invalid proposal")
-    payload = {key: value for key, value in proposal.items() if key not in {"session_id", "repairs"}}
+    payload = {key: value for key, value in proposal.items()
+               if key not in {"session_id", "repairs", "inherited_rules"}}
     paths = tuple(order["allowed_paths"])
     patch = _proposal(payload, order["task_id"], paths)["patch"]
     headers = {f"diff --git a/{path} b/{path}": path for path in paths}
@@ -285,7 +286,7 @@ def main(argv=None):
             if outcome["status"] != "COMPLETED":
                 raise ValueError(outcome["reason"])
             result = {"task_id": order["task_id"], **{key: outcome[key] for key in
-                      ("patch", "additions", "platform_effects", "session_id", "repairs")}}
+                      ("patch", "additions", "platform_effects", "session_id", "repairs", "inherited_rules")}}
             with out.open("x", encoding="utf-8") as stream:
                 json.dump(result, stream)
             return 0

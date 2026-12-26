@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 from governance_tools.composed_hook import _git_environment
@@ -24,6 +25,8 @@ _MAX_TASK_BYTES = 8192
 _MAX_PATCH_BYTES = 96 * 1024
 _MAX_REVIEW_BYTES = 16 * 1024
 _MAX_TRACE_BYTES = 2 * 1024 * 1024
+_SYSTEM_PROMPT_PATH = "governance/SYSTEM_PROMPT.md"
+_MAX_SYSTEM_PROMPT_BYTES = 64 * 1024
 # Codex reports ignored user configuration keys as error items before the turn
 # starts. They are startup diagnostics, not task errors or file changes.
 _CONFIG_WARNING = re.compile(
@@ -129,6 +132,15 @@ def _hunk_end(lines, index, match):
     return index if has_change else None
 
 
+def _read_only_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    command = ["git", "--no-replace-objects", "--literal-pathspecs", "--no-optional-locks",
+               "-c", "core.fsmonitor=false"]
+    env = _git_environment()
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return subprocess.run([*command, *args], cwd=cwd, env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+
+
 def _absent_new_path(cwd: Path, path: str) -> bool:
     try:
         target = cwd.joinpath(*_relative_parts(path))
@@ -146,14 +158,9 @@ def _absent_new_path(cwd: Path, path: str) -> bool:
     else:
         return False
 
-    command = ["git", "--no-replace-objects", "--literal-pathspecs", "--no-optional-locks",
-               "-c", "core.fsmonitor=false"]
-    env = _git_environment()
-    env["GIT_NO_LAZY_FETCH"] = "1"
     try:
         for args in (("ls-files", "-z"), ("ls-tree", "-z", "HEAD")):
-            result = subprocess.run([*command, *args, "--", path], cwd=cwd, env=env,
-                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+            result = _read_only_git(cwd, *args, "--", path)
             if result.returncode or result.stdout:
                 return False
     except (OSError, subprocess.TimeoutExpired):
@@ -194,6 +201,50 @@ def _header_absent_from_file(
         return header not in raw.decode("utf-8").replace("\r\n", "\n").split("\n")
     except UnicodeDecodeError:
         return False
+
+
+def _committed_system_prompt(cwd: Path) -> tuple[str, str] | None:
+    path = cwd / _SYSTEM_PROMPT_PATH
+    try:
+        root = _read_only_git(cwd, "rev-parse", "--show-toplevel")
+        top = Path(os.fsdecode(root.stdout.rstrip(b"\r\n")))
+        if root.returncode or not top.is_absolute() or top.resolve() != cwd:
+            return None
+        tree = _read_only_git(cwd, "ls-tree", "-l", "-z", "HEAD", "--", _SYSTEM_PROMPT_PATH)
+        if tree.returncode or not tree.stdout:
+            return None
+        entry, _, name = tree.stdout.partition(b"\t")
+        mode, kind, oid, size_field = entry.split()
+        size = int(size_field)
+        if (kind != b"blob" or mode not in (b"100644", b"100755")
+                or name != _SYSTEM_PROMPT_PATH.encode("ascii") + b"\0"
+                or not 0 < size <= _MAX_SYSTEM_PROMPT_BYTES):
+            return None
+        index = _read_only_git(cwd, "ls-files", "--stage", "-z", "--", _SYSTEM_PROMPT_PATH)
+        indexed_entry, _, indexed_name = index.stdout.partition(b"\t")
+        indexed_mode, indexed_oid, indexed_stage = indexed_entry.split()
+        if (index.returncode or indexed_name != name or indexed_mode not in (b"100644", b"100755")
+                or indexed_oid != oid or indexed_stage != b"0"):
+            return None
+
+        if not stat.S_ISREG(path.lstat().st_mode) or path.resolve(strict=True) != path:
+            return None
+        blob = _read_only_git(cwd, "cat-file", "blob", oid.decode("ascii"))
+        raw = blob.stdout
+        if blob.returncode or len(raw) != size or b"\0" in raw:
+            return None
+        text = raw.decode("utf-8")
+        if not text.strip():
+            return None
+
+        # Compare the checkout directly to avoid invoking Git clean filters.
+        with path.open("rb") as stream:
+            work = stream.read(2 * len(raw) + 1)
+        if work != raw and (b"\r" in raw or work != raw.replace(b"\n", b"\r\n")):
+            return None
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return text, hashlib.sha256(raw).hexdigest()
 
 
 def _repair_patch(
@@ -476,6 +527,28 @@ def request_patch(
         if source is not None:
             raw, mtime_ns = source
             source_snapshots[path] = (hashlib.sha256(raw).hexdigest(), mtime_ns)
+    inherited_rules = None
+    if rules := _committed_system_prompt(cwd):
+        text, sha256 = rules
+        inherited_rules = {"path": _SYSTEM_PROMPT_PATH, "sha256": sha256}
+        prompt += (
+            f"\n\n{_SYSTEM_PROMPT_PATH} (SHA-256 {sha256}) is the repository's own current "
+            "SYSTEM_PROMPT.md, already loaded for this worker. Use this copy at startup. "
+            "All rules in the text still apply. This only saves loading the same text again. "
+            "Use the root AGENTS.md loaded by the Codex harness. Read it again if your copy is "
+            "missing or cut off, or if the task asks for it. You may read another AGENTS.md if "
+            "the task needs it. The task, approved paths and exclusions in the JSON are the boundary "
+            "the controller supplies for this work. Read PLAN.md if the task asks for it or if "
+            "the supplied boundary is incomplete, stale or conflicting. The boundary is incomplete "
+            "if the JSON omits a phase or sprint needed for the section 2.8 contract output. "
+            "At startup, read memory/ only if the task needs it. After a context reset, compaction "
+            "or resume, follow section 2.2.1 and reload governance/SYSTEM_PROMPT.md. Read AGENT.md, "
+            "TESTING.md and other governance documents once when section 3.3 triggers them.\n\n"
+            "When these rules or the task require them, you may read governance documents, "
+            "PLAN.md and memory/01_active_task.md outside approved paths. "
+            "The patch may change only approved paths.\n\n"
+            + text
+        )
 
     def accept(payload):
         try:
@@ -498,6 +571,7 @@ def request_patch(
     proposal = result.pop("proposal")
     result.update({key: proposal[key] if proposal is not None else None
                    for key in ("patch", "additions", "platform_effects", "repairs")})
+    result["inherited_rules"] = inherited_rules
     return result
 
 
