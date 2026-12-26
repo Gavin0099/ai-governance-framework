@@ -22,6 +22,7 @@ from governance_tools.orchestrator_status import _relative_parts
 
 _MAX_TASK_BYTES = 8192
 _MAX_PATCH_BYTES = 96 * 1024
+_DELIVERY_PATCH_LIMIT = 48_000
 _MAX_REVIEW_BYTES = 16 * 1024
 _MAX_TRACE_BYTES = 2 * 1024 * 1024
 # Codex reports ignored user configuration keys as error items before the turn
@@ -437,8 +438,11 @@ def request_patch(
         except ValueError:
             return _proposal(payload, task_id, paths)
         patch, changes = _repair_patch(cwd, raw, paths)
-        if changes and len(patch.encode("utf-8")) > _MAX_PATCH_BYTES:
-            patch, changes = raw, []
+        if changes:
+            repaired_size = len(patch.encode("utf-8"))
+            if (repaired_size > _MAX_PATCH_BYTES
+                    or repaired_size > _DELIVERY_PATCH_LIMIT >= len(raw.encode("utf-8"))):
+                patch, changes = raw, []
         proposal = _proposal({**payload, "patch": patch}, task_id, paths)
         return {**proposal, "repairs": {
             "raw_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),

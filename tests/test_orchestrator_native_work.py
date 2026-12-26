@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from governance_tools import model_select_dispatch as dispatcher
+from governance_tools import orchestrator_delivery as delivery
 from governance_tools import orchestrator_native_work as native
 
 
@@ -193,15 +194,18 @@ def test_request_patch_repairs_only_within_patch_byte_limit(tmp_path, worker):
     prepare, _ = worker
     payload = {"task_id": TASK, "additions": [], "platform_effects": []}
 
+    limit = delivery._PATCH_LIMIT
+    assert native._DELIVERY_PATCH_LIMIT == limit
+
     mode_line = "new file mode 100644\n"
     hunk = "@@ -0,0 +1 @@"
     label = hunk + " " + "\u00e9" * len(mode_line)
     base = NEW_FILE.replace(hunk, label)
-    padding = "x" * (native._MAX_PATCH_BYTES - len(base.encode("utf-8")))
+    padding = "x" * (limit - len(base.encode("utf-8")))
     raw = NEW_FILE.replace(hunk, label + padding)
     shorter = NEW_FILE.replace(hunk, label + padding[len(mode_line):])
     repaired = shorter.replace("\n", "\n" + mode_line, 1)
-    assert len(raw.encode("utf-8")) == len(repaired.encode("utf-8")) == native._MAX_PATCH_BYTES
+    assert len(raw.encode("utf-8")) == len(repaired.encode("utf-8")) == limit
 
     prepare(payload | {"patch": raw})
     result = _request(tmp_path, allowed_paths=("extra.py",))
