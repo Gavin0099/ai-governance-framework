@@ -187,6 +187,32 @@ def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kind
         assert result["repairs"] is None
 
 
+def test_request_patch_repairs_only_within_patch_byte_limit(tmp_path, worker):
+    _git(tmp_path, "init", "-q")
+    _commit(tmp_path)
+    prepare, _ = worker
+    payload = {"task_id": TASK, "additions": [], "platform_effects": []}
+
+    mode_line = "new file mode 100644\n"
+    hunk = "@@ -0,0 +1 @@"
+    label = hunk + " " + "\u00e9" * len(mode_line)
+    base = NEW_FILE.replace(hunk, label)
+    padding = "x" * (native._MAX_PATCH_BYTES - len(base.encode("utf-8")))
+    raw = NEW_FILE.replace(hunk, label + padding)
+    shorter = NEW_FILE.replace(hunk, label + padding[len(mode_line):])
+    repaired = shorter.replace("\n", "\n" + mode_line, 1)
+    assert len(raw.encode("utf-8")) == len(repaired.encode("utf-8")) == native._MAX_PATCH_BYTES
+
+    prepare(payload | {"patch": raw})
+    result = _request(tmp_path, allowed_paths=("extra.py",))
+    assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", raw, None)
+
+    prepare(payload | {"patch": shorter})
+    result = _request(tmp_path, allowed_paths=("extra.py",))
+    assert (result["status"], result["patch"]) == ("COMPLETED", repaired)
+    assert result["repairs"]["changes"] == [{"kind": "new_file_mode", "path": "extra.py"}]
+
+
 @pytest.mark.parametrize("source", ["total = 0\n", "total = 0\ndiff --git a/extra.py b/extra.py\n"])
 def test_plain_spaced_header_after_edited_file_stays_unrepaired(tmp_path, worker, source):
     (tmp_path / "counter.py").write_text(source, encoding="utf-8")

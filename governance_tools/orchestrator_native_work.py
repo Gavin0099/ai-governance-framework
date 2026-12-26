@@ -437,6 +437,8 @@ def request_patch(
         except ValueError:
             return _proposal(payload, task_id, paths)
         patch, changes = _repair_patch(cwd, raw, paths)
+        if changes and len(patch.encode("utf-8")) > _MAX_PATCH_BYTES:
+            patch, changes = raw, []
         proposal = _proposal({**payload, "patch": patch}, task_id, paths)
         return {**proposal, "repairs": {
             "raw_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
