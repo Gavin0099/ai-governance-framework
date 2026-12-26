@@ -1108,5 +1108,5 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Gotcha: A reviewer sees the resulting change, not the rows that git ignored, so review alone does not notice a lost line.
 - Limits: Unapproved files were refused before this fix too. Whether an earlier delivery lost a row was not investigated.
 - Fix commit: dc75c8c5 (0bdd1674, 08f41366, be87dc57, first version dba4e8ad, baseline e468785c)
-- Test evidence: On Windows, 87 sealed cases by the controller pass (24 of the first 40 fail on the baseline), including patches that git itself wrote for random LF and CRLF text; 70 delivery (1 skipped), 193 role-guard and 124 retry, large-repo and dispatch-integration cases pass.
+- Test evidence: On Windows, 87 sealed cases by the controller pass (24 of the first 40 fail on the baseline), including patches that git itself wrote for random LF and CRLF text; 70 delivery (1 skipped), 195 role-guard and 124 retry, large-repo and dispatch-integration cases pass.
 - Daily record: memory/2026-12-26.md (memory_record, commit dc75c8c5)
