@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-26: G4-W2: worker patch header repair is reviewed and ready for an owner merge decision (1ff2e2bd); the last review's P1 was answered with reasons, not changed. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:aee9b360994f96dcaf0ac7d408905460845fa9ecf9226c32eb8e414a1dc4f572 -->
+- 2026-12-26: G4-W2: worker patch header repair (e4abec36) has no accepted review; one narrow P1 waits for an owner decision, so it may not be merged yet. Release-steps test (db152d75) and product upgrade to bed7c08e are reviewed. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:1030a194190a2a8b8e1dbe2146223fc64bc2bd13c78c992909d033a9679ba001 -->
