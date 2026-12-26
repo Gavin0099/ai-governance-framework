@@ -508,11 +508,14 @@ def test_apply_accepts_git_generated_text_patch(product, eol, ending):
 
 @pytest.mark.parametrize("body", [
     "",
-    "new file mode 100644\n",
+    "new file mode 100644\n\n",
     "new file mode 100644\nindex 0000000..ce01362\n",
-    "new file mode 100644\nindex 000000..e69de2\n",
+    "new file mode 100644\nindex 000..e69\n",
+    "new file mode 100644\nindex 0000..e69de29\n",
+    "new file mode 100644\nindex 0000000..e69d\n",
     "new file mode 100644\nindex 1000000..e69de29\n",
     "new file mode 100644\nindex 0000000..e69de29\n\n",
+    "new file mode 100644\nindex 0000000..e69de29\nextra\n",
 ])
 def test_apply_refuses_other_hunkless_sections(product, body):
     _, candidate, _ = product
@@ -530,10 +533,9 @@ def test_apply_refuses_other_hunkless_sections(product, body):
     "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
     "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
 ])
-@pytest.mark.parametrize("abbreviated", [False, True])
-def test_patch_removals_accept_empty_blob_ids(blob_id, abbreviated):
-    if abbreviated:
-        blob_id = blob_id[:7]
+@pytest.mark.parametrize("length", [None, 4, 7])
+def test_patch_removals_accept_empty_blob_ids(blob_id, length):
+    blob_id = blob_id[:length]
     zeros = "0" * len(blob_id)
     git_patch = (
         "diff --git a/__init__.py b/__init__.py\n"
@@ -541,6 +543,14 @@ def test_patch_removals_accept_empty_blob_ids(blob_id, abbreviated):
         f"index {zeros}..{blob_id}\n"
     )
     assert delivery._patch_file_removals(git_patch, {"__init__.py"}) == {"__init__.py": []}
+
+
+def test_apply_accepts_mode_only_empty_file(product):
+    _, candidate, _ = product
+    empty = "diff --git a/__init__.py b/__init__.py\nnew file mode 100644\n"
+    delivery._apply(candidate, empty + patch(1, 2), {"__init__.py", "counter.txt"})
+    assert (candidate / "__init__.py").read_bytes() == b""
+    assert (candidate / "counter.txt").read_bytes() == b"2\n"
 
 
 def test_added_scoped_file_is_part_of_the_exact_candidate(product):

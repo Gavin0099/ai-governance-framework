@@ -201,10 +201,13 @@ _EMPTY_BLOB_IDS = (
 def _file_removals(path: str, lines: list[str]) -> list[dict]:
     if lines and re.fullmatch(r"new file mode 100644", lines[0]):
         lines = lines[1:]
+        # Git omits unified headers and hunks when adding an empty file.
+        if not lines:
+            return []
         if len(lines) == 1:
-            # Git omits unified headers and hunks when adding an empty file.
-            index = re.fullmatch(r"index 0+\.\.([0-9a-f]{7,})", lines[0])
-            if index and any(blob_id.startswith(index[1]) for blob_id in _EMPTY_BLOB_IDS):
+            index = re.fullmatch(r"index (0{4,})\.\.([0-9a-f]{4,})", lines[0])
+            if (index and len(index[1]) == len(index[2])
+                    and any(blob_id.startswith(index[2]) for blob_id in _EMPTY_BLOB_IDS)):
                 return []
         source = "--- /dev/null"
     else:
