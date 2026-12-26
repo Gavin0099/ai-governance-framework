@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 
 import pytest
 
 from governance_tools import model_select_dispatch as dispatcher
+from governance_tools import orchestrator_delivery as delivery
 from governance_tools import orchestrator_native_work as native
 
 
@@ -267,6 +267,8 @@ def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kind
     if paths == ("extra.py",):
         _git(tmp_path, "init", "-q")
         _commit(tmp_path)
+    elif paths == ("counter.py",):
+        (tmp_path / "counter.py").write_text("total = 0\n", encoding="utf-8")
     payload = {"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []}
     prepare(payload)
 
@@ -290,67 +292,83 @@ def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kind
         assert result["repairs"] is None
 
 
-MATCHING_CONTEXT = b"before\ndiff --git a/b.txt b/b.txt\n-- a/b.txt\nkeep\nlast\n"
+def test_request_patch_repairs_only_within_patch_byte_limit(tmp_path, worker):
+    _git(tmp_path, "init", "-q")
+    _commit(tmp_path)
+    prepare, _ = worker
+    payload = {"task_id": TASK, "additions": [], "platform_effects": []}
+
+    limit = delivery._PATCH_LIMIT
+    assert native._DELIVERY_PATCH_LIMIT == limit
+
+    mode_line = "new file mode 100644\n"
+    hunk = "@@ -0,0 +1 @@"
+    label = hunk + " " + "\u00e9" * len(mode_line)
+    base = NEW_FILE.replace(hunk, label)
+    padding = "x" * (limit - len(base.encode("utf-8")))
+    raw = NEW_FILE.replace(hunk, label + padding)
+    shorter = NEW_FILE.replace(hunk, label + padding[len(mode_line):])
+    repaired = shorter.replace("\n", "\n" + mode_line, 1)
+    assert len(raw.encode("utf-8")) == len(repaired.encode("utf-8")) == limit
+
+    prepare(payload | {"patch": raw})
+    result = _request(tmp_path, allowed_paths=("extra.py",))
+    assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", raw, None)
+
+    prepare(payload | {"patch": shorter})
+    result = _request(tmp_path, allowed_paths=("extra.py",))
+    assert (result["status"], result["patch"]) == ("COMPLETED", repaired)
+    assert result["repairs"]["changes"] == [{"kind": "new_file_mode", "path": "extra.py"}]
 
 
-@pytest.mark.parametrize("source,worker_edit,restore,leading_patch,repair", [
-    pytest.param(MATCHING_CONTEXT, None, False, "", False, id="matching-context"),
-    pytest.param(b"before\n", None, False, "", True, id="no-matching-context"),
-    pytest.param(None, None, False, "", False, id="missing-file"),
-    pytest.param(MATCHING_CONTEXT, b"before\n", False, "", False, id="changed-during-worker"),
-    pytest.param(b"before\n", b"during\n", True, "", False, id="restored-during-worker"),
-    pytest.param(b"before\nprefix\fdiff --git a/b.txt b/b.txt\n", None, False, "", True, id="form-feed"),
-    pytest.param(MATCHING_CONTEXT, None, False, PATCH, False, id="immediate-predecessor-lf"),
-    pytest.param(MATCHING_CONTEXT.replace(b"\n", b"\r\n"), None, False, PATCH, False,
-                 id="immediate-predecessor-crlf"),
-])
-def test_spaced_header_checks_previous_file(tmp_path, worker, source, worker_edit, restore, leading_patch, repair):
-    previous = tmp_path / "a.txt"
-    if source is not None:
-        previous.write_bytes(source)
-    paths = ("a.txt", "b.txt")
-    if leading_patch:
-        (tmp_path / "counter.py").write_bytes(b"total = 0\n")
-        paths = ("counter.py", *paths)
-    raw = leading_patch + (
-        "diff --git a/a.txt b/a.txt\n"
-        "--- a/a.txt\n"
-        "+++ b/a.txt\n"
+@pytest.mark.parametrize("source", ["total = 0\n", "total = 0\ndiff --git a/extra.py b/extra.py\n"])
+def test_plain_spaced_header_after_edited_file_stays_unrepaired(tmp_path, worker, source):
+    (tmp_path / "counter.py").write_text(source, encoding="utf-8")
+    raw = PATCH + FILE_TEXT + (
+        "--- a/extra.py\n"
+        "+++ b/extra.py\n"
         "@@ -1 +1 @@\n"
-        "-before\n"
-        "+after\n"
-        " diff --git a/b.txt b/b.txt\n"
-        "--- a/b.txt\n"
-        "+++ b/b.txt\n"
-        "@@ -5 +5 @@\n"
-        "-last\n"
-        "+updated\n"
+        "-extra = 0\n"
+        "+extra = 1\n"
+    )
+    prepare, _ = worker
+    prepare({"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []})
+
+    result = _request(tmp_path, allowed_paths=("counter.py", "extra.py"))
+
+    assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", raw, None)
+
+
+@pytest.mark.parametrize(("prefix", "index_line", "old_start"), [
+    pytest.param(
+        PATCH.replace("--- a/", "index 1234567..89abcde 100644\n--- a/", 1),
+        "index 0000000..6d8856c\n", 0, id="after-edit",
+    ),
+    pytest.param(NEW_FILE.replace("index 0000000..6d8856c\n", ""), "", 1, id="after-new-file"),
+])
+def test_spaced_header_for_missing_source_leaves_patch_unrepaired(tmp_path, prefix, index_line, old_start):
+    _git(tmp_path, "init", "-q")
+    _commit(tmp_path)
+    raw = prefix + (
+        " diff --git a/new.txt b/new.txt\n"
+        f"{index_line}--- a/new.txt\n"
+        "+++ b/new.txt\n"
+        f"@@ -{old_start},0 +1 @@\n"
+        "+new content\n"
     )
 
-    def alter(events):
-        if worker_edit is not None:
-            original_stat = previous.stat()
-            previous.write_bytes(worker_edit)
-            if restore:
-                previous.write_bytes(source)
-                os.utime(previous, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns - 2_000_000_000))
-        return events
+    assert native._repair_patch(tmp_path, raw, ("counter.py", "extra.py", "new.txt")) == (raw, [])
 
-    prepare, _ = worker
-    prepare({"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []}, alter=alter)
 
-    result = _request(tmp_path, allowed_paths=paths)
+def test_whitespace_path_patch_stays_unrepaired(tmp_path):
+    _git(tmp_path, "init", "-q")
+    _commit(tmp_path)
+    path = "b 2020-01-01"
+    new_file = NEW_FILE.replace("extra.py", path)
+    spaced = PATCH + " " + new_file.replace("\n", "\nnew file mode 100644\n", 1)
 
-    expected = raw.replace("\n diff --git ", "\ndiff --git ", 1) if repair else raw
-    assert (result["status"], result["patch"]) == ("COMPLETED", expected)
-    if repair:
-        assert result["repairs"] == {
-            "raw_sha256": hashlib.sha256(raw.encode()).hexdigest(),
-            "patch_sha256": hashlib.sha256(expected.encode()).hexdigest(),
-            "changes": [{"kind": "header_space", "path": "b.txt"}],
-        }
-    else:
-        assert result["repairs"] is None
+    assert native._repair_patch(tmp_path, spaced, ("counter.py", path)) == (spaced, [])
+    assert native._repair_patch(tmp_path, new_file, (path,)) == (new_file, [])
 
 
 @pytest.mark.parametrize("where", ["disk", "index", "HEAD", "unborn", "linked-parent"])

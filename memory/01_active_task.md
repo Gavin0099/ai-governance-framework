@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-26: G4-W2: handing SYSTEM_PROMPT.md to workers (36042495) has an accepted review but is stacked on the header repair (e4abec36), which has none; one narrow P1 there waits for an owner decision, so neither may be merged yet. Release-steps test (db152d75) and product upgrade to bed7c08e are reviewed. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:30dda608d4f2aa42bc0761abf6db51260e3f48e9fe24cdc4e598e1e590b7608d -->
+- G4-W3: header repair (a7c87ab7) and the strict delivery check (#596) each went through several independent reviews; every finding so far was fixed, and each needs an ACCEPT for its exact version and an owner merge decision. The release-steps test (6cdb9e21) and the product upgrade to bed7c08e are merged. The second trial pair is prepared but its registration was judged NOT READY. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:6410931207d52d91c7ffb1bcb1f1d408d2eb4a9cb3ee438aae144cfab1c78dc1 -->

@@ -6846,3 +6846,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Windows, on ac37079a: 50 sealed cases, 78 native-work passed and 1 skipped, 194 role-guard, 27 dispatch and format-retry, 4 delivery-retry passed; the new cases fail on the version before. Observation, not a controlled comparison: the last 6 workers with the text did not open SYSTEM_PROMPT.md, 2 earlier ones with a former wording did, and 4 workers without it did. Other governance files still make up a large part of what workers read. NOT CLAIMED: lower total cost. NOT RUN: the full test suite locally; CI runs it on the pull request
 - Next action: Owner decides how to settle the open review point of the header repair; then the stacked change can be considered
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:6410931207d52d91c7ffb1bcb1f1d408d2eb4a9cb3ee438aae144cfab1c78dc1 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `6410931207d52d91c7ffb1bcb1f1d408d2eb4a9cb3ee438aae144cfab1c78dc1`
+- Commit binding: `a7c87ab7c004d140e1504ee5e9fc08124109f34b` (bound)
+- Record: G4-W3 reviews of the header repair, all CHANGES_REQUIRED and all closed by Codex: 49d55035 and 937dfb93 (a repair could push a patch over a size limit; my order first named the wrong limit), 90c47f59 (a path that ends in a date could move the change to another approved file), 5e061ccf (the repaired header of an edit whose file does not exist made git refuse a patch that worked before). The first three reviews were by Codex gpt-6.2-sol, read-only. For 5e061ccf the OpenAI safety filter stopped the Codex review twice; it was not reworded, and a Claude reviewer that had not taken part did it instead, with 560 raw-against-repaired comparisons: none wrote another file or other content. The branch now contains main at 6cdb9e21.
+- Validation boundary: Windows, on a7c87ab7 merged with main: 60 sealed cases (one had a wrong assumption of mine and was corrected first), 66 native-work passed and 1 skipped, 190 role-guard and format-retry, 30 delivery passed and 1 skipped. NOT RUN: the full test suite locally; CI runs it on the pull request. NOT CLAIMED: an ACCEPT at the time of writing
+- Next action: Independent review of the exact pull request version, then the owner decides on the merge
+- PLAN reconciliation: `not_applicable`
