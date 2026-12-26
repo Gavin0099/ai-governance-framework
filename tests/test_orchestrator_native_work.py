@@ -235,6 +235,17 @@ def test_plain_spaced_header_after_edited_file_stays_unrepaired(tmp_path, worker
     assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", raw, None)
 
 
+def test_whitespace_path_patch_stays_unrepaired(tmp_path):
+    _git(tmp_path, "init", "-q")
+    _commit(tmp_path)
+    path = "b 2020-01-01"
+    new_file = NEW_FILE.replace("extra.py", path)
+    spaced = PATCH + " " + new_file.replace("\n", "\nnew file mode 100644\n", 1)
+
+    assert native._repair_patch(tmp_path, spaced, ("counter.py", path)) == (spaced, [])
+    assert native._repair_patch(tmp_path, new_file, (path,)) == (new_file, [])
+
+
 @pytest.mark.parametrize("where", ["disk", "index", "HEAD", "unborn", "linked-parent"])
 def test_new_file_mode_requires_confirmed_absence(tmp_path, worker, where):
     _git(tmp_path, "init", "-q")

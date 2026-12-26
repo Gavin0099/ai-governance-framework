@@ -221,6 +221,9 @@ def _repair_patch(
 
     changes = []
     for index, kind, path in edits:
+        # Plain unified headers can treat whitespace as a timestamp separator.
+        if any(char.isspace() for char in path):
+            continue
         if kind == "header_space":
             lines[index] = lines[index][1:]
         elif _absent_new_path(cwd, path):
