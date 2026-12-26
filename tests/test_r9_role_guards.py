@@ -140,6 +140,16 @@ def test_an_unlisted_step_is_refused():
     assert plan["allowed"] is False and "step_not_authorized" in plan["reasons"]
 
 
+@pytest.mark.parametrize("draft, step", [(True, "ready"), (False, "merge")])
+def test_checks_is_not_a_step(draft, step):
+    hub = GitHub(draft=draft, checks=("SUCCESS",))
+    plan = steps_tool().plan_step(order(), "checks", runner=hub)
+    assert plan["allowed"] is False and plan["reasons"] == ["step_not_authorized"]
+    assert plan["argv"] is None and plan["observed"] == {}
+    assert hub.calls == []
+    assert steps_tool().plan_step(order(), step, runner=hub)["allowed"] is True
+
+
 @pytest.mark.parametrize("change", [
     {"owner_words": " "}, {"owner_ref": ""}, {"head": "a" * 8}, {"head": "A" * 40}, {"pr": 0}, {"pr": True},
     {"pr": "5"}, {"repo": "name"}, {"repo": "--admin/x"}, {"steps": []}, {"steps": ["ready", "ready"]},
