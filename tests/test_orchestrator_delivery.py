@@ -459,6 +459,53 @@ def test_terminal_summary_requires_a_real_positive_result():
 
 
 
+@pytest.mark.parametrize("check_only", [False, True])
+@pytest.mark.parametrize(("prefix", "extra"), [
+    (" ", ""),
+    (None, ""),
+    ("", "+ignored\n"),
+    ("", "-ignored\n"),
+    ("", " ignored\n"),
+])
+def test_apply_refuses_unaccounted_patch_rows(product, check_only, prefix, extra):
+    _, candidate, _ = product
+    second = patch("unchanged", "changed", "fixed.txt")
+    second = second.split("\n", 1)[1] if prefix is None else prefix + second
+
+    with pytest.raises(ValueError):
+        delivery._apply(candidate, patch(1, 2) + second + extra,
+                        {"counter.txt", "fixed.txt"}, check_only=check_only)
+
+    assert (candidate / "counter.txt").read_bytes() == b"1\n"
+    assert (candidate / "fixed.txt").read_bytes() == b"unchanged\n"
+
+
+@pytest.mark.parametrize(("eol", "ending"), [(b"\n", b"\n"), (b"\r\n", b"")])
+def test_apply_accepts_git_generated_text_patch(product, eol, ending):
+    _, candidate, _ = product
+    target = candidate / "fixed.txt"
+    context = [b"diff --git a/other b/other", b"@@ -9 +9 @@", b"function", b"context"]
+    before = eol.join([b"-- a/fixed.txt", *context, b"old"]) + ending
+    after = eol.join([b"++ b/fixed.txt", *context, b"new"]) + ending
+    target.write_bytes(before)
+    git(candidate, "add", "--", "fixed.txt")
+    target.write_bytes(after)
+    git_patch = subprocess.run(
+        ["git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U1", "--", "fixed.txt"],
+        cwd=candidate, capture_output=True, check=True,
+    ).stdout.decode("utf-8")
+    assert git_patch.count("\n@@ ") == 2
+    if not ending:
+        assert "\r\n" in git_patch
+        assert git_patch.count("\\ No newline at end of file\n") == 2
+    target.write_bytes(before)
+
+    delivery._apply(candidate, git_patch, {"fixed.txt"}, check_only=True)
+    assert target.read_bytes() == before
+    delivery._apply(candidate, git_patch, {"fixed.txt"})
+    assert target.read_bytes() == after
+
+
 def test_added_scoped_file_is_part_of_the_exact_candidate(product):
     _, candidate, head = product
     git_patch = (
