@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 
@@ -188,67 +187,22 @@ def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kind
         assert result["repairs"] is None
 
 
-MATCHING_CONTEXT = b"before\ndiff --git a/b.txt b/b.txt\n-- a/b.txt\nkeep\nlast\n"
-
-
-@pytest.mark.parametrize("source,worker_edit,restore,leading_patch,repair", [
-    pytest.param(MATCHING_CONTEXT, None, False, "", False, id="matching-context"),
-    pytest.param(b"before\n", None, False, "", True, id="no-matching-context"),
-    pytest.param(None, None, False, "", False, id="missing-file"),
-    pytest.param(MATCHING_CONTEXT, b"before\n", False, "", False, id="changed-during-worker"),
-    pytest.param(b"before\n", b"during\n", True, "", False, id="restored-during-worker"),
-    pytest.param(b"before\nprefix\fdiff --git a/b.txt b/b.txt\n", None, False, "", True, id="form-feed"),
-    pytest.param(MATCHING_CONTEXT, None, False, PATCH, False, id="immediate-predecessor-lf"),
-    pytest.param(MATCHING_CONTEXT.replace(b"\n", b"\r\n"), None, False, PATCH, False,
-                 id="immediate-predecessor-crlf"),
-])
-def test_spaced_header_checks_previous_file(tmp_path, worker, source, worker_edit, restore, leading_patch, repair):
-    previous = tmp_path / "a.txt"
-    if source is not None:
-        previous.write_bytes(source)
-    paths = ("a.txt", "b.txt")
-    if leading_patch:
-        (tmp_path / "counter.py").write_bytes(b"total = 0\n")
-        paths = ("counter.py", *paths)
-    raw = leading_patch + (
-        "diff --git a/a.txt b/a.txt\n"
-        "--- a/a.txt\n"
-        "+++ b/a.txt\n"
+@pytest.mark.parametrize("source", ["total = 0\n", "total = 0\ndiff --git a/extra.py b/extra.py\n"])
+def test_plain_spaced_header_after_edited_file_stays_unrepaired(tmp_path, worker, source):
+    (tmp_path / "counter.py").write_text(source, encoding="utf-8")
+    raw = PATCH + FILE_TEXT + (
+        "--- a/extra.py\n"
+        "+++ b/extra.py\n"
         "@@ -1 +1 @@\n"
-        "-before\n"
-        "+after\n"
-        " diff --git a/b.txt b/b.txt\n"
-        "--- a/b.txt\n"
-        "+++ b/b.txt\n"
-        "@@ -5 +5 @@\n"
-        "-last\n"
-        "+updated\n"
+        "-extra = 0\n"
+        "+extra = 1\n"
     )
-
-    def alter(events):
-        if worker_edit is not None:
-            original_stat = previous.stat()
-            previous.write_bytes(worker_edit)
-            if restore:
-                previous.write_bytes(source)
-                os.utime(previous, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns - 2_000_000_000))
-        return events
-
     prepare, _ = worker
-    prepare({"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []}, alter=alter)
+    prepare({"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []})
 
-    result = _request(tmp_path, allowed_paths=paths)
+    result = _request(tmp_path, allowed_paths=("counter.py", "extra.py"))
 
-    expected = raw.replace("\n diff --git ", "\ndiff --git ", 1) if repair else raw
-    assert (result["status"], result["patch"]) == ("COMPLETED", expected)
-    if repair:
-        assert result["repairs"] == {
-            "raw_sha256": hashlib.sha256(raw.encode()).hexdigest(),
-            "patch_sha256": hashlib.sha256(expected.encode()).hexdigest(),
-            "changes": [{"kind": "header_space", "path": "b.txt"}],
-        }
-    else:
-        assert result["repairs"] is None
+    assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", raw, None)
 
 
 @pytest.mark.parametrize("where", ["disk", "index", "HEAD", "unborn", "linked-parent"])

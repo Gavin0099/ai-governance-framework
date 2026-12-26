@@ -161,43 +161,8 @@ def _absent_new_path(cwd: Path, path: str) -> bool:
     return True
 
 
-def _read_patch_source(cwd: Path, path: str) -> tuple[bytes, int] | None:
-    limit = 4 * 1024 * 1024
-    try:
-        source = cwd.joinpath(*_relative_parts(path))
-        if source.resolve(strict=True) != source or not source.is_file():
-            return None
-        with source.open("rb") as stream:
-            before = os.fstat(stream.fileno())
-            raw = stream.read(limit + 1)
-            after = source.stat()
-        if (len(raw) > limit or before.st_mtime_ns != after.st_mtime_ns
-                or not os.path.samestat(before, after)):
-            return None
-        return raw, before.st_mtime_ns
-    except (OSError, RuntimeError, ValueError):
-        return None
-
-
-def _header_absent_from_file(
-    cwd: Path, path: str, header: str, expected_source: tuple[str, int] | None,
-) -> bool:
-    if expected_source is None:
-        return False
-    source = _read_patch_source(cwd, path)
-    if source is None:
-        return False
-    raw, mtime_ns = source
-    if (hashlib.sha256(raw).hexdigest(), mtime_ns) != expected_source:
-        return False
-    try:
-        return header not in raw.decode("utf-8").replace("\r\n", "\n").split("\n")
-    except UnicodeDecodeError:
-        return False
-
-
 def _repair_patch(
-    cwd: Path, patch: str, paths: tuple[str, ...], source_snapshots: Mapping[str, tuple[str, int]],
+    cwd: Path, patch: str, paths: tuple[str, ...],
 ) -> tuple[str, list[dict[str, str]]]:
     if not patch.endswith("\n"):
         return patch, []
@@ -205,7 +170,7 @@ def _repair_patch(
     headers = {f"diff --git a/{path} b/{path}": path for path in paths}
     edits = []
     index = 0
-    previous_file = None
+    previous_new_file = False
     # Locate every section before editing. Ambiguous boundaries leave the input
     # to the usual checks. A spaced header still needs column-one file headers.
     while index < len(lines):
@@ -242,12 +207,8 @@ def _repair_patch(
         if not hunk_count:
             return patch, []
         if spaced:
-            # Mode and index lines cannot occur in hunks. A context line must
-            # exist in the previous file, and a new file has no old lines.
-            if not (previous_file is None or mode or has_index
-                    or _header_absent_from_file(
-                        cwd, previous_file, header[1:], source_snapshots.get(previous_file)
-                    )):
+            # Mode and index lines cannot occur in hunks, and a new file has no old lines.
+            if not (start == 0 or previous_new_file or mode or has_index):
                 return patch, []
             edits.append((start, "header_space", path))
         if new_file and not mode:
@@ -255,7 +216,7 @@ def _repair_patch(
                     or not lines[first_hunk].startswith("@@ -0,0 ")):
                 return patch, []
             edits.append((start, "new_file_mode", path))
-        previous_file = None if new_file else path
+        previous_new_file = new_file
 
     changes = []
     for index, kind, path in edits:
@@ -469,20 +430,13 @@ def request_patch(
         + json.dumps(data, ensure_ascii=False)
     )
     cwd = Path(cwd).resolve(strict=True)
-    # Bind later context-line checks to the bytes and mtime observed before dispatch.
-    source_snapshots = {}
-    for path in paths:
-        source = _read_patch_source(cwd, path)
-        if source is not None:
-            raw, mtime_ns = source
-            source_snapshots[path] = (hashlib.sha256(raw).hexdigest(), mtime_ns)
 
     def accept(payload):
         try:
             raw = _bounded_text(payload.get("patch"), "unified patch", _MAX_PATCH_BYTES)
         except ValueError:
             return _proposal(payload, task_id, paths)
-        patch, changes = _repair_patch(cwd, raw, paths, source_snapshots)
+        patch, changes = _repair_patch(cwd, raw, paths)
         proposal = _proposal({**payload, "patch": patch}, task_id, paths)
         return {**proposal, "repairs": {
             "raw_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
