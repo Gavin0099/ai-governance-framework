@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-26: G4-W3: header repair uses option A (785c5a7e), which closes the open P1; the pull request needs an accepted review and an owner merge decision. The release-steps test (6cdb9e21) and the product upgrade to bed7c08e are merged. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:521e80f7b218562b96d290dc4a3ef05cc96f001e13fc6dd76094730bca392e51 -->
+- G4-W3: header repair (a7c87ab7) and the strict delivery check (#596) each went through several independent reviews; every finding so far was fixed, and each needs an ACCEPT for its exact version and an owner merge decision. The release-steps test (6cdb9e21) and the product upgrade to bed7c08e are merged. The second trial pair is prepared but its registration was judged NOT READY. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:6410931207d52d91c7ffb1bcb1f1d408d2eb4a9cb3ee438aae144cfab1c78dc1 -->
