@@ -634,7 +634,7 @@ def test_propose_writes_only_the_answer_file(web, tmp_path, worker):  # noqa: F8
             "--exclude-session", "main"]
     assert work().main([*args, "--out", str(out), "--timeout", "900"]) == 0
     body = json.loads(out.read_text(encoding="utf-8"))
-    assert body == reply(diff("src/web.js", RENAME)) | {"session_id": SESSION}
+    assert body == reply(diff("src/web.js", RENAME)) | {"session_id": SESSION, "repairs": None}
     command, prompt, _, deadline = calls[0]
     assert deadline == 900 and command[command.index("-s") + 1] == "read-only"
     assert "Android behaviour" in prompt and "Rename the button to Start" in prompt
@@ -642,6 +642,38 @@ def test_propose_writes_only_the_answer_file(web, tmp_path, worker):  # noqa: F8
     before = out.read_bytes()
     assert work().main([*args, "--out", str(out)]) != 0 and out.read_bytes() == before
     assert work().main([*args, "--out", str(web / "answer.json")]) != 0 and unchanged(web)
+
+
+def test_repaired_work_order_proposal_requires_the_repaired_hash(web, tmp_path, worker):  # noqa: F811
+    path = "src/extra.js"
+    header = f"diff --git a/{path} b/{path}\n"
+    body = f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+const label = 'Start';\n"
+    raw = " " + header + body
+    repaired = header + "new file mode 100644\n" + body
+    prepare, _ = worker
+    prepare(reply(raw))
+    order_path = write(tmp_path / "order.json", work_data(
+        requirement="Create src/extra.js with the new label.", allowed_paths=[path], shared_paths={}))
+    proposal_path = tmp_path / "proposal.json"
+    assert work().main(["propose", "--order", str(order_path), "--worktree", str(web), "--out", str(proposal_path),
+                        "--tier", "T2", "--profile", "gpt-6.1-terra", "--exclude-session", "main"]) == 0
+    proposal = json.loads(proposal_path.read_bytes())
+    raw_sha = hashlib.sha256(raw.encode()).hexdigest()
+    repaired_sha = hashlib.sha256(repaired.encode()).hexdigest()
+    assert proposal["patch"] == repaired
+    assert proposal["repairs"] == {"raw_sha256": raw_sha, "patch_sha256": repaired_sha, "changes": [
+        {"kind": "header_space", "path": path}, {"kind": "new_file_mode", "path": path},
+    ]}
+    decision_path = tmp_path / "decision.json"
+    decision = {"order_sha256": digest(order_path), "patch_sha256": raw_sha, "checked_by": "controller",
+                "additions": [], "removals": [], "platforms": []}
+    args = ["apply", "--order", str(order_path), "--worktree", str(web), "--proposal", str(proposal_path),
+            "--decision", str(decision_path)]
+    write(decision_path, decision)
+    assert work().main(args) == 3 and unchanged(web)
+    write(decision_path, decision | {"patch_sha256": repaired_sha})
+    assert work().main(args) == 0
+    assert (web / path).read_bytes() == b"const label = 'Start';\n"
 
 
 def test_work_order_command_line(web, tmp_path, capsys):

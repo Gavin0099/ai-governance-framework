@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from governance_tools import model_select_dispatch as dispatcher
+from governance_tools import orchestrator_delivery as delivery
 from governance_tools import orchestrator_native_work as native
 
 
@@ -106,6 +107,7 @@ def test_request_uses_native_read_only_turn_and_returns_provenance(tmp_path, wor
 
     assert result["status"] == "COMPLETED"
     assert result["patch"] == PATCH
+    assert result["repairs"] is None
     assert result["session_id"] == SESSION
     assert result["transport"]["thread_started"] == {"type": "thread.started", "thread_id": SESSION}
     assert result["transport"]["turn_completed"]["usage"]["input_tokens"] == 20
@@ -118,10 +120,184 @@ def test_request_uses_native_read_only_turn_and_returns_provenance(tmp_path, wor
     assert command[-4:] == ["-s", "read-only", "--json", "-"]
     assert Path(cwd) == tmp_path.resolve()
     assert deadline == 300
+    assert "'new file mode 100644' directly after the 'diff --git' line, then '--- /dev/null'" in prompt
     assert json.loads(prompt.split("\n", 1)[1]) == {
         "task_id": TASK, "task": "Set the initial counter", "approved_paths": ["counter.py"],
     }
     assert source.read_text(encoding="utf-8") == "total = 0\n"
+
+
+NEW_FILE = """diff --git a/extra.py b/extra.py
+index 0000000..6d8856c
+--- /dev/null
++++ b/extra.py
+@@ -0,0 +1 @@
++extra = 1
+"""
+FILE_TEXT = " diff --git a/extra.py b/extra.py\n"
+CONTEXT_PATCH = PATCH.replace("@@ -1 +1 @@", "@@ -1,3 +1,3 @@") + (
+    FILE_TEXT + "--- a/extra.py\n+++ b/extra.py\n"
+)
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _commit(cwd):
+    _git(cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "-qm", "fixture", "--allow-empty")
+
+
+@pytest.mark.parametrize("raw,kinds,paths", [
+    pytest.param(" " + NEW_FILE, ["header_space", "new_file_mode"], ("extra.py",), id="both"),
+    pytest.param(" " + PATCH, ["header_space"], ("counter.py",), id="space-only"),
+    pytest.param(PATCH, [], ("counter.py",), id="correct"),
+    pytest.param(CONTEXT_PATCH, [], ("counter.py", "extra.py"), id="inside-hunk"),
+    pytest.param(PATCH + FILE_TEXT + " next context\n", [], ("counter.py", "extra.py"), id="short-hunk"),
+    pytest.param(PATCH + "@@ -3 +3 @@\n unchanged\n" + " " + NEW_FILE, [], ("counter.py", "extra.py"),
+                 id="context-only-hunk"),
+    pytest.param(PATCH + " " + NEW_FILE, [], ("counter.py",), id="unapproved"),
+    pytest.param(NEW_FILE + "@@ -0,0 +3 @@\n+extra = 2\n", [], ("extra.py",), id="multiple-new-file-hunks"),
+])
+def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kinds, paths):
+    prepare, calls = worker
+    if paths == ("extra.py",):
+        _git(tmp_path, "init", "-q")
+        _commit(tmp_path)
+    elif paths == ("counter.py",):
+        (tmp_path / "counter.py").write_text("total = 0\n", encoding="utf-8")
+    payload = {"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []}
+    prepare(payload)
+
+    result = _request(tmp_path, allowed_paths=paths)
+
+    expected = raw[1:] if kinds else raw
+    if "new_file_mode" in kinds:
+        expected = NEW_FILE.replace("\n", "\nnew file mode 100644\n", 1)
+    assert (result["status"], result["patch"]) == ("COMPLETED", expected)
+    assert len(calls) == 1
+    if kinds:
+        assert result["repairs"] == {
+            "raw_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+            "patch_sha256": hashlib.sha256(expected.encode()).hexdigest(),
+            "changes": [{"kind": kind, "path": paths[0]} for kind in kinds],
+        }
+        prepare(payload | {"patch": expected})
+        again = _request(tmp_path, allowed_paths=paths)
+        assert (again["status"], again["patch"], again["repairs"]) == ("COMPLETED", expected, None)
+    else:
+        assert result["repairs"] is None
+
+
+def test_request_patch_repairs_only_within_patch_byte_limit(tmp_path, worker):
+    _git(tmp_path, "init", "-q")
+    _commit(tmp_path)
+    prepare, _ = worker
+    payload = {"task_id": TASK, "additions": [], "platform_effects": []}
+
+    limit = delivery._PATCH_LIMIT
+    assert native._DELIVERY_PATCH_LIMIT == limit
+
+    mode_line = "new file mode 100644\n"
+    hunk = "@@ -0,0 +1 @@"
+    label = hunk + " " + "\u00e9" * len(mode_line)
+    base = NEW_FILE.replace(hunk, label)
+    padding = "x" * (limit - len(base.encode("utf-8")))
+    raw = NEW_FILE.replace(hunk, label + padding)
+    shorter = NEW_FILE.replace(hunk, label + padding[len(mode_line):])
+    repaired = shorter.replace("\n", "\n" + mode_line, 1)
+    assert len(raw.encode("utf-8")) == len(repaired.encode("utf-8")) == limit
+
+    prepare(payload | {"patch": raw})
+    result = _request(tmp_path, allowed_paths=("extra.py",))
+    assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", raw, None)
+
+    prepare(payload | {"patch": shorter})
+    result = _request(tmp_path, allowed_paths=("extra.py",))
+    assert (result["status"], result["patch"]) == ("COMPLETED", repaired)
+    assert result["repairs"]["changes"] == [{"kind": "new_file_mode", "path": "extra.py"}]
+
+
+@pytest.mark.parametrize("source", ["total = 0\n", "total = 0\ndiff --git a/extra.py b/extra.py\n"])
+def test_plain_spaced_header_after_edited_file_stays_unrepaired(tmp_path, worker, source):
+    (tmp_path / "counter.py").write_text(source, encoding="utf-8")
+    raw = PATCH + FILE_TEXT + (
+        "--- a/extra.py\n"
+        "+++ b/extra.py\n"
+        "@@ -1 +1 @@\n"
+        "-extra = 0\n"
+        "+extra = 1\n"
+    )
+    prepare, _ = worker
+    prepare({"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []})
+
+    result = _request(tmp_path, allowed_paths=("counter.py", "extra.py"))
+
+    assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", raw, None)
+
+
+@pytest.mark.parametrize(("prefix", "index_line", "old_start"), [
+    pytest.param(
+        PATCH.replace("--- a/", "index 1234567..89abcde 100644\n--- a/", 1),
+        "index 0000000..6d8856c\n", 0, id="after-edit",
+    ),
+    pytest.param(NEW_FILE.replace("index 0000000..6d8856c\n", ""), "", 1, id="after-new-file"),
+])
+def test_spaced_header_for_missing_source_leaves_patch_unrepaired(tmp_path, prefix, index_line, old_start):
+    _git(tmp_path, "init", "-q")
+    _commit(tmp_path)
+    raw = prefix + (
+        " diff --git a/new.txt b/new.txt\n"
+        f"{index_line}--- a/new.txt\n"
+        "+++ b/new.txt\n"
+        f"@@ -{old_start},0 +1 @@\n"
+        "+new content\n"
+    )
+
+    assert native._repair_patch(tmp_path, raw, ("counter.py", "extra.py", "new.txt")) == (raw, [])
+
+
+def test_whitespace_path_patch_stays_unrepaired(tmp_path):
+    _git(tmp_path, "init", "-q")
+    _commit(tmp_path)
+    path = "b 2020-01-01"
+    new_file = NEW_FILE.replace("extra.py", path)
+    spaced = PATCH + " " + new_file.replace("\n", "\nnew file mode 100644\n", 1)
+
+    assert native._repair_patch(tmp_path, spaced, ("counter.py", path)) == (spaced, [])
+    assert native._repair_patch(tmp_path, new_file, (path,)) == (new_file, [])
+
+
+@pytest.mark.parametrize("where", ["disk", "index", "HEAD", "unborn", "linked-parent"])
+def test_new_file_mode_requires_confirmed_absence(tmp_path, worker, where):
+    _git(tmp_path, "init", "-q")
+    if where != "unborn":
+        _commit(tmp_path)
+    path = "extra.py"
+    if where == "linked-parent":
+        target = tmp_path / "target"
+        target.mkdir()
+        try:
+            (tmp_path / "link").symlink_to(target, target_is_directory=True)
+        except (NotImplementedError, OSError) as error:
+            pytest.skip(f"cannot create directory symlink: {error}")
+        path = "link/extra.py"
+    elif where != "unborn":
+        (tmp_path / path).write_bytes(b"existing\n")
+    if where in {"index", "HEAD"}:
+        _git(tmp_path, "add", "--", "extra.py")
+        if where == "HEAD":
+            _commit(tmp_path)
+            _git(tmp_path, "rm", "--cached", "--", "extra.py")
+        (tmp_path / "extra.py").unlink()
+    raw = NEW_FILE.replace("extra.py", path)
+    prepare, _ = worker
+    prepare({"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []})
+
+    result = _request(tmp_path, allowed_paths=(path,))
+
+    assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", raw, None)
 
 
 def test_review_binds_exact_patch_evidence_and_high_tier_findings(tmp_path, worker):
@@ -333,6 +509,7 @@ def test_request_refuses_unbound_or_oversized_patch(tmp_path, worker, proposal):
 
     assert result["status"] == "HOLD"
     assert result["patch"] is None
+    assert result["repairs"] is None
     assert len(calls) == 1
 
 

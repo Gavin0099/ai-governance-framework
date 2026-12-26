@@ -6813,3 +6813,36 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Session logs summed per message by the Controller; registered regression checks equal to the starting version in both arms (src 1247 passed, 2 known Ruby failures; four browser groups passed). NOT CLAIMED: that AGF has no benefit in general, a formal token comparison (the progress event fired only in arm B), or an actual charge
 - Next action: Owner decides whether to reduce the AGF start-up reading, delegation and recheck cost before any new comparison; no second pair is authorized
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:aee9b360994f96dcaf0ac7d408905460845fa9ecf9226c32eb8e414a1dc4f572 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `aee9b360994f96dcaf0ac7d408905460845fa9ecf9226c32eb8e414a1dc4f572`
+- Commit binding: `1ff2e2bd8b4b6119acea41e8313938bde3cfe1b3` (bound)
+- Record: G4-W2 (owner approved five items on 2026-12-26). request_patch repairs two header mistakes in worker patches and reports each repair; Codex implemented it from work orders and the controller compared and applied it. Independent Codex reviews (gpt-6.2-sol, read-only): the first version was CHANGES_REQUIRED because a short hunk could turn file content into a second file section; that case is closed in 1ff2e2bd. The second review was CHANGES_REQUIRED again and nothing was changed for it: its P1 needs a file that changes between the worker's read and the repair, which delivery refuses and which the controller sees in a standalone proposal; its P2 points leave a patch unrepaired or refused, never wrongly applied. The same review round found no problem in the added release-steps test (db152d75, separate pull request).
+- Validation boundary: Windows, on 1ff2e2bd: 36 sealed cases, 61 native-work, 194 role-guard, 27 dispatch and format-retry, 4 delivery-retry passed. NOT RUN: the full framework test suite locally; CI runs it on the pull request. NOT CLAIMED: an ACCEPT for 1ff2e2bd
+- Next action: Owner decides on merging the G4-W2 pull requests
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:1030a194190a2a8b8e1dbe2146223fc64bc2bd13c78c992909d033a9679ba001 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `1030a194190a2a8b8e1dbe2146223fc64bc2bd13c78c992909d033a9679ba001`
+- Commit binding: `e4abec361deec32dee97f4d0a22e89ed5c560ed0` (bound)
+- Record: Correction of the earlier entry for 1ff2e2bd, which called the header repair ready for an owner merge decision: it was not, because the merge contract needs an accepted independent review of the exact version. Codex then closed the review findings in two steps (64b88cfc, e4abec36): the proof that a spaced line is a header now needs the digest and modification time recorded before dispatch, a new file needs exactly one hunk, a path through a link does not count as absent, and a hunk with context lines only leaves the patch unrepaired. Four independent Codex reviews (gpt-6.2-sol, read-only) all returned CHANGES_REQUIRED. The last one, of e4abec36, leaves one P1: a file changed during the run and restored with the same bytes and modification time, together with a wrong hunk count. No fifth round was started; the owner decides between dropping the file-based proof and accepting this limit.
+- Validation boundary: Windows, on e4abec36: 36 sealed cases, 68 native-work passed and 1 skipped, 194 role-guard, 27 dispatch and format-retry, 4 delivery-retry passed; the new cases fail on the versions before them. Measured in a copy without the file-based proof: both original patches are still repaired, the one natural repair of this round would not be. NOT RUN: the full test suite locally; CI runs it on the pull request
+- Next action: Owner decides how to settle the open review point of the header repair
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:6410931207d52d91c7ffb1bcb1f1d408d2eb4a9cb3ee438aae144cfab1c78dc1 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `6410931207d52d91c7ffb1bcb1f1d408d2eb4a9cb3ee438aae144cfab1c78dc1`
+- Commit binding: `a7c87ab7c004d140e1504ee5e9fc08124109f34b` (bound)
+- Record: G4-W3 reviews of the header repair, all CHANGES_REQUIRED and all closed by Codex: 49d55035 and 937dfb93 (a repair could push a patch over a size limit; my order first named the wrong limit), 90c47f59 (a path that ends in a date could move the change to another approved file), 5e061ccf (the repaired header of an edit whose file does not exist made git refuse a patch that worked before). The first three reviews were by Codex gpt-6.2-sol, read-only. For 5e061ccf the OpenAI safety filter stopped the Codex review twice; it was not reworded, and a Claude reviewer that had not taken part did it instead, with 560 raw-against-repaired comparisons: none wrote another file or other content. The branch now contains main at 6cdb9e21.
+- Validation boundary: Windows, on a7c87ab7 merged with main: 60 sealed cases (one had a wrong assumption of mine and was corrected first), 66 native-work passed and 1 skipped, 190 role-guard and format-retry, 30 delivery passed and 1 skipped. NOT RUN: the full test suite locally; CI runs it on the pull request. NOT CLAIMED: an ACCEPT at the time of writing
+- Next action: Independent review of the exact pull request version, then the owner decides on the merge
+- PLAN reconciliation: `not_applicable`

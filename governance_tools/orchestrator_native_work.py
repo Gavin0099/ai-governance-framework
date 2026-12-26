@@ -13,13 +13,16 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 
+from governance_tools.composed_hook import _git_environment
 from governance_tools.model_select_dispatch import _safe_session_id, _unique_fields, dispatch_task
 from governance_tools.orchestrator_status import _relative_parts
 
 
 _MAX_TASK_BYTES = 8192
 _MAX_PATCH_BYTES = 96 * 1024
+_DELIVERY_PATCH_LIMIT = 48_000
 _MAX_REVIEW_BYTES = 16 * 1024
 _MAX_TRACE_BYTES = 2 * 1024 * 1024
 # Codex reports ignored user configuration keys as error items before the turn
@@ -38,6 +41,8 @@ _MAX_SCOPE_PATHS = 48
 _MAX_FINDINGS = 32
 _CODEX_TIMEOUT = 300
 _REVIEW_VERDICTS = {"ACCEPT", "CHANGES_REQUESTED", "BLOCKED"}
+_PATCH_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: .*)?")
+_PATCH_INDEX = re.compile(r"index [0-9a-f]+\.\.[0-9a-f]+(?: 100644| 100755)?")
 
 
 def _bounded_text(value: object, label: str, limit: int, *, allow_empty: bool = False) -> str:
@@ -90,6 +95,151 @@ def _evidence_contents(
         contents[ref] = _bounded_text(text, "review evidence", remaining)
         remaining -= len(contents[ref].encode("utf-8"))
     return contents
+
+
+def _hunk_end(lines, index, match):
+    try:
+        old, new = (int(count) if count is not None else 1 for count in match.groups())
+    except ValueError:
+        return None
+    if not (old or new):
+        return None
+    index += 1
+    previous_body = False
+    has_change = False
+    marker = r"\ No newline at end of file"
+    while old or new:
+        if index == len(lines):
+            return None
+        line = lines[index]
+        index += 1
+        if line == marker and previous_body:
+            previous_body = False
+            continue
+        prefix = line[:1] or " "
+        if prefix not in (" ", "-", "+"):
+            return None
+        old -= prefix != "+"
+        new -= prefix != "-"
+        if old < 0 or new < 0:
+            return None
+        previous_body = True
+        has_change = has_change or prefix in ("-", "+")
+    if index < len(lines) and lines[index] == marker:
+        index += 1
+    return index if has_change else None
+
+
+def _absent_new_path(cwd: Path, path: str) -> bool:
+    try:
+        target = cwd.joinpath(*_relative_parts(path))
+        if target.resolve(strict=False) != target:
+            return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+    try:
+        target.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False
+
+    command = ["git", "--no-replace-objects", "--literal-pathspecs", "--no-optional-locks",
+               "-c", "core.fsmonitor=false"]
+    env = _git_environment()
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    try:
+        for args in (("ls-files", "-z"), ("ls-tree", "-z", "HEAD")):
+            result = subprocess.run([*command, *args, "--", path], cwd=cwd, env=env,
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+            if result.returncode or result.stdout:
+                return False
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return True
+
+
+def _repair_patch(
+    cwd: Path, patch: str, paths: tuple[str, ...],
+) -> tuple[str, list[dict[str, str]]]:
+    if not patch.endswith("\n"):
+        return patch, []
+    lines = patch[:-1].split("\n")
+    headers = {f"diff --git a/{path} b/{path}": path for path in paths}
+    edits = []
+    index = 0
+    previous_new_file = False
+    # Locate every section before editing. Ambiguous boundaries leave the input
+    # to the usual checks. A spaced header still needs column-one file headers.
+    while index < len(lines):
+        start = index
+        header = lines[index]
+        spaced = header.startswith(" ")
+        path = headers.pop(header[1:] if spaced else header, None)
+        if path is None:
+            return patch, []
+        index += 1
+        mode = lines[index:index + 1] == ["new file mode 100644"]
+        if mode:
+            index += 1
+        has_index = index < len(lines) and _PATCH_INDEX.fullmatch(lines[index]) is not None
+        if has_index:
+            index += 1
+        if index + 2 >= len(lines):
+            return patch, []
+        source, destination = lines[index:index + 2]
+        new_file = source.rstrip("\t") == "--- /dev/null"
+        if (source.rstrip("\t") != ("--- /dev/null" if new_file else f"--- a/{path}")
+                or destination.rstrip("\t") != f"+++ b/{path}" or (mode and not new_file)):
+            return patch, []
+        index += 2
+        first_hunk = index
+        hunk_count = 0
+        while index < len(lines) and (match := _PATCH_HUNK.fullmatch(lines[index])):
+            if "\r" in lines[index]:
+                return patch, []
+            index = _hunk_end(lines, index, match)
+            if index is None:
+                return patch, []
+            hunk_count += 1
+        if not hunk_count:
+            return patch, []
+        if spaced:
+            # Mode and index lines cannot occur in hunks, and a new file has no old lines.
+            if not (start == 0 or previous_new_file or mode or has_index):
+                return patch, []
+            if not new_file:
+                # Plain diffs can create files even with an a/ source header.
+                try:
+                    target = cwd.joinpath(*_relative_parts(path))
+                    if target.resolve(strict=True) != target or not target.is_file():
+                        return patch, []
+                except (OSError, RuntimeError, ValueError):
+                    return patch, []
+            edits.append((start, "header_space", path))
+        if new_file and not mode:
+            if (hunk_count != 1 or source != "--- /dev/null" or destination != f"+++ b/{path}"
+                    or not lines[first_hunk].startswith("@@ -0,0 ")):
+                return patch, []
+            edits.append((start, "new_file_mode", path))
+        previous_new_file = new_file
+
+    changes = []
+    for index, kind, path in edits:
+        # Plain unified headers can treat whitespace as a timestamp separator.
+        if any(char.isspace() for char in path):
+            continue
+        if kind == "header_space":
+            lines[index] = lines[index][1:]
+        elif _absent_new_path(cwd, path):
+            lines[index] += "\nnew file mode 100644"
+        else:
+            continue
+        changes.append({"kind": kind, "path": path})
+    return ("\n".join(lines) + "\n", changes) if changes else (patch, [])
 
 
 def _patch_shape(patch: object) -> str:
@@ -286,18 +436,39 @@ def request_patch(
         "beyond the task under additions. Name each other platform or mode that uses changed code under "
         "platform_effects. Both lists may be empty. The patch must be a textual unified Git diff with one unquoted "
         "'diff --git a/<path> b/<path>' header per affected approved file, a terminal newline "
-        "and no renames, mode changes or binaries. Do not include markdown or extra fields. "
+        "and no renames, mode changes or binaries. For a new file, put 'new file mode 100644' directly "
+        "after the 'diff --git' line, then '--- /dev/null'. Do not include markdown or extra fields. "
         "If you cannot produce a valid patch, explain why without claiming completion.\n"
         + json.dumps(data, ensure_ascii=False)
     )
+    cwd = Path(cwd).resolve(strict=True)
+
+    def accept(payload):
+        try:
+            raw = _bounded_text(payload.get("patch"), "unified patch", _MAX_PATCH_BYTES)
+        except ValueError:
+            return _proposal(payload, task_id, paths)
+        patch, changes = _repair_patch(cwd, raw, paths)
+        if changes:
+            repaired_size = len(patch.encode("utf-8"))
+            if (repaired_size > _MAX_PATCH_BYTES
+                    or repaired_size > _DELIVERY_PATCH_LIMIT >= len(raw.encode("utf-8"))):
+                patch, changes = raw, []
+        proposal = _proposal({**payload, "patch": patch}, task_id, paths)
+        return {**proposal, "repairs": {
+            "raw_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            "patch_sha256": hashlib.sha256(patch.encode("utf-8")).hexdigest(),
+            "changes": changes,
+        } if changes else None}
+
     result = _dispatch(
-        Path(cwd).resolve(strict=True), prompt, tier=tier, profile=profile, task_kind="implementation",
-        excluded_sessions=excluded_sessions, accept=lambda payload: _proposal(payload, task_id, paths),
+        cwd, prompt, tier=tier, profile=profile, task_kind="implementation",
+        excluded_sessions=excluded_sessions, accept=accept,
         result_key="proposal", output_limit=_MAX_PATCH_BYTES * 2, timeout=timeout,
     )
     proposal = result.pop("proposal")
     result.update({key: proposal[key] if proposal is not None else None
-                   for key in ("patch", "additions", "platform_effects")})
+                   for key in ("patch", "additions", "platform_effects", "repairs")})
     return result
 
 
