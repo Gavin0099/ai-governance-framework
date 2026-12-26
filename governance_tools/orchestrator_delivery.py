@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -190,6 +191,97 @@ def _preview_files(
         return _files_digest({**base_files, **_scoped_files(preview, writable)})
 
 
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: .*)?")
+_EMPTY_BLOB_IDS = (
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+)
+
+
+def _file_removals(path: str, lines: list[str]) -> list[dict]:
+    index_offset = 0
+    if lines and re.fullmatch(r"new file mode 100644", lines[0]):
+        lines = lines[1:]
+        # Git omits unified headers and hunks when adding an empty file.
+        if not lines:
+            return []
+        if len(lines) == 1:
+            index = re.fullmatch(r"index (0{4,})\.\.([0-9a-f]{4,})", lines[0])
+            if index and any(blob_id.startswith(index[2]) for blob_id in _EMPTY_BLOB_IDS):
+                return []
+        source = "--- /dev/null"
+    else:
+        source = f"--- a/{path}"
+        if lines and re.fullmatch(r"dissimilarity index (?:0|[1-9][0-9]?|100)%", lines[0]):
+            index_offset = 1
+    if len(lines) > index_offset and re.fullmatch(
+        r"index [0-9a-f]+\.\.[0-9a-f]+(?: 100644| 100755)?", lines[index_offset],
+    ):
+        lines = lines[index_offset + 1:]
+    if len(lines) < 3 or lines[0].rstrip("\t") != source or lines[1].rstrip("\t") != f"+++ b/{path}":
+        raise ValueError("malformed patch file headers")
+    removals = []
+    expected = None
+    blocked_prefixes = set()
+    for is_header, chunk in groupby(lines[2:], lambda line: line.startswith("@@ ")):
+        if is_header:
+            headers = list(chunk)
+            match = _HUNK.fullmatch(headers[0])
+            if not match or len(headers) != 1:
+                raise ValueError("malformed patch hunk header")
+            expected = tuple(int(count) if count is not None else 1 for count in match.groups())
+            if expected == (0, 0):
+                raise ValueError("empty patch hunk")
+            continue
+        if expected is None:
+            raise ValueError("missing patch hunk header")
+        hunk = []
+        previous_prefix = ""
+        for line in chunk:
+            if line == "":
+                line = " "
+            if line == r"\ No newline at end of file" and previous_prefix in (" ", "+", "-"):
+                blocked_prefixes.update({" ", "+", "-"} if previous_prefix == " " else {" ", previous_prefix})
+                previous_prefix = ""
+                continue
+            if line[0] not in " +-" or line[0] in blocked_prefixes:
+                raise ValueError("malformed patch hunk line")
+            hunk.append(line)
+            previous_prefix = line[0]
+        if (not any(line[0] != " " for line in hunk)
+                or expected != (sum(line[0] != "+" for line in hunk), sum(line[0] != "-" for line in hunk))):
+            raise ValueError("patch hunk length mismatch")
+        for changed, block in groupby(hunk, lambda line: line[0] != " "):
+            if changed:
+                removed, added = [], []
+                for line in block:
+                    (removed if line[0] == "-" else added).append(line[1:])
+                if sum(bool(line.strip()) for line in removed) > sum(bool(line.strip()) for line in added):
+                    removals.append({"id": f"{path}#{len(removals) + 1}", "path": path, "lines": removed})
+        expected = None
+    if expected is not None:
+        raise ValueError("missing patch hunk body")
+    return removals
+
+
+def _patch_file_removals(patch: str, paths: set[str] | tuple[str, ...]) -> dict[str, list[dict]]:
+    headers = {f"diff --git a/{path} b/{path}": path for path in paths}
+    # Preserve the work-order removal text. Git receives the original patch.
+    lines = patch.replace("\r\n", "\n").split("\n")
+    sections = [index for index, line in enumerate(lines) if line.startswith("diff --git ")]
+    if not sections or sections[0] != 0 or lines[-1]:
+        raise ValueError("malformed patch file headers")
+    sections.append(len(lines) - 1)
+
+    files = {}
+    for start, end in zip(sections, sections[1:]):
+        path = headers.get(lines[start])
+        if path is None or path in files:
+            raise ValueError("patch contains an unapproved or repeated file")
+        files[path] = _file_removals(path, lines[start + 1:end])
+    return files
+
+
 def _apply(worktree: Path, patch: str, writable: set[str], *, check_only: bool = False) -> None:
     _assert_passive_filters(worktree, writable)
     if (not patch.startswith("diff --git ") or not patch.endswith("\n")
@@ -212,6 +304,9 @@ def _apply(worktree: Path, patch: str, writable: set[str], *, check_only: bool =
     if not paths:
         raise ValueError("no approved file found in patch")
     _git(worktree, "apply", "--check", "-", stdin=patch)
+    # Git can accept unaccounted rows even when --check succeeds.
+    if _patch_file_removals(patch, writable).keys() != paths:
+        raise ValueError("patch sections differ from the files reported by Git")
     if not check_only:
         _git(worktree, "apply", "-", stdin=patch)
 
