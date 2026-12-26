@@ -14,12 +14,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from itertools import groupby
 
 from governance_tools.model_select_dispatch import _unique_fields
-from governance_tools.orchestrator_delivery import _apply
+from governance_tools.orchestrator_delivery import _apply, _patch_file_removals
 from governance_tools.orchestrator_dispatch import _git_root
-from governance_tools.orchestrator_native_work import _PATCH_HUNK, _PATCH_INDEX, _proposal, request_patch
+from governance_tools.orchestrator_native_work import _proposal, request_patch
 from governance_tools.orchestrator_status import _relative_parts
 
 
@@ -109,80 +108,20 @@ def load_order(path):
     return _read_order(path)[0]
 
 
-def _file_removals(path, lines):
-    if lines and re.fullmatch(r"new file mode 100644", lines[0]):
-        lines = lines[1:]
-        source = "--- /dev/null"
-    else:
-        source = f"--- a/{path}"
-    if lines and _PATCH_INDEX.fullmatch(lines[0]):
-        lines = lines[1:]
-    if len(lines) < 3 or lines[0].rstrip("\t") != source or lines[1].rstrip("\t") != f"+++ b/{path}":
-        raise ValueError("malformed patch file headers")
-    removals = []
-    expected = None
-    for is_header, chunk in groupby(lines[2:], lambda line: line.startswith("@@ ")):
-        if is_header:
-            headers = list(chunk)
-            match = _PATCH_HUNK.fullmatch(headers[0])
-            if not match or len(headers) != 1:
-                raise ValueError("malformed patch hunk header")
-            expected = tuple(int(count) if count is not None else 1 for count in match.groups())
-            if expected == (0, 0):
-                raise ValueError("empty patch hunk")
-            continue
-        if expected is None:
-            raise ValueError("missing patch hunk header")
-        hunk = []
-        previous = ""
-        for line in chunk:
-            if line == "":
-                line = " "
-            if line == r"\ No newline at end of file" and previous[:1] in (" ", "+", "-"):
-                previous = ""
-                continue
-            if line[0] not in " +-":
-                raise ValueError("malformed patch hunk line")
-            hunk.append(line)
-            previous = line
-        if (not any(line[0] != " " for line in hunk)
-                or expected != (sum(line[0] != "+" for line in hunk), sum(line[0] != "-" for line in hunk))):
-            raise ValueError("patch hunk length mismatch")
-        for changed, block in groupby(hunk, lambda line: line[0] != " "):
-            if changed:
-                removed, added = [], []
-                for line in block:
-                    (removed if line[0] == "-" else added).append(line[1:])
-                if sum(bool(line.strip()) for line in removed) > sum(bool(line.strip()) for line in added):
-                    removals.append({"id": f"{path}#{len(removals) + 1}", "path": path, "lines": removed})
-        expected = None
-    if expected is not None:
-        raise ValueError("missing patch hunk body")
-    return removals
-
-
 def inspect_patch(order, proposal):
     if not isinstance(proposal, dict):
         raise ValueError("invalid proposal")
     payload = {key: value for key, value in proposal.items() if key not in {"session_id", "repairs"}}
     paths = tuple(order["allowed_paths"])
     patch = _proposal(payload, order["task_id"], paths)["patch"]
-    headers = {f"diff --git a/{path} b/{path}": path for path in paths}
-    files, removals, platforms = [], [], {}
-    lines = patch.replace("\r\n", "\n").split("\n")[:-1]
-    start = None
-    for index, line in enumerate(lines):
-        if line.startswith("diff --git "):
-            if start is not None:
-                removals.extend(_file_removals(files[-1], lines[start:index]))
-            path = headers[line]
-            files.append(path)
-            start = index + 1
-            for platform in order["shared_paths"].get(path, []):
-                platforms.setdefault(platform.casefold(), platform)
-    removals.extend(_file_removals(files[-1], lines[start:]))
+    files = _patch_file_removals(patch, paths)
+    removals, platforms = [], {}
+    for path, file_removals in files.items():
+        removals.extend(file_removals)
+        for platform in order["shared_paths"].get(path, []):
+            platforms.setdefault(platform.casefold(), platform)
     declared = [effect.casefold() for effect in payload["platform_effects"]]
-    return {"files": files, "removals": removals, "platforms": list(platforms.values()),
+    return {"files": list(files), "removals": removals, "platforms": list(platforms.values()),
             "undeclared_platforms": [name for key, name in platforms.items() if not any(
                 re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", effect, re.ASCII)
                 for effect in declared)]}
