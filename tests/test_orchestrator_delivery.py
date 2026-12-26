@@ -459,18 +459,194 @@ def test_terminal_summary_requires_a_real_positive_result():
 
 
 
-def test_added_scoped_file_is_part_of_the_exact_candidate(product):
-    _, candidate, head = product
+@pytest.mark.parametrize("check_only", [False, True])
+@pytest.mark.parametrize(("prefix", "extra"), [
+    (" ", ""),
+    (None, ""),
+    ("", "+ignored\n"),
+    ("", "-ignored\n"),
+    ("", " ignored\n"),
+])
+def test_apply_refuses_unaccounted_patch_rows(product, check_only, prefix, extra):
+    _, candidate, _ = product
+    second = patch("unchanged", "changed", "fixed.txt")
+    second = second.split("\n", 1)[1] if prefix is None else prefix + second
+
+    with pytest.raises(ValueError):
+        delivery._apply(candidate, patch(1, 2) + second + extra,
+                        {"counter.txt", "fixed.txt"}, check_only=check_only)
+
+    assert (candidate / "counter.txt").read_bytes() == b"1\n"
+    assert (candidate / "fixed.txt").read_bytes() == b"unchanged\n"
+
+
+@pytest.mark.parametrize(("eol", "ending"), [(b"\n", b"\n"), (b"\r\n", b"")])
+def test_apply_accepts_git_generated_text_patch(product, eol, ending):
+    _, candidate, _ = product
+    target = candidate / "fixed.txt"
+    context = [b"diff --git a/other b/other", b"@@ -9 +9 @@", b"function", b"context"]
+    before = eol.join([b"-- a/fixed.txt", *context, b"old"]) + ending
+    after = eol.join([b"++ b/fixed.txt", *context, b"new"]) + ending
+    target.write_bytes(before)
+    git(candidate, "add", "--", "fixed.txt")
+    target.write_bytes(after)
+    git_patch = subprocess.run(
+        ["git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U1", "--", "fixed.txt"],
+        cwd=candidate, capture_output=True, check=True,
+    ).stdout.decode("utf-8")
+    assert git_patch.count("\n@@ ") == 2
+    if not ending:
+        assert "\r\n" in git_patch
+        assert git_patch.count("\\ No newline at end of file\n") == 2
+    target.write_bytes(before)
+
+    delivery._apply(candidate, git_patch, {"fixed.txt"}, check_only=True)
+    assert target.read_bytes() == before
+    delivery._apply(candidate, git_patch, {"fixed.txt"})
+    assert target.read_bytes() == after
+
+
+def test_apply_accepts_git_rewrite_with_dissimilarity_index(product):
+    _, candidate, _ = product
+    target = candidate / "counter.txt"
+    before = b"obsolete\n" * 100
+    after = b"replacement\n" * 50
+    target.write_bytes(before)
+    git(candidate, "add", "--", "counter.txt")
+    target.write_bytes(after)
+    git_patch = subprocess.run(
+        ["git", "diff", "-B", "--no-color", "--no-ext-diff", "--no-textconv", "--", "counter.txt"],
+        cwd=candidate, capture_output=True, check=True,
+    ).stdout.decode("utf-8")
+    target.write_bytes(before)
+
+    assert "\ndissimilarity index 100%\nindex " in git_patch
+    delivery._apply(candidate, git_patch, {"counter.txt"})
+    assert target.read_bytes() == after
+    assert delivery._patch_file_removals(git_patch, {"counter.txt"}) == {
+        "counter.txt": [{"id": "counter.txt#1", "path": "counter.txt", "lines": ["obsolete"] * 100}],
+    }
+
+
+@pytest.mark.parametrize("headers", [
+    "new file mode 100644\ndissimilarity index 50%\nindex 0000000..1234567",
+    "dissimilarity index 50%\ndissimilarity index 50%\nindex 1234567..89abcde 100644",
+    "dissimilarity index 50%",
+    "index 1234567..89abcde 100644\ndissimilarity index 50%",
+    "dissimilarity index 101%\nindex 1234567..89abcde 100644",
+], ids=["new-file", "duplicate", "missing-index", "after-index", "over-100"])
+def test_file_removals_refuses_invalid_dissimilarity_index(headers):
+    if headers.startswith("new file mode "):
+        body = "--- /dev/null\n+++ b/counter.txt\n@@ -0,0 +1 @@\n+2"
+    else:
+        body = "--- a/counter.txt\n+++ b/counter.txt\n@@ -1 +1 @@\n-1\n+2"
+    with pytest.raises(ValueError, match="malformed patch file headers"):
+        delivery._file_removals("counter.txt", (headers + "\n" + body).splitlines())
+
+
+_NO_NEWLINE = "\\ No newline at end of file\n"
+
+
+@pytest.mark.parametrize("body", [
+    f"@@ -0,0 +1,2 @@\n+first\n{_NO_NEWLINE}+second\n",
+    f"@@ -1,2 +0,0 @@\n-first\n{_NO_NEWLINE}-second\n",
+    f"@@ -1,2 +1,2 @@\n-old\n{_NO_NEWLINE}+new\n context\n",
+    f"@@ -1,2 +1,2 @@\n-old\n+new\n{_NO_NEWLINE} context\n",
+    f"@@ -1,2 +1,2 @@\n context\n{_NO_NEWLINE}-old\n+new\n",
+    f"@@ -1 +1 @@\n-old\n{_NO_NEWLINE}+new\n@@ -3 +3 @@\n-old\n+new\n",
+    f"@@ -1 +1 @@\n-old\n+new\n{_NO_NEWLINE}@@ -3,0 +4 @@\n+later\n",
+    f"@@ -1,2 +1,2 @@\n-old\n+new\n context\n{_NO_NEWLINE}@@ -3,0 +4 @@\n+later\n",
+])
+def test_file_removals_refuses_rows_after_no_newline_marker(body):
+    lines = ["--- a/counter.txt", "+++ b/counter.txt", *body.splitlines()]
+    with pytest.raises(ValueError, match="malformed patch hunk line"):
+        delivery._file_removals("counter.txt", lines)
+
+
+@pytest.mark.parametrize("body", [
+    f"@@ -1 +1 @@\n-old\n{_NO_NEWLINE}+new\n",
+    f"@@ -1 +1 @@\n-old\n{_NO_NEWLINE}+new\n{_NO_NEWLINE}",
+    f"@@ -1,2 +1,2 @@\n-old\n+new\n context\n{_NO_NEWLINE}",
+])
+def test_file_removals_accepts_final_no_newline_markers(body):
+    lines = ["--- a/counter.txt", "+++ b/counter.txt", *body.splitlines()]
+    assert delivery._file_removals("counter.txt", lines) == []
+
+
+@pytest.mark.parametrize("body", [
+    "",
+    "new file mode 100644\n\n",
+    "new file mode 100644\nindex 0000000..ce01362\n",
+    "new file mode 100644\nindex 000..e69\n",
+    "new file mode 100644\nindex 000..e69d\n",
+    "new file mode 100644\nindex 0000..e69\n",
+    "new file mode 100644\nindex 1000000..e69de29\n",
+    "new file mode 100644\nindex 0000000..e69de29\n\n",
+    "new file mode 100644\nindex 0000000..e69de29\nextra\n",
+])
+def test_apply_refuses_other_hunkless_sections(product, body):
+    _, candidate, _ = product
+    git_patch = patch(1, 2) + "diff --git a/__init__.py b/__init__.py\n" + body
+    paths = {"counter.txt", "__init__.py"}
+    with pytest.raises(ValueError, match="malformed patch file headers"):
+        delivery._patch_file_removals(git_patch, paths)
+    with pytest.raises(ValueError):
+        delivery._apply(candidate, git_patch, paths)
+    assert not (candidate / "__init__.py").exists()
+    assert (candidate / "counter.txt").read_bytes() == b"1\n"
+
+
+@pytest.mark.parametrize("blob_id", [
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+])
+@pytest.mark.parametrize("length", [None, 4, 7])
+def test_patch_removals_accept_empty_blob_ids(blob_id, length):
+    blob_id = blob_id[:length]
+    zeros = "0" * len(blob_id)
     git_patch = (
-        "diff --git a/widget.py b/widget.py\n"
+        "diff --git a/__init__.py b/__init__.py\n"
         "new file mode 100644\n"
-        "--- /dev/null\n"
-        "+++ b/widget.py\n"
-        "@@ -0,0 +1 @@\n"
-        "+VALUE = 3\n"
+        f"index {zeros}..{blob_id}\n"
     )
-    delivery._apply(candidate, git_patch, {"widget.py"})
-    snapshot = delivery._snapshot(candidate, head, {"widget.py"})
+    assert delivery._patch_file_removals(git_patch, {"__init__.py"}) == {"__init__.py": []}
+
+
+def test_patch_removals_accept_unequal_index_id_lengths():
+    git_patch = (
+        "diff --git a/__init__.py b/__init__.py\n"
+        "new file mode 100644\n"
+        "index 0000..e69de\n"
+    )
+    assert delivery._patch_file_removals(git_patch, {"__init__.py"}) == {"__init__.py": []}
+
+
+def test_apply_accepts_mode_only_empty_file(product):
+    _, candidate, _ = product
+    empty = "diff --git a/__init__.py b/__init__.py\nnew file mode 100644\n"
+    delivery._apply(candidate, empty + patch(1, 2), {"__init__.py", "counter.txt"})
+    assert (candidate / "__init__.py").read_bytes() == b""
+    assert (candidate / "counter.txt").read_bytes() == b"2\n"
+
+
+def test_added_scoped_file_is_part_of_the_exact_candidate(product):
+    root, candidate, head = product
+    paths = {"__init__.py", "widget.py"}
+    (root / "__init__.py").write_bytes(b"")
+    (root / "widget.py").write_bytes(b"VALUE = 3\n")
+    git(root, "add", "--", *sorted(paths))
+    git_patch = subprocess.run(
+        ["git", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--", *sorted(paths)],
+        cwd=root, capture_output=True, check=True,
+    ).stdout.decode("utf-8")
+
+    delivery._apply(candidate, git_patch, paths, check_only=True)
+    assert all(not (candidate / path).exists() for path in paths)
+    delivery._apply(candidate, git_patch, paths)
+    assert (candidate / "__init__.py").read_bytes() == b""
+    assert (candidate / "widget.py").read_bytes() == b"VALUE = 3\n"
+    snapshot = delivery._snapshot(candidate, head, paths)
+    assert "diff --git a/__init__.py b/__init__.py" in snapshot
     assert "diff --git a/widget.py b/widget.py" in snapshot
     assert "+VALUE = 3" in snapshot
     assert git(candidate, "diff", "--cached") == ""

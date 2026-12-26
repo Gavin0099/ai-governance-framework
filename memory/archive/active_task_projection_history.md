@@ -189,7 +189,6 @@ projection superseded them. History only; not current state.
 
 - AUTO-02b: review of 2113a85b CHANGES_REQUESTED (4 blocking); fixed in f42d5bee; re-review pending. <!-- memory_record_projection:active-task-summary:9af4c7692d0743bf0dfa57525d00ed2d55b1dc47b33fcea88ffdaf965d1bda9e -->
 
-
 - AUTO-03a: review of c9e92d3d CHANGES_REQUESTED (3 blocking, 1 should-fix); fixed in bc7f4fa6; re-review pending. <!-- memory_record_projection:active-task-summary:68eb0a7e8c1ad217a86eed85b247228071db53f1996217e013233e47d6817fa4 -->
 
 - AUTO-03a: re-review of f8f9eebb CHANGES_REQUESTED (1 blocking, 2 should-fix); fixed in d2d651de; re-review pending. <!-- memory_record_projection:active-task-summary:91dbe293ceaddc9160b5fa5889c68e2a09024d79f185e486ceba27ba0b78fb6f -->
@@ -219,7 +218,6 @@ projection superseded them. History only; not current state.
 - #567 merged (dfbda0f2). Split-inventory guard fix: review of 1b0721df CHANGES_REQUESTED, both findings fixed in de6560ce; re-review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:d3147a34ed77ddb3e72882db693a45114d0d704ecb112dd6c96faf5f02aea002 -->
 
 - #567 merged (dfbda0f2). Split-inventory guard fix: re-review of ad1a6105 CHANGES_REQUESTED on cost only; simplified in 0cbbe62c; third review pending. #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:1b25781d38c6fe1cde51cb963f524c0826a5b104c80424051cfdf6aa6c5c0117 -->
-
 
 - #567 merged (dfbda0f2). 12-hour package running: usage parser fix 4784c652 under review; split-inventory guard fix in progress; #564 stays open until the real fwupd checkout is updated. <!-- memory_record_projection:active-task-summary:6d51ef8dbbcf120634213a319136e49912c8347ff598a8f77c2ff2c515257314 -->
 
@@ -290,5 +288,7 @@ projection superseded them. History only; not current state.
 - 2026-12-26: G4-W2: worker patch header repair (e4abec36) has no accepted review; one narrow P1 waits for an owner decision, so it may not be merged yet. Release-steps test (db152d75) and product upgrade to bed7c08e are reviewed. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:1030a194190a2a8b8e1dbe2146223fc64bc2bd13c78c992909d033a9679ba001 -->
 
 - 2026-12-26: G4-W3: header repair uses option A (785c5a7e), which closes the open P1; the pull request needs an accepted review and an owner merge decision. The release-steps test (6cdb9e21) and the product upgrade to bed7c08e are merged. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:521e80f7b218562b96d290dc4a3ef05cc96f001e13fc6dd76094730bca392e51 -->
+
+- G4-W3: header repair (a7c87ab7) and the strict delivery check (#596) each went through several independent reviews; every finding so far was fixed, and each needs an ACCEPT for its exact version and an owner merge decision. The release-steps test (6cdb9e21) and the product upgrade to bed7c08e are merged. The second trial pair is prepared but its registration was judged NOT READY. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:6410931207d52d91c7ffb1bcb1f1d408d2eb4a9cb3ee438aae144cfab1c78dc1 -->
 
 - 2026-12-26: G4-W2: handing SYSTEM_PROMPT.md to workers (36042495) has an accepted review but is stacked on the header repair (e4abec36), which has none; one narrow P1 there waits for an owner decision, so neither may be merged yet. Release-steps test (db152d75) and product upgrade to bed7c08e are reviewed. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:30dda608d4f2aa42bc0761abf6db51260e3f48e9fe24cdc4e598e1e590b7608d -->
