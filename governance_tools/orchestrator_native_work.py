@@ -152,6 +152,19 @@ def _absent_new_path(cwd: Path, path: str) -> bool:
     return True
 
 
+def _header_absent_from_file(cwd: Path, path: str, header: str) -> bool:
+    limit = 4 * 1024 * 1024
+    try:
+        source = cwd.joinpath(*_relative_parts(path))
+        if source.resolve(strict=True) != source or not source.is_file():
+            return False
+        with source.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        return len(raw) <= limit and header not in raw.decode("utf-8").splitlines()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _repair_patch(cwd: Path, patch: str, paths: tuple[str, ...]) -> tuple[str, list[dict[str, str]]]:
     if not patch.endswith("\n"):
         return patch, []
@@ -159,6 +172,7 @@ def _repair_patch(cwd: Path, patch: str, paths: tuple[str, ...]) -> tuple[str, l
     headers = {f"diff --git a/{path} b/{path}": path for path in paths}
     edits = []
     index = 0
+    previous_file = None
     # Locate every section before editing. Ambiguous boundaries leave the input
     # to the usual checks. A spaced header still needs column-one file headers.
     while index < len(lines):
@@ -172,7 +186,8 @@ def _repair_patch(cwd: Path, patch: str, paths: tuple[str, ...]) -> tuple[str, l
         mode = lines[index:index + 1] == ["new file mode 100644"]
         if mode:
             index += 1
-        if index < len(lines) and _PATCH_INDEX.fullmatch(lines[index]):
+        has_index = index < len(lines) and _PATCH_INDEX.fullmatch(lines[index]) is not None
+        if has_index:
             index += 1
         if index + 2 >= len(lines):
             return patch, []
@@ -192,12 +207,18 @@ def _repair_patch(cwd: Path, patch: str, paths: tuple[str, ...]) -> tuple[str, l
         if index == first_hunk:
             return patch, []
         if spaced:
+            # Mode and index lines cannot occur in hunks. A context line must
+            # exist in the previous file, and a new file has no old lines.
+            if not (previous_file is None or mode or has_index
+                    or _header_absent_from_file(cwd, previous_file, header[1:])):
+                return patch, []
             edits.append((start, "header_space", path))
         if new_file and not mode:
             if (source != "--- /dev/null" or destination != f"+++ b/{path}"
                     or not lines[first_hunk].startswith("@@ -0,0 ")):
                 return patch, []
             edits.append((start, "new_file_mode", path))
+        previous_file = None if new_file else path
 
     changes = []
     for index, kind, path in edits:

@@ -184,6 +184,46 @@ def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kind
         assert result["repairs"] is None
 
 
+@pytest.mark.parametrize("source,repair", [
+    pytest.param(b"before\ndiff --git a/b.txt b/b.txt\n-- a/b.txt\nkeep\nlast\n",
+                 False, id="matching-context"),
+    pytest.param(b"before\n", True, id="no-matching-context"),
+    pytest.param(None, False, id="missing-file"),
+])
+def test_spaced_header_checks_previous_file(tmp_path, worker, source, repair):
+    if source is not None:
+        (tmp_path / "a.txt").write_bytes(source)
+    raw = (
+        "diff --git a/a.txt b/a.txt\n"
+        "--- a/a.txt\n"
+        "+++ b/a.txt\n"
+        "@@ -1 +1 @@\n"
+        "-before\n"
+        "+after\n"
+        " diff --git a/b.txt b/b.txt\n"
+        "--- a/b.txt\n"
+        "+++ b/b.txt\n"
+        "@@ -5 +5 @@\n"
+        "-last\n"
+        "+updated\n"
+    )
+    prepare, _ = worker
+    prepare({"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []})
+
+    result = _request(tmp_path, allowed_paths=("a.txt", "b.txt"))
+
+    expected = raw.replace("\n diff --git ", "\ndiff --git ", 1) if repair else raw
+    assert (result["status"], result["patch"]) == ("COMPLETED", expected)
+    if repair:
+        assert result["repairs"] == {
+            "raw_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+            "patch_sha256": hashlib.sha256(expected.encode()).hexdigest(),
+            "changes": [{"kind": "header_space", "path": "b.txt"}],
+        }
+    else:
+        assert result["repairs"] is None
+
+
 @pytest.mark.parametrize("where", ["disk", "index", "HEAD", "unborn"])
 def test_new_file_mode_requires_confirmed_absence(tmp_path, worker, where):
     _git(tmp_path, "init", "-q")
