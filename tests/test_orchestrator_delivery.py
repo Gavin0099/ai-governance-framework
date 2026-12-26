@@ -511,8 +511,8 @@ def test_apply_accepts_git_generated_text_patch(product, eol, ending):
     "new file mode 100644\n\n",
     "new file mode 100644\nindex 0000000..ce01362\n",
     "new file mode 100644\nindex 000..e69\n",
-    "new file mode 100644\nindex 0000..e69de29\n",
-    "new file mode 100644\nindex 0000000..e69d\n",
+    "new file mode 100644\nindex 000..e69d\n",
+    "new file mode 100644\nindex 0000..e69\n",
     "new file mode 100644\nindex 1000000..e69de29\n",
     "new file mode 100644\nindex 0000000..e69de29\n\n",
     "new file mode 100644\nindex 0000000..e69de29\nextra\n",
@@ -541,6 +541,15 @@ def test_patch_removals_accept_empty_blob_ids(blob_id, length):
         "diff --git a/__init__.py b/__init__.py\n"
         "new file mode 100644\n"
         f"index {zeros}..{blob_id}\n"
+    )
+    assert delivery._patch_file_removals(git_patch, {"__init__.py"}) == {"__init__.py": []}
+
+
+def test_patch_removals_accept_unequal_index_id_lengths():
+    git_patch = (
+        "diff --git a/__init__.py b/__init__.py\n"
+        "new file mode 100644\n"
+        "index 0000..e69de\n"
     )
     assert delivery._patch_file_removals(git_patch, {"__init__.py"}) == {"__init__.py": []}
 

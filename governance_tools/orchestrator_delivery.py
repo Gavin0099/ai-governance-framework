@@ -206,8 +206,7 @@ def _file_removals(path: str, lines: list[str]) -> list[dict]:
             return []
         if len(lines) == 1:
             index = re.fullmatch(r"index (0{4,})\.\.([0-9a-f]{4,})", lines[0])
-            if (index and len(index[1]) == len(index[2])
-                    and any(blob_id.startswith(index[2]) for blob_id in _EMPTY_BLOB_IDS)):
+            if index and any(blob_id.startswith(index[2]) for blob_id in _EMPTY_BLOB_IDS):
                 return []
         source = "--- /dev/null"
     else:
