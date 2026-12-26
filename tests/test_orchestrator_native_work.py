@@ -106,6 +106,7 @@ def test_request_uses_native_read_only_turn_and_returns_provenance(tmp_path, wor
 
     assert result["status"] == "COMPLETED"
     assert result["patch"] == PATCH
+    assert result["repairs"] is None
     assert result["session_id"] == SESSION
     assert result["transport"]["thread_started"] == {"type": "thread.started", "thread_id": SESSION}
     assert result["transport"]["turn_completed"]["usage"]["input_tokens"] == 20
@@ -118,10 +119,89 @@ def test_request_uses_native_read_only_turn_and_returns_provenance(tmp_path, wor
     assert command[-4:] == ["-s", "read-only", "--json", "-"]
     assert Path(cwd) == tmp_path.resolve()
     assert deadline == 300
+    assert "'new file mode 100644' directly after the 'diff --git' line, then '--- /dev/null'" in prompt
     assert json.loads(prompt.split("\n", 1)[1]) == {
         "task_id": TASK, "task": "Set the initial counter", "approved_paths": ["counter.py"],
     }
     assert source.read_text(encoding="utf-8") == "total = 0\n"
+
+
+NEW_FILE = """diff --git a/extra.py b/extra.py
+index 0000000..6d8856c
+--- /dev/null
++++ b/extra.py
+@@ -0,0 +1 @@
++extra = 1
+"""
+FILE_TEXT = " diff --git a/extra.py b/extra.py\n"
+CONTEXT_PATCH = PATCH.replace("@@ -1 +1 @@", "@@ -1,3 +1,3 @@") + (
+    FILE_TEXT + "--- a/extra.py\n+++ b/extra.py\n"
+)
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _commit(cwd):
+    _git(cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "-qm", "fixture", "--allow-empty")
+
+
+@pytest.mark.parametrize("raw,kinds,paths", [
+    pytest.param(" " + NEW_FILE, ["header_space", "new_file_mode"], ("extra.py",), id="both"),
+    pytest.param(" " + PATCH, ["header_space"], ("counter.py",), id="space-only"),
+    pytest.param(PATCH, [], ("counter.py",), id="correct"),
+    pytest.param(CONTEXT_PATCH, [], ("counter.py", "extra.py"), id="inside-hunk"),
+    pytest.param(PATCH + FILE_TEXT + " next context\n", [], ("counter.py", "extra.py"), id="short-hunk"),
+    pytest.param(PATCH + " " + NEW_FILE, [], ("counter.py",), id="unapproved"),
+])
+def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kinds, paths):
+    prepare, calls = worker
+    if "new_file_mode" in kinds:
+        _git(tmp_path, "init", "-q")
+        _commit(tmp_path)
+    payload = {"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []}
+    prepare(payload)
+
+    result = _request(tmp_path, allowed_paths=paths)
+
+    expected = raw[1:] if kinds else raw
+    if "new_file_mode" in kinds:
+        expected = NEW_FILE.replace("\n", "\nnew file mode 100644\n", 1)
+    assert (result["status"], result["patch"]) == ("COMPLETED", expected)
+    assert len(calls) == 1
+    if kinds:
+        assert result["repairs"] == {
+            "raw_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+            "patch_sha256": hashlib.sha256(expected.encode()).hexdigest(),
+            "changes": [{"kind": kind, "path": paths[0]} for kind in kinds],
+        }
+        prepare(payload | {"patch": expected})
+        again = _request(tmp_path, allowed_paths=paths)
+        assert (again["status"], again["patch"], again["repairs"]) == ("COMPLETED", expected, None)
+    else:
+        assert result["repairs"] is None
+
+
+@pytest.mark.parametrize("where", ["disk", "index", "HEAD", "unborn"])
+def test_new_file_mode_requires_confirmed_absence(tmp_path, worker, where):
+    _git(tmp_path, "init", "-q")
+    if where != "unborn":
+        _commit(tmp_path)
+        (tmp_path / "extra.py").write_bytes(b"existing\n")
+    if where in {"index", "HEAD"}:
+        _git(tmp_path, "add", "--", "extra.py")
+        if where == "HEAD":
+            _commit(tmp_path)
+            _git(tmp_path, "rm", "--cached", "--", "extra.py")
+        (tmp_path / "extra.py").unlink()
+    prepare, _ = worker
+    prepare({"task_id": TASK, "patch": NEW_FILE, "additions": [], "platform_effects": []})
+
+    result = _request(tmp_path, allowed_paths=("extra.py",))
+
+    assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", NEW_FILE, None)
 
 
 def test_review_binds_exact_patch_evidence_and_high_tier_findings(tmp_path, worker):
@@ -333,6 +413,7 @@ def test_request_refuses_unbound_or_oversized_patch(tmp_path, worker, proposal):
 
     assert result["status"] == "HOLD"
     assert result["patch"] is None
+    assert result["repairs"] is None
     assert len(calls) == 1
 
 

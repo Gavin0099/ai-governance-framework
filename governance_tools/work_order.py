@@ -19,7 +19,7 @@ from itertools import groupby
 from governance_tools.model_select_dispatch import _unique_fields
 from governance_tools.orchestrator_delivery import _apply
 from governance_tools.orchestrator_dispatch import _git_root
-from governance_tools.orchestrator_native_work import _proposal, request_patch
+from governance_tools.orchestrator_native_work import _PATCH_HUNK, _PATCH_INDEX, _proposal, request_patch
 from governance_tools.orchestrator_status import _relative_parts
 
 
@@ -109,16 +109,13 @@ def load_order(path):
     return _read_order(path)[0]
 
 
-_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: .*)?")
-
-
 def _file_removals(path, lines):
     if lines and re.fullmatch(r"new file mode 100644", lines[0]):
         lines = lines[1:]
         source = "--- /dev/null"
     else:
         source = f"--- a/{path}"
-    if lines and re.fullmatch(r"index [0-9a-f]+\.\.[0-9a-f]+(?: 100644| 100755)?", lines[0]):
+    if lines and _PATCH_INDEX.fullmatch(lines[0]):
         lines = lines[1:]
     if len(lines) < 3 or lines[0].rstrip("\t") != source or lines[1].rstrip("\t") != f"+++ b/{path}":
         raise ValueError("malformed patch file headers")
@@ -127,7 +124,7 @@ def _file_removals(path, lines):
     for is_header, chunk in groupby(lines[2:], lambda line: line.startswith("@@ ")):
         if is_header:
             headers = list(chunk)
-            match = _HUNK.fullmatch(headers[0])
+            match = _PATCH_HUNK.fullmatch(headers[0])
             if not match or len(headers) != 1:
                 raise ValueError("malformed patch hunk header")
             expected = tuple(int(count) if count is not None else 1 for count in match.groups())
@@ -167,7 +164,7 @@ def _file_removals(path, lines):
 def inspect_patch(order, proposal):
     if not isinstance(proposal, dict):
         raise ValueError("invalid proposal")
-    payload = {key: value for key, value in proposal.items() if key != "session_id"}
+    payload = {key: value for key, value in proposal.items() if key not in {"session_id", "repairs"}}
     paths = tuple(order["allowed_paths"])
     patch = _proposal(payload, order["task_id"], paths)["patch"]
     headers = {f"diff --git a/{path} b/{path}": path for path in paths}
@@ -288,7 +285,7 @@ def main(argv=None):
             if outcome["status"] != "COMPLETED":
                 raise ValueError(outcome["reason"])
             result = {"task_id": order["task_id"], **{key: outcome[key] for key in
-                      ("patch", "additions", "platform_effects", "session_id")}}
+                      ("patch", "additions", "platform_effects", "session_id", "repairs")}}
             with out.open("x", encoding="utf-8") as stream:
                 json.dump(result, stream)
             return 0
