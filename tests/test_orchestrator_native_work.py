@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -154,6 +155,8 @@ def _commit(cwd):
     pytest.param(PATCH, [], ("counter.py",), id="correct"),
     pytest.param(CONTEXT_PATCH, [], ("counter.py", "extra.py"), id="inside-hunk"),
     pytest.param(PATCH + FILE_TEXT + " next context\n", [], ("counter.py", "extra.py"), id="short-hunk"),
+    pytest.param(PATCH + "@@ -3 +3 @@\n unchanged\n" + " " + NEW_FILE, [], ("counter.py", "extra.py"),
+                 id="context-only-hunk"),
     pytest.param(PATCH + " " + NEW_FILE, [], ("counter.py",), id="unapproved"),
     pytest.param(NEW_FILE + "@@ -0,0 +3 @@\n+extra = 2\n", [], ("extra.py",), id="multiple-new-file-hunks"),
 ])
@@ -188,17 +191,18 @@ def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kind
 MATCHING_CONTEXT = b"before\ndiff --git a/b.txt b/b.txt\n-- a/b.txt\nkeep\nlast\n"
 
 
-@pytest.mark.parametrize("source,worker_edit,leading_patch,repair", [
-    pytest.param(MATCHING_CONTEXT, None, "", False, id="matching-context"),
-    pytest.param(b"before\n", None, "", True, id="no-matching-context"),
-    pytest.param(None, None, "", False, id="missing-file"),
-    pytest.param(MATCHING_CONTEXT, b"before\n", "", False, id="changed-during-worker"),
-    pytest.param(b"before\nprefix\fdiff --git a/b.txt b/b.txt\n", None, "", True, id="form-feed"),
-    pytest.param(MATCHING_CONTEXT, None, PATCH, False, id="immediate-predecessor-lf"),
-    pytest.param(MATCHING_CONTEXT.replace(b"\n", b"\r\n"), None, PATCH, False,
+@pytest.mark.parametrize("source,worker_edit,restore,leading_patch,repair", [
+    pytest.param(MATCHING_CONTEXT, None, False, "", False, id="matching-context"),
+    pytest.param(b"before\n", None, False, "", True, id="no-matching-context"),
+    pytest.param(None, None, False, "", False, id="missing-file"),
+    pytest.param(MATCHING_CONTEXT, b"before\n", False, "", False, id="changed-during-worker"),
+    pytest.param(b"before\n", b"during\n", True, "", False, id="restored-during-worker"),
+    pytest.param(b"before\nprefix\fdiff --git a/b.txt b/b.txt\n", None, False, "", True, id="form-feed"),
+    pytest.param(MATCHING_CONTEXT, None, False, PATCH, False, id="immediate-predecessor-lf"),
+    pytest.param(MATCHING_CONTEXT.replace(b"\n", b"\r\n"), None, False, PATCH, False,
                  id="immediate-predecessor-crlf"),
 ])
-def test_spaced_header_checks_previous_file(tmp_path, worker, source, worker_edit, leading_patch, repair):
+def test_spaced_header_checks_previous_file(tmp_path, worker, source, worker_edit, restore, leading_patch, repair):
     previous = tmp_path / "a.txt"
     if source is not None:
         previous.write_bytes(source)
@@ -223,7 +227,11 @@ def test_spaced_header_checks_previous_file(tmp_path, worker, source, worker_edi
 
     def alter(events):
         if worker_edit is not None:
+            original_stat = previous.stat()
             previous.write_bytes(worker_edit)
+            if restore:
+                previous.write_bytes(source)
+                os.utime(previous, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns - 2_000_000_000))
         return events
 
     prepare, _ = worker

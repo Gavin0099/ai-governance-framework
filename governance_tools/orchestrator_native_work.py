@@ -105,6 +105,7 @@ def _hunk_end(lines, index, match):
         return None
     index += 1
     previous_body = False
+    has_change = False
     marker = r"\ No newline at end of file"
     while old or new:
         if index == len(lines):
@@ -122,9 +123,10 @@ def _hunk_end(lines, index, match):
         if old < 0 or new < 0:
             return None
         previous_body = True
+        has_change = has_change or prefix in ("-", "+")
     if index < len(lines) and lines[index] == marker:
         index += 1
-    return index
+    return index if has_change else None
 
 
 def _absent_new_path(cwd: Path, path: str) -> bool:
@@ -159,24 +161,34 @@ def _absent_new_path(cwd: Path, path: str) -> bool:
     return True
 
 
-def _read_patch_source(cwd: Path, path: str) -> bytes | None:
+def _read_patch_source(cwd: Path, path: str) -> tuple[bytes, int] | None:
     limit = 4 * 1024 * 1024
     try:
         source = cwd.joinpath(*_relative_parts(path))
         if source.resolve(strict=True) != source or not source.is_file():
             return None
         with source.open("rb") as stream:
+            before = os.fstat(stream.fileno())
             raw = stream.read(limit + 1)
-        return raw if len(raw) <= limit else None
+            after = source.stat()
+        if (len(raw) > limit or before.st_mtime_ns != after.st_mtime_ns
+                or not os.path.samestat(before, after)):
+            return None
+        return raw, before.st_mtime_ns
     except (OSError, RuntimeError, ValueError):
         return None
 
 
-def _header_absent_from_file(cwd: Path, path: str, header: str, expected_digest: str | None) -> bool:
-    if expected_digest is None:
+def _header_absent_from_file(
+    cwd: Path, path: str, header: str, expected_source: tuple[str, int] | None,
+) -> bool:
+    if expected_source is None:
         return False
-    raw = _read_patch_source(cwd, path)
-    if raw is None or hashlib.sha256(raw).hexdigest() != expected_digest:
+    source = _read_patch_source(cwd, path)
+    if source is None:
+        return False
+    raw, mtime_ns = source
+    if (hashlib.sha256(raw).hexdigest(), mtime_ns) != expected_source:
         return False
     try:
         return header not in raw.decode("utf-8").replace("\r\n", "\n").split("\n")
@@ -185,7 +197,7 @@ def _header_absent_from_file(cwd: Path, path: str, header: str, expected_digest:
 
 
 def _repair_patch(
-    cwd: Path, patch: str, paths: tuple[str, ...], source_digests: Mapping[str, str],
+    cwd: Path, patch: str, paths: tuple[str, ...], source_snapshots: Mapping[str, tuple[str, int]],
 ) -> tuple[str, list[dict[str, str]]]:
     if not patch.endswith("\n"):
         return patch, []
@@ -234,7 +246,7 @@ def _repair_patch(
             # exist in the previous file, and a new file has no old lines.
             if not (previous_file is None or mode or has_index
                     or _header_absent_from_file(
-                        cwd, previous_file, header[1:], source_digests.get(previous_file)
+                        cwd, previous_file, header[1:], source_snapshots.get(previous_file)
                     )):
                 return patch, []
             edits.append((start, "header_space", path))
@@ -457,19 +469,20 @@ def request_patch(
         + json.dumps(data, ensure_ascii=False)
     )
     cwd = Path(cwd).resolve(strict=True)
-    # Bind any later context-line check to bytes observed before dispatch.
-    source_digests = {}
+    # Bind later context-line checks to the bytes and mtime observed before dispatch.
+    source_snapshots = {}
     for path in paths:
-        contents = _read_patch_source(cwd, path)
-        if contents is not None:
-            source_digests[path] = hashlib.sha256(contents).hexdigest()
+        source = _read_patch_source(cwd, path)
+        if source is not None:
+            raw, mtime_ns = source
+            source_snapshots[path] = (hashlib.sha256(raw).hexdigest(), mtime_ns)
 
     def accept(payload):
         try:
             raw = _bounded_text(payload.get("patch"), "unified patch", _MAX_PATCH_BYTES)
         except ValueError:
             return _proposal(payload, task_id, paths)
-        patch, changes = _repair_patch(cwd, raw, paths, source_digests)
+        patch, changes = _repair_patch(cwd, raw, paths, source_snapshots)
         proposal = _proposal({**payload, "patch": patch}, task_id, paths)
         return {**proposal, "repairs": {
             "raw_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
