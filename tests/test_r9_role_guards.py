@@ -634,7 +634,9 @@ def test_propose_writes_only_the_answer_file(web, tmp_path, worker):  # noqa: F8
             "--exclude-session", "main"]
     assert work().main([*args, "--out", str(out), "--timeout", "900"]) == 0
     body = json.loads(out.read_text(encoding="utf-8"))
-    assert body == reply(diff("src/web.js", RENAME)) | {"session_id": SESSION, "repairs": None}
+    assert body == reply(diff("src/web.js", RENAME)) | {
+        "session_id": SESSION, "repairs": None, "inherited_rules": None,
+    }
     command, prompt, _, deadline = calls[0]
     assert deadline == 900 and command[command.index("-s") + 1] == "read-only"
     assert "Android behaviour" in prompt and "Rename the button to Start" in prompt

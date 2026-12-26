@@ -149,6 +149,108 @@ def _commit(cwd):
          "commit", "-qm", "fixture", "--allow-empty")
 
 
+@pytest.mark.parametrize("status", ["COMPLETED", "HOLD"])
+def test_request_supplies_committed_rules_and_binds_their_digest(tmp_path, worker, status):
+    relative = "governance/SYSTEM_PROMPT.md"
+    raw = "# System prompt\nUse \N{SECTION SIGN}2.2.\n".encode("utf-8")
+    path = tmp_path / relative
+    path.parent.mkdir()
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "true")
+    path.write_bytes(raw)
+    _git(tmp_path, "add", "--", relative)
+    _commit(tmp_path)
+    _git(tmp_path, "update-index", "--chmod=+x", "--", relative)
+    path.write_bytes(raw.replace(b"\n", b"\r\n"))
+    prepare, calls = worker
+    prepare({"task_id": TASK, "patch": PATCH, "additions": [], "platform_effects": []},
+            timeout=status == "HOLD")
+
+    result = _request(tmp_path, exclusions=("Do not edit governance documents",))
+
+    digest = hashlib.sha256(raw).hexdigest()
+    assert result["status"] == status
+    assert result["inherited_rules"] == {"path": relative, "sha256": digest}
+    _, task_json, rules = calls[0][1].split("\n", 2)
+    assert json.loads(task_json) == {
+        "task_id": TASK, "task": "Set the initial counter", "approved_paths": ["counter.py"],
+        "exclusions": ["Do not edit governance documents"],
+    }
+    assert f"{relative} (SHA-256 {digest})" in rules
+    assert ("Use the root AGENTS.md loaded by the Codex harness. Read it again if your copy is "
+            "missing or cut off, or if the task asks for it.") in rules
+    assert ("When these rules or the task require them, you may read governance documents, "
+            "PLAN.md and memory/01_active_task.md outside approved paths. "
+            "The patch may change only approved paths.") in rules
+    assert "You may read another AGENTS.md if the task needs it." in rules
+    assert ("Read PLAN.md if the task asks for it or if "
+            "the supplied boundary is incomplete, stale or conflicting.") in rules
+    assert ("The boundary is incomplete if the JSON omits a phase or sprint needed "
+            "for the section 2.8 contract output.") in rules
+    assert "At startup, read memory/ only if the task needs it." in rules
+    assert ("After a context reset, compaction or resume, follow "
+            "section 2.2.1 and reload governance/SYSTEM_PROMPT.md.") in rules
+    assert rules.endswith("\n\n" + raw.decode("utf-8"))
+
+
+@pytest.mark.parametrize("committed,checkout", [
+    pytest.param(b"# System prompt\nUse the rules.\n", b"# System prompt\r\nUse the rules.\n",
+                 id="mixed-line-endings"),
+    pytest.param(b"# System prompt\r\n", b"# System prompt\r\r\n", id="extra-cr"),
+])
+def test_committed_system_prompt_rejects_other_line_ending_changes(tmp_path, committed, checkout):
+    relative = "governance/SYSTEM_PROMPT.md"
+    path = tmp_path / relative
+    path.parent.mkdir()
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    path.write_bytes(committed)
+    _git(tmp_path, "add", "--", relative)
+    _commit(tmp_path)
+    path.write_bytes(checkout)
+
+    assert native._committed_system_prompt(tmp_path.resolve()) is None
+
+
+@pytest.mark.parametrize("case", [
+    "changed", "staged", "staged-symlink", "untracked", "oversized", "non-root",
+])
+def test_request_keeps_existing_prompt_without_eligible_rules(tmp_path, worker, case):
+    _git(tmp_path, "init", "-q")
+    _commit(tmp_path)
+    prepare, calls = worker
+    prepare({"task_id": TASK, "patch": PATCH, "additions": [], "platform_effects": []})
+    _request(tmp_path)
+    baseline = calls[-1][1]
+
+    relative = "governance/SYSTEM_PROMPT.md"
+    path = tmp_path / relative
+    path.parent.mkdir()
+    raw = b"x" * (64 * 1024 + 1) if case == "oversized" else b"# System prompt\n"
+    path.write_bytes(raw)
+    if case != "untracked":
+        _git(tmp_path, "add", "--", relative)
+        _commit(tmp_path)
+    if case in ("changed", "staged"):
+        path.write_bytes(b"# Changed system prompt\n")
+    if case == "staged":
+        _git(tmp_path, "add", "--", relative)
+        path.write_bytes(raw)
+
+    if case == "staged-symlink":
+        oid = subprocess.check_output(
+            ["git", "rev-parse", f"HEAD:{relative}"], cwd=tmp_path, text=True,
+        ).strip()
+        _git(tmp_path, "update-index", "--cacheinfo", f"120000,{oid},{relative}")
+
+    result = _request(path.parent if case == "non-root" else tmp_path)
+
+    assert result["status"] == "COMPLETED"
+    assert result["inherited_rules"] is None
+    assert calls[-1][1] == baseline
+    assert json.loads(baseline.split("\n", 1)[1])["task_id"] == TASK
+
+
 @pytest.mark.parametrize("raw,kinds,paths", [
     pytest.param(" " + NEW_FILE, ["header_space", "new_file_mode"], ("extra.py",), id="both"),
     pytest.param(" " + PATCH, ["header_space"], ("counter.py",), id="space-only"),
