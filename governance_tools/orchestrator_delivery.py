@@ -192,11 +192,20 @@ def _preview_files(
 
 
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: .*)?")
+_EMPTY_BLOB_IDS = (
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+)
 
 
 def _file_removals(path: str, lines: list[str]) -> list[dict]:
     if lines and re.fullmatch(r"new file mode 100644", lines[0]):
         lines = lines[1:]
+        if len(lines) == 1:
+            # Git omits unified headers and hunks when adding an empty file.
+            index = re.fullmatch(r"index 0+\.\.([0-9a-f]{7,})", lines[0])
+            if index and any(blob_id.startswith(index[1]) for blob_id in _EMPTY_BLOB_IDS):
+                return []
         source = "--- /dev/null"
     else:
         source = f"--- a/{path}"

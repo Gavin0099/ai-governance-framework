@@ -506,18 +506,61 @@ def test_apply_accepts_git_generated_text_patch(product, eol, ending):
     assert target.read_bytes() == after
 
 
-def test_added_scoped_file_is_part_of_the_exact_candidate(product):
-    _, candidate, head = product
+@pytest.mark.parametrize("body", [
+    "",
+    "new file mode 100644\n",
+    "new file mode 100644\nindex 0000000..ce01362\n",
+    "new file mode 100644\nindex 000000..e69de2\n",
+    "new file mode 100644\nindex 1000000..e69de29\n",
+    "new file mode 100644\nindex 0000000..e69de29\n\n",
+])
+def test_apply_refuses_other_hunkless_sections(product, body):
+    _, candidate, _ = product
+    git_patch = patch(1, 2) + "diff --git a/__init__.py b/__init__.py\n" + body
+    paths = {"counter.txt", "__init__.py"}
+    with pytest.raises(ValueError, match="malformed patch file headers"):
+        delivery._patch_file_removals(git_patch, paths)
+    with pytest.raises(ValueError):
+        delivery._apply(candidate, git_patch, paths)
+    assert not (candidate / "__init__.py").exists()
+    assert (candidate / "counter.txt").read_bytes() == b"1\n"
+
+
+@pytest.mark.parametrize("blob_id", [
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+])
+@pytest.mark.parametrize("abbreviated", [False, True])
+def test_patch_removals_accept_empty_blob_ids(blob_id, abbreviated):
+    if abbreviated:
+        blob_id = blob_id[:7]
+    zeros = "0" * len(blob_id)
     git_patch = (
-        "diff --git a/widget.py b/widget.py\n"
+        "diff --git a/__init__.py b/__init__.py\n"
         "new file mode 100644\n"
-        "--- /dev/null\n"
-        "+++ b/widget.py\n"
-        "@@ -0,0 +1 @@\n"
-        "+VALUE = 3\n"
+        f"index {zeros}..{blob_id}\n"
     )
-    delivery._apply(candidate, git_patch, {"widget.py"})
-    snapshot = delivery._snapshot(candidate, head, {"widget.py"})
+    assert delivery._patch_file_removals(git_patch, {"__init__.py"}) == {"__init__.py": []}
+
+
+def test_added_scoped_file_is_part_of_the_exact_candidate(product):
+    root, candidate, head = product
+    paths = {"__init__.py", "widget.py"}
+    (root / "__init__.py").write_bytes(b"")
+    (root / "widget.py").write_bytes(b"VALUE = 3\n")
+    git(root, "add", "--", *sorted(paths))
+    git_patch = subprocess.run(
+        ["git", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--", *sorted(paths)],
+        cwd=root, capture_output=True, check=True,
+    ).stdout.decode("utf-8")
+
+    delivery._apply(candidate, git_patch, paths, check_only=True)
+    assert all(not (candidate / path).exists() for path in paths)
+    delivery._apply(candidate, git_patch, paths)
+    assert (candidate / "__init__.py").read_bytes() == b""
+    assert (candidate / "widget.py").read_bytes() == b"VALUE = 3\n"
+    snapshot = delivery._snapshot(candidate, head, paths)
+    assert "diff --git a/__init__.py b/__init__.py" in snapshot
     assert "diff --git a/widget.py b/widget.py" in snapshot
     assert "+VALUE = 3" in snapshot
     assert git(candidate, "diff", "--cached") == ""
