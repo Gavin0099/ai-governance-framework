@@ -211,6 +211,14 @@ def _repair_patch(
             # Mode and index lines cannot occur in hunks, and a new file has no old lines.
             if not (start == 0 or previous_new_file or mode or has_index):
                 return patch, []
+            if not new_file:
+                # Plain diffs can create files even with an a/ source header.
+                try:
+                    target = cwd.joinpath(*_relative_parts(path))
+                    if target.resolve(strict=True) != target or not target.is_file():
+                        return patch, []
+                except (OSError, RuntimeError, ValueError):
+                    return patch, []
             edits.append((start, "header_space", path))
         if new_file and not mode:
             if (hunk_count != 1 or source != "--- /dev/null" or destination != f"+++ b/{path}"

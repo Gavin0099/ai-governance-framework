@@ -165,6 +165,8 @@ def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kind
     if paths == ("extra.py",):
         _git(tmp_path, "init", "-q")
         _commit(tmp_path)
+    elif paths == ("counter.py",):
+        (tmp_path / "counter.py").write_text("total = 0\n", encoding="utf-8")
     payload = {"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []}
     prepare(payload)
 
@@ -233,6 +235,27 @@ def test_plain_spaced_header_after_edited_file_stays_unrepaired(tmp_path, worker
     result = _request(tmp_path, allowed_paths=("counter.py", "extra.py"))
 
     assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", raw, None)
+
+
+@pytest.mark.parametrize(("prefix", "index_line", "old_start"), [
+    pytest.param(
+        PATCH.replace("--- a/", "index 1234567..89abcde 100644\n--- a/", 1),
+        "index 0000000..6d8856c\n", 0, id="after-edit",
+    ),
+    pytest.param(NEW_FILE.replace("index 0000000..6d8856c\n", ""), "", 1, id="after-new-file"),
+])
+def test_spaced_header_for_missing_source_leaves_patch_unrepaired(tmp_path, prefix, index_line, old_start):
+    _git(tmp_path, "init", "-q")
+    _commit(tmp_path)
+    raw = prefix + (
+        " diff --git a/new.txt b/new.txt\n"
+        f"{index_line}--- a/new.txt\n"
+        "+++ b/new.txt\n"
+        f"@@ -{old_start},0 +1 @@\n"
+        "+new content\n"
+    )
+
+    assert native._repair_patch(tmp_path, raw, ("counter.py", "extra.py", "new.txt")) == (raw, [])
 
 
 def test_whitespace_path_patch_stays_unrepaired(tmp_path):
