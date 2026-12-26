@@ -155,10 +155,11 @@ def _commit(cwd):
     pytest.param(CONTEXT_PATCH, [], ("counter.py", "extra.py"), id="inside-hunk"),
     pytest.param(PATCH + FILE_TEXT + " next context\n", [], ("counter.py", "extra.py"), id="short-hunk"),
     pytest.param(PATCH + " " + NEW_FILE, [], ("counter.py",), id="unapproved"),
+    pytest.param(NEW_FILE + "@@ -0,0 +3 @@\n+extra = 2\n", [], ("extra.py",), id="multiple-new-file-hunks"),
 ])
 def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kinds, paths):
     prepare, calls = worker
-    if "new_file_mode" in kinds:
+    if paths == ("extra.py",):
         _git(tmp_path, "init", "-q")
         _commit(tmp_path)
     payload = {"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []}
@@ -184,16 +185,28 @@ def test_repairs_patch_headers_only_when_unambiguous(tmp_path, worker, raw, kind
         assert result["repairs"] is None
 
 
-@pytest.mark.parametrize("source,repair", [
-    pytest.param(b"before\ndiff --git a/b.txt b/b.txt\n-- a/b.txt\nkeep\nlast\n",
-                 False, id="matching-context"),
-    pytest.param(b"before\n", True, id="no-matching-context"),
-    pytest.param(None, False, id="missing-file"),
+MATCHING_CONTEXT = b"before\ndiff --git a/b.txt b/b.txt\n-- a/b.txt\nkeep\nlast\n"
+
+
+@pytest.mark.parametrize("source,worker_edit,leading_patch,repair", [
+    pytest.param(MATCHING_CONTEXT, None, "", False, id="matching-context"),
+    pytest.param(b"before\n", None, "", True, id="no-matching-context"),
+    pytest.param(None, None, "", False, id="missing-file"),
+    pytest.param(MATCHING_CONTEXT, b"before\n", "", False, id="changed-during-worker"),
+    pytest.param(b"before\nprefix\fdiff --git a/b.txt b/b.txt\n", None, "", True, id="form-feed"),
+    pytest.param(MATCHING_CONTEXT, None, PATCH, False, id="immediate-predecessor-lf"),
+    pytest.param(MATCHING_CONTEXT.replace(b"\n", b"\r\n"), None, PATCH, False,
+                 id="immediate-predecessor-crlf"),
 ])
-def test_spaced_header_checks_previous_file(tmp_path, worker, source, repair):
+def test_spaced_header_checks_previous_file(tmp_path, worker, source, worker_edit, leading_patch, repair):
+    previous = tmp_path / "a.txt"
     if source is not None:
-        (tmp_path / "a.txt").write_bytes(source)
-    raw = (
+        previous.write_bytes(source)
+    paths = ("a.txt", "b.txt")
+    if leading_patch:
+        (tmp_path / "counter.py").write_bytes(b"total = 0\n")
+        paths = ("counter.py", *paths)
+    raw = leading_patch + (
         "diff --git a/a.txt b/a.txt\n"
         "--- a/a.txt\n"
         "+++ b/a.txt\n"
@@ -207,10 +220,16 @@ def test_spaced_header_checks_previous_file(tmp_path, worker, source, repair):
         "-last\n"
         "+updated\n"
     )
-    prepare, _ = worker
-    prepare({"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []})
 
-    result = _request(tmp_path, allowed_paths=("a.txt", "b.txt"))
+    def alter(events):
+        if worker_edit is not None:
+            previous.write_bytes(worker_edit)
+        return events
+
+    prepare, _ = worker
+    prepare({"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []}, alter=alter)
+
+    result = _request(tmp_path, allowed_paths=paths)
 
     expected = raw.replace("\n diff --git ", "\ndiff --git ", 1) if repair else raw
     assert (result["status"], result["patch"]) == ("COMPLETED", expected)
@@ -224,24 +243,35 @@ def test_spaced_header_checks_previous_file(tmp_path, worker, source, repair):
         assert result["repairs"] is None
 
 
-@pytest.mark.parametrize("where", ["disk", "index", "HEAD", "unborn"])
+@pytest.mark.parametrize("where", ["disk", "index", "HEAD", "unborn", "linked-parent"])
 def test_new_file_mode_requires_confirmed_absence(tmp_path, worker, where):
     _git(tmp_path, "init", "-q")
     if where != "unborn":
         _commit(tmp_path)
-        (tmp_path / "extra.py").write_bytes(b"existing\n")
+    path = "extra.py"
+    if where == "linked-parent":
+        target = tmp_path / "target"
+        target.mkdir()
+        try:
+            (tmp_path / "link").symlink_to(target, target_is_directory=True)
+        except (NotImplementedError, OSError) as error:
+            pytest.skip(f"cannot create directory symlink: {error}")
+        path = "link/extra.py"
+    elif where != "unborn":
+        (tmp_path / path).write_bytes(b"existing\n")
     if where in {"index", "HEAD"}:
         _git(tmp_path, "add", "--", "extra.py")
         if where == "HEAD":
             _commit(tmp_path)
             _git(tmp_path, "rm", "--cached", "--", "extra.py")
         (tmp_path / "extra.py").unlink()
+    raw = NEW_FILE.replace("extra.py", path)
     prepare, _ = worker
-    prepare({"task_id": TASK, "patch": NEW_FILE, "additions": [], "platform_effects": []})
+    prepare({"task_id": TASK, "patch": raw, "additions": [], "platform_effects": []})
 
-    result = _request(tmp_path, allowed_paths=("extra.py",))
+    result = _request(tmp_path, allowed_paths=(path,))
 
-    assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", NEW_FILE, None)
+    assert (result["status"], result["patch"], result["repairs"]) == ("COMPLETED", raw, None)
 
 
 def test_review_binds_exact_patch_evidence_and_high_tier_findings(tmp_path, worker):

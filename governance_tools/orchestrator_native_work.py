@@ -129,7 +129,14 @@ def _hunk_end(lines, index, match):
 
 def _absent_new_path(cwd: Path, path: str) -> bool:
     try:
-        (cwd / path).lstat()
+        target = cwd.joinpath(*_relative_parts(path))
+        if target.resolve(strict=False) != target:
+            return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+    try:
+        target.lstat()
     except FileNotFoundError:
         pass
     except OSError:
@@ -152,20 +159,34 @@ def _absent_new_path(cwd: Path, path: str) -> bool:
     return True
 
 
-def _header_absent_from_file(cwd: Path, path: str, header: str) -> bool:
+def _read_patch_source(cwd: Path, path: str) -> bytes | None:
     limit = 4 * 1024 * 1024
     try:
         source = cwd.joinpath(*_relative_parts(path))
         if source.resolve(strict=True) != source or not source.is_file():
-            return False
+            return None
         with source.open("rb") as stream:
             raw = stream.read(limit + 1)
-        return len(raw) <= limit and header not in raw.decode("utf-8").splitlines()
+        return raw if len(raw) <= limit else None
     except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _header_absent_from_file(cwd: Path, path: str, header: str, expected_digest: str | None) -> bool:
+    if expected_digest is None:
+        return False
+    raw = _read_patch_source(cwd, path)
+    if raw is None or hashlib.sha256(raw).hexdigest() != expected_digest:
+        return False
+    try:
+        return header not in raw.decode("utf-8").replace("\r\n", "\n").split("\n")
+    except UnicodeDecodeError:
         return False
 
 
-def _repair_patch(cwd: Path, patch: str, paths: tuple[str, ...]) -> tuple[str, list[dict[str, str]]]:
+def _repair_patch(
+    cwd: Path, patch: str, paths: tuple[str, ...], source_digests: Mapping[str, str],
+) -> tuple[str, list[dict[str, str]]]:
     if not patch.endswith("\n"):
         return patch, []
     lines = patch[:-1].split("\n")
@@ -198,23 +219,27 @@ def _repair_patch(cwd: Path, patch: str, paths: tuple[str, ...]) -> tuple[str, l
             return patch, []
         index += 2
         first_hunk = index
+        hunk_count = 0
         while index < len(lines) and (match := _PATCH_HUNK.fullmatch(lines[index])):
             if "\r" in lines[index]:
                 return patch, []
             index = _hunk_end(lines, index, match)
             if index is None:
                 return patch, []
-        if index == first_hunk:
+            hunk_count += 1
+        if not hunk_count:
             return patch, []
         if spaced:
             # Mode and index lines cannot occur in hunks. A context line must
             # exist in the previous file, and a new file has no old lines.
             if not (previous_file is None or mode or has_index
-                    or _header_absent_from_file(cwd, previous_file, header[1:])):
+                    or _header_absent_from_file(
+                        cwd, previous_file, header[1:], source_digests.get(previous_file)
+                    )):
                 return patch, []
             edits.append((start, "header_space", path))
         if new_file and not mode:
-            if (source != "--- /dev/null" or destination != f"+++ b/{path}"
+            if (hunk_count != 1 or source != "--- /dev/null" or destination != f"+++ b/{path}"
                     or not lines[first_hunk].startswith("@@ -0,0 ")):
                 return patch, []
             edits.append((start, "new_file_mode", path))
@@ -432,13 +457,19 @@ def request_patch(
         + json.dumps(data, ensure_ascii=False)
     )
     cwd = Path(cwd).resolve(strict=True)
+    # Bind any later context-line check to bytes observed before dispatch.
+    source_digests = {}
+    for path in paths:
+        contents = _read_patch_source(cwd, path)
+        if contents is not None:
+            source_digests[path] = hashlib.sha256(contents).hexdigest()
 
     def accept(payload):
         try:
             raw = _bounded_text(payload.get("patch"), "unified patch", _MAX_PATCH_BYTES)
         except ValueError:
             return _proposal(payload, task_id, paths)
-        patch, changes = _repair_patch(cwd, raw, paths)
+        patch, changes = _repair_patch(cwd, raw, paths, source_digests)
         proposal = _proposal({**payload, "patch": patch}, task_id, paths)
         return {**proposal, "repairs": {
             "raw_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
