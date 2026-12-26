@@ -1104,9 +1104,9 @@ mechanism checks another, with the green result read as evidence for the prose.
 
 ## CANDIDATE / UNREVIEWED: Delivery applied patches whose headers did not account for every row (2026-12-26)
 - Root cause: `_apply()` in `orchestrator_delivery` trusted `git apply --check`. Git accepts a second file section whose `diff --git` line is spaced or missing, and it drops rows beyond the hunk count without an error. A delivered patch could lose a line and still count as applied. The work-order route already had a strict check, but delivery did not use it.
-- Fix: The strict section and hunk check moved to `orchestrator_delivery`; both routes use the one copy. Malformed patches are refused before any file changes, also in check-only mode. An empty new file, which git writes without a hunk, is accepted; the first version of the fix refused it.
+- Fix: The strict section and hunk check moved to `orchestrator_delivery`; both routes use the one copy. Malformed patches are refused before any file changes, also in check-only mode. An empty new file has no hunk; it is accepted with its mode line alone or with one index line that names the empty blob. The first two versions of the fix refused one or both forms.
 - Gotcha: A reviewer sees the resulting change, not the rows that git ignored, so review alone does not notice a lost line.
 - Limits: Unapproved files were refused before this fix too. Whether an earlier delivery lost a row was not investigated.
-- Fix commit: be87dc57 (first version dba4e8ad, baseline e468785c)
-- Test evidence: On Windows, 57 sealed cases by the controller pass (24 of the first 40 fail on the baseline), including patches that git itself wrote for random LF and CRLF text; 52 delivery (1 skipped), 193 role-guard and 124 retry, large-repo and dispatch-integration cases pass.
-- Daily record: memory/2026-12-26.md (memory_record, commit be87dc57)
+- Fix commit: 08f41366 (be87dc57, first version dba4e8ad, baseline e468785c)
+- Test evidence: On Windows, 71 sealed cases by the controller pass (24 of the first 40 fail on the baseline), including patches that git itself wrote for random LF and CRLF text; 58 delivery (1 skipped), 193 role-guard and 124 retry, large-repo and dispatch-integration cases pass.
+- Daily record: memory/2026-12-26.md (memory_record, commit 08f41366)
