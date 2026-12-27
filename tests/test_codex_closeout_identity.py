@@ -358,3 +358,50 @@ def test_read_only_continuation_is_bound_to_the_run_state_controller(repo):
     assert controller.next_check() == 'stats'
     admission.admit.assert_called_once_with('stats', path)
     assert snapshot(root) == before
+
+
+@pytest.mark.parametrize("boundary", ["reservation", "execution"])
+def test_active_check_rechecks_expiry_at_reservation_and_execution(repo, monkeypatch, boundary):
+    from unittest.mock import Mock
+
+    from governance_tools import codex_stop_controller as stop, orchestrator_dispatch as dispatch
+    from tests.test_orchestrator_packet import _compile, _route
+
+    root = repo.resolve()
+    (root / "memory").mkdir(exist_ok=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    packet = _compile((root, head), [_route("head", "tester", "verify_git_head", "T0")],
+                      allowed_profiles=(), controller_thread_id="session-A")
+    path = Path(packet["task_packet"])
+    admission = Mock()
+    admission.admit.return_value = {"allowed": True, "decision": "finish"}
+    inventory = {"stats": stop.ActiveCheck(path, packet["packet_sha256"], head, admission)}
+    controller = stop.StopController(root, "session-A", root / "request", inventory,
+                                     lambda: True, expires_at=2)
+    now = 1
+    launches = []
+    invoke = dispatch.dispatch_task
+    monkeypatch.setattr(stop, "time", lambda: now)
+
+    def run(command, *_args, **_kwargs):
+        nonlocal now
+        launches.append(command)
+        if boundary == "reservation":
+            now = 2
+        return subprocess.CompletedProcess(command, 0, head + "\n", "")
+
+    def dispatch_task(*args, **kwargs):
+        nonlocal now
+        if launches and boundary == "execution":
+            now = 2
+        return invoke(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch, "_run_bounded_codex", run)
+    monkeypatch.setattr(dispatch, "dispatch_task", dispatch_task)
+    assert controller.stop({"hook_event_name": "Stop", "cwd": str(root), "session_id": "session-A",
+                            "turn_id": "turn", "stop_hook_active": False})["decision"] == "block"
+    result = controller.resume({"type": "item.completed", "item": {"type": "hook_prompt"}})
+    assert len(launches) == 1
+    attempts = result["advance"]["attempts"]
+    assert [row["status"] for row in attempts] == ([] if boundary == "reservation" else ["HOLD"])
+    assert not controller.request.with_name("request-0.done").exists()

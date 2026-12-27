@@ -16,7 +16,7 @@ import sys
 from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 
 from governance_tools.composed_hook import _git_environment
-from governance_tools.model_select_dispatch import _run_bounded_codex, dispatch_task
+from governance_tools.model_select_dispatch import _NativeProcessTreeUnconfirmed, _run_bounded_codex, dispatch_task
 from governance_tools.model_select_router import select_route
 from governance_tools.orchestrator_dispatch import _codex_sandbox_command, _git_root
 from governance_tools.orchestrator_native_work import _MAX_EVIDENCE_BYTES, request_patch, review_patch
@@ -625,6 +625,10 @@ def _review_test_evidence(
     return render()
 
 
+def _dispatch_uncertain(audit: dict) -> bool:
+    return any(attempt.get("dispatch_uncertain") for attempt in audit.get("attempts", ()))
+
+
 def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str | None = None,
             scratch: Path | None = None) -> dict:
     def execute(route, task, *, cwd, deterministic_cmd):
@@ -638,7 +642,11 @@ def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str |
         if scratch is not None:
             for key in ("TEMP", "TMP", "TMPDIR"):
                 env[key] = str(scratch)
-        proc = _run_bounded_codex(deterministic_cmd, "", cwd, timeout, env=env)
+        try:
+            proc = _run_bounded_codex(deterministic_cmd, "", cwd, timeout, env=env)
+        except _NativeProcessTreeUnconfirmed as exc:
+            return {"rc": 1, "stderr": str(exc), "dispatch_uncertain": True,
+                    "timed_out": True, "process_tree_stopped": False}
         return {"rc": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr,
                 "effective_model": "deterministic", "usage": {"input_tokens": 0, "output_tokens": 0}}
 
@@ -880,22 +888,22 @@ def advance_delivery(
     registered = {Path(line[9:]).resolve() for line in registrations if line.startswith("worktree ")}
     if worktree == root or worktree.is_relative_to(root) or root.is_relative_to(worktree) or worktree not in registered:
         raise ValueError("delivery requires a distinct linked Git worktree")
-    scope = set(approved_paths)
-    file_keys = {name.casefold() for name in scope}
+    approved = set(approved_paths)
+    file_keys = {name.casefold() for name in approved}
     test_keys = {name.casefold() for name in test_files}
-    if (not scope or not test_files or file_keys.intersection(test_keys)
+    if (not approved or not test_files or file_keys.intersection(test_keys)
             or len(file_keys) != len(approved_paths) or len(test_keys) != len(test_files)):
         raise ValueError("writable file scope and independent tracked test files are required")
     gitlinks = {
         row.split("\t", 1)[1] for row in _git(worktree, "ls-files", "--stage", "-z").split("\0")
         if row.startswith("160000 ")
     }
-    for name in scope.union(test_files):
+    for name in approved.union(test_files):
         if any(name.casefold() == link.casefold() or name.casefold().startswith(link.casefold() + "/")
                for link in gitlinks):
             raise ValueError("file scope crosses a Git submodule boundary")
         _safe_path(worktree, name)
-    if any(part.casefold() in _TEST_POLICY for name in scope for part in _relative_parts(name)):
+    if any(part.casefold() in _TEST_POLICY for name in approved for part in _relative_parts(name)):
         raise ValueError("writable scope contains a test-runner policy or startup path")
     for name in test_files:
         if not name.endswith(".py") or not (worktree / name).is_file():
@@ -904,11 +912,10 @@ def advance_delivery(
     approved_document = raw.decode("utf-8")
     task_id, routing = _packet(approved_document)
     declared = sorted({name for route in routing["routes"] for name in route["write_paths"]})
-    if (not set(declared) <= scope or f"- allowed_files: {json.dumps(declared, ensure_ascii=False)}" not in
+    if (not set(declared) <= approved or f"- allowed_files: {json.dumps(declared, ensure_ascii=False)}" not in
             _section_match(approved_document, "write_scope")[1].splitlines()):
         raise ValueError("packet write scope differs from its routes or exceeds the approved allowlist")
-    scope = set(declared)
-    routes = _validate_graph(routing, scope, allow_repair)
+    routes = _validate_graph(routing, set(declared), allow_repair)
     state_file = packet.parent.joinpath(*_relative_parts(routing["run_state"]))
     git_exe = shutil.which("git")
     if not git_exe:
@@ -1080,6 +1087,7 @@ def advance_delivery(
                 if before != bound_snapshot():
                     raise ValueError("test altered the candidate worktree")
                 if (audit["status"] != "COMPLETED"
+                        and not _dispatch_uncertain(audit)
                         and classify_product_test_failure(audit, test_files) is None):
                     record["unqualified_test_runs"] = [audit]
                     scratch = Path(mkdtemp(prefix="cf-t0-")).resolve()
@@ -1247,6 +1255,12 @@ def advance_delivery(
     with _state_lock(git_dir / "cf-delivery"):
         verify_tests()
         state = _read_state(state_file)
+        recorded = state["advance"]["authority"]["paths"] if "advance" in state else declared
+        if (not isinstance(recorded, list) or not all(isinstance(name, str) for name in recorded)
+                or recorded != sorted(set(recorded)) or not set(declared) <= set(recorded) <= approved):
+            raise ValueError("recorded dispatch authority differs from the packet or approved allowlist")
+        # Older ledgers hashed the wider scope into their candidate snapshots.
+        scope = set(recorded)
         last_patch = last_files = None
         for attempt in state.get("advance", {}).get("attempts", []):
             operation = routes[_route_key(attempt)]["operation"]

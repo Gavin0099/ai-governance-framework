@@ -287,13 +287,14 @@ class StopController:
                 if (not attempts or any(row["status"] == "RESERVED" or not row.get("receipt_sha256")
                                         for row in attempts)):
                     return result
-                from governance_tools.orchestrator_delivery import _read_receipt
+                from governance_tools.orchestrator_delivery import _dispatch_uncertain, _read_receipt
                 for row in attempts:
                     receipt = _read_receipt(check.packet.parent / f"dispatch-{row['attempt_id']}.json",
                                             row["receipt_sha256"])
+                    audits = (receipt.get("native", {}).get("audit", {}), receipt.get("checks", {}),
+                              receipt.get("codex_sandbox_preflight", {}), *receipt.get("unqualified_test_runs", ()))
                     if (receipt["task_id"] != task or receipt["attempt_id"] != row["attempt_id"]
-                            or any(a.get("dispatch_uncertain")
-                                   for a in receipt.get("native", {}).get("audit", {}).get("attempts", []))):
+                            or any(_dispatch_uncertain(audit) for audit in audits)):
                         return result
                 accepted = (attempts[-1].get("review_decision") == "ACCEPT_FOR_COMMIT"
                             and attempts[-1]["status"] == "COMPLETED")
@@ -302,7 +303,8 @@ class StopController:
                     stream.write(identifier)
                 return result
             result = advance_codex(check.packet, repo_root=self.repo, expected_head=check.head,
-                                   approved_packet_sha256=check.digest, o300=check.admission)
+                                   approved_packet_sha256=check.digest, o300=check.admission,
+                                   dispatch_guard=self.allowed)
             attempts = result.get("advance", {}).get("attempts", [])
             if len(attempts) == 1 and attempts[0]["status"] == "COMPLETED":
                 with slot.with_name(slot.name + ".done").open("x", encoding="utf-8") as stream:

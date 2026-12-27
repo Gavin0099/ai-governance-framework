@@ -85,13 +85,14 @@ def _git_head_command(command: object) -> bool:
 
 def advance_codex(
     packet: Path, *, repo_root: Path, approved_packet_sha256: str,
-    expected_head: str, approved_profiles: tuple[str, ...] = (), o300=None,
+    expected_head: str, approved_profiles: tuple[str, ...] = (), o300=None, dispatch_guard=None,
 ) -> dict:
     """Bind an approved packet to one worktree and a read-only route inventory.
 
     The foreground adapter automates the protected HEAD check and a bounded
     native model lookup with an external oracle. Other operations stay at the
-    existing manual or separately authorized native entry points.
+    existing manual or separately authorized native entry points. A live
+    dispatch guard scopes this invocation to deterministic checks.
     """
     repo = repo_root.resolve(strict=True)
     if not TARGET.fullmatch(expected_head):
@@ -108,7 +109,10 @@ def advance_codex(
     profiles = ("deterministic", *approved_profiles)
 
     def run_git(route, description, *, cwd, deterministic_cmd):
-        proc = _run_bounded_codex(deterministic_cmd, "", cwd, timeout=15, env=_git_environment())
+        env = _git_environment()
+        if dispatch_guard is not None and dispatch_guard() is not True:
+            return {"rc": 1, "stderr": "check admission expired or revoked"}
+        proc = _run_bounded_codex(deterministic_cmd, "", cwd, timeout=15, env=env)
         return {"rc": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr,
                 "effective_model": "deterministic",
                 "usage": {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0}}
@@ -147,7 +151,7 @@ def advance_codex(
         if tier == "T0":
             if operation != "verify_git_head" or profile["model"] != "deterministic":
                 return False
-        elif (operation != _MODEL_OPERATION or tier != "T1"
+        elif (dispatch_guard is not None or operation != _MODEL_OPERATION or tier != "T1"
               or profile["model"] not in approved_profiles):
             return False
         selected = select_route(
@@ -155,7 +159,8 @@ def advance_codex(
             available_profiles=profiles,
         )
         return (selected["decision"] == "SELECTED" and selected["effective_profile"] == profile["model"]
-                and selected.get("effective_effort") == profile.get("effort"))
+                and selected.get("effective_effort") == profile.get("effort")
+                and (dispatch_guard is None or dispatch_guard() is True))
 
     def dispatch(task_id, route, profile, attempt_id):
         preflight = preflight_head()

@@ -612,8 +612,54 @@ _CODEX_REPORT_MENTION = re.compile(
     r"""|\.(?:xml|log|txt|out)(?![\w/-]|\.\w)""", re.I,
 )
 
+_CODEX_CHECK_TOKEN = re.compile(
+    r"""(?P<quote>["'\x60])(?P<quoted>[^\r\n]*?)(?P=quote)"""
+    r"""|(?P<pytest>(?<![\w.-])pytest(?:\.exe)?)(?=$|[\s>|;"'\x60]|\.(?=\s|$))"""
+    r"""|(?P<output>(?<![\w-])--junit-?xml(?:=|[ \t]+|$)|\|[ \t]*tee\b[ \t]*(?:-a[ \t]+)?"""
+    r"""|(?<!>)>>?(?![>&])[ \t]*)"""
+    r"""(?:(?P<path_quote>["'\x60])(?P<quoted_path>[^\r\n]*?)(?P=path_quote)"""
+    r"""|(?P<path>[^\s"'`<>|;&]+))?"""
+    r"""|(?P<boundary>\.(?=\s|$)|[;\r\n]|\|\|?|&&)""", re.I,
+)
 
-def _matches_codex_report(checks: str, root: Path, report: Path) -> bool:
+
+def _pytest_report_targets(checks: str) -> tuple[list[str], str]:
+    """Extract explicit shell targets and leave prose references for the normal matcher."""
+    targets, prose = [], []
+    in_pytest = False
+    start = 0
+    for token in _CODEX_CHECK_TOKEN.finditer(checks):
+        if token["boundary"]:
+            in_pytest = False
+            continue
+        if token["pytest"]:
+            in_pytest = True
+            continue
+        if token["quoted"] is not None:
+            nested, _ = _pytest_report_targets(token["quoted"])
+            if not nested:
+                in_pytest = in_pytest or token["quoted"].casefold() in {"pytest", "pytest.exe"}
+                continue
+            targets.extend(nested)
+        elif in_pytest:
+            path = token["path"] or ""
+            targets.append(token["quoted_path"] if token["path_quote"] else path.removesuffix("."))
+            if path.endswith("."):
+                in_pytest = False
+        else:
+            continue
+        prose.extend((checks[start:token.start()], " "))
+        start = token.end()
+    prose.append(checks[start:])
+    return targets, "".join(prose)
+
+
+def _matches_codex_report(checks: str, root: Path, report: Path, *, suffixes: tuple[str, ...] = ()) -> bool:
+    targets, checks = _pytest_report_targets(checks)
+    if targets and any((root / target).resolve() != report for target in targets):
+        return False
+    if not targets and suffixes and report.suffix.lower() not in suffixes:
+        return False
     relative = report.relative_to(root)
     names = {relative.name, relative.as_posix()}
     start = 0
@@ -623,15 +669,12 @@ def _matches_codex_report(checks: str, root: Path, report: Path) -> bool:
         # Quotes and explicit introductions delimit the whole filename.
         # In ordinary prose a prefix can be skipped only if it contains no path.
         reference = re.split(r"\.\s+|[;\r\n]", fragment)[-1]
-        marker = re.search(r"(?:^|\s)(?:see\s+|(--junit-?xml)(?:\s+|=))(.+)\Z", fragment, re.I)
-        declared = mention[2] or (marker[2] if marker else None)
-        if marker and marker[1] and mention[1]:
-            declared = marker[2].removesuffix(mention[1]).removeprefix(mention[1])
+        marker = re.search(r"(?:^|\s)see\s+(.+)\Z", fragment, re.I)
+        declared = mention[2] or (marker[1] if marker else None)
         if declared is not None:
             # A prose basename is shorthand for a referenced artifact. The
-            # pytest option and any path with directories are root-relative.
-            if (not (marker and marker[1]) and "/" not in declared
-                    and Path(declared) == Path(relative.name)):
+            # path in a command or a directory-qualified reference is exact.
+            if "/" not in declared and Path(declared) == Path(relative.name):
                 continue
             resolved = (root / declared).resolve()
             if not resolved.is_relative_to(root) or resolved != report:
@@ -673,8 +716,7 @@ def _codex_test_inputs(lease: Lease, owner: dict, candidate: dict) -> _CodexTest
         _require(kind in ("junit-xml", "pytest-text"), "CODEX_TEST_EVIDENCE_INVALID", "test source")
         checks = clf["fields"]["CHECKS_RUN"].replace("\\", "/")
         suffixes = (".xml",) if kind == "junit-xml" else (".txt", ".log", ".out")
-        reports = [p for p in refs if p.suffix.lower() in suffixes and p.is_file()
-                   and _matches_codex_report(checks, root, p)]
+        reports = [p for p in refs if p.is_file() and _matches_codex_report(checks, root, p, suffixes=suffixes)]
         _require(len(reports) == 1,
                  "CODEX_TEST_EVIDENCE_INVALID", "reference the tester's matching report")
         report = reports[0]
@@ -718,6 +760,10 @@ def _require_codex_test_proof(lease: Lease, o: dict, receipt: dict) -> None:
     if lease.codex_test_inputs is not None:
         _require(direct and agent == "codex",
                  "RELEASE_PROOF_INVALID", "Codex closeout trigger changed")
+    # Finalized non-direct receipts keep their original digest-bound proof.
+    # Publication and reconciliation of a HOLD still require the stricter proof.
+    if o["state"] == "RELEASED" and not direct:
+        return
     provider = (read_session_envelope(sid, root) or {}).get("provider")
     if (provider != "codex" and not (agent == "codex" and (direct or trigger == "unknown"))) or (
         receipt["entrypoint"] == "governance_tools.closeout_handoff"

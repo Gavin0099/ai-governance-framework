@@ -366,6 +366,43 @@ def test_whole_quoted_pytest_command_binds_explicit_junit_path(root, quote, opti
         assert_released(root, 1)
 
 
+@pytest.mark.parametrize("command", [
+    "pytest --junitxml=test-results/current.junit",
+    '"pytest --junit-xml \'test-results/current report.junit\'"',
+    "`pytest > test-results/current.report`",
+    "pytest >> 'test-results/current report'",
+    'pytest | tee "test-results/current report"',
+])
+def test_explicit_report_target_cannot_fall_back_to_old_xml(root, command):
+    old = "test-results/old.xml"
+    record(root, old)
+    prepare(root, old, checks=f"External tester ran {command}")
+    assert_rejected(root)
+
+
+def test_explicit_junit_option_accepts_quoted_nonstandard_report_suffix(root):
+    ref = "test-results/current report.junit"
+    record(root, ref)
+    prepare(root, ref, checks=f'External tester ran pytest --junit-xml "{ref}".')
+    result = wrapper(root)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert_released(root, 1)
+
+
+@pytest.mark.parametrize("command", [
+    "`pytest > test-results/pytest.log`",
+    '"pytest >> \'test-results/pytest.log\'"',
+    "'pytest | tee \"test-results/pytest.log\"'",
+])
+def test_whole_quoted_pytest_output_redirection_binds_report(root, command):
+    ref = "test-results/pytest.log"
+    record(root, ref, text=True)
+    prepare(root, ref, checks=f"External tester ran {command}.")
+    result = wrapper(root)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert_released(root, 1)
+
+
 @pytest.mark.parametrize(("ref", "quote"), [
     ("test-results/chain release.1.xml", '"'), ("test-results/run 2.log", '"'),
     ("test-results/release 3.xml", ""),
@@ -632,6 +669,44 @@ def test_unknown_direct_trigger_cannot_bypass_test_verification_on_restart(root)
     prepare(root, "archive/chain.xml")
     assert_rejected(root, trigger=None)
     assert_rejected(root, trigger="unknown")
+
+
+@pytest.mark.parametrize("trigger, interrupted", [
+    ("unknown", False), ("synthetic_smoke", False), ("unknown", True),
+])
+def test_base_codex_receipt_requires_finalized_owner_for_upgrade_compatibility(root, trigger, interrupted):
+    record(root)
+    prepare(root)
+    # Replay the base writers against this same disposable repository.
+    prefix = """
+import os
+import subprocess
+from pathlib import Path
+from governance_tools import session_closeout_entry as entry
+for module in (entry.ownership, entry):
+    source = 'e0d6d821:' + module.__name__.replace('.', '/') + '.py'
+    args = ['git', '-c', 'safe.directory=' + Path.cwd().as_posix(), 'show', source]
+    exec(compile(subprocess.check_output(args), source, 'exec'), vars(module))
+"""
+    if interrupted:
+        prefix += "entry.ownership.finalize_release = lambda *args: os._exit(73)\n"
+    result = wrapper(root, trigger=trigger, prefix=prefix + "raise SystemExit(entry.main())")
+    assert result.returncode == (73 if interrupted else 0), result.stdout + result.stderr
+    previous = owner(root)
+    before = snapshot(root)
+    if interrupted:
+        assert previous["state"] == "HOLD"
+        with pytest.raises(own.OwnershipError, match="RELEASE_PROOF_INVALID"):
+            own.reconcile_release(root, SID, 1, previous["receipt_identity"])
+        assert snapshot(root) == before
+        return
+    assert_released(root, 1)
+    assert read(root / own._receipt_relative(previous))["trigger_mode"] == trigger
+    assert own.reconcile_release(root, SID, 1, previous["receipt_identity"])["status"] == "ALREADY_RELEASED"
+    assert snapshot(root) == before
+    write_session_envelope("next-session", root, provider="codex", bound_consumer_root=root)
+    prepare(root, sid="next-session", checks="NONE")
+    assert owner(root)["session_id"] == "next-session" and owner(root)["generation"] == 2
 
 
 @pytest.mark.parametrize("agent", ["codex", "copilot"])
