@@ -129,13 +129,16 @@ def _start_codex_session(root: Path, sid: str = "session-360") -> None:
 
 def _prepare_candidate(root: Path, sid: str = "session-360") -> subprocess.CompletedProcess:
     fw = root / SUBMODULE
+    # The consumer checks a file. It has no pytest run or test report of its own.
+    assert (root / "evidence.txt").read_text(encoding="utf-8") == "ok\n"
+    check = "Path.read_text evidence.txt"
     payload = {
         "task_intent": "Verify framework binding symmetry",
         "work_summary": "Checked evidence.txt under locked framework.",
-        "tools_used": ["pytest evidence.txt"],
+        "tools_used": [check],
         "artifacts_referenced": ["evidence.txt"],
         "open_risks": [],
-        "checks_run": "pytest evidence.txt",
+        "checks_run": check,
         "not_done": "NONE",
         "recommended_memory_update": "NO_UPDATE",
     }
