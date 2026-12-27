@@ -623,7 +623,7 @@ _CODEX_CHECK_TOKEN = re.compile(
     r"""|(?P<path>[^\s"'`<>|;&]+))?"""
     r"""|\|[ \t]*(?P<ps_sink>out-file|tee-object|set-content)(?=$|[\s<>|;&]|\.(?=\s|$))"""
     r"""(?P<ps_args>(?:"[^"\r\n]*"|'[^'\r\n]*'|(?!\.(?=\s|$))[^<>|;&\r\n])*)"""
-    r"""|(?P<boundary>\.(?=\s|$)|[;\r\n]|\|\|?|&&)""", re.I,
+    r"""|(?P<boundary>(?<![\s/.])\.(?=\s|$)|[;\r\n]|\|\|?|&&)""", re.I,
 )
 
 
