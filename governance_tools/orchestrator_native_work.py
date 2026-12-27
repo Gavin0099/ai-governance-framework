@@ -425,7 +425,7 @@ def _native_result(
 def _dispatch(
     cwd: Path, prompt: str, *, tier: str, profile: str, task_kind: str,
     excluded_sessions: Collection[str], accept: Callable[[dict], str | dict], result_key: str,
-    output_limit: int, timeout: int = _CODEX_TIMEOUT,
+    output_limit: int, timeout: int = _CODEX_TIMEOUT, allow_same_tier_retry: bool = True,
 ) -> dict:
     if tier not in ("T2", "T3"):
         raise ValueError("native implementation and review require an approved T2 or T3 route")
@@ -452,6 +452,7 @@ def _dispatch(
         requested_profile=profile, strict_profile=True, available_profiles=(profile,),
         codex_sessions_root=(cwd / codex_home / "sessions") if codex_home else None,
         acceptance_check=acceptance_check, max_escalations=0, codex_timeout=timeout,
+        allow_same_tier_retry=allow_same_tier_retry,
     )
     if audit["status"] == "COMPLETED" and accepted:
         return {"status": "COMPLETED", "reason": None, "audit": audit, **accepted}
@@ -466,7 +467,7 @@ def _dispatch(
 def request_patch(
     *, cwd: Path, task_id: str, task: str, tier: str, profile: str,
     allowed_paths: Sequence[str], excluded_sessions: Collection[str] = (),
-    exclusions: Sequence[str] = (), timeout: int = _CODEX_TIMEOUT,
+    exclusions: Sequence[str] = (), timeout: int = _CODEX_TIMEOUT, allow_same_tier_retry: bool = True,
 ) -> dict:
     """Ask a fresh read-only Codex worker for a candidate patch to allowed files."""
     task_id = _bounded_text(task_id, "task identity", 128)
@@ -538,6 +539,7 @@ def request_patch(
         cwd, prompt, tier=tier, profile=profile, task_kind="implementation",
         excluded_sessions=excluded_sessions, accept=accept,
         result_key="proposal", output_limit=_MAX_PATCH_BYTES * 2, timeout=timeout,
+        allow_same_tier_retry=allow_same_tier_retry,
     )
     proposal = result.pop("proposal")
     result.update({key: proposal[key] if proposal is not None else None
@@ -549,6 +551,7 @@ def request_patch(
 def review_patch(
     *, cwd: Path, task_id: str, task: str, tier: str, profile: str, target: str, patch: str,
     evidence_refs: Sequence[str], excluded_sessions: Collection[str], evidence_text: Mapping[str, str] | None = None,
+    allow_same_tier_retry: bool = True,
 ) -> dict:
     """Review the frozen UTF-8 patch and evidence through a distinct read-only session."""
     cwd = Path(cwd).resolve(strict=True)
@@ -582,5 +585,5 @@ def review_patch(
     return _dispatch(
         cwd, prompt, tier=tier, profile=profile, task_kind="review",
         excluded_sessions=excluded_sessions, accept=lambda payload: _review(payload, task_id, target, references),
-        result_key="review", output_limit=_MAX_REVIEW_BYTES,
+        result_key="review", output_limit=_MAX_REVIEW_BYTES, allow_same_tier_retry=allow_same_tier_retry,
     )

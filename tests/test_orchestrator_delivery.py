@@ -96,12 +96,13 @@ def make_plan(product, repair=False, *, parallel=False, repair_on_test_failure=F
     )
 
 
-def advance(product, packet, *, allow_repair=False, paths=("counter.txt",)):
+def advance(product, packet, *, allow_repair=False, paths=("counter.txt",), **callbacks):
     root, candidate, head = product
     return delivery.advance_delivery(
         Path(packet["task_packet"]), repo_root=root, worktree=candidate, expected_head=head,
         approved_packet_sha256=packet["packet_sha256"], approved_paths=paths,
         approved_profiles=("gpt-6.1-terra",), test_files=("test_counter.py",), allow_repair=allow_repair,
+        **callbacks,
     )
 
 
@@ -428,6 +429,48 @@ def test_product_assertions_repair_once_and_retest_before_independent_review(pro
         assert receipt["unqualified_test_runs"][0]["status"] != "COMPLETED"
     assert result["review"]["candidate_for_commit"] == (case == "fixed")
     assert advance(product, plan, allow_repair=True) == result
+
+
+@pytest.mark.parametrize("stage", ["implement", "review", "correct"])
+def test_model_launches_do_not_retry_inside_a_single_budget_debit(product, monkeypatch, stage):
+    from governance_tools import model_select_dispatch as dispatcher
+
+    plan = make_plan(product, repair=stage == "correct", repair_on_test_failure=stage == "correct")
+    events, launches = [], []
+    request_patch = delivery.request_patch
+
+    def debit():
+        events.append("debit")
+        return True
+
+    def guard():
+        events.append("guard")
+        return True
+
+    def launch(*args, **kwargs):
+        launches.append(events[-2:])
+        events.append("launch")
+        return {"rc": 1, "stderr": "ECONNRESET"}
+
+    def implement(**kwargs):
+        if stage == "implement" or "verified product test failures" in kwargs["task"]:
+            return request_patch(**kwargs)
+        return native_completed("implementer", patch=patch(1, 0 if stage == "correct" else 2))
+
+    def sandbox(_cwd, git_exe, command=None, **_kwargs):
+        return command if command is not None else [git_exe, "rev-parse", "HEAD"]
+
+    monkeypatch.setenv("MODEL_SELECT_CODEX_BIN", "codex-worker-fixture")
+    monkeypatch.setattr(dispatcher, "_live_executor", launch)
+    monkeypatch.setattr(delivery, "request_patch", implement)
+    monkeypatch.setattr(delivery, "_sandbox", sandbox)
+    result = advance(product, plan, allow_repair=stage == "correct", before_model=debit, dispatch_guard=guard)
+    assert launches == [["debit", "guard"]]
+    attempt = next(row for row in result["advance"]["attempts"] if row["stage"] == stage)
+    assert attempt["status"] == "HOLD"
+    receipt = json.loads((product[0] / attempt["evidence_ref"]).read_bytes())
+    native_attempt, = receipt["native"]["audit"]["attempts"]
+    assert native_attempt["failure_class"] == "transient"
 
 
 def test_unowned_changes_and_unapproved_repair_fail_before_a_worker_starts(product):

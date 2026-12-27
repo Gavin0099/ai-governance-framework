@@ -38,6 +38,7 @@ class Delivery:
     test: str
     profile: str
     before_model: Callable[[], bool]
+    admission: O300
 
     def ready(self, repo, task, session):
         from governance_tools import orchestrator_delivery as delivery
@@ -56,9 +57,12 @@ class Delivery:
             return False
         delivery._validate_graph(routing, {self.path}, True)
         state = delivery._read_state(self.packet.parent.joinpath(*status._relative_parts(routing["run_state"])))
-        return (state["main"]["thread_id"] == session and not state.get("dispatches")
-                and not state.get("advance") and _git_root(self.worktree) == self.worktree
-                and delivery._git(self.worktree, "rev-parse", "--verify", "HEAD").strip() == self.head)
+        if (state["main"]["thread_id"] != session or state.get("dispatches")
+                or state.get("advance") or _git_root(self.worktree) != self.worktree
+                or delivery._git(self.worktree, "rev-parse", "--verify", "HEAD").strip() != self.head):
+            return False
+        admitted = self.admission.admit(task, self.packet)
+        return admitted.get("allowed") is True and admitted.get("decision") == "finish"
 
     def run(self, repo, guard):
         from governance_tools.orchestrator_delivery import advance_delivery
@@ -67,7 +71,7 @@ class Delivery:
             self.packet, repo_root=repo, worktree=self.worktree, expected_head=self.head,
             approved_packet_sha256=self.digest, approved_paths=(self.path,),
             approved_profiles=(self.profile,), test_files=(self.test,), allow_repair=True,
-            dispatch_guard=guard, before_model=self.before_model,
+            dispatch_guard=guard, before_model=self.before_model, o300=self.admission,
         )
 
 

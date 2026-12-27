@@ -285,6 +285,56 @@ def test_pytest_text_error_summary_never_reserves(root, tail):
     assert_rejected(root)
 
 
+@pytest.mark.parametrize("tail", [
+    "ERROR: file or directory not found: missing.py\n\nno tests ran in 0.00s\n",
+    "3 passed in 0.03s\n",
+], ids=["fatal-diagnostic", "second-summary"])
+def test_pytest_text_rejects_appended_invocation(root, tail):
+    ref = "test-results/pytest.log"
+    report = record(root, ref, text=True)
+    with report.open("a", encoding="utf-8") as stream:
+        stream.write(tail)
+    assert read(root / LATEST) == ingest_test_results(report, "pytest-text")
+    prepare(root, ref, checks="External tester ran pytest. See pytest.log.")
+    assert_rejected(root)
+
+
+def test_pytest_text_accepts_a_single_long_summary_with_warnings(root):
+    ref = "test-results/pytest.log"
+    report = record(root, ref, text=True)
+    lines = report.read_text(encoding="utf-8").splitlines()
+    lines[-1] = "====== 3 passed, 1 warning in 65.10s (0:01:05) ======"
+    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert read(root / LATEST) == ingest_test_results(report, "pytest-text")
+    prepare(root, ref, checks="External tester ran pytest. See pytest.log.")
+    result = wrapper(root)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert_released(root, 1)
+
+
+@pytest.mark.parametrize("form", [
+    "dot-relative", "absolute",
+    pytest.param("windows-case", marks=pytest.mark.skipif(os.name != "nt", reason="Windows path semantics")),
+    "outside-root", "different-file",
+])
+def test_explicit_junit_path_resolves_to_the_referenced_report(root, form):
+    report = record(root)
+    declared = {
+        "dot-relative": "./" + XML,
+        "absolute": report.as_posix(),
+        "windows-case": report.as_posix().swapcase(),
+        "outside-root": (root.parent / XML).as_posix(),
+        "different-file": (root / "archive" / report.name).as_posix(),
+    }[form]
+    prepare(root, checks=f'External tester ran pytest --junitxml={declared}')
+    if form in {"outside-root", "different-file"}:
+        assert_rejected(root)
+    else:
+        result = wrapper(root)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert_released(root, 1)
+
+
 @pytest.mark.parametrize(("ref", "quote"), [
     ("test-results/chain release.1.xml", '"'), ("test-results/run 2.log", '"'),
     ("test-results/release 3.xml", ""),
@@ -551,3 +601,27 @@ def test_unknown_direct_trigger_cannot_bypass_test_verification_on_restart(root)
     prepare(root, "archive/chain.xml")
     assert_rejected(root, trigger=None)
     assert_rejected(root, trigger="unknown")
+
+
+@pytest.mark.parametrize("agent", ["codex", "copilot"])
+def test_prepared_codex_pytest_claim_cannot_use_synthetic_trigger(root, agent):
+    record(root)
+    prepare(root)
+    (root / LATEST).unlink()
+    assert_rejected(root, agent=agent, trigger="synthetic_smoke")
+
+
+def test_unpinned_synthetic_receipt_cannot_release_prepared_codex_claim(root):
+    record(root)
+    prepare(root)
+    result = wrapper(root, prefix=CRASH_AFTER_RECEIPT)
+    assert result.returncode == 73
+    held = owner(root)
+    receipt = root / own._receipt_relative(held)
+    receipt.write_bytes(own._bytes({**read(receipt), "trigger_mode": "synthetic_smoke"}))
+    # A receipt issued through the old synthetic path did not pin its digest.
+    (root / own.AREA / "owner.json").write_bytes(own._bytes({**held, "receipt_sha256": None}))
+    before = snapshot(root)
+    with pytest.raises(own.OwnershipError, match="RELEASE_PROOF_INVALID"):
+        own.reconcile_release(root, SID, 1, held["receipt_identity"])
+    assert snapshot(root) == before

@@ -721,12 +721,11 @@ def _run_protected_closeout_with_lease(
         or (trigger_mode == "wrapper" and lease.verified_handoff is None)
     ):
         _verify_codex_stop_tool_claims(lease, session_id, candidate)
-    if (trigger_mode in {"wrapper", "native_hook", "unknown"} and lease.verified_handoff is None
-            and candidate is not None
+    if (lease.verified_handoff is None and candidate is not None
             and (ownership.read_session_envelope(session_id, project_root) or {}).get("provider") == "codex"):
         owner = ownership._matching(lease, session_id, generation)
         if owner["state"] == "OWNED" and ownership._codex_pytest_claim(project_root):
-            ownership._require(trigger_mode != "unknown", "CODEX_TEST_TRIGGER_UNKNOWN",
+            ownership._require(trigger_mode in {"wrapper", "native_hook"}, "CODEX_TEST_TRIGGER_UNKNOWN",
                                "explicit wrapper or native_hook required for a test claim")
             ownership._require(agent_id.strip().lower() == "codex", "CODEX_IDENTITY_NOT_ROOT_BOUND")
             lease.codex_test_inputs = ownership._codex_test_inputs(lease, owner, candidate)

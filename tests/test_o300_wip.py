@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from governance_tools import orchestrator_dispatch as dispatch, plan_current_state as current
+from governance_tools import orchestrator_delivery as delivery, orchestrator_status as status
+from governance_tools.codex_stop_controller import Delivery
 from governance_tools.orchestrator_status import advance
 from tests.test_orchestrator_batch_status import make_packet
 from tests.test_orchestrator_delivery import make_plan, product
@@ -73,6 +75,30 @@ def test_one_allows_next_qualified_candidate(sources, tmp_path):
     result = run(make_packet(tmp_path / "new", "O300-new"), REQUEST)
     assert result["wip"]["global"] == 1
     assert result["advance"]["attempts"]
+
+
+@pytest.mark.parametrize("exact", [True, False], ids=["exact-packet", "different-packet"])
+def test_stop_delivery_requires_exact_finish_admission(product, monkeypatch, exact):
+    root, worktree, head = product
+    plan = make_plan(product)
+    packet = Path(plan["task_packet"])
+    task = "counter-improvement"
+    other = packet.with_name("other-packet.md")
+    other.write_bytes(packet.read_bytes())
+    admission = current.O300(finish=task, units=(f"{task}={packet if exact else other}",),
+                             qualified_by="approved fixture")
+    monkeypatch.setattr(current.O300, "observe", lambda *_args, **_kwargs: {"global": "UNKNOWN"})
+    monkeypatch.setattr(status, "_governed_worktree", lambda _: True)
+    monkeypatch.setattr(delivery, "request_patch", lambda **_: {
+        "status": "HOLD", "reason": "fixture stopped before a model launch",
+    })
+    check = Delivery(packet, plan["packet_sha256"], head, worktree, "counter.txt",
+                     "test_counter.py", "gpt-6.1-terra", before_model=lambda: True, admission=admission)
+    assert check.ready(root, task, "main-thread") is exact
+    if exact:
+        result = check.run(root, lambda: True)
+        assert result["wip"]["decision"] == "finish"
+        assert result["advance"]["attempts"][0]["stage"] == "implement"
 
 
 def test_taipei_morning_start_requires_capacity_and_authority(sources, taipei_plan, tmp_path):

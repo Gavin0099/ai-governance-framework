@@ -1103,6 +1103,9 @@ def advance_delivery(
                 task = route["task"] + "\n" + done
                 common = {"cwd": worktree, "task_id": task_id, "task": task, "tier": route["tier"],
                           "profile": profile["model"], "excluded_sessions": tuple(sorted(excluded))}
+                if before_model is not None or dispatch_guard is not None:
+                    # Delivery owns retries when each launch needs a fresh debit or admission check.
+                    common["allow_same_tier_retry"] = False
                 if operation == "implement_patch":
                     if has_memory_delivery_opt_in(root, "codex"):
                         context = build_memory_delivery(root, task_paths=route["write_paths"])

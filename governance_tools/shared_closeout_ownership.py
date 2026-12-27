@@ -613,7 +613,8 @@ _CODEX_REPORT_MENTION = re.compile(
 )
 
 
-def _matches_codex_report(checks: str, relative: Path) -> bool:
+def _matches_codex_report(checks: str, root: Path, report: Path) -> bool:
+    relative = report.relative_to(root)
     names = {relative.name, relative.as_posix()}
     start = 0
     for mention in _CODEX_REPORT_MENTION.finditer(checks):
@@ -622,10 +623,16 @@ def _matches_codex_report(checks: str, relative: Path) -> bool:
         # Quotes and explicit introductions delimit the whole filename.
         # In ordinary prose a prefix can be skipped only if it contains no path.
         reference = re.split(r"\.\s+|[;\r\n]", fragment)[-1]
-        marker = re.search(r"(?:^|\s)(?:see\s+|--junit-?xml(?:\s+|=))(.+)\Z", fragment, re.I)
-        declared = mention[2] or (marker[1] if marker else None)
+        marker = re.search(r"(?:^|\s)(?:see\s+|(--junit-?xml)(?:\s+|=))(.+)\Z", fragment, re.I)
+        declared = mention[2] or (marker[2] if marker else None)
         if declared is not None:
-            if declared not in names:
+            # A prose basename is shorthand for a referenced artifact. The
+            # pytest option and any path with directories are root-relative.
+            if (not (marker and marker[1]) and "/" not in declared
+                    and Path(declared) == Path(relative.name)):
+                continue
+            resolved = (root / declared).resolve()
+            if not resolved.is_relative_to(root) or resolved != report:
                 return False
         elif not any(re.fullmatch(r"(?:[^/]*[\s=(,;:\[])?" + re.escape(name), reference)
                      for name in names):
@@ -665,19 +672,25 @@ def _codex_test_inputs(lease: Lease, owner: dict, candidate: dict) -> _CodexTest
         checks = clf["fields"]["CHECKS_RUN"].replace("\\", "/")
         suffixes = (".xml",) if kind == "junit-xml" else (".txt", ".log", ".out")
         reports = [p for p in refs if p.suffix.lower() in suffixes and p.is_file()
-                   and _matches_codex_report(checks, p.relative_to(root))]
+                   and _matches_codex_report(checks, root, p)]
         _require(len(reports) == 1,
                  "CODEX_TEST_EVIDENCE_INVALID", "reference the tester's matching report")
         report = reports[0]
         if kind == "pytest-text":
             # The generic ingestor does not count summary-only collection/setup errors.
             text = report.read_text(encoding="utf-8")
-            # Ignore BOM and ANSI colors only for the error check, not for ingestion.
+            # Ignore BOM and ANSI colors for diagnostic and summary detection.
             plain = re.sub(r"\ufeff|\x1b\[[0-9;:]*m", "", text)
             errors = re.search(r"^[ =\t]*(?:\d+[ \t]+\w+,[ \t]*)*[1-9]\d*[ \t]+errors?\b",
                                plain, re.I | re.M)
-            _require(not errors,
-                     "CODEX_TEST_EVIDENCE_INVALID", "pytest reported errors")
+            fatal = re.search(r"^[ \t]*(?:ERROR:|INTERNALERROR[>:]|ImportError while loading conftest\b)",
+                              plain, re.I | re.M)
+            summaries = re.findall(
+                r"^[ =\t]*(?:no tests ran|\d+ \w+(?:, \d+ \w+)*) in \d+(?:\.\d+)?s"
+                r"(?: \(\d+:\d{2}:\d{2}\))?[ =\t]*$", plain, re.I | re.M,
+            )
+            _require(not (errors or fatal) and len(summaries) <= 1,
+                     "CODEX_TEST_EVIDENCE_INVALID", "pytest errors or multiple summaries")
             ingested = ingest_pytest_text(text)
         else:
             ingested = ingest_test_results(report, kind)
@@ -693,23 +706,23 @@ def _codex_test_inputs(lease: Lease, owner: dict, candidate: dict) -> _CodexTest
 
 
 def _require_codex_test_proof(lease: Lease, o: dict, receipt: dict) -> None:
-    """Shared publication and recovery check, restricted to direct Codex test claims."""
+    """Require direct test proof for Codex claims at publication and recovery."""
     root, sid = _lease(lease), o["session_id"]
-    direct = receipt["trigger_mode"] in {"wrapper", "native_hook"}
+    trigger = receipt["trigger_mode"]
+    agent = receipt["agent_id"].strip().lower()
+    direct = trigger in {"wrapper", "native_hook"}
     if lease.codex_test_inputs is not None:
-        _require(direct and receipt["agent_id"].strip().lower() == "codex",
+        _require(direct and agent == "codex",
                  "RELEASE_PROOF_INVALID", "Codex closeout trigger changed")
-    if not direct and receipt["trigger_mode"] != "unknown":
-        return
     provider = (read_session_envelope(sid, root) or {}).get("provider")
-    if (provider != "codex" and receipt["agent_id"].strip().lower() != "codex") or (
+    if (provider != "codex" and not (agent == "codex" and (direct or trigger == "unknown"))) or (
         receipt["entrypoint"] == "governance_tools.closeout_handoff"
         and _closeout_request_slot(root, sid).is_file()
     ):
         return
     if not _codex_pytest_claim(root):
         return
-    _require(direct and provider == receipt["agent_id"].strip().lower() == "codex"
+    _require(direct and provider == agent == "codex"
              and receipt.get("hook_outcome") == {"ok": True, "gate_blocked": False, "errors": []}
              and receipt.get("linked_head_commit"), "RELEASE_PROOF_INVALID", "Codex hook or identity")
     prepared = _json(_path(root, o["candidate_identity"]["relative_path"]))
