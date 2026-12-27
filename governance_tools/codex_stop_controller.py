@@ -43,7 +43,8 @@ class Delivery:
     def ready(self, repo, task, session):
         from governance_tools import orchestrator_delivery as delivery
 
-        if (not self.packet.is_relative_to(repo / "memory")
+        if (not callable(self.before_model)
+                or not self.packet.is_relative_to(repo / "memory")
                 or self.packet.resolve(strict=True) != self.packet
                 or self.worktree.resolve(strict=True) != self.worktree
                 or self.worktree == repo or self.test.casefold() == self.path.casefold()):

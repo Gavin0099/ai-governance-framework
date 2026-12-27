@@ -389,6 +389,54 @@ def test_explicit_junit_option_accepts_quoted_nonstandard_report_suffix(root):
     assert_released(root, 1)
 
 
+@pytest.mark.parametrize("text, outputs, accepted", [
+    pytest.param(False, "--junitxml={xml} > {console}", True, id="xml-with-console"),
+    pytest.param(True, "--junit-xml {xml} > {console}", True, id="console-with-xml"),
+    pytest.param(False, "> {xml}", False, id="console-target-is-not-xml"),
+    pytest.param(True, "--junitxml={console}", False, id="xml-target-is-not-console"),
+])
+def test_report_targets_bind_only_the_ingested_kind(root, text, outputs, accepted):
+    xml, console = "test-results/current.xml", "test-results/console.log"
+    ref = console if text else xml
+    record(root, ref, text=text)
+    prepare(root, ref, checks="External tester ran pytest " + outputs.format(xml=xml, console=console))
+    if accepted:
+        result = wrapper(root)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert_released(root, 1)
+    else:
+        assert_rejected(root)
+
+
+@pytest.mark.parametrize("sink, accepted", [
+    pytest.param('OuT-FiLe -Encoding utf8 -FilePath "{current}"', True, id="out-file-encoding-first"),
+    pytest.param('Out-File -FilePath "{current}" -Encoding utf8', True, id="out-file-path-first"),
+    pytest.param('Out-File "{current}" -Encoding utf8', True, id="out-file-positional"),
+    pytest.param('tEe-ObJeCt -FilePath "{current}"', True, id="tee-object"),
+    pytest.param('sEt-CoNtEnT -Path "{current}"', True, id="set-content"),
+    pytest.param('Tee-Object "{current}"', True, id="tee-object-positional"),
+    pytest.param('Set-Content "{current}"', True, id="set-content-positional"),
+    pytest.param('Out-File -Encoding utf8 test-results/new.report', False, id="out-file-stale-log"),
+    pytest.param('Tee-Object -FilePath test-results/new.report', False, id="tee-object-stale-log"),
+    pytest.param('Set-Content -Path test-results/new.report', False, id="set-content-stale-log"),
+    pytest.param('Out-File -Encoding utf8', False, id="out-file-missing-path"),
+    pytest.param('Set-Content -Path', False, id="set-content-missing-path"),
+    pytest.param('Tee-Object -FilePath $report', False, id="tee-object-unresolved-path"),
+])
+def test_powershell_console_sink_binds_the_ingested_report(root, sink, accepted):
+    ref = "test-results/current report.log"
+    record(root, ref, text=True)
+    # Explicit output paths can use a suffix that the prose matcher would ignore.
+    (root / "test-results/new.report").write_text("1 passed in 0.01s\n", encoding="utf-8")
+    prepare(root, ref, checks=f'External tester ran `pytest | {sink.format(current=ref)}`')
+    if accepted:
+        result = wrapper(root)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert_released(root, 1)
+    else:
+        assert_rejected(root)
+
+
 @pytest.mark.parametrize("command", [
     "`pytest > test-results/pytest.log`",
     '"pytest >> \'test-results/pytest.log\'"',
@@ -671,12 +719,17 @@ def test_unknown_direct_trigger_cannot_bypass_test_verification_on_restart(root)
     assert_rejected(root, trigger="unknown")
 
 
-@pytest.mark.parametrize("trigger, interrupted", [
-    ("unknown", False), ("synthetic_smoke", False), ("unknown", True),
+@pytest.mark.parametrize("trigger, interrupted, blocked", [
+    ("unknown", False, False), ("synthetic_smoke", False, False), ("unknown", True, False),
+    pytest.param("wrapper", False, True, id="wrapper-finalized-with-blocked-gate"),
+    pytest.param("wrapper", True, True, id="wrapper-held-with-blocked-gate"),
 ])
-def test_base_codex_receipt_requires_finalized_owner_for_upgrade_compatibility(root, trigger, interrupted):
+def test_base_codex_receipt_requires_finalized_owner_for_upgrade_compatibility(root, trigger, interrupted, blocked):
     record(root)
+    if blocked:
+        (root / LATEST).unlink()
     prepare(root)
+    assert own._codex_pytest_claim(root)
     # Replay the base writers against this same disposable repository.
     prefix = """
 import os
@@ -693,6 +746,10 @@ for module in (entry.ownership, entry):
     result = wrapper(root, trigger=trigger, prefix=prefix + "raise SystemExit(entry.main())")
     assert result.returncode == (73 if interrupted else 0), result.stdout + result.stderr
     previous = owner(root)
+    receipt_path = root / own._receipt_relative(previous)
+    receipt = read(receipt_path)
+    assert receipt["trigger_mode"] == trigger
+    assert receipt["hook_outcome"]["gate_blocked"] is blocked
     before = snapshot(root)
     if interrupted:
         assert previous["state"] == "HOLD"
@@ -700,8 +757,12 @@ for module in (entry.ownership, entry):
             own.reconcile_release(root, SID, 1, previous["receipt_identity"])
         assert snapshot(root) == before
         return
-    assert_released(root, 1)
-    assert read(root / own._receipt_relative(previous))["trigger_mode"] == trigger
+    if blocked:
+        assert previous["state"] == "RELEASED" and previous["generation"] == 1
+        release = read(root / own.AREA / "releases/1.json")
+        assert previous["receipt_sha256"] == release["receipt_sha256"] == digest(receipt_path.read_bytes())
+    else:
+        assert_released(root, 1)
     assert own.reconcile_release(root, SID, 1, previous["receipt_identity"])["status"] == "ALREADY_RELEASED"
     assert snapshot(root) == before
     write_session_envelope("next-session", root, provider="codex", bound_consumer_root=root)

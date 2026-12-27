@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import threading
 from typing import Any
 import uuid
@@ -615,15 +616,47 @@ _CODEX_REPORT_MENTION = re.compile(
 _CODEX_CHECK_TOKEN = re.compile(
     r"""(?P<quote>["'\x60])(?P<quoted>[^\r\n]*?)(?P=quote)"""
     r"""|(?P<pytest>(?<![\w.-])pytest(?:\.exe)?)(?=$|[\s>|;"'\x60]|\.(?=\s|$))"""
-    r"""|(?P<output>(?<![\w-])--junit-?xml(?:=|[ \t]+|$)|\|[ \t]*tee\b[ \t]*(?:-a[ \t]+)?"""
+    r"""|(?P<output>(?P<xml>(?<![\w-])--junit-?xml(?:=|[ \t]+|$))"""
+    r"""|\|[ \t]*tee(?![\w-])[ \t]*(?:-a[ \t]+)?"""
     r"""|(?<!>)>>?(?![>&])[ \t]*)"""
     r"""(?:(?P<path_quote>["'\x60])(?P<quoted_path>[^\r\n]*?)(?P=path_quote)"""
     r"""|(?P<path>[^\s"'`<>|;&]+))?"""
+    r"""|\|[ \t]*(?P<ps_sink>out-file|tee-object|set-content)(?=$|[\s<>|;&]|\.(?=\s|$))"""
+    r"""(?P<ps_args>(?:"[^"\r\n]*"|'[^'\r\n]*'|(?!\.(?=\s|$))[^<>|;&\r\n])*)"""
     r"""|(?P<boundary>\.(?=\s|$)|[;\r\n]|\|\|?|&&)""", re.I,
 )
 
 
-def _pytest_report_targets(checks: str) -> tuple[list[str], str]:
+def _powershell_sink_path(sink: str, arguments: str) -> str:
+    """Read one literal path from the supported PowerShell sink arguments."""
+    try:
+        args = iter(shlex.split(arguments, posix=False))
+    except ValueError:
+        return ""
+    path_option = "-path" if sink == "set-content" else "-filepath"
+    path = ""
+    encoding_seen = False
+    for arg in args:
+        option = arg.casefold()
+        if option == "-encoding" and sink == "out-file" and not encoding_seen:
+            encoding = next(args, "")
+            if not encoding or encoding.startswith("-"):
+                return ""
+            encoding_seen = True
+            continue
+        value = next(args, "") if option == path_option else arg
+        if path or not value or value.startswith("-"):
+            return ""
+        if value.startswith("'"):
+            path = value[1:-1]
+        elif "$" not in value and "`" not in value:
+            path = value.strip('"')
+        if not path or any(char in path for char in "*?[]"):
+            return ""
+    return path
+
+
+def _pytest_report_targets(checks: str) -> tuple[list[tuple[str, str]], str]:
     """Extract explicit shell targets and leave prose references for the normal matcher."""
     targets, prose = [], []
     in_pytest = False
@@ -642,9 +675,14 @@ def _pytest_report_targets(checks: str) -> tuple[list[str], str]:
                 continue
             targets.extend(nested)
         elif in_pytest:
-            path = token["path"] or ""
-            targets.append(token["quoted_path"] if token["path_quote"] else path.removesuffix("."))
-            if path.endswith("."):
+            kind = "junit-xml" if token["xml"] else "pytest-text"
+            bare = token["path"] or ""
+            if token["ps_sink"]:
+                path = _powershell_sink_path(token["ps_sink"].casefold(), token["ps_args"])
+            else:
+                path = token["quoted_path"] if token["path_quote"] else bare.removesuffix(".")
+            targets.append((kind, path))
+            if bare.endswith("."):
                 in_pytest = False
         else:
             continue
@@ -654,11 +692,13 @@ def _pytest_report_targets(checks: str) -> tuple[list[str], str]:
     return targets, "".join(prose)
 
 
-def _matches_codex_report(checks: str, root: Path, report: Path, *, suffixes: tuple[str, ...] = ()) -> bool:
+def _matches_codex_report(checks: str, root: Path, report: Path, *, kind: str, suffixes: tuple[str, ...]) -> bool:
     targets, checks = _pytest_report_targets(checks)
-    if targets and any((root / target).resolve() != report for target in targets):
-        return False
-    if not targets and suffixes and report.suffix.lower() not in suffixes:
+    if targets:
+        paths = [path for target_kind, path in targets if target_kind == kind]
+        if not paths or any(not path for _, path in targets) or any((root / path).resolve() != report for path in paths):
+            return False
+    elif report.suffix.lower() not in suffixes:
         return False
     relative = report.relative_to(root)
     names = {relative.name, relative.as_posix()}
@@ -716,7 +756,7 @@ def _codex_test_inputs(lease: Lease, owner: dict, candidate: dict) -> _CodexTest
         _require(kind in ("junit-xml", "pytest-text"), "CODEX_TEST_EVIDENCE_INVALID", "test source")
         checks = clf["fields"]["CHECKS_RUN"].replace("\\", "/")
         suffixes = (".xml",) if kind == "junit-xml" else (".txt", ".log", ".out")
-        reports = [p for p in refs if p.is_file() and _matches_codex_report(checks, root, p, suffixes=suffixes)]
+        reports = [p for p in refs if p.is_file() and _matches_codex_report(checks, root, p, kind=kind, suffixes=suffixes)]
         _require(len(reports) == 1,
                  "CODEX_TEST_EVIDENCE_INVALID", "reference the tester's matching report")
         report = reports[0]
@@ -757,13 +797,15 @@ def _require_codex_test_proof(lease: Lease, o: dict, receipt: dict) -> None:
     trigger = receipt["trigger_mode"]
     agent = receipt["agent_id"].strip().lower()
     direct = trigger in {"wrapper", "native_hook"}
+    hook_passed = (receipt.get("hook_outcome") == {"ok": True, "gate_blocked": False, "errors": []}
+                   and bool(receipt.get("linked_head_commit")))
+    # Finalized diagnostic receipts retain their original digest-bound proof
+    # regardless of trigger. Successful direct receipts still check the chain.
+    if o["state"] == "RELEASED" and not (direct and hook_passed):
+        return
     if lease.codex_test_inputs is not None:
         _require(direct and agent == "codex",
                  "RELEASE_PROOF_INVALID", "Codex closeout trigger changed")
-    # Finalized non-direct receipts keep their original digest-bound proof.
-    # Publication and reconciliation of a HOLD still require the stricter proof.
-    if o["state"] == "RELEASED" and not direct:
-        return
     provider = (read_session_envelope(sid, root) or {}).get("provider")
     if (provider != "codex" and not (agent == "codex" and (direct or trigger == "unknown"))) or (
         receipt["entrypoint"] == "governance_tools.closeout_handoff"
@@ -772,9 +814,8 @@ def _require_codex_test_proof(lease: Lease, o: dict, receipt: dict) -> None:
         return
     if not _codex_pytest_claim(root):
         return
-    _require(direct and provider == agent == "codex"
-             and receipt.get("hook_outcome") == {"ok": True, "gate_blocked": False, "errors": []}
-             and receipt.get("linked_head_commit"), "RELEASE_PROOF_INVALID", "Codex hook or identity")
+    _require(direct and provider == agent == "codex" and hook_passed,
+             "RELEASE_PROOF_INVALID", "Codex hook or identity")
     prepared = _json(_path(root, o["candidate_identity"]["relative_path"]))
     if o["state"] != "RELEASED":
         # A later task can legitimately replace HEAD and latest.json. Only a
