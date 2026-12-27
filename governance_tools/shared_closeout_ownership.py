@@ -615,11 +615,19 @@ _CODEX_REPORT_MENTION = re.compile(
 
 def _matches_codex_report(checks: str, relative: Path) -> bool:
     names = {relative.name, relative.as_posix()}
+    start = 0
     for mention in _CODEX_REPORT_MENTION.finditer(checks):
-        if mention[2] is not None:
-            if mention[2] not in names:
+        fragment = checks[start:mention.end()]
+        start = mention.end()
+        # Quotes and explicit introductions delimit the whole filename.
+        # In ordinary prose a prefix can be skipped only if it contains no path.
+        reference = re.split(r"\.\s+|[;\r\n]", fragment)[-1]
+        marker = re.search(r"(?:^|\s)(?:see\s+|--junit-?xml(?:\s+|=))(.+)\Z", fragment, re.I)
+        declared = mention[2] or (marker[1] if marker else None)
+        if declared is not None:
+            if declared not in names:
                 return False
-        elif not any(re.search(r"(?:^|[\s=(,;:\[])" + re.escape(name) + r"\Z", checks[:mention.end()])
+        elif not any(re.fullmatch(r"(?:[^/]*[\s=(,;:\[])?" + re.escape(name), reference)
                      for name in names):
             return False
     return True
@@ -664,8 +672,10 @@ def _codex_test_inputs(lease: Lease, owner: dict, candidate: dict) -> _CodexTest
         if kind == "pytest-text":
             # The generic ingestor does not count summary-only collection/setup errors.
             text = report.read_text(encoding="utf-8")
+            # Ignore BOM and ANSI colors only for the error check, not for ingestion.
+            plain = re.sub(r"\ufeff|\x1b\[[0-9;:]*m", "", text)
             errors = re.search(r"^[ =\t]*(?:\d+[ \t]+\w+,[ \t]*)*[1-9]\d*[ \t]+errors?\b",
-                               text, re.I | re.M)
+                               plain, re.I | re.M)
             _require(not errors,
                      "CODEX_TEST_EVIDENCE_INVALID", "pytest reported errors")
             ingested = ingest_pytest_text(text)

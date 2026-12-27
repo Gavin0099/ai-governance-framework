@@ -254,7 +254,24 @@ def test_named_report_cannot_fall_back_to_a_different_passing_xml(root, named):
     assert_rejected(root)
 
 
-@pytest.mark.parametrize("tail", ["3 passed, 1 error in 0.1s", "=== 3 passed, 2 errors in 0.1s ==="])
+@pytest.mark.parametrize("checks", [
+    "External tester ran pytest. See test-results/release 3.xml.",
+    "External tester ran pytest. See archive/old test-results/3.xml.",
+    pytest.param("External tester ran pytest. See release 3.xml.", id="bare-see"),
+    pytest.param("External tester ran pytest --junitxml=release 3.xml", id="bare-junitxml"),
+])
+def test_unquoted_report_path_cannot_match_just_its_tail(root, checks):
+    ref = "test-results/3.xml"
+    record(root, ref)
+    prepare(root, ref, checks=checks)
+    assert_rejected(root)
+
+
+@pytest.mark.parametrize("tail", [
+    "3 passed, 1 error in 0.1s", "=== 3 passed, 2 errors in 0.1s ===",
+    pytest.param("\ufeff3 passed, 1 error in 0.1s", id="bom"),
+    pytest.param("\x1b[32m3 passed\x1b[0m, \x1b[1;31m1 error\x1b[0m in 0.1s", id="ansi"),
+])
 def test_pytest_text_error_summary_never_reserves(root, tail):
     # The generic ingestor counts passed/failed/skipped, but not summary-only errors.
     ref = "test-results/pytest.log"
