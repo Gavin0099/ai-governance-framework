@@ -394,6 +394,9 @@ def test_explicit_junit_option_accepts_quoted_nonstandard_report_suffix(root):
     pytest.param(True, "--junit-xml {xml} > {console}", True, id="console-with-xml"),
     pytest.param(False, "> {xml}", False, id="console-target-is-not-xml"),
     pytest.param(True, "--junitxml={console}", False, id="xml-target-is-not-console"),
+    pytest.param(True, "-q 2>> {console}", False, id="stderr-is-not-the-console-report"),
+    pytest.param(True, "-q > {console} 2> test-results/errors.log", True, id="console-with-stderr"),
+    pytest.param(True, "-q 1> {console} 2>&1", True, id="merged-streams"),
 ])
 def test_report_targets_bind_only_the_ingested_kind(root, text, outputs, accepted):
     xml, console = "test-results/current.xml", "test-results/console.log"

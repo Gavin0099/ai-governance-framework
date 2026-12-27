@@ -618,7 +618,7 @@ _CODEX_CHECK_TOKEN = re.compile(
     r"""|(?P<pytest>(?<![\w.-])pytest(?:\.exe)?)(?=$|[\s>|;"'\x60]|\.(?=\s|$))"""
     r"""|(?P<output>(?P<xml>(?<![\w-])--junit-?xml(?:=|[ \t]+|$))"""
     r"""|\|[ \t]*tee(?![\w-])[ \t]*(?:-a[ \t]+)?"""
-    r"""|(?<!>)>>?(?![>&])[ \t]*)"""
+    r"""|(?P<other_stream>(?<!\w)[2-6])?(?<!>)>>?(?![>&])[ \t]*)"""
     r"""(?:(?P<path_quote>["'\x60])(?P<quoted_path>[^\r\n]*?)(?P=path_quote)"""
     r"""|(?P<path>[^\s"'`<>|;&]+))?"""
     r"""|\|[ \t]*(?P<ps_sink>out-file|tee-object|set-content)(?=$|[\s<>|;&]|\.(?=\s|$))"""
@@ -675,7 +675,7 @@ def _pytest_report_targets(checks: str) -> tuple[list[tuple[str, str]], str]:
                 continue
             targets.extend(nested)
         elif in_pytest:
-            kind = "junit-xml" if token["xml"] else "pytest-text"
+            kind = "junit-xml" if token["xml"] else "other-stream" if token["other_stream"] else "pytest-text"
             bare = token["path"] or ""
             if token["ps_sink"]:
                 path = _powershell_sink_path(token["ps_sink"].casefold(), token["ps_args"])
