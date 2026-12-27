@@ -83,12 +83,22 @@ def _digest(path: Path) -> str:
         raise OwnershipError("PAYLOAD_MISMATCH", str(path)) from exc
 
 
+@dataclass(frozen=True)
+class _CodexTestInputs:
+    session_id: str
+    generation: int
+    head: str
+    report_sha256: str
+    latest_sha256: str
+
+
 @dataclass(eq=False)
 class Lease:
     root: Path
     pid: int
     thread: int
     verified_handoff: dict | None = None
+    codex_test_inputs: _CodexTestInputs | None = None
 
 
 def _lease(lease: Lease) -> Path:
@@ -377,6 +387,11 @@ def acquire_owner(lease: Lease, session_id: str, candidate_identity: dict, text_
             _verify_release(lease, o)
         else:
             _require(o["session_id"] == session_id, "OWNER_CONFLICT")
+            if (o["state"] == "HOLD" and o["receipt_identity"] is not None
+                    and (read_session_envelope(session_id, root) or {}).get("provider") == "codex"):
+                _payloads(lease, o)
+                _require(not _codex_pytest_claim(root), "RELEASE_PROOF_INVALID",
+                         "cannot replace a reserved Codex test closeout")
         generation = o["generation"] + 1
     new = dict(schema_version="1.0", consumer_root=str(root), session_id=session_id,
                generation=generation, candidate_identity=dict(candidate_identity), text_digest=text_digest,
@@ -576,6 +591,125 @@ def _receipt_schema(data: dict) -> None:
     _require(matches(data, schema), "RELEASE_PROOF_INVALID", "receipt schema invalid")
 
 
+def _codex_pytest_claim(root: Path) -> bool:
+    """Use the hook's claim vocabulary, preserving negations and report-only mentions."""
+    from governance_tools import session_end_hook as hook
+
+    text = _path(root, TEXT).read_text(encoding="utf-8")
+    checks = hook._parse_fields(text).get("CHECKS_RUN", "")
+    # An explicit tester command can itself contain "test-results", which the
+    # hook otherwise treats as an external report mention. Do not change the
+    # hook's classification or ascribe a tool event to the controller.
+    checks = re.sub(r"\bexternal tester (?=ran |executed |invoked )", "", checks, flags=re.I)
+    return "pytest" in hook._extract_tool_names(" ".join(hook._execution_claims(checks)))
+
+
+def _codex_test_inputs(lease: Lease, owner: dict, candidate: dict) -> _CodexTestInputs:
+    """Check the owner's actual test report against the existing gate input."""
+    from xml.etree.ElementTree import ParseError
+    from governance_tools import gate_policy, quick_closeout, session_end_hook as hook
+    from governance_tools.test_result_ingestor import ingest_test_results
+    from runtime_hooks.core._canonical_closeout import _resolve_head_commit, _validate_candidate_schema
+
+    root = _lease(lease)
+    _require(_validate_candidate_schema(candidate)[0], "CODEX_CANDIDATE_BINDING_INVALID")
+    refs = [_path(root, ref) for ref in candidate["artifacts_referenced"]]
+    _require(all(p.exists() for p in refs), "CODEX_TEST_EVIDENCE_INVALID", "missing reference")
+    clf = hook.classify_closeout(_path(root, TEXT), root)
+    _require(clf["closeout_status"] == "valid" and clf["evidence_consistency"] == "consistent"
+             and not clf["per_layer_results"]["inconsistencies"]
+             and hook._assess_candidate_content_binding(clf["fields"], candidate)["status"] == "valid",
+             "CODEX_CLOSEOUT_INCONSISTENT", clf["closeout_status"])
+    latest = _path(root, hook._TEST_RESULT_ARTIFACT)
+    policy = gate_policy.load_policy(project_root=root)
+    try:
+        artifact = gate_policy.classify_artifact(latest, policy)
+        _require(not gate_policy.evaluate_gate(artifact, policy).blocked,
+                 "CODEX_TEST_EVIDENCE_INVALID", "test-result gate blocked")
+        summary, _, errors = quick_closeout._test_evidence(latest)
+        _require(summary["passed"] > 0 and summary["failed"] == 0
+                 and all(quick_closeout._COVERAGE_ERROR.fullmatch(e) for e in errors),
+                 "CODEX_TEST_EVIDENCE_INVALID", "no passing result or unresolved errors")
+        result = _json(latest)
+        kind = result.get("source")
+        _require(kind in ("junit-xml", "pytest-text"), "CODEX_TEST_EVIDENCE_INVALID", "test source")
+        checks = clf["fields"]["CHECKS_RUN"].replace("\\", "/")
+        suffixes = (".xml",) if kind == "junit-xml" else (".txt", ".log", ".out")
+        named = {name for name in hook._FILENAME_PATTERN.findall(checks)
+                 if name.lower().endswith((*suffixes, ".xml"))}
+        reports = [p for p in refs if p.suffix.lower() in suffixes and p.is_file()
+                   and named <= {p.name, p.relative_to(root).as_posix()}]
+        _require(len(reports) == 1,
+                 "CODEX_TEST_EVIDENCE_INVALID", "reference the tester's matching report")
+        report = reports[0]
+        _require(_bytes(ingest_test_results(report, kind)) == _bytes(result),
+                 "CODEX_TEST_EVIDENCE_INVALID", "test report differs from latest.json")
+    except OwnershipError:
+        raise
+    except (OSError, ValueError, TypeError, AttributeError, ParseError) as exc:
+        raise OwnershipError("CODEX_TEST_EVIDENCE_INVALID", "cannot verify test results") from exc
+    head = _resolve_head_commit(root)
+    _require(bool(head), "CODEX_CLOSEOUT_INCONSISTENT", "HEAD unavailable")
+    return _CodexTestInputs(owner["session_id"], owner["generation"], head, _digest(report), _digest(latest))
+
+
+def _require_codex_test_proof(lease: Lease, o: dict, receipt: dict) -> None:
+    """Shared publication and recovery check, restricted to direct Codex test claims."""
+    root, sid = _lease(lease), o["session_id"]
+    direct = receipt["trigger_mode"] in {"wrapper", "native_hook"}
+    if lease.codex_test_inputs is not None:
+        _require(direct and receipt["agent_id"].strip().lower() == "codex",
+                 "RELEASE_PROOF_INVALID", "Codex closeout trigger changed")
+    if not direct and receipt["trigger_mode"] != "unknown":
+        return
+    provider = (read_session_envelope(sid, root) or {}).get("provider")
+    if (provider != "codex" and receipt["agent_id"].strip().lower() != "codex") or (
+        receipt["entrypoint"] == "governance_tools.closeout_handoff"
+        and _closeout_request_slot(root, sid).is_file()
+    ):
+        return
+    if not _codex_pytest_claim(root):
+        return
+    _require(direct and provider == receipt["agent_id"].strip().lower() == "codex"
+             and receipt.get("hook_outcome") == {"ok": True, "gate_blocked": False, "errors": []}
+             and receipt.get("linked_head_commit"), "RELEASE_PROOF_INVALID", "Codex hook or identity")
+    prepared = _json(_path(root, o["candidate_identity"]["relative_path"]))
+    if o["state"] != "RELEASED":
+        # A later task can legitimately replace HEAD and latest.json. Only a
+        # still-pending publication or reconciliation depends on live inputs.
+        # R2 stores the candidate and text digests, not the raw report or
+        # latest.json digests. Re-ingesting a replacement pair on a new lease
+        # cannot prove these are the bytes checked before reservation.
+        _require(lease.codex_test_inputs is not None, "RELEASE_PROOF_INVALID",
+                 "original test evidence unavailable after interruption; retain HOLD")
+        inputs = _codex_test_inputs(lease, o, prepared)
+        _require(inputs.head == receipt["linked_head_commit"] and lease.codex_test_inputs == inputs,
+                 "RELEASE_PROOF_INVALID", "Codex closeout inputs changed")
+    base = "artifacts/runtime/"
+    canonical_path = _path(root, f"{base}closeouts/{sid}.json")
+    runtime_path = _path(root, f"{base}candidates/{sid}.json")
+    marker = _json(_path(root, f"{base}closeout-completions/{sid}.json"))
+    _require(_completion(root, sid, verify_canonical=True)
+             and marker.get("canonical_closeout_sha256") == _digest(canonical_path)
+             and {runtime_path, canonical_path} <= {_path(root, p) for p in marker["required_artifacts"]},
+             "RELEASE_PROOF_INVALID", "Codex completion chain")
+    canonical, runtime = _json(canonical_path), _json(runtime_path)
+    checks = runtime.get("checks")
+    layers = checks.get("closeout_per_layer_results") if isinstance(checks, dict) else None
+    _require(runtime.get("session_id") == canonical.get("session_id") == prepared.get("session_id") == sid
+             and runtime.get("closed_at") and runtime["closed_at"] == canonical.get("closed_at")
+             and canonical.get("closeout_status") == "valid"
+             and canonical.get("evidence_summary") == {
+                 k: prepared.get(k) for k in ("tools_used", "artifacts_referenced")}
+             and all(canonical.get(k) == prepared.get(k) for k in ("task_intent", "work_summary", "open_risks"))
+             and isinstance(layers, dict) and layers.get("inconsistencies") == []
+             and checks.get("closeout_file") == str(_path(root, TEXT))
+             and checks.get("closeout_pre_binding_status") == "eligible"
+             and checks.get("closeout_status") == "valid"
+             and checks.get("closeout_evidence_consistency") == "consistent",
+             "RELEASE_PROOF_INVALID", "Codex runtime and canonical closeout disagree")
+
+
 def publish_receipt(lease: Lease, receipt: dict) -> Path:
     _receipt_schema(receipt)
     o = _matching(lease, receipt.get("session_id", ""))
@@ -598,6 +732,13 @@ def publish_receipt(lease: Lease, receipt: dict) -> Path:
     _require(not path.exists(), "RELEASE_PROOF_INVALID", "receipt already exists")
     if o["hold_reason"] == _CANONICAL_CLOSEOUT_MISMATCH:
         _require(_completion(lease.root, o["session_id"], verify_canonical=True), "RELEASE_PROOF_INVALID")
+    _require_codex_test_proof(lease, o, receipt)
+    if lease.codex_test_inputs is not None:
+        # Pin the exact prepared bytes in R2's existing digest slot before
+        # publishing. A crash cannot turn this receipt into another trigger.
+        _require(o["receipt_sha256"] is None, "RELEASE_PROOF_INVALID")
+        o["receipt_sha256"] = hashlib.sha256(_bytes(receipt)).hexdigest()
+        _publish(lease, AREA + "/owner.json", o, replace=True)
     return _publish(lease, _receipt_relative(o), receipt)
 
 
@@ -615,6 +756,7 @@ def _receipt_proof(lease: Lease, o: dict) -> str:
     _require(o["receipt_sha256"] in (None, sha), "RELEASE_PROOF_INVALID")
     _require(_completion(lease.root, o["session_id"], verify_canonical=True),
              "RELEASE_PROOF_INVALID", "consumed session required")
+    _require_codex_test_proof(lease, o, data)
     return sha
 
 

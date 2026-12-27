@@ -1,0 +1,320 @@
+"""Opt-in, single-controller bridge for T0 checks or frozen engineering packets.
+
+The trusted launcher owns the inventory, fresh admission checks and private
+per-invocation directory. Never take approvals from hook payloads, prompts or
+packet contents. Install as the sole Stop handler for this invocation; keep
+canonical closeout at the separate confirmed session-end boundary.
+"""
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import subprocess
+from time import time
+from pathlib import Path
+from typing import Callable
+
+from governance_tools import orchestrator_status as status, shared_closeout_ownership as ownership
+from governance_tools.composed_hook import _git_environment
+from governance_tools.orchestrator_dispatch import advance_codex, _git_root
+from governance_tools.plan_current_state import O300
+
+
+@dataclass(frozen=True)
+class ActiveCheck:
+    packet: Path
+    digest: str
+    head: str
+    admission: O300
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """Launcher's immutable authority. Never derive this scope from a hook."""
+    packet: Path
+    digest: str
+    head: str
+    worktree: Path
+    path: str
+    test: str
+    profile: str
+    before_model: Callable[[], bool]
+
+    def ready(self, repo, task, session):
+        from governance_tools import orchestrator_delivery as delivery
+
+        if (not self.packet.is_relative_to(repo / "memory")
+                or self.packet.resolve(strict=True) != self.packet
+                or self.worktree.resolve(strict=True) != self.worktree
+                or self.worktree == repo or self.test.casefold() == self.path.casefold()):
+            return False
+        data = self.packet.read_bytes()
+        if sha256(data).hexdigest() != self.digest:
+            return False
+        document = data.decode("utf-8")
+        identity, routing = status._packet(document)
+        if identity != task or routing.get("depends_on_merged") or status._mission_grant_mode(document):
+            return False
+        delivery._validate_graph(routing, {self.path}, True)
+        state = delivery._read_state(self.packet.parent.joinpath(*status._relative_parts(routing["run_state"])))
+        return (state["main"]["thread_id"] == session and not state.get("dispatches")
+                and not state.get("advance") and _git_root(self.worktree) == self.worktree
+                and delivery._git(self.worktree, "rev-parse", "--verify", "HEAD").strip() == self.head)
+
+    def run(self, repo, guard):
+        from governance_tools.orchestrator_delivery import advance_delivery
+
+        return advance_delivery(
+            self.packet, repo_root=repo, worktree=self.worktree, expected_head=self.head,
+            approved_packet_sha256=self.digest, approved_paths=(self.path,),
+            approved_profiles=(self.profile,), test_files=(self.test,), allow_repair=True,
+            dispatch_guard=guard, before_model=self.before_model,
+        )
+
+
+def eligible(check, task, repo):
+    path = check.packet
+    if not path.is_relative_to(repo / "memory") or path.resolve(strict=True) != path:
+        return False
+    head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=repo,
+                          env=_git_environment(), capture_output=True, text=True, timeout=10)
+    if head.returncode or head.stdout.strip() != check.head:
+        return False
+    raw = path.read_bytes()
+    if sha256(raw).hexdigest() != check.digest:
+        return False
+    document = raw.decode("utf-8")
+    identity, routing = status._packet(document)
+    if identity != task or routing.get("depends_on_merged") or status._mission_grant_mode(document):
+        return False
+    route, = routing["routes"]
+    if (route["tier"] != "T0" or route["operation"] != "verify_git_head"
+            or route["write_paths"] or route["role"] != "tester"
+            or route["provider"] != "openai" or route["depends_on"]):
+        return False
+    selected = status.choose_route(route)
+    if selected["status"] != "SELECT" or selected["profile"]["model"] != "deterministic":
+        return False
+    state = path.parent.joinpath(*status._relative_parts(routing["run_state"]))
+    binding = {"worktree": str(repo), "head": check.head, "profiles": ["deterministic"]}
+    status._advance_state(state, task, routing, check.digest, status._dependencies([route]), binding)
+    admitted = check.admission.admit(task, path)
+    return admitted.get("allowed") is True and admitted.get("decision") == "finish"
+
+
+@dataclass
+class StopController:
+    repo: Path
+    session: str
+    request: Path
+    inventory: dict[str, ActiveCheck | Delivery]
+    permitted: Callable[[], bool]
+
+    limit: int = 1
+    expires_at: float | None = None
+    native_goal: bool | None = False
+    # Fixed mode is for single-mode fixtures only. Mixed launchers supply a
+    # fresh source, returning None when they cannot establish ownership.
+    goal_active: Callable[[], bool | None] | None = None
+    require_progress: bool = False  # enable on both ends of the private exec stream
+
+    def next_check(self, completed=()):
+        if not self.session or not self.allowed() or _git_root(self.repo) != self.repo:
+            return None
+        paths = {task: check.packet for task, check in self.inventory.items()}
+        for task, state, _ in status.inspect_inventory(paths):
+            if state != "READY" or task in completed:
+                continue
+            try:
+                check = self.inventory[task]
+                if isinstance(check, Delivery):
+                    if (self.require_progress and self.expires_at is not None and self.goal_active is not None
+                            and check.ready(self.repo, task, self.session)):
+                        return task
+                elif eligible(check, task, self.repo):
+                    return task
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+                continue
+        return None
+
+    def handle_event(self, event):
+        """Consume only the bound CLI stream. Interrupt and completion are terminal."""
+        if event.get("type") in {"turn.failed", "turn.aborted", "turn.completed", "error", "Interrupt"}:
+            self.request.with_suffix(".cancelled").touch(exist_ok=True)
+            return None
+        if (self.require_progress and event.get("type") == "item.completed"
+                and event.get("item", {}).get("type") == "agent_message"):
+            self._record_progress(event)
+            return None
+        return self.resume(event)
+
+    def _record_progress(self, event):
+        """One fresh native message per slot. Never bank extra messages for later."""
+        item = event["item"]
+        identifier = item.get("id")
+        if not isinstance(identifier, str) or not identifier.strip():
+            return
+        with ownership.execution_exclusion(self.repo) as lease:
+            rows = self._history()
+            turn = rows[0][2] if rows else event.get("turn_id")
+            if (not self._owns(lease) or len(rows) >= self.limit
+                    or any(not done for _, done, _ in rows)
+                    or not all(self._matches_stream(data, turn) for data in (event, item))):
+                return
+            token = sha256(identifier.encode()).hexdigest()
+            try:
+                self.request.with_suffix(".seen-" + token).touch(exist_ok=False)
+            except FileExistsError:
+                return
+            self.request.with_suffix(f".progress-{len(rows)}").touch()
+
+    def allowed(self):
+        if self.permitted() is not True:
+            return False
+        if self.goal_active is not None:
+            try:
+                active = self.goal_active()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                active = None
+            if active is not False:
+                # Pause/clear does not renew admission for this invocation.
+                self.request.with_suffix(".cancelled").touch(exist_ok=True)
+                return False
+        return (self.native_goal is False
+                and not self.request.with_suffix(".cancelled").exists()
+                and (self.expires_at is not None and time() < self.expires_at
+                     or self.limit == 1 and self.expires_at is None))
+
+    def _history(self):
+        """Only verified progress can open another slot. An interrupted claim stays pending."""
+        rows = []
+        for index in range(len(self.inventory)):
+            slot = self.request.with_name(f"{self.request.name}-{index}")
+            if not slot.exists():
+                break
+            try:
+                session, turn, task = json.loads(slot.read_text(encoding="utf-8"))
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Incomplete continuation ticket; reconcile Run State before restart") from exc
+            if (session != self.session or not isinstance(turn, str) or not turn.strip()
+                    or task not in self.inventory or (rows and turn != rows[0][2])):
+                raise ValueError("continuation identity changed")
+            done = slot.with_name(slot.name + ".done")
+            if not done.exists() and isinstance(self.inventory[task], Delivery):
+                done = slot.with_name(slot.name + ".held")
+            rows.append((task, done.read_text(encoding="utf-8") if done.exists() else None, turn))
+            if not done.exists():
+                break
+        return rows
+
+    def _matches_stream(self, data, turn):
+        # Legacy exec items omit these fields. Accept omissions only on the
+        # launcher's private single-turn stream, never contradictory metadata.
+        return (all(data.get(key, self.session) == self.session
+                    for key in ("session_id", "sessionId", "thread_id", "threadId"))
+                and all(data.get(key, turn) == turn for key in ("turn_id", "turnId"))
+                and all(data.get(key, "root") == "root" for key in ("agent_type", "agentType"))
+                and all(data.get(key) is None for key in ("parent_thread_id", "parentThreadId")))
+
+    def _bound(self, event, kind):
+        return (event.get("hook_event_name") == kind and event.get("session_id") == self.session
+                and bool(self.session) and bool(event.get("cwd"))
+                and Path(event["cwd"]).resolve(strict=True) == self.repo)
+
+    def _owns(self, lease):
+        owner = ownership._owner(lease)
+        return owner is None or (owner["session_id"] == self.session and owner["state"] == "OWNED")
+
+    def stop(self, event):
+        """A turn boundary never consumes a prepared session."""
+        turn = event.get("turn_id")
+        if (not self._bound(event, "Stop") or not isinstance(turn, str)
+                or not turn.strip() or not self._matches_stream(event, turn)):
+            return {}
+        with ownership.execution_exclusion(self.repo) as lease:
+            history = self._history()
+            if (not self._owns(lease) or type(self.limit) is not int or len(history) >= self.limit
+                    or (self.require_progress and not self.request.with_suffix(
+                        f".progress-{len(history)}").is_file())
+                    or event.get("stop_hook_active") is not bool(history)
+                    or any(not receipt or prior != turn for _, receipt, prior in history)):
+                return {}
+            completed = {task for task, _, _ in history}
+            task = self.next_check(completed)
+            if not task or task in completed or not self.allowed():
+                return {}
+            slot = self.request.with_name(f"{self.request.name}-{len(history)}")
+            with slot.open("x", encoding="utf-8") as stream:
+                json.dump([self.session, event["turn_id"], task], stream)
+            return {"decision": "block", "reason": "Await the controller's approved local check. Do not start tools."}
+
+    def resume(self, item):
+        """One native prompt per slot. Never retry an interrupted or refused claim."""
+        prompt = item.get("item", {})
+        if item.get("type") != "item.completed" or prompt.get("type") != "hook_prompt":
+            return None
+        identifier = prompt.get("id", "single" if self.limit == 1 else None)
+        if not isinstance(identifier, str) or not identifier:
+            return None
+        with ownership.execution_exclusion(self.repo) as lease:
+            history = self._history()
+            if (not history or history[-1][1] is not None or len(history) > self.limit
+                    or any(identifier == prior for _, prior, _ in history)
+                    or not all(self._matches_stream(data, history[-1][2]) for data in (item, prompt))
+                    or not self._owns(lease)):
+                return None
+            task = history[-1][0]
+            slot = self.request.with_name(f"{self.request.name}-{len(history)-1}")
+            try:
+                slot.with_name(slot.name + ".claimed").touch(exist_ok=False)
+            except FileExistsError:
+                return None
+            completed = {key for key, _, _ in history[:-1]}
+            if task != self.next_check(completed) or not self.allowed():
+                return None
+            check = self.inventory[task]
+            if isinstance(check, Delivery):
+                result = check.run(self.repo, self.allowed)
+                attempts = result.get("advance", {}).get("attempts", [])
+                # A local, recorded failure may yield to a peer. An uncertain
+                # dispatch or open reservation never earns another slot.
+                if (not attempts or any(row["status"] == "RESERVED" or not row.get("receipt_sha256")
+                                        for row in attempts)):
+                    return result
+                from governance_tools.orchestrator_delivery import _read_receipt
+                for row in attempts:
+                    receipt = _read_receipt(check.packet.parent / f"dispatch-{row['attempt_id']}.json",
+                                            row["receipt_sha256"])
+                    if (receipt["task_id"] != task or receipt["attempt_id"] != row["attempt_id"]
+                            or any(a.get("dispatch_uncertain")
+                                   for a in receipt.get("native", {}).get("audit", {}).get("attempts", []))):
+                        return result
+                accepted = (attempts[-1].get("review_decision") == "ACCEPT_FOR_COMMIT"
+                            and attempts[-1]["status"] == "COMPLETED")
+                mark = ".done" if accepted else ".held"
+                with slot.with_name(slot.name + mark).open("x", encoding="utf-8") as stream:
+                    stream.write(identifier)
+                return result
+            result = advance_codex(check.packet, repo_root=self.repo, expected_head=check.head,
+                                   approved_packet_sha256=check.digest, o300=check.admission)
+            attempts = result.get("advance", {}).get("attempts", [])
+            if len(attempts) == 1 and attempts[0]["status"] == "COMPLETED":
+                with slot.with_name(slot.name + ".done").open("x", encoding="utf-8") as stream:
+                    stream.write(identifier)
+            return result
+
+    def session_end(self, event, *, confirmed=False):
+        """Only the confirmed lifecycle event may call the canonical writer."""
+        from governance_tools.session_closeout_entry import _run_protected_closeout_with_lease
+
+        if (confirmed is not True or not self._bound(event, "SessionEnd")
+                or not self._matches_stream(event, event.get("turn_id"))):
+            return None
+        with ownership.execution_exclusion(self.repo) as lease:
+            self.request.with_suffix(".cancelled").touch(exist_ok=True)
+            owner = ownership._owner(lease)
+            if not owner or not self._owns(lease) or any(not done for _, done, _ in self._history()):
+                return None
+            return _run_protected_closeout_with_lease(
+                lease, session_id=self.session, agent_id="codex", trigger_mode="wrapper",
+                ledger_write_allowed=False,
+            )

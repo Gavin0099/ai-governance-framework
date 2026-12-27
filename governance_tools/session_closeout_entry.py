@@ -679,7 +679,8 @@ def _verify_codex_stop_tool_claims(
         not missing,
         "CODEX_STOP_TOOL_EVIDENCE_MISSING",
         f"{', '.join(sorted(missing))}. Reprepare in the same session with an accurate "
-        "tools_used inventory and retain actual test results in CHECKS_RUN and referenced artifacts.",
+        "tools_used inventory. Attribute external checks to their runner in CHECKS_RUN, "
+        "keep the original referenced artifacts and name the work evidence in WORK_COMPLETED.",
     )
 
 
@@ -711,8 +712,24 @@ def _run_protected_closeout_with_lease(
         _require_vscode_recovery_transcript_absent(project_root, session_id)
         recovery_options["closeout_mode"] = closeout_mode
     candidate = _verify_direct_closeout_framework_binding(lease, session_id)
-    if agent_id.strip().lower() == "codex" and trigger_mode == "native_hook":
+    lease.codex_test_inputs = None
+    # A direct wrapper has no tool event log either. Reject before reserving a
+    # receipt so the same session can append a corrected candidate. A verified
+    # handoff binds its own frozen inputs and does not supply a direct candidate.
+    if agent_id.strip().lower() == "codex" and (
+        trigger_mode == "native_hook"
+        or (trigger_mode == "wrapper" and lease.verified_handoff is None)
+    ):
         _verify_codex_stop_tool_claims(lease, session_id, candidate)
+    if (trigger_mode in {"wrapper", "native_hook", "unknown"} and lease.verified_handoff is None
+            and candidate is not None
+            and (ownership.read_session_envelope(session_id, project_root) or {}).get("provider") == "codex"):
+        owner = ownership._matching(lease, session_id, generation)
+        if owner["state"] == "OWNED" and ownership._codex_pytest_claim(project_root):
+            ownership._require(trigger_mode != "unknown", "CODEX_TEST_TRIGGER_UNKNOWN",
+                               "explicit wrapper or native_hook required for a test claim")
+            ownership._require(agent_id.strip().lower() == "codex", "CODEX_IDENTITY_NOT_ROOT_BOUND")
+            lease.codex_test_inputs = ownership._codex_test_inputs(lease, owner, candidate)
     if resume_receipt_identity is None:
         reserved = ownership.begin_closeout(lease, session_id, generation, receipt_identity=begin_receipt_identity)
     else:
@@ -738,6 +755,14 @@ def _run_protected_closeout_with_lease(
         **hook_options,
     )
     hook_outcome = _capture_hook_outcome(result, session_id)
+    if lease.codex_test_inputs is not None:
+        ownership._require(
+            result.get("closeout_status") == "valid"
+            and (result.get("closeout_classification") or {}).get("evidence_consistency") == "consistent"
+            and (result.get("per_layer_results") or {}).get("inconsistencies") == []
+            and hook_outcome == {"ok": True, "gate_blocked": False, "errors": []},
+            "RELEASE_PROOF_INVALID", "Codex closeout result is not consistent",
+        )
     if closeout_mode is not None:
         canonical = ownership._json(ownership._path(
             project_root, f"artifacts/runtime/closeouts/{session_id}.json",
@@ -1054,6 +1079,11 @@ def main() -> int:
             failure_stage="protected_closeout",
             error=str(exc),
         )
+        if lease.codex_test_inputs is not None:
+            # The reserved identity is the only receipt slot. An interruption
+            # keeps HOLD and the trigger diagnostic, never a second receipt.
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 1
         _write_closeout_receipt(
             project_root,
             agent_id=args.agent_id,

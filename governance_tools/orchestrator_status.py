@@ -1179,7 +1179,7 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 _save_advance_state(state_path, source, section, state)
 
 
-def _batch_progress(routing, state, evaluated):
+def _batch_progress(routing, state, evaluated, packet_path):
     routes = routing["routes"]
     # Manual status packets may omit write_paths. Reading them grants no write authority.
     dependencies = _dependencies([{"write_paths": [], **route} for route in routes])
@@ -1198,6 +1198,19 @@ def _batch_progress(routing, state, evaluated):
         key = _route_key(route)
         status, _ = _route_status(key, dependencies[key], by_route, observed, route, routing, selection)
         statuses.append(status)
+
+    # Keep the failed test and the bypassed first review in history. Only a
+    # fully accepted, receipt-backed correction resolves this work item.
+    if evaluated["review"].get("decision") == "ACCEPT_FOR_COMMIT":
+        for route in routes:
+            if route.get("operation") != "implement_patch" or not route.get("repair_on_test_failure"):
+                continue
+            trigger = repair_trigger(routing, route, by_route)
+            if trigger and trigger[0] == "product_test_failure":
+                from governance_tools.orchestrator_delivery import _verify_test_repair
+
+                _verify_test_repair(packet_path, routing, state, evaluated, route, trigger[1])
+                return "COMPLETED", True
 
     reserved = sum(attempt["status"] == "RESERVED" for attempt in attempts)
     if "READY" in statuses and reserved < ADVANCE_PARALLELISM:
@@ -1226,7 +1239,7 @@ def evaluate_many(paths):
             run_state = packet_path.parent / routing["run_state"]
             state = _json_block(_section(run_state, "routing observations"))
             result = evaluate(task_id, routing, state)
-            status, terminal = _batch_progress(routing, state, result)
+            status, terminal = _batch_progress(routing, state, result, packet_path)
             packets.append({**result, "task_packet": path_text, "status": status})
             counts = summary["by_status"]
             counts[status] = counts.get(status, 0) + 1

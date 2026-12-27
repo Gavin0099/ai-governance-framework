@@ -1770,6 +1770,9 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         prompt = task_description
     elif route["platform"] == "codex":
         command = [_cli("codex"), "exec", "-m", profile]
+        if os.name == "nt" and os.getenv("AGF_TRIAL_MXC") == "1":
+            command[1:1] = ["-c", "windows.sandbox=mxc"]
+            command += ["--no-subagents", "--web-search", "disabled"]
         if effort:
             command += ["-c", f"model_reasoning_effort={effort}"]
         # These features add input to every model call and are not needed by a read-only worker.

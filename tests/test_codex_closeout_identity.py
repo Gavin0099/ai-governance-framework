@@ -134,7 +134,7 @@ def test_unprepared_codex_smoke_is_not_R2_activation(repo):
     assert not (repo/'artifacts/runtime/closeout-completions/session-A.json').exists()
     assert not (repo/'artifacts/runtime/closeout-completions/session-B.json').exists()
 CALENDAR_CHECK = (
-    'python -B -m pytest -q test_calendar.py --junitxml test-results/calendar.xml '
+    'External tester ran python -B -m pytest -q test_calendar.py --junitxml test-results/calendar.xml '
     '-p no:cacheprovider; 7 passed'
 )
 
@@ -144,7 +144,7 @@ def prepare_with_tool_inventory(root, sid, version, tools_used, *, test_report=F
     fields = {**json.loads(raw), 'tools_used': tools_used}
     if test_report:
         fields['artifacts_referenced'].append('test-results/calendar.xml')
-        fields['work_summary'] = 'Inspected evidence.txt and ran the seven calendar cases.'
+        fields['work_summary'] = 'Inspected evidence.txt and the external tester report calendar.xml.'
         text = text.replace(
             f'WORK_COMPLETED: Inspected evidence.txt for {sid}'.encode(),
             f"WORK_COMPLETED: {fields['work_summary']}".encode(),
@@ -193,6 +193,45 @@ def record_pytest_report(root):
     latest = root / 'artifacts/runtime/test-results/latest.json'
     latest.parent.mkdir(parents=True)
     latest.write_text(json.dumps(normalized), encoding='utf-8')
+
+
+def test_direct_wrapper_keeps_external_results_for_same_session_correction(protected_repo):
+    root, sid = protected_repo, 'session-A'
+    start_session(root, sid)
+    record_pytest_report(root)
+    original = prepare_with_tool_inventory(root, sid, 1, ['PyTest'], test_report=True)
+    report = root / 'test-results/calendar.xml'
+    frozen = original.read_bytes(), report.read_bytes()
+    command = '', '--session-id', sid, '--trigger-mode', 'wrapper'
+    before = snapshot(root)
+
+    # A test report does not establish a tool call by the controller.
+    rejected = invoke(root, *command)
+    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+    assert 'CODEX_STOP_TOOL_EVIDENCE_MISSING' in json.loads(rejected.stdout)['error']
+    assert snapshot(root) == before
+    assert owner(root)['state'] == 'OWNED' and owner(root)['receipt_identity'] is None
+
+    corrected = prepare_with_tool_inventory(root, sid, 2, [], test_report=True)
+    assert corrected != original and owner(root)['generation'] == 2
+    assert CALENDAR_CHECK in (root / ownership.TEXT).read_text(encoding='utf-8')
+    result = invoke(root, *command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert owner(root)['state'] == 'RELEASED'
+    assert (original.read_bytes(), report.read_bytes()) == frozen
+    canonical = json.loads((root / f'artifacts/runtime/closeouts/{sid}.json').read_bytes())
+    assert canonical['closeout_status'] == 'valid'
+    assert canonical['evidence_summary']['tools_used'] == []
+    assert 'test-results/calendar.xml' in canonical['evidence_summary']['artifacts_referenced']
+    assert (root / f'artifacts/runtime/closeout-completions/{sid}.json').is_file()
+    receipt = json.loads((root / ownership._receipt_relative(owner(root))).read_bytes())
+    assert receipt['session_id'] == sid and receipt['trigger_mode'] == 'wrapper'
+    assert receipt['hook_outcome']['gate_blocked'] is False
+
+    released = snapshot(root)
+    replay = invoke(root, *command)
+    assert replay.returncode == 1 and 'CONSUMED_SESSION' in replay.stdout
+    assert snapshot(root) == released
 
 
 def test_native_stop_rejects_unsupported_tool_claim_before_reservation(protected_repo):
