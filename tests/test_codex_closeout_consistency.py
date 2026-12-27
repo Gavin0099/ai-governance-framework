@@ -246,6 +246,42 @@ def test_supported_pytest_text_result_is_not_forced_to_use_junit(root):
     assert_released(root, 2)
 
 
+@pytest.mark.parametrize("named", ["other.xml", "other.log", "missing.txt", "unknown.out", "absent.1.xml",
+                                  "other/chain.xml", "absent.chain.xml", '"different chain.xml"'])
+def test_named_report_cannot_fall_back_to_a_different_passing_xml(root, named):
+    record(root)
+    prepare(root, checks=f"External tester ran pytest. See {named}.")
+    assert_rejected(root)
+
+
+@pytest.mark.parametrize("tail", ["3 passed, 1 error in 0.1s", "=== 3 passed, 2 errors in 0.1s ==="])
+def test_pytest_text_error_summary_never_reserves(root, tail):
+    # The generic ingestor counts passed/failed/skipped, but not summary-only errors.
+    ref = "test-results/pytest.log"
+    report = root / ref
+    report.parent.mkdir()
+    report.write_text(tail + "\n", encoding="utf-8")
+    latest = root / LATEST
+    latest.parent.mkdir(parents=True)
+    latest.write_text(json.dumps(ingest_test_results(report, "pytest-text")), encoding="utf-8")
+    prepare(root, ref, checks="External tester ran pytest. See pytest.log.")
+    assert_rejected(root)
+
+
+@pytest.mark.parametrize(("ref", "quote"), [
+    ("test-results/chain release.1.xml", '"'), ("test-results/run 2.log", '"'),
+    ("test-results/release 3.xml", ""),
+])
+def test_named_report_preserves_spaces_and_selects_among_multiple_references(root, ref, quote):
+    report = record(root, ref, text=ref.endswith(".log"))
+    other = f"test-results/earlier{report.suffix}"
+    (root / other).write_text("Unrelated output", encoding="utf-8")
+    prepare(root, ref, checks=f"External tester ran pytest. See {quote}{ref}{quote}.", extra_refs=[other])
+    result = wrapper(root)
+    assert result.returncode == 0, result.stdout[:250] + result.stderr
+    assert_released(root, 1)
+
+
 def test_crash_after_receipt_reconcile_never_replays_core_or_releases_divergent_records(root):
     record(root)
     prepare(root)

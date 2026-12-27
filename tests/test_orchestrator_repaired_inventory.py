@@ -13,16 +13,50 @@ from tests.test_orchestrator_delivery import (  # noqa: F401  (product is a fixt
 
 
 @pytest.fixture
-def repaired(product, monkeypatch):
+def repaired(product, monkeypatch, request):
     root, worktree, head = product
+    variant = getattr(request, "param", None)
+    if variant == "alias":
+        from tests import test_orchestrator_delivery as helper
+
+        original_route = helper.route
+
+        def route(*args, **kwargs):
+            row = original_route(*args, **kwargs)
+            if row["tier"] != "T0":
+                row["candidates"][0]["id"] = "worker-medium"
+            return row
+
+        monkeypatch.setattr(helper, "route", route)
     packet = make_plan(product, repair=True, repair_on_test_failure=True)
     path = Path(packet["task_packet"])
     calls = []
 
-    def propose(*, task, **_):
+    def propose(*, task, task_id, **_):
         correction = "verified product test failures" in task
         calls.append("correct" if correction else "implement")
-        return native_completed(calls[-1], patch=patch(0, 2) if correction else patch(1, 0))
+        value = patch(0, 2) if correction else patch(1, 0)
+        obj = native_completed(calls[-1], patch=value)
+        raw = value
+        if variant == "normalized" and correction:
+            from governance_tools.orchestrator_native_work import _repair_patch
+
+            raw = " " + value
+            normalized, changes = _repair_patch(worktree, raw, ("counter.txt",))
+            assert changes and normalized == value
+            obj["repairs"] = {"raw_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+                              "patch_sha256": hashlib.sha256(value.encode()).hexdigest(), "changes": changes}
+        # Bind the synthetic transport to the original model output, before normalization.
+        payload = json.dumps({"task_id": task_id, "patch": raw, "additions": [], "platform_effects": []})
+        events = [{"type": "thread.started", "thread_id": calls[-1]}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"type": "agent_message", "text": payload}},
+                  {"type": "turn.completed"}]
+        obj["transport"] = {"thread_started": events[0], "turn_completed": events[3],
+                            "thread_started_index": 0, "turn_completed_index": 3}
+        obj["audit"]["attempts"] = [{"model_verified": True, "stdout": "\n".join(map(json.dumps, events)),
+            "model_evidence": {"provider": "codex", "session_id": calls[-1],
+                "assistant_phases": [["final_answer", hashlib.sha256(payload.encode()).hexdigest()]]}}]
+        return obj
 
     def approve(*, task_id, target, evidence_refs, **_):
         calls.append("rereview")
@@ -69,6 +103,12 @@ def test_successful_repair_is_terminal_but_keeps_the_first_attempt(product, repa
     assert advance(product, packet, allow_repair=True) == result
     assert calls == ["implement", "correct", "rereview"]
     assert all(p.read_bytes() == raw for p, raw in original.items())
+
+
+@pytest.mark.parametrize("repaired", ["alias", "normalized"], indirect=True)
+def test_repaired_inventory_verifies_selected_model_and_normalized_proposal(repaired):
+    _, path, _, _, result = repaired
+    assert list(status.inspect_inventory({result["task_id"]: path})) == [(result["task_id"], "COMPLETED", "")]
 
 
 def test_mutations_cannot_clear_the_original_failure(repaired):
@@ -149,11 +189,16 @@ def test_mutations_cannot_clear_the_original_failure(repaired):
         finally:
             receipt.write_bytes(saved)
 
+    rewrite_receipt("correct", lambda r: r["native"].update(patch=""))
+    rewrite_receipt("correct", lambda r: r["native"].update(patch=patch(0, 3)))
     rewrite_receipt("correct", lambda r: r.update(task_id="other"))
     rewrite_receipt("correct", lambda r: r.update(base_patch_sha256="f" * 64))
     rewrite_receipt("test", lambda r: r.update(product_test_failure=None))
     rewrite_receipt("retest", lambda r: r.update(candidate_sha256="0" * 64))
+    rewrite_receipt("retest", lambda r: r.update(proposal_digests=None))
+    rewrite_receipt("retest", lambda r: r["proposal_digests"][0].update(patch_sha256="0" * 64))
     rewrite_receipt("retest", lambda r: r["checks"].update(status="FAILED"))
+    rewrite_receipt("retest", lambda r: r["checks"]["attempts"][0].update(dispatch_uncertain=True))
     rewrite_receipt("rereview", lambda r: r["native"]["review"].update(verdict="BLOCKED"))
     rewrite_receipt("rereview", lambda r: r["native"]["review"].update(inspected_evidence_refs=["other.json"]))
     # Keep all target joins intact but replay the rejected patch as the accepted one.

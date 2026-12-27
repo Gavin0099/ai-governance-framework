@@ -604,11 +604,32 @@ def _codex_pytest_claim(root: Path) -> bool:
     return "pytest" in hook._extract_tool_names(" ".join(hook._execution_claims(checks)))
 
 
+# CHECKS_RUN can name a report of a different format than latest.json.
+# Preserve quoted names as a whole. For unquoted names, compare the actual
+# path ending at each extension so spaces and additional dots are literal.
+_CODEX_REPORT_MENTION = re.compile(
+    r"""(["'`])([^"'`\r\n]+\.(?:xml|log|txt|out))\1"""
+    r"""|\.(?:xml|log|txt|out)(?![\w/-]|\.\w)""", re.I,
+)
+
+
+def _matches_codex_report(checks: str, relative: Path) -> bool:
+    names = {relative.name, relative.as_posix()}
+    for mention in _CODEX_REPORT_MENTION.finditer(checks):
+        if mention[2] is not None:
+            if mention[2] not in names:
+                return False
+        elif not any(re.search(r"(?:^|[\s=(,;:\[])" + re.escape(name) + r"\Z", checks[:mention.end()])
+                     for name in names):
+            return False
+    return True
+
+
 def _codex_test_inputs(lease: Lease, owner: dict, candidate: dict) -> _CodexTestInputs:
     """Check the owner's actual test report against the existing gate input."""
     from xml.etree.ElementTree import ParseError
     from governance_tools import gate_policy, quick_closeout, session_end_hook as hook
-    from governance_tools.test_result_ingestor import ingest_test_results
+    from governance_tools.test_result_ingestor import ingest_pytest_text, ingest_test_results
     from runtime_hooks.core._canonical_closeout import _resolve_head_commit, _validate_candidate_schema
 
     root = _lease(lease)
@@ -635,14 +656,22 @@ def _codex_test_inputs(lease: Lease, owner: dict, candidate: dict) -> _CodexTest
         _require(kind in ("junit-xml", "pytest-text"), "CODEX_TEST_EVIDENCE_INVALID", "test source")
         checks = clf["fields"]["CHECKS_RUN"].replace("\\", "/")
         suffixes = (".xml",) if kind == "junit-xml" else (".txt", ".log", ".out")
-        named = {name for name in hook._FILENAME_PATTERN.findall(checks)
-                 if name.lower().endswith((*suffixes, ".xml"))}
         reports = [p for p in refs if p.suffix.lower() in suffixes and p.is_file()
-                   and named <= {p.name, p.relative_to(root).as_posix()}]
+                   and _matches_codex_report(checks, p.relative_to(root))]
         _require(len(reports) == 1,
                  "CODEX_TEST_EVIDENCE_INVALID", "reference the tester's matching report")
         report = reports[0]
-        _require(_bytes(ingest_test_results(report, kind)) == _bytes(result),
+        if kind == "pytest-text":
+            # The generic ingestor does not count summary-only collection/setup errors.
+            text = report.read_text(encoding="utf-8")
+            errors = re.search(r"^[ =\t]*(?:\d+[ \t]+\w+,[ \t]*)*[1-9]\d*[ \t]+errors?\b",
+                               text, re.I | re.M)
+            _require(not errors,
+                     "CODEX_TEST_EVIDENCE_INVALID", "pytest reported errors")
+            ingested = ingest_pytest_text(text)
+        else:
+            ingested = ingest_test_results(report, kind)
+        _require(_bytes(ingested) == _bytes(result),
                  "CODEX_TEST_EVIDENCE_INVALID", "test report differs from latest.json")
     except OwnershipError:
         raise

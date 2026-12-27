@@ -734,6 +734,35 @@ def _repair_authority(packet, document, routing, state):
             "materialize_at": "test_candidate"}
 
 
+def _verify_integrated_proposals(route, task_id, attempts, evidence, receipts):
+    """Bind stored worker bytes to the proposal(s) the tester actually integrated."""
+    from governance_tools.orchestrator_native_work import _MAX_PATCH_BYTES, _native_result, _proposal
+
+    proposals = _review_join_provenance(route, attempts, evidence,
+                                        lambda item, operation: receipts[_route_key(item)])
+    pinned = "proposal_digests" in evidence
+    if pinned and evidence["proposal_digests"] != proposals:
+        raise ValueError("tested proposal content differs from recorded provenance")
+    for dep in route["depends_on"]:
+        proposal = receipts[_route_key(dep)]
+        worker = proposal["native"]
+        *_, last = worker["audit"]["attempts"]
+        session, transport, payload = _native_result(last, frozenset(), _MAX_PATCH_BYTES * 2)
+        if session != worker["session_id"] or transport != worker["transport"]:
+            raise ValueError("different native implementation session")
+        edits = worker.get("repairs")
+        if edits is not None:
+            # A normalized patch is distinct from its raw transport. Never
+            # re-run normalization against a different historical checkout.
+            if (not pinned or not edits["changes"] or edits["raw_sha256"] != _digest(payload["patch"])
+                    or edits["patch_sha256"] != _digest(worker["patch"])):
+                raise ValueError("normalized proposal lacks its tested binding")
+            payload = {**payload, "patch": worker["patch"]}
+        parsed = _proposal(payload, task_id, tuple(proposal["write_paths"]))
+        if parsed["patch"] != worker["patch"]:
+            raise ValueError("proposal differs from native output")
+
+
 def _verify_test_repair(packet_path, routing, state, evaluated, correction, failed_key):
     """Read an existing delivery only. Never resolve a receipt path supplied by a worker."""
     from governance_tools.orchestrator_status import _advance_state, _timestamp
@@ -775,6 +804,8 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
             continue
         obs = observations[item["attempt_id"]]
         worker = receipt["native"]
+        selection = choose_route(route)
+        profile = selection.get("profile") or {}
         suffix = "review" if op == "review_candidate" else "patch"
         if (not obs["result_received"] or not obs["acknowledged"] or _route_key(obs) != key
                 or obs["result_evidence"] != ref + "#/native/" + suffix
@@ -782,8 +813,10 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
                 or worker["transport"]["thread_started"]["thread_id"] != obs["thread_id"]
                 or obs["ack_evidence"] != ref + "#/native/transport/thread_started"
                 or worker["transport"]["turn_completed"]["type"] != "turn.completed"
-                or worker["audit"]["model_verified"] is not True or item["profile"] not in authority["profiles"]
-                or worker["audit"]["final_profile"] != item["profile"]):
+                or worker["audit"]["model_verified"] is not True
+                or selection.get("status") != "SELECT" or item["profile"] != profile.get("id")
+                or profile.get("model") not in authority["profiles"]
+                or worker["audit"]["final_profile"] != profile.get("model")):
             raise ValueError("repair receipt does not match the observed worker")
         if op == "implement_patch" and (receipt["base_commit"] != authority["head"]
                                         or receipt["write_paths"] != sorted(route["write_paths"])):
@@ -800,8 +833,7 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
                 raise ValueError("repair started before dependency completion")
     first, fix, test, review = (receipts[k] for k in (failed_key, fix_key, test_key, review_key))
     for key in (failed_key, test_key):
-        _review_join_provenance(routes[key], attempts, receipts[key],
-                                lambda item, operation: receipts[_route_key(item)])
+        _verify_integrated_proposals(routes[key], task_id, attempts, receipts[key], receipts)
     failure = classify_product_test_failure(first["checks"], authority["test_files"])
     if (not failure or failure != first["product_test_failure"]
             or first["candidate_sha256"] != fix["base_patch_sha256"]
@@ -816,6 +848,7 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
             or evaluated["review"]["evidence_ref"] != attempts[review_key]["evidence_ref"] + "#/native/review"
             or checks["status"] != "COMPLETED" or checks["executed"] is not True
             or tested["accepted"] is not True or tested["rc"] != 0
+            or tested.get("dispatch_uncertain", False) is not False
             or not _product_summary(tested["stdout"])["verified_run"]
             or attempts[test_key]["review_candidate"] != {"target": target, "evidence_refs": refs}
             or test["scoped_files_sha256"] != review["scoped_files_sha256"]
@@ -970,6 +1003,8 @@ def advance_delivery(
         if not after[0] or before[0] == after[0]:
             raise ValueError("integration did not produce a distinct candidate")
         record.update(integrated_proposals=refs, candidate_sha256=_digest(after[0]), scoped_files_sha256=after[1])
+        if any(r.get("repair_on_test_failure") for r in routes.values()):
+            record["proposal_digests"] = _review_join_provenance(route, items, record, bound_receipt)
         return after
 
     def repair_task(task, route, items, patch, file_digest):

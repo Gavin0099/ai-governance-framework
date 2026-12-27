@@ -333,3 +333,28 @@ def test_native_stop_preserves_bindings_before_tool_claims(protected_repo, varia
         assert result.returncode == 1
         error = json.loads(result.stdout)['error']
         assert ('CODEX_IDENTITY_NOT_ROOT_BOUND' if variant == 'provider' else 'PAYLOAD_MISMATCH') in error
+
+
+def test_read_only_continuation_is_bound_to_the_run_state_controller(repo):
+    from unittest.mock import Mock
+
+    from governance_tools.codex_stop_controller import ActiveCheck, StopController
+    from tests.test_orchestrator_packet import _compile, _route
+
+    root = repo.resolve()
+    (root / 'memory').mkdir(exist_ok=True)
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+    packet = _compile((root, head), [_route('head', 'tester', 'verify_git_head', 'T0')],
+                      allowed_profiles=(), controller_thread_id='session-A')
+    path = Path(packet['task_packet'])
+    admission = Mock()
+    admission.admit.return_value = {'allowed': True, 'decision': 'finish'}
+    inventory = {'stats': ActiveCheck(path, packet['packet_sha256'], head, admission)}
+    before = snapshot(root)
+    other = StopController(root, 'session-B', root / 'request', inventory, lambda: True)
+    assert other.next_check() is None
+    admission.admit.assert_not_called()
+    controller = StopController(root, 'session-A', root / 'request', inventory, lambda: True)
+    assert controller.next_check() == 'stats'
+    admission.admit.assert_called_once_with('stats', path)
+    assert snapshot(root) == before

@@ -71,7 +71,7 @@ class Delivery:
         )
 
 
-def eligible(check, task, repo):
+def eligible(check, task, repo, session):
     path = check.packet
     if not path.is_relative_to(repo / "memory") or path.resolve(strict=True) != path:
         return False
@@ -96,7 +96,10 @@ def eligible(check, task, repo):
         return False
     state = path.parent.joinpath(*status._relative_parts(routing["run_state"]))
     binding = {"worktree": str(repo), "head": check.head, "profiles": ["deterministic"]}
-    status._advance_state(state, task, routing, check.digest, status._dependencies([route]), binding)
+    _, _, observed, _, _ = status._advance_state(
+        state, task, routing, check.digest, status._dependencies([route]), binding)
+    if observed["main"]["thread_id"] != session:
+        return False
     admitted = check.admission.admit(task, path)
     return admitted.get("allowed") is True and admitted.get("decision") == "finish"
 
@@ -130,7 +133,7 @@ class StopController:
                     if (self.require_progress and self.expires_at is not None and self.goal_active is not None
                             and check.ready(self.repo, task, self.session)):
                         return task
-                elif eligible(check, task, self.repo):
+                elif eligible(check, task, self.repo, self.session):
                     return task
             except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
                 continue
