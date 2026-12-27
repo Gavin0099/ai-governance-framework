@@ -81,7 +81,8 @@ def repaired(product, monkeypatch, request):
     monkeypatch.setattr(delivery, "_run_bounded_codex", recorded_oracle)
     monkeypatch.setattr(delivery, "_sandbox", lambda _w, _g, cmd=None, **_: ["fixture-oracle", *(cmd or [])])
     monkeypatch.setattr(delivery, "_clear_scratch", lambda _w, _g, _p, scratch: scratch.rmdir() is None)
-    result = advance(product, packet, allow_repair=True)
+    paths = ("counter.txt", "extra.txt") if variant == "wider-allowlist" else ("counter.txt",)
+    result = advance(product, packet, allow_repair=True, paths=paths)
     assert calls == ["implement", "correct", "rereview"]
     assert result["review"]["candidate_for_commit"]
     return root, path, packet, calls, result
@@ -103,6 +104,12 @@ def test_successful_repair_is_terminal_but_keeps_the_first_attempt(product, repa
     assert advance(product, packet, allow_repair=True) == result
     assert calls == ["implement", "correct", "rereview"]
     assert all(p.read_bytes() == raw for p, raw in original.items())
+
+
+@pytest.mark.parametrize("repaired", ["wider-allowlist"], indirect=True)
+def test_repaired_inventory_uses_packet_scope_with_a_wider_allowlist(repaired):
+    _, path, _, _, result = repaired
+    assert list(status.inspect_inventory({result["task_id"]: path})) == [(result["task_id"], "COMPLETED", "")]
 
 
 @pytest.mark.parametrize("repaired", ["alias", "normalized"], indirect=True)

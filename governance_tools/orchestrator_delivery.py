@@ -903,6 +903,11 @@ def advance_delivery(
         _git(worktree, "cat-file", "-e", f"{expected_head}:{name}")
     approved_document = raw.decode("utf-8")
     task_id, routing = _packet(approved_document)
+    declared = sorted({name for route in routing["routes"] for name in route["write_paths"]})
+    if (not set(declared) <= scope or f"- allowed_files: {json.dumps(declared, ensure_ascii=False)}" not in
+            _section_match(approved_document, "write_scope")[1].splitlines()):
+        raise ValueError("packet write scope differs from its routes or exceeds the approved allowlist")
+    scope = set(declared)
     routes = _validate_graph(routing, scope, allow_repair)
     state_file = packet.parent.joinpath(*_relative_parts(routing["run_state"]))
     git_exe = shutil.which("git")
@@ -971,6 +976,14 @@ def advance_delivery(
             raise ValueError("Codex read-only sandbox cannot verify approved HEAD")
         if dispatch_guard is not None and dispatch_guard() is not True:
             raise ValueError("delivery admission expired or revoked")
+
+    def run_pytest(test_cmd, scratch):
+        if scratch == worktree or worktree in scratch.parents:
+            raise ValueError("test scratch directory must be outside the candidate worktree")
+        command = _sandbox(worktree, git_exe, test_cmd, scratch=scratch)
+        if dispatch_guard is not None and dispatch_guard() is not True:
+            raise ValueError("test admission expired or revoked")
+        return _run_t0(worktree, command, timeout=120, scratch=scratch)
 
     def integrate(route, items, before, record):
         patches = []
@@ -1059,10 +1072,7 @@ def advance_delivery(
                     test_cmd[1:1] = ["-X", "utf8"]
                 scratch = Path(mkdtemp(prefix="cf-t0-")).resolve()
                 try:
-                    if scratch == worktree.resolve() or worktree.resolve() in scratch.parents:
-                        raise ValueError("test scratch directory must be outside the candidate worktree")
-                    audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd, scratch=scratch),
-                                    timeout=120, scratch=scratch)
+                    audit = run_pytest(test_cmd, scratch)
                 finally:
                     record["test_scratch_removed"] = _clear_scratch(worktree, git_exe, python_exe, scratch)
                 # Record each audit before its drift check so a held receipt keeps the evidence.
@@ -1074,10 +1084,7 @@ def advance_delivery(
                     record["unqualified_test_runs"] = [audit]
                     scratch = Path(mkdtemp(prefix="cf-t0-")).resolve()
                     try:
-                        if scratch == worktree.resolve() or worktree.resolve() in scratch.parents:
-                            raise ValueError("test scratch directory must be outside the candidate worktree")
-                        audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd, scratch=scratch),
-                                        timeout=120, scratch=scratch)
+                        audit = run_pytest(test_cmd, scratch)
                         record["checks"] = audit
                     finally:
                         record["test_scratch_removed"] = (_clear_scratch(worktree, git_exe, python_exe, scratch)

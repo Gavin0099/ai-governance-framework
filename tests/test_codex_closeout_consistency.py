@@ -299,6 +299,21 @@ def test_pytest_text_rejects_appended_invocation(root, tail):
     assert_rejected(root)
 
 
+@pytest.mark.parametrize("tail", ["", "\n2 passed in 0.10s", "\n3 passed in 0.10s\ntruncated output"],
+                         ids=["missing-summary", "different-count", "nonterminal-summary"])
+def test_pytest_text_requires_matching_terminal_summary(root, tail):
+    ref = "test-results/pytest.log"
+    report = root / ref
+    report.parent.mkdir()
+    report.write_text("tests/test_chain.py::test_case[3 passed]" + tail + "\n", encoding="utf-8")
+    latest = root / LATEST
+    latest.parent.mkdir(parents=True)
+    latest.write_text(json.dumps(ingest_test_results(report, "pytest-text")), encoding="utf-8")
+    assert read(latest)["summary"] == {"passed": 3, "failed": 0, "skipped": 0}
+    prepare(root, ref, checks="External tester ran pytest. See pytest.log.")
+    assert_rejected(root)
+
+
 def test_pytest_text_accepts_a_single_long_summary_with_warnings(root):
     ref = "test-results/pytest.log"
     report = record(root, ref, text=True)
@@ -328,6 +343,22 @@ def test_explicit_junit_path_resolves_to_the_referenced_report(root, form):
     }[form]
     prepare(root, checks=f'External tester ran pytest --junitxml={declared}')
     if form in {"outside-root", "different-file"}:
+        assert_rejected(root)
+    else:
+        result = wrapper(root)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert_released(root, 1)
+
+
+@pytest.mark.parametrize(("quote", "option", "declared", "tail"), [
+    ("`", "--junitxml=", XML, " -q"), ("`", "--junitxml=", XML, ""),
+    ('"', "--junit-xml ", XML, ""), ("'", "--junitxml=", XML, ""),
+    ("`", "--junitxml=", "test-results/other.xml", ""), ('"', "--junit-xml ", "../chain.xml", ""),
+])
+def test_whole_quoted_pytest_command_binds_explicit_junit_path(root, quote, option, declared, tail):
+    record(root)
+    prepare(root, checks=f"External tester ran {quote}python -m pytest {option}{declared}{tail}{quote}.")
+    if declared != XML:
         assert_rejected(root)
     else:
         result = wrapper(root)

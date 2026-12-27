@@ -344,12 +344,12 @@ def test_independent_implementations_overlap_and_join_at_product_test(product, m
                             "test": "HOLD", "review": "BLOCKED"}
         assert not reviews and not test_commands and not result["review"]["candidate_for_commit"]
         held = next(item for item in result["advance"]["attempts"] if item["stage"] == "test")
-        assert "differs from the approved proposals" in held["reason"]
+        assert f"out-of-scope change: {extra_path}" in held["reason"]
         if case == "join_mode_drift":
             assert "new mode 100755" in git(candidate, "diff", "--", extra_path)
         else:
             assert (candidate / extra_path).read_bytes() == b"unexpected edit\n"
-        with pytest.raises(ValueError, match="last controller-applied candidate"):
+        with pytest.raises(ValueError, match=f"out-of-scope change: {extra_path}"):
             advance(product, plan, paths=paths)
     else:
         assert not reviews and not result["review"]["candidate_for_commit"]
@@ -429,6 +429,43 @@ def test_product_assertions_repair_once_and_retest_before_independent_review(pro
         assert receipt["unqualified_test_runs"][0]["status"] != "COMPLETED"
     assert result["review"]["candidate_for_commit"] == (case == "fixed")
     assert advance(product, plan, allow_repair=True) == result
+
+
+@pytest.mark.parametrize("allowed_runs", [0, 1], ids=["first-launch", "retry"])
+def test_pytest_launch_rechecks_dispatch_guard(product, monkeypatch, allowed_runs):
+    plan = make_plan(product)
+    admitted = True
+    runs = []
+    first_audit = {"status": "FAILED", "attempts": [{"stderr": "runner unavailable"}]}
+
+    def sandbox(_cwd, _git_exe, command=None, **_kwargs):
+        nonlocal admitted
+        if command is not None and len(runs) == allowed_runs:
+            admitted = False
+        return command
+
+    def run(_worktree, command, *, expected=None, **_kwargs):
+        if expected is not None:
+            return {"status": "COMPLETED"}
+        runs.append(command)
+        return first_audit
+
+    monkeypatch.setattr(delivery, "_sandbox", sandbox)
+    monkeypatch.setattr(delivery, "_run_t0", run)
+    monkeypatch.setattr(delivery, "_clear_scratch", lambda _w, _g, _p, scratch: scratch.rmdir() is None)
+    monkeypatch.setattr(delivery, "request_patch", lambda **_: native_completed("worker", patch=patch(1, 2)))
+
+    result = advance(product, plan, dispatch_guard=lambda: admitted)
+    attempt = next(row for row in result["advance"]["attempts"] if row["stage"] == "test")
+    assert attempt["status"] == "HOLD"
+    assert len(runs) == allowed_runs
+    assert "admission expired or revoked" in attempt["reason"]
+    receipt = json.loads((product[0] / attempt["evidence_ref"]).read_bytes())
+    if allowed_runs:
+        assert receipt["checks"] == first_audit
+        assert receipt["unqualified_test_runs"] == [first_audit]
+    else:
+        assert "checks" not in receipt
 
 
 @pytest.mark.parametrize("stage", ["implement", "review", "correct"])

@@ -625,6 +625,8 @@ def _matches_codex_report(checks: str, root: Path, report: Path) -> bool:
         reference = re.split(r"\.\s+|[;\r\n]", fragment)[-1]
         marker = re.search(r"(?:^|\s)(?:see\s+|(--junit-?xml)(?:\s+|=))(.+)\Z", fragment, re.I)
         declared = mention[2] or (marker[2] if marker else None)
+        if marker and marker[1] and mention[1]:
+            declared = marker[2].removesuffix(mention[1]).removeprefix(mention[1])
         if declared is not None:
             # A prose basename is shorthand for a referenced artifact. The
             # pytest option and any path with directories are root-relative.
@@ -680,17 +682,19 @@ def _codex_test_inputs(lease: Lease, owner: dict, candidate: dict) -> _CodexTest
             # The generic ingestor does not count summary-only collection/setup errors.
             text = report.read_text(encoding="utf-8")
             # Ignore BOM and ANSI colors for diagnostic and summary detection.
-            plain = re.sub(r"\ufeff|\x1b\[[0-9;:]*m", "", text)
+            plain = re.sub(r"\ufeff|\x1b\[[0-9;:]*m", "", text).rstrip()
             errors = re.search(r"^[ =\t]*(?:\d+[ \t]+\w+,[ \t]*)*[1-9]\d*[ \t]+errors?\b",
                                plain, re.I | re.M)
             fatal = re.search(r"^[ \t]*(?:ERROR:|INTERNALERROR[>:]|ImportError while loading conftest\b)",
                               plain, re.I | re.M)
-            summaries = re.findall(
+            summaries = list(re.finditer(
                 r"^[ =\t]*(?:no tests ran|\d+ \w+(?:, \d+ \w+)*) in \d+(?:\.\d+)?s"
                 r"(?: \(\d+:\d{2}:\d{2}\))?[ =\t]*$", plain, re.I | re.M,
-            )
-            _require(not (errors or fatal) and len(summaries) <= 1,
-                     "CODEX_TEST_EVIDENCE_INVALID", "pytest errors or multiple summaries")
+            ))
+            _require(not (errors or fatal) and len(summaries) == 1 and summaries[0].end() == len(plain),
+                     "CODEX_TEST_EVIDENCE_INVALID", "expected one terminal pytest summary without errors")
+            _require(ingest_pytest_text(summaries[0][0])["summary"] == result["summary"],
+                     "CODEX_TEST_EVIDENCE_INVALID", "pytest summary counts differ from latest.json")
             ingested = ingest_pytest_text(text)
         else:
             ingested = ingest_test_results(report, kind)
