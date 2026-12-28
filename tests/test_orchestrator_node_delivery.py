@@ -343,16 +343,19 @@ def test_node_requires_complete_consistent_report(reports, tmp_path, kind):
 
 
 @pytest.mark.parametrize(("source", "summary", "failed_tests"), [
-    ("test('parent',async t=>{await t.test('child',()=>{});});", (2, 0, 0), []),
+    ("test('parent',async t=>{await t.test('child',()=>{});});", None, []),
     ("test('parent',async t=>{await t.test('child',()=>assert.fail());});", None, []),
+    ("test('parent',async t=>{await t.test('child',{skip:true},()=>{});});", None, []),
+    ("test('parent',async t=>{await t.test('child',{todo:true},()=>assert.fail());});", None, []),
+    ("test('parent',async t=>{await t.test('child',()=>{});t.skip();});", None, []),
+    ("test('parent',async t=>{await t.test('child',()=>{});t.todo();});", None, []),
     ("test('parent',async t=>{await t.test('child',()=>{}); throw new TypeError('parent');}); "
      "test('independent assertion',()=>assert.fail());", None, []),
-    ("test.describe('empty',()=>assert.fail()); "
-     "test('parent',async t=>{await t.test('child',()=>{}); throw new TypeError('parent');});", None, []),
-    ("test.describe('outer',()=>test.describe('inner',()=>test('leaf',()=>{})));", (1, 0, 0), []),
-    ("test('pass',()=>{}); test.describe('empty',()=>{});", (1, 0, 0), []),
+    ("test.describe('outer',()=>test.describe('inner',()=>{test('pass',()=>{}); "
+     "test.skip('skip',()=>{});test('todo',{todo:true},()=>assert.fail());}));", (1, 0, 2), []),
+    ("test('pass',()=>{}); test.describe('empty',()=>{});", None, []),
     ("test.describe('empty',()=>{});", None, []),
-    ("test('pass',()=>{}); test.describe.skip('skipped',()=>test('child',()=>{}));", (1, 0, 0), []),
+    ("test('pass',()=>{}); test.describe.skip('skipped',()=>test('child',()=>{}));", None, []),
     ("test('pass',()=>{}); test.skip('skip',()=>assert.fail());", (1, 0, 1), []),
     ("test.describe('group',()=>{test('pass',()=>{}); test('todo',{todo:true},()=>assert.fail());});",
      (1, 0, 1), []),
@@ -362,7 +365,8 @@ def test_node_requires_complete_consistent_report(reports, tmp_path, kind):
     ("test.describe('a',()=>{test('leaf',()=>assert.fail()); test('leaf',()=>assert.fail());});", None, []),
     ("test.describe('outer',()=>{test.after(()=>{}); test('pass',()=>{});});", (1, 0, 0), []),
     (r"test('multiline',()=>assert.fail('first\r\nsecond\nthird'));", (0, 1, 0), ["oracle.cjs::multiline"]),
-], ids=["passing-child", "failing-child", "parent-error", "empty-suite-offset", "nested-describe", "empty-describe", "empty-only",
+], ids=["passing-child", "failing-child", "skipped-child", "failed-todo-child", "skipped-parent", "todo-parent",
+        "parent-error", "nested-describe", "empty-describe", "empty-only",
         "skipped-describe", "skipped-test", "failed-todo", "equal-leaf", "exact-duplicate", "passing-after-hook",
         "multiline-assertion"])
 def test_node_native_structures(reports, tmp_path, source, summary, failed_tests):
@@ -374,6 +378,39 @@ def test_node_native_structures(reports, tmp_path, source, summary, failed_tests
         assert outcome is not None
         assert outcome[0] == dict(zip(("passed", "failed", "skipped"), summary, strict=True))
         assert (outcome[1]["failed_tests"] if outcome[1] else []) == failed_tests
+
+
+@pytest.mark.parametrize(("callback", "frame"), [
+    ("()=>assert.fail()", b"at Suite.createBuild"),
+    ("async()=>{await Promise.resolve();assert.fail();}", b"at async Suite.createBuild"),
+], ids=["sync", "async"])
+def test_node_refuses_suite_assertion_that_offsets_an_unreported_parent_error(reports, tmp_path, callback, frame):
+    junit, tap, rc = reports(
+        f"test.describe('empty',{callback}); "
+        "test('parent',async t=>{await t.test('child',()=>{}); throw new TypeError('parent');});"
+    )
+    assert rc == 1 and frame in junit and b"name: 'TypeError'" in tap
+    assert b"TypeError" not in junit
+    assert ingest_node_junit(junit, rc, tmp_path, "oracle.cjs", tap=tap) is None
+
+
+@pytest.mark.parametrize("variant", ["complete", "missing-row", "unclosed", "wrong-indent"])
+def test_node_tap_rows_ignore_snapshot_diagnostic(reports, tmp_path, variant):
+    (tmp_path / "oracle.cjs.snapshot").write_text('exports["snapshot 1"] = `\nexpected\n`;\n', encoding="utf-8")
+    junit, tap, rc = reports(
+        r"test.snapshot.setDefaultSnapshotSerializers([value=>value]); test('smoke',()=>{}); "
+        r"test('snapshot',{todo:true},t=>t.assert.snapshot('first\n...\nok 2 - x\nlast'));"
+    )
+    assert rc == 0 and b"\n    ...\n    ok 2 - x\n" in tap
+    assert b"\nok 1 - smoke\n" in tap and b"\n  ...\n1..2\n" in tap
+    if variant == "missing-row":
+        tap = tap.replace(b"ok 1 - smoke\n", b"", 1)
+    elif variant == "unclosed":
+        tap = tap.replace(b"\n  ...\n1..2\n", b"\n1..2\n", 1)
+    elif variant == "wrong-indent":
+        tap = tap.replace(b"\n  ...\n1..2\n", b"\n ...\n1..2\n", 1)
+    outcome = ingest_node_junit(junit, rc, tmp_path, "oracle.cjs", tap=tap)
+    assert outcome == (({"passed": 1, "failed": 0, "skipped": 1}, None) if variant == "complete" else None)
 
 
 @pytest.mark.parametrize(("source", "substitutions"), [
