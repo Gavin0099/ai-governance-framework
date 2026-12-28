@@ -30,7 +30,7 @@ def waiting(number, repo=REPO):
 
 def comment(number, repo=REPO, **changes):
     return dict({"issue_url": f"https://api.github.com/repos/{repo}/issues/{number}",
-                 "body": f"  **DECISION NEEDED for HEAD `{HEAD}`.**  ",
+                 "body": f"  **DECISION NEEDED for HEAD `{HEAD}`.**  \nA: accept, may miss X. B: reject, delays Y.",
                  "created_at": CREATED}, **changes)
 
 
@@ -95,7 +95,9 @@ def test_four_active_with_one_verified_waiting_allows_start(dual):
     fake = WaitingT0(4)
     result = admit(dual, fake, request(1))
     assert counts(result) == (3, 0, 1, True)
-    assert current._wip_summary(result)["shadow"]["waiting_prs"] == {"#1": waiting(1)[2]}
+    assert current._wip_summary(result)["shadow"]["waiting_prs"] == ["#1"]
+    assert waiting(1)[2] in result["shadow"]["waiting_prs"].values()
+    assert "request states the options and their impact" in result["shadow"]["waiting_controller_attested"]
     assert len([args for args in fake.calls if "/comments?" in args[-1]]) == 1
 
 
@@ -165,6 +167,7 @@ def test_off_mode_matches_base_bytes_and_ready_query_order(
     ("missing-rules-check", (4, 0, 0, False)), ("draft", (4, 0, 0, False)),
     ("changed-live-head", (4, 0, 0, False)), ("other-pr-comment", (4, 0, 0, False)),
     ("missing-request-line", (4, 0, 0, False)), ("unlinked", (4, 0, 0, False)),
+    ("marker-only-request", (4, 0, 0, False)), ("url-of-other-pr", (4, 0, 0, False)),
     ("changed-list-head", ("UNKNOWN", "UNKNOWN", "UNKNOWN", False)),
     ("closed-after-list", (4, 0, 0, False)),
     ("view-failure", (4, 0, 0, False)),
@@ -195,6 +198,10 @@ def test_unverified_waiting_never_frees_capacity(dual, scenario, expected):
         fake.responses[request_endpoint] = comment(2)
     elif scenario == "missing-request-line":
         fake.responses[request_endpoint] = comment(1, body=f"Prose DECISION NEEDED for HEAD {HEAD}")
+    elif scenario == "marker-only-request":
+        fake.responses[request_endpoint] = comment(1, body=f"DECISION NEEDED for HEAD {HEAD}\n\n---\n")
+    elif scenario == "url-of-other-pr":
+        req = request(1, waiting=((*waiting(1)[:2], waiting(2)[2]),))
     elif scenario == "unlinked":
         req = request(waiting=(waiting(1),))
     elif scenario == "view-failure":
@@ -247,11 +254,64 @@ def test_answer_returns_waiting_to_active_and_exact_packet_can_finish_at_five(du
     pytest.param((waiting(1), waiting(1)), (), id="declared-twice"),
     pytest.param((waiting(1, OTHER),), (), id="outside-scope"),
     pytest.param((waiting(2),), (), id="not-open"),
-    pytest.param(((waiting(1)[0], HEAD, waiting(2)[2]),), (), id="malformed-binding"),
+    pytest.param(((waiting(1)[0], HEAD, "not-a-url"),), (), id="malformed-reference"),
 ])
 def test_invalid_waiting_declaration_blocks_even_at_low_inventory(dual, entries, ready_entries):
     result = admit(dual, WaitingT0(1), request(1, waiting=entries, ready=ready_entries))
     assert counts(result) == ("UNKNOWN", "UNKNOWN", "UNKNOWN", False)
+
+
+def test_request_url_of_other_pr_does_not_block_a_start_with_free_capacity(dual):
+    req = request(1, waiting=((*waiting(1)[:2], waiting(2)[2]),))
+    result = admit(dual, WaitingT0(2), req)
+    assert counts(result) == (2, 0, 0, True)
+    assert result["shadow"]["not_ready"] == {waiting(1)[0]: "request belongs to another PR"}
+
+
+@pytest.mark.parametrize("pr_count", [2, 4])
+def test_one_unit_ready_and_waiting_on_different_prs_is_unknown(dual, pr_count):
+    dual.write_text(dual.read_text(encoding="utf-8").replace(
+        declaration(current.FRAMEWORK), declaration(current.FRAMEWORK + ", " + CONSUMER)), encoding="utf-8")
+    fake = WaitingT0(pr_count)
+    fake.other_rows = [row(2)]
+    fake.views[OTHER, 2] = row(2)
+    other = waiting(2, OTHER)
+    req = request(1, links=(("work-1", *waiting(1)[:2]), ("work-1", *other[:2])),
+                  ready=(ready(1),), waiting=(other,))
+    assert counts(admit(dual, fake, req)) == ("UNKNOWN", "UNKNOWN", "UNKNOWN", False)
+
+
+@pytest.mark.parametrize("fmt,budget", [("human", 700), ("json", 850)])
+def test_full_waiting_pool_summary_fits_the_budget_and_lists_every_pr(
+        dual, fmt, budget, monkeypatch, capsys):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    # Real comment IDs have ten digits.
+    numbers = (601, 602, 603, 604)
+    entries = [(waiting(n)[0], HEAD, waiting(n)[2].partition("#")[0] + f"#issuecomment-{8135777000 + n}")
+               for n in numbers]
+    fake = WaitingT0()
+    # Without an author each PR adds an unrelated maintenance warning.
+    fake.rows = [row(n, author={"login": "fixture-owner", "is_bot": False}) for n in numbers]
+    for n in numbers:
+        fake.views[REPO, n] = row(n)
+        fake.responses[f"repos/{REPO}/issues/comments/{8135777000 + n}"] = comment(n)
+    monkeypatch.chdir(dual.parent)
+    monkeypatch.setattr(current, "datetime", Clock)
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    args = ["--format", fmt, "--complete-at", NOW.isoformat()]
+    for n, entry in zip(numbers, entries):
+        args += ["--unit", f"work-{n}", "--unit-pr", f"work-{n}", *entry[:2], "--waiting", *entry]
+    current.main(args)
+    output = capsys.readouterr().out
+    assert len(output) <= budget, output
+    assert all(f"#{n}" in output for n in numbers)
+    current.main(args + ["--maintenance-details"])
+    details = capsys.readouterr().out
+    assert all(entry[2] in details for entry in entries)
 
 
 def test_failed_waiting_query_does_not_block_a_start_with_free_capacity(dual):
@@ -331,6 +391,7 @@ def test_maintenance_exempt_waiting_unit_does_not_free_second_slot(dual):
     result = admit(dual, fake, request(547))
     assert result["maintenance"]["exempt_prs"] == [waiting(547)[0]]
     assert counts(result) == (0, 0, 0, True)
+    assert result["shadow"]["not_ready"] == {waiting(547)[0]: "maintenance exempt"}
 
 
 def test_waiting_pr_does_not_bypass_existing_merge_rejection(dual):

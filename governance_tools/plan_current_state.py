@@ -392,9 +392,12 @@ def _check_status(required, head, repo, runner, number):
 def _publication_entry(key, head, ref, kind):
     match = re.fullmatch(r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)", key)
     url = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)", ref)
-    if (not match or not url or not re.fullmatch(r"[0-9a-f]{40}", head)
-            or url[1].casefold() != match[1].casefold() or url[2] != match[2]):
+    if not match or not url or not re.fullmatch(r"[0-9a-f]{40}", head):
         raise ValueError(f"malformed {kind} entry")
+    if url[1].casefold() != match[1].casefold() or url[2] != match[2]:
+        if kind == "ready":
+            raise ValueError("malformed ready entry")
+        return key.casefold(), match[1].casefold(), None
     return key.casefold(), match[1].casefold(), url[3]
 
 
@@ -415,11 +418,15 @@ def _issue_comment(repo, comment_id, runner):
     return comment
 
 
-def _has_comment_line(body, marker, value):
+def _comment_line_matches(body, marker, value):
     literal = re.escape(value)
     pattern = marker + r" (?:`" + literal + r"`|" + literal + r")\.?"
-    return any(re.fullmatch(pattern, re.sub(r"^(\*\*|__)(.*)\1$", r"\2", line.strip()).strip())
-               for line in body.splitlines())
+    return [bool(re.fullmatch(pattern, re.sub(r"^(\*\*|__)(.*)\1$", r"\2", line.strip()).strip()))
+            for line in body.splitlines()]
+
+
+def _has_comment_line(body, marker, value):
+    return any(_comment_line_matches(body, marker, value))
 
 
 def _waiting_blocker(key, head, comment_id, ref, listed, runner, required_cache):
@@ -439,8 +446,13 @@ def _waiting_blocker(key, head, comment_id, ref, listed, runner, required_cache)
     comment = _issue_comment(repo, comment_id, runner)
     if comment["issue_url"].casefold() != f"https://api.github.com/repos/{repo}/issues/{number}":
         return "request belongs to another PR"
-    if not _has_comment_line(comment["body"], "DECISION NEEDED for HEAD", head):
+    marked = _comment_line_matches(comment["body"], "DECISION NEEDED for HEAD", head)
+    if not any(marked):
         return "request does not identify HEAD"
+    # Whether the text really gives options and impact is the Controller's attestation.
+    if not any(not marker and re.search(r"\w", line)
+               for marker, line in zip(marked, comment["body"].splitlines())):
+        return "request states no options or impact"
     created = comment.get("created_at")
     if not isinstance(created, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", created):
         raise ValueError("waiting request creation time unverifiable")
@@ -638,6 +650,9 @@ class O300:
                     if key in waiting or key in candidates or repo not in repos or key not in observations:
                         raise ValueError("duplicate, also Ready, out of scope, or non-open waiting PR")
                     waiting[key] = head, comment_id, ref
+                units = {pr.casefold(): unit for unit, pr, _ in self.links}
+                if any(units.get(key) == units.get(other) is not None for key in waiting for other in candidates):
+                    raise ValueError("candidate declared both Ready and waiting")
             # A passive publication never consumes a second Ready slot.
             for key in maintenance_exempt:
                 candidates.pop(key, None)
@@ -736,6 +751,8 @@ class O300:
             unit = links.get(key)
             if unit is None:
                 reason = "waiting PR has no linked unit"
+            elif comment_id is None:
+                reason = "request belongs to another PR"
             elif unit in parked:
                 reason = "owner parked"
             elif key in exempt:
@@ -842,6 +859,7 @@ class O300:
             result["shadow"].setdefault("waiting_prs", {})
             result["shadow"]["waiting_controller_attested"] = [
                 "no engineering work remains", "decision is new and necessary",
+                "request states the options and their impact",
                 "original authorization and budget still valid"]
         elif self.waiting:
             result["shadow"]["waiting_reason"] = (
@@ -991,10 +1009,11 @@ def _wip_summary(observation):
         not_ready.setdefault(reason, []).append(pr_ref(key))
     shadow["not_ready"] = not_ready
     if "waiting_prs" in shadow:
-        shadow["waiting_prs"] = {pr_ref(key): ref for key, ref in shadow["waiting_prs"].items()}
+        # Request URLs do not fit the summary budget; they stay in the details.
+        shadow["waiting_prs"] = [pr_ref(key) for key in shadow["waiting_prs"]]
+        shadow.pop("waiting_controller_attested", None)
         if not shadow["waiting_prs"]:
             shadow.pop("waiting_prs")
-            shadow.pop("waiting_controller_attested", None)
     for key in ("active", "ready", "waiting"):
         if shadow.get(key) == observation.get(key):
             shadow.pop(key, None)

@@ -383,14 +383,16 @@ publication of a linked, unparked unit. Each PR must be open and non-draft, have
 matching HEADs in the inventory and live view, and pass the same required
 checks as Ready. Any linked Run State must match its packet and have no
 reserved or held attempts. The Controller attests that no engineering work
-remains, the decision is new and necessary, and the original authorization and
-budget are still valid. Work unpublished from another computer is covered
+remains, the decision is new and necessary, the request states the options and
+their impact, and the original authorization and budget are still valid. The
+tool only checks that the request says more than its marker line. Work unpublished from another computer is covered
 only by the Controller's complete inventory.
 
 In a PR issue comment, state the options and their impact and include the
 first line below with the full SHA. Supply that comment's URL as `REQUEST_REF`.
 When the decision is made, add a PR issue comment containing the second line
-with the same URL.
+with the same URL. The ordinary summary lists the waiting PRs;
+`--maintenance-details` adds each request URL and the attested conditions.
 
 ```text
 DECISION NEEDED for HEAD <sha>
