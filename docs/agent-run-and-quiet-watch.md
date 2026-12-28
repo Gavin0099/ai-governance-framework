@@ -269,6 +269,7 @@ and acceptance path. Keep the existing approved digest and route controls.
 * `--o300-start ID` for a qualified new packet outside the active list.
   Requires a known Active count under two in old mode, or Active < 4, Ready < 4 and
   Active + Ready + 1 ≤ 8 with a complete fresh inventory in enabled dual mode.
+  When waiting is enabled, waiting units count together with Ready.
 * `--o300-finish ID` only for the exact active `--unit ID=PACKET` and existing
   authorized scope (repair, test, review or delivery). This remains possible
   at capacity and when other sources fail. It cannot restart parked work.
@@ -376,7 +377,10 @@ after a separate Owner decision by adding this line to PLAN's existing
 ```
 
 Use the actual decision date. Removing the line or setting it to `停用`
-disables waiting. An invalid declaration blocks new starts.
+disables waiting. An invalid declaration blocks new starts. The line is read
+like the dual queue line: an HTML comment does not disable it, and a line that
+is not a `-`, `*`, `+` or plain line, such as a numbered item, is not a
+declaration, so waiting stays off.
 
 The Controller supplies `--waiting OWNER/REPO#N HEAD REQUEST_REF` for each
 publication of a linked, unparked unit. Each PR must be open and non-draft, have
@@ -393,6 +397,8 @@ first line below with the full SHA. Supply that comment's URL as `REQUEST_REF`.
 When the decision is made, add a PR issue comment containing the second line
 with the same URL. The ordinary summary lists the waiting PRs;
 `--maintenance-details` adds each request URL and the attested conditions.
+With more than one repository in scope the list keeps full PR references and can
+exceed the summary size above.
 
 ```text
 DECISION NEEDED for HEAD <sha>
