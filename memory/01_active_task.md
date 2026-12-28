@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-28: G4-W12: #597 (f68bebbd) and #598 (JUnit counting, a45e54b0) are merged. #585, #576, the architecture candidate and W10-C02 are parked until 2027-01-22. A waiting-decision class for the work queue is being built, off by default; merging and enabling it need separate owner decisions. Lanes B, C, D and E have not started; Gate 4 is not passed <!-- memory_record_projection:active-task-summary:92dd828970d9cb0f52d80214c6e4e8218c2211591b41da8cd453aaf3e5e38c0a -->
+- G4-W12: #597, #598 and #599 are merged. The waiting-decision class (#600) is implemented and its code accepted by independent review, off by default; merging and enabling it are two separate owner decisions, and no flow benefit has been measured. #585, #576, the architecture candidate and W10-C02 stay parked until 2027-01-22. Lanes B, C, D and E have not started; Gate 4 is not passed <!-- memory_record_projection:active-task-summary:4bbb714aa11a429e50e3b7c1776656f1fc76f3e742b5cc05c2047ff8424e5328 -->

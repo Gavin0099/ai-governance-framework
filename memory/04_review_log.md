@@ -6901,3 +6901,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: NOT CLAIMED: the measurement was run locally on small generated reports and kept no receipt
 - Next action: Independent review of the corrected #599, then an owner decision on its new version
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:4bbb714aa11a429e50e3b7c1776656f1fc76f3e742b5cc05c2047ff8424e5328 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `4bbb714aa11a429e50e3b7c1776656f1fc76f3e742b5cc05c2047ff8424e5328`
+- Commit binding: `b5fd3deaf56bac5efd5b75c8fbf48ac530542707` (bound)
+- Record: The waiting-decision class for the work queue is implemented in #600 and accepted by an independent read-only Codex review (gpt-6.2-sol) at b5fd3dea in round eight; seven rounds asked for changes (pull request comment 8138316300). With the class on, a pull request whose only remaining step is an owner decision leaves the four active slots and shares the four Ready slots. It is OFF: PLAN.md does not contain the enabling line. Reviews found two ways to free a slot wrongly, both fixed and tested: one unit declared Ready and waiting on two pull requests, and a query error with an empty message read as no obstacle. Not adopted: a text check on the meaning of a request, a second parser dialect for the PLAN line, and treating an entry for a closed pull request as active instead of UNKNOWN. CORRECTION to acceptance case 13 of #499 comment 8136157342: the merge step tool does not know this class; what stops a merge is the missing owner order for the exact head (#499 comment 8137530108). The owner answered "merge #599" (#499 comment 8138332844); it is merged at 6043e3c8 as e25fdda2
+- Validation boundary: NOT CLAIMED: a kept receipt. Local Windows runs on the reviewed version: 69 waiting cases passed; the wider affected suites passed before the last test and documentation edits. Pull request CI for the final version runs after this record is committed. NOT CLAIMED: any use in a real queue or any measured flow benefit
+- Next action: Owner decides whether #600 may merge at its final head and, separately, whether to enable the class by the PLAN line
+- PLAN reconciliation: `not_applicable`
