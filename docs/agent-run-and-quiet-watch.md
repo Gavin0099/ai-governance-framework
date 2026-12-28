@@ -341,7 +341,7 @@ In the existing `WIP 條件（Owner 核准，已啟用）` section, the declarat
 ```
 
 Use the actual decision date. Disabling it (`停用`) or removing the declaration
-restores the old threshold on the next observation. Ready counts as Active
+restores the old threshold on the next observation. Ready and waiting count as Active
 again; existing work is preserved, never automatically parked or re-dispatched.
 Above two, freeze starts and finish only exact original Packets with their
 original eligibility and current operation authority. Finishing worker routes
@@ -349,10 +349,10 @@ alone does not remove a candidate from WIP; the Controller reconciles confirmed
 delivery/merge or Owner exclusions before freeing capacity. Grant and maintenance
 switches remain independent, including during rollback.
 
-Use effective Active/Ready counts after deduplication and any separately enabled
+Use effective Active/Ready/waiting counts after deduplication and any separately enabled
 maintenance exemptions, not raw `global`. A Ready HEAD/check/review failure returns
 that candidate to Active. Base-only drift preserves Ready; refresh only the next
-merge candidate. Ready=4 freezes starts. Normal serialized starts may reach total
+merge candidate. Ready + waiting = 4 freezes starts. Normal serialized starts may reach total
 7; 8 is the ceiling. There is no new cross-Packet lock or shared budget ledger:
 the trusted Controller must refresh inventory and its existing budget evidence
 before each admission.
