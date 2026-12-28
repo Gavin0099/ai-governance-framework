@@ -103,8 +103,8 @@ start. Only the trusted controller that owns the Run State reconciles it.
 
 Use `--ready OWNER/REPO#N HEAD REVIEW_REF` to request a T0-verified
 Ready classification. The shadow output always reports the counts and hypothetical
-start decision. AUTO-01c part 2 (Refs #499) is **implemented, not enabled**:
-this slice does not change PLAN or its live admission rule.
+start decision. AUTO-01c part 2 (Refs #499) applies the dual queue only while PLAN
+enables it, as described below.
 
 Required checks use the exact commit's GraphQL `statusCheckRollup.contexts`,
 following every `pageInfo` cursor and verifying the total count. Ready requires
@@ -368,7 +368,7 @@ evidence. No summary is used as a substitute for admission.
 
 ### Waiting for an Owner decision
 
-Waiting classification is implemented and currently disabled. Enable it only
+Waiting classification is off unless PLAN enables it. Enable it only
 after a separate Owner decision by adding this line to PLAN's existing
 `WIP 條件（Owner 核准，已啟用）` section in dual mode:
 

@@ -1,7 +1,7 @@
 # PLAN.md - AI Governance Framework
 
 ## Canonical Planning Surface
-> **最後更新**: 2026-12-25
+> **最後更新**: 2026-12-28
 > **Owner**: GavinWu
 > **Freshness**: Sprint (7d)
 > **Created**: 2026-04-10
@@ -14,7 +14,7 @@
 |---|---|
 | 北極星 | M6 是唯一成果目標。在安全、授權、品質與獨立審查不退化下，降低每件合格產品從開工到正式合併的完整成本與時間。 |
 | 優先序 | 四線滾動：自主交付 #499、成本 #334／#401、導入 #327／#484／#426、新技術 #527／#503；無合格候選時他線補位，仍須符合授權與准入。 |
-| 模式 | 雙佇列已啟用：Active 4、Ready 4、合計 8，僅計 AI Governance Framework；UNKNOWN 不開新工作，額滿只收尾。 |
+| 模式 | 雙佇列已啟用：Active 4、Ready＋等待 4、合計 8，僅計 Framework；UNKNOWN 不開新工作，額滿只收尾。 |
 | 工作來源 | 用 `python -m governance_tools.plan_current_state` 核對 PLAN 與 GitHub，按需附 Task Packet 與 Run State。查詢過期、缺漏或失敗保留 UNKNOWN。 |
 | 下一步 | 核對 Framework 候選並去重；未知時不放行新工作。 |
 | 權限 | Owner 決定方向與授權。只限原範圍與預算，達上限即停。 |
@@ -43,8 +43,9 @@ Claim ceiling: 依 [M6 與工作准入](https://github.com/Gavin0099/ai-governan
 
 ### WIP 條件（Owner 核准，已啟用）
 - 雙佇列：啟用；依據 2026-12-21 Owner 裁決。
-- 上限 Active 4、Ready 4、合計 8（Ready 回流暫時超限時只收尾）；停用雙佇列即回 old 上限 2，已開工者依原資格收尾、不開新工作。跨代理、工作樹、視窗與工作階段去重。現階段依 2026-12-14 Owner 裁決僅計 AI Governance Framework（原 O300 跨 Consumer 合計條件於 Bookstore-Scraper 擱置期間暫停，2026-12-28 複查）。
-- 計數範圍：Gavin0099/ai-governance-framework；依據 2026-12-14 Owner 裁決；複查 2026-12-28。
+- 等待裁決分類：啟用；依據 2026-12-28 Owner 裁決。
+- 上限 Active 4、Ready 與等待裁決共用 4、合計 8（Ready 回流暫時超限時只收尾）；停用雙佇列即回 old 上限 2，已開工者依原資格收尾、不開新工作。跨代理、工作樹、視窗與工作階段去重。現階段依 2026-12-14 Owner 裁決僅計 AI Governance Framework（原 O300 跨 Consumer 合計條件於 Bookstore-Scraper 擱置期間暫停，2026-12-28 複查）。
+- 計數範圍：Gavin0099/ai-governance-framework；依據 2026-12-28 Owner 裁決；複查 2027-01-28。
 - 未開 PR 的活躍候選、Draft、Open、等待 CI、審查或 Owner 的工作都計入。同一候選只計一次，獨立候選分計，範圍不明者保守計入。
 - 換庫、拆分、重開 Mission 或貼標籤不釋出名額。只有 Owner 能確認擱置或排除。30 天無提交只觸發檢視，建議至少每 30 天複查理由、下次檢視點或恢復計入。
 - 額滿只收尾，未滿仍需符合准入；UNKNOWN 不得開新工作。分類、Owner 裁決、活躍工作收斂、PLAN 採納與適用入口仍須核對。PR 數量無法單獨證明全域 WIP。
