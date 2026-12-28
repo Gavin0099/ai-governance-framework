@@ -48,6 +48,7 @@ _TEST_POLICY = {"pytest.py", "pytest", "conftest.py", "pytest.ini", ".pytest.ini
                 "setup.cfg", "tox.ini", "sitecustomize.py", "usercustomize.py"}
 _NODE_TEST_POLICY = {"package.json", "node_modules"}
 _NODE_TEST_SUFFIXES = {".js", ".mjs", ".cjs"}
+_NODE_GLOB_CHARS = frozenset("*?[]{}()!+@|")
 _NODE_FLAGS = ("--test", "--experimental-test-isolation=none", "--test-reporter=junit")
 _NODE_DESTINATION = "--test-reporter-destination="
 _NODE_REPORT_NAME = "node-junit.xml"
@@ -995,11 +996,7 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
         raise ValueError("repair does not address the qualified test failure")
     checks = test["checks"]
     tested, = checks["attempts"]
-    if node is None:
-        verified = _product_summary(tested["stdout"])["verified_run"]
-    else:
-        outcome = _node_evidence(checks, node, worktree, authority["test_files"][0])
-        verified = outcome is not None and outcome[1] is None
+    outcome = _node_evidence(checks, node, worktree, authority["test_files"][0]) if node is not None else None
     target = test["candidate_sha256"]
     refs = [attempts[test_key]["evidence_ref"]]
     verdict = review["native"]["review"]
@@ -1008,7 +1005,8 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
             or checks["status"] != "COMPLETED" or checks["executed"] is not True
             or tested["accepted"] is not True or tested["rc"] != 0
             or tested.get("dispatch_uncertain", False) is not False
-            or not verified
+            or not (_product_summary(tested["stdout"])["verified_run"] if node is None
+                    else outcome is not None and outcome[1] is None)
             or attempts[test_key]["review_candidate"] != {"target": target, "evidence_refs": refs}
             or test["scoped_files_sha256"] != review["scoped_files_sha256"]
             or target != evaluated["review"]["target"] or target != verdict["target"]
@@ -1041,6 +1039,8 @@ def advance_delivery(
         raise ValueError("delivery requires a distinct linked Git worktree")
     if node is not None and (len(test_files) != 1 or Path(test_files[0]).suffix.lower() not in _NODE_TEST_SUFFIXES):
         raise ValueError("Node delivery requires one existing .js, .mjs or .cjs test file")
+    if node is not None and not _NODE_GLOB_CHARS.isdisjoint(str(worktree / test_files[0])):
+        raise ValueError("Node test path contains a glob character")
     approved = set(approved_paths)
     file_keys = {name.casefold() for name in approved}
     test_keys = {name.casefold() for name in test_files}

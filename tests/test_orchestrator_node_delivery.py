@@ -11,6 +11,7 @@ import pytest
 
 from governance_tools import orchestrator_delivery as delivery, orchestrator_dispatch as dispatch
 from governance_tools import orchestrator_status as status
+from governance_tools.test_result_ingestor import ingest_node_junit
 from tests.test_orchestrator_delivery import accept_review, git, make_plan, native_completed, patch
 
 
@@ -28,9 +29,25 @@ def node():
 
 
 @pytest.fixture
+def reports(tmp_path, node):
+    def run(source, *, product_js=None):
+        oracle = tmp_path / "oracle.cjs"
+        oracle.write_text(PRELUDE + source if source else "", encoding="utf-8")
+        if product_js is not None:
+            (tmp_path / "counter.cjs").write_text(product_js, encoding="utf-8")
+        junit, tap = tmp_path / "node-junit.xml", tmp_path / "node.tap"
+        result = subprocess.run([str(node), *FLAGS, f"--test-reporter-destination={junit}",
+                                 "--test-reporter=tap", f"--test-reporter-destination={tap}", str(oracle)],
+                                cwd=tmp_path, env=delivery._node_environment(), capture_output=True, timeout=10)
+        return junit.read_bytes(), tap.read_bytes(), result.returncode
+
+    return run
+
+
+@pytest.fixture
 def flow(tmp_path, monkeypatch, plan_policy):
     def setup(source=ORACLE, *, initial=2, mutate_report=None, process_error=None, product_js=None,
-              stop_after_test=False):
+              stop_after_test=False, pytest_oracle=False, glob_oracle=False):
         root, worktree = tmp_path / "product", tmp_path / "engineering worktree"
         root.mkdir()
         git(root, "init")
@@ -40,8 +57,14 @@ def flow(tmp_path, monkeypatch, plan_policy):
             "module.exports = () => Number(require('node:fs').readFileSync('counter.txt'));",
             encoding="utf-8")
         (root / "oracle.cjs").write_text(PRELUDE + source if source else "", encoding="utf-8")
+        if glob_oracle:
+            (root / "oracle[ab].cjs").write_text(PRELUDE + "test('approved file',()=>assert.fail());", encoding="utf-8")
+            (root / "oraclea.cjs").write_text(PRELUDE + "test('unapproved sibling',()=>{});", encoding="utf-8")
         (root / "second.js").write_text(PRELUDE + ORACLE, encoding="utf-8")
-        (root / "test_counter.py").write_text("def test_counter(): pass\n", encoding="utf-8")
+        (root / "test_counter.py").write_text(
+            "from pathlib import Path\n\n"
+            "def test_counter():\n"
+            "    assert int(Path('counter.txt').read_text()) > 1\n", encoding="utf-8")
         git(root, "add", ".")
         git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "product")
         head = git(root, "rev-parse", "HEAD")
@@ -81,7 +104,8 @@ def flow(tmp_path, monkeypatch, plan_policy):
                 assert "untrusted test output" in task
                 evidence = json.loads(task.splitlines()[-1])
                 assert set(evidence) == {"summary", "failed_tests", "diagnostics"}
-                assert evidence["failed_tests"] == ["oracle.cjs::counter increases"]
+                expected = "test_counter.py::test_counter" if pytest_oracle else "oracle.cjs::counter increases"
+                assert evidence["failed_tests"] == [expected]
                 assert "implementer" in excluded_sessions
             session = "repairer" if correction else "implementer"
             launches.append(session)
@@ -138,23 +162,18 @@ def batch_progress(packet):
     return status._batch_progress(routing, state, status.evaluate(task_id, routing, state), packet)
 
 
-@pytest.mark.parametrize("with_todo_and_skip", [True, False], ids=["todo-and-skip", "product-stdout"])
-def test_node_pass_reviews_exact_target_and_counts(flow, node, monkeypatch, tmp_path, with_todo_and_skip):
+def test_node_pass_reviews_exact_target_and_counts(flow, node, monkeypatch, tmp_path):
     monkeypatch.setenv("NODE_OPTIONS", "--require=./missing.cjs")
     monkeypatch.setenv("NODE_PATH", "injected")
-    if with_todo_and_skip:
-        advance, packet, launches, runs, reviews = flow(
-            ORACLE + "\ntest('todo', {todo:true}, () => assert.fail()); test.skip('skip', () => assert.fail());")
-    else:
-        advance, packet, launches, runs, reviews = flow(
-            product_js="console.log('not ok 9 - x'); module.exports = () => 2;")
+    advance, packet, launches, runs, reviews = flow(
+        product_js="console.log('not ok 9 - x'); module.exports = () => 2;")
     result = advance(node)
     assert launches == ["implementer", "reviewer"]
     attempt, _, receipt = receipt_for(packet, result, "test")
     assert attempt["status"] == "COMPLETED"
-    assert reviews[0]["summary"] == {"passed": 1, "failed": 0, "skipped": 2 if with_todo_and_skip else 0}
+    assert reviews[0]["summary"] == {"passed": 1, "failed": 0, "skipped": 0}
     assert reviews[0]["candidate_sha256"] == receipt["candidate_sha256"] == result["review"]["target"]
-    assert receipt["checks"]["attempts"][0]["stdout"] == ("" if with_todo_and_skip else "not ok 9 - x\n")
+    assert receipt["checks"]["attempts"][0]["stdout"] == "not ok 9 - x\n"
     report = receipt["checks"]["node_report"]
     raw = base64.b64decode(report["raw_base64"])
     assert b"<testsuites>" in raw and hashlib.sha256(raw).hexdigest() == report["sha256"]
@@ -189,8 +208,26 @@ def test_node_assertion_correction_and_batch_acceptance(flow, node):
     assert batch_progress(packet) == ("COMPLETED", True)
 
 
+def test_pytest_repair_checks_stale_candidate_before_reading_retest_stdout(flow, monkeypatch):
+    advance, packet, _, _, _ = flow(initial=0, pytest_oracle=True)
+    result = advance(None, ("test_counter.py",))
+    _, _, first = receipt_for(packet, result, "test")
+    assert batch_progress(packet) == ("COMPLETED", True)
+    bound_receipt = delivery._bound_receipt
+
+    def stale_retest(*args):
+        receipt = bound_receipt(*args)
+        if receipt["stage"] == "retest":
+            receipt["candidate_sha256"] = first["candidate_sha256"]
+            del receipt["checks"]["attempts"][0]["stdout"]
+        return receipt
+
+    monkeypatch.setattr(delivery, "_bound_receipt", stale_retest)
+    with pytest.raises(ValueError, match="^unverified or stale repair acceptance$"):
+        batch_progress(packet)
+
+
 @pytest.mark.parametrize(("source", "product_js"), [
-    ("test('would pass',()=>{}); test('exit',()=>process.exit(0));", None),
     ("", None),
     ("test.skip('skipped',()=>{});", None),
     ("test('fake', {todo:true}, ()=>assert.fail());", None),
@@ -203,12 +240,19 @@ def test_node_assertion_correction_and_batch_acceptance(flow, node):
     (ORACLE, "module.exports=()=>{ throw new TypeError('product error'); };"),
     (ORACLE, "module.exports=()=>require('node:assert/strict').fail();"),
     ("test('environment',()=>assert.fail('Permission denied while reading fixture'));", None),
-    ("test('timeout',()=>{ while (true) {} });", None),
-], ids=["exit-zero", "empty", "all-skipped", "all-todo", "filename", "load", "syntax",
-        "hook", "todo-hook", "todo-timeout", "product-typeerror", "product-assertion", "environment",
-        "whole-run-timeout"])
-def test_node_does_not_qualify_non_product_outcomes(flow, node, source, product_js):
-    advance, packet, launches, runs, _ = flow(source, product_js=product_js)
+], ids=["empty", "all-skipped", "all-todo", "filename", "load", "syntax",
+        "hook", "todo-hook", "todo-timeout", "product-typeerror", "product-assertion", "environment"])
+def test_node_does_not_qualify_non_product_reports(reports, tmp_path, source, product_js):
+    junit, tap, rc = reports(source, product_js=product_js or "module.exports = () => 2;")
+    assert ingest_node_junit(junit, rc, tmp_path, "oracle.cjs", tap=tap) is None
+
+
+@pytest.mark.parametrize("source", [
+    "test('would pass',()=>{}); test('exit',()=>process.exit(0));",
+    "test('timeout',()=>{ while (true) {} });",
+], ids=["exit-zero", "whole-run-timeout"])
+def test_node_incomplete_process_does_not_dispatch(flow, node, source):
+    advance, packet, launches, runs, _ = flow(source)
     attempt, _, receipt = receipt_for(packet, advance(node), "test")
     assert attempt["status"] == "HOLD" and "failure_kind" not in attempt
     assert launches == ["implementer"]
@@ -216,15 +260,13 @@ def test_node_does_not_qualify_non_product_outcomes(flow, node, source, product_
         assert len(runs) == 1 and receipt["checks"]["attempts"][0]["timed_out"] is True
 
 
-@pytest.mark.parametrize("throwing_hook", [False, True], ids=["passes", "throws"])
-def test_node_suite_after_hook_preserves_product_outcome(flow, node, throwing_hook):
-    callback = "()=>assert.fail('after-hook assertion')" if throwing_hook else "()=>{}"
-    source = (f"test.describe('group',()=>{{ test.after({callback}); {ORACLE} }});")
+def test_node_throwing_suite_after_hook_cannot_pass(flow, node):
+    source = "test.describe('group',()=>{ test.after(()=>assert.fail('after-hook assertion')); " + ORACLE + " });"
     advance, packet, launches, _, _ = flow(source)
     attempt, _, _ = receipt_for(packet, advance(node), "test")
     assert "failure_kind" not in attempt
-    assert attempt["status"] == ("HOLD" if throwing_hook else "COMPLETED")
-    assert launches == (["implementer"] if throwing_hook else ["implementer", "reviewer"])
+    assert attempt["status"] == "HOLD"
+    assert launches == ["implementer"]
 
 
 def test_node_suite_after_hook_with_oracle_failure_cannot_trigger_correction(flow, node):
@@ -236,42 +278,140 @@ def test_node_suite_after_hook_with_oracle_failure_cannot_trigger_correction(flo
     assert launches == ["implementer"]
 
 
-@pytest.mark.parametrize("kind", ["missing", "empty", "truncated", "oversized", "nonxml", "zero-failed",
-                                   "one-passed", "bad-total", "tap-missing", "tap-truncated",
-                                   "tap-oversized", "tap-nonutf8", "tap-bad-header", "tap-bad-total",
-                                   "tap-unmarked-failure"])
-def test_node_requires_complete_consistent_report(flow, node, kind):
-    def mutate(junit, tap, process):
+@pytest.mark.parametrize("kind", ["missing", "oversized", "tap-missing", "tap-oversized"])
+def test_node_rejects_missing_or_oversized_report_files(flow, node, kind):
+    def mutate(junit, tap, _process):
         report = tap if kind.startswith("tap-") else junit
         if kind in ("missing", "tap-missing"):
             report.unlink()
-        elif kind == "empty":
-            report.write_bytes(b"")
-        elif kind == "truncated":
-            report.write_bytes(report.read_bytes().split(b"</testsuites>")[0])
-        elif kind == "tap-truncated":
-            report.write_bytes(report.read_bytes().split(b"# tests ")[0])
-        elif kind in ("oversized", "tap-oversized"):
-            report.write_bytes(report.read_bytes() + b" " * (1024 * 1024))
-        elif kind == "nonxml":
-            report.write_bytes(b"not XML")
-        elif kind == "bad-total":
-            report.write_bytes(report.read_bytes().replace(b"<!-- pass 1 -->", b"<!-- pass 2 -->"))
-        elif kind == "tap-nonutf8":
-            report.write_bytes(report.read_bytes().replace(b"# Subtest:", b"# \xff Subtest:"))
-        elif kind == "tap-bad-header":
-            report.write_bytes(report.read_bytes().replace(b"TAP version 13", b"TAP version 12"))
-        elif kind == "tap-bad-total":
-            report.write_bytes(report.read_bytes().replace(b"# pass 1", b"# pass 2"))
-        elif kind == "tap-unmarked-failure":
-            report.write_bytes(report.read_bytes().replace(b"ok 1 - counter", b"not ok 1 - counter"))
         else:
-            process.returncode = 0 if kind == "zero-failed" else 1
+            report.write_bytes(report.read_bytes() + b" " * (1024 * 1024))
 
-    advance, packet, launches, _, _ = flow(initial=0 if kind == "zero-failed" else 2, mutate_report=mutate)
+    advance, packet, launches, _, _ = flow(mutate_report=mutate)
     attempt, _, _ = receipt_for(packet, advance(node), "test")
     assert attempt["status"] == "HOLD" and "failure_kind" not in attempt
     assert launches == ["implementer"]
+
+
+@pytest.mark.parametrize("kind", [
+    "empty", "truncated", "nonxml", "zero-failed", "one-passed", "bad-total", "bad-outcome-total",
+    "tap-truncated", "tap-tail-newline", "tap-tail-duration", "tap-missing-row", "tap-nonutf8",
+    "tap-bad-header", "tap-bad-total", "tap-unmarked-failure", "junit-document-comment",
+])
+def test_node_requires_complete_consistent_report(reports, tmp_path, kind):
+    source = "test('one',()=>{}); test('two',()=>{});"
+    if kind == "zero-failed":
+        source = "test('one',()=>assert.fail());"
+    junit, tap, rc = reports(source)
+    assert ingest_node_junit(junit, rc, tmp_path, "oracle.cjs", tap=tap) is not None
+    if kind == "empty":
+        junit = b""
+    elif kind == "truncated":
+        junit = junit.split(b"</testsuites>")[0]
+    elif kind == "nonxml":
+        junit = b"not XML"
+    elif kind in ("zero-failed", "one-passed"):
+        rc = 0 if kind == "zero-failed" else 1
+    elif kind == "bad-total":
+        # Both footers and the TAP rows describe three tests. JUnit has two rows.
+        _, tap, _ = reports(source + "test('three',()=>{});")
+        junit = junit.replace(b"<!-- tests 2 -->", b"<!-- tests 3 -->").replace(b"<!-- pass 2 -->", b"<!-- pass 3 -->")
+    elif kind == "bad-outcome-total":
+        # Keep both reporters' totals equal and both sets of rows intact.
+        junit = junit.replace(b"<!-- pass 2 -->", b"<!-- pass 3 -->")
+        tap = tap.replace(b"# pass 2\n", b"# pass 3\n")
+    elif kind == "tap-truncated":
+        tap = tap.split(b"# tests ")[0]
+    elif kind == "tap-tail-newline":
+        assert tap.endswith(b"\n")
+        tap = tap[:-1]
+    elif kind == "tap-tail-duration":
+        tap = tap.rsplit(b"# duration_ms ", 1)[0] + b"# duration_ms \n"
+    elif kind == "tap-missing-row":
+        tap = tap.replace(b"ok 2 - two\n", b"")
+    elif kind == "tap-nonutf8":
+        tap = tap.replace(b"# Subtest:", b"# \xff Subtest:")
+    elif kind == "tap-bad-header":
+        tap = tap.replace(b"TAP version 13", b"TAP version 12")
+    elif kind == "tap-bad-total":
+        tap = tap.replace(b"# pass 2\n", b"# pass 3\n")
+    elif kind == "tap-unmarked-failure":
+        tap = tap.replace(b"ok 1 - one", b"not ok 1 - one")
+    elif kind == "junit-document-comment":
+        junit += b"<!-- unexpected diagnostic -->\n"
+    assert ingest_node_junit(junit, rc, tmp_path, "oracle.cjs", tap=tap) is None
+
+
+@pytest.mark.parametrize(("source", "summary", "failed_tests"), [
+    ("test('parent',async t=>{await t.test('child',()=>{});});", (2, 0, 0), []),
+    ("test('parent',async t=>{await t.test('child',()=>assert.fail());});", None, []),
+    ("test('parent',async t=>{await t.test('child',()=>{}); throw new TypeError('parent');}); "
+     "test('independent assertion',()=>assert.fail());", None, []),
+    ("test.describe('empty',()=>assert.fail()); "
+     "test('parent',async t=>{await t.test('child',()=>{}); throw new TypeError('parent');});", None, []),
+    ("test.describe('outer',()=>test.describe('inner',()=>test('leaf',()=>{})));", (1, 0, 0), []),
+    ("test('pass',()=>{}); test.describe('empty',()=>{});", (1, 0, 0), []),
+    ("test.describe('empty',()=>{});", None, []),
+    ("test('pass',()=>{}); test.describe.skip('skipped',()=>test('child',()=>{}));", (1, 0, 0), []),
+    ("test('pass',()=>{}); test.skip('skip',()=>assert.fail());", (1, 0, 1), []),
+    ("test.describe('group',()=>{test('pass',()=>{}); test('todo',{todo:true},()=>assert.fail());});",
+     (1, 0, 1), []),
+    ("test.describe('a',()=>test.describe('nested',()=>test('leaf',()=>assert.fail()))); "
+     "test.describe('b',()=>test('leaf',()=>assert.fail()));",
+     (0, 2, 0), ["oracle.cjs::a::nested::leaf", "oracle.cjs::b::leaf"]),
+    ("test.describe('a',()=>{test('leaf',()=>assert.fail()); test('leaf',()=>assert.fail());});", None, []),
+    ("test.describe('outer',()=>{test.after(()=>{}); test('pass',()=>{});});", (1, 0, 0), []),
+    (r"test('multiline',()=>assert.fail('first\r\nsecond\nthird'));", (0, 1, 0), ["oracle.cjs::multiline"]),
+], ids=["passing-child", "failing-child", "parent-error", "empty-suite-offset", "nested-describe", "empty-describe", "empty-only",
+        "skipped-describe", "skipped-test", "failed-todo", "equal-leaf", "exact-duplicate", "passing-after-hook",
+        "multiline-assertion"])
+def test_node_native_structures(reports, tmp_path, source, summary, failed_tests):
+    junit, tap, rc = reports(source)
+    outcome = ingest_node_junit(junit, rc, tmp_path, "oracle.cjs", tap=tap)
+    if summary is None:
+        assert outcome is None
+    else:
+        assert outcome is not None
+        assert outcome[0] == dict(zip(("passed", "failed", "skipped"), summary, strict=True))
+        assert (outcome[1]["failed_tests"] if outcome[1] else []) == failed_tests
+
+
+@pytest.mark.parametrize(("source", "substitutions"), [
+    ("test('one',()=>{}); test('two',()=>{});", [("pass", 2, 1), ("skipped", 0, 1)]),
+    ("test('one',()=>{}); test.skip('two',()=>{});", [("pass", 1, 2), ("skipped", 1, 0)]),
+    ("test('one',async t=>{await t.test('child',()=>assert.fail());}); test('two',()=>{});",
+     [("pass", 1, 2), ("fail", 2, 1)]),
+], ids=["missing-skip", "unaccounted-skipped-suite", "unaccounted-failing-parent"])
+def test_node_rejects_totals_incompatible_with_junit_rows(reports, tmp_path, source, substitutions):
+    junit, tap, rc = reports(source)
+    for label, old, new in substitutions:
+        junit = junit.replace(f"<!-- {label} {old} -->".encode(), f"<!-- {label} {new} -->".encode())
+        tap = tap.replace(f"# {label} {old}\n".encode(), f"# {label} {new}\n".encode())
+    assert ingest_node_junit(junit, rc, tmp_path, "oracle.cjs", tap=tap) is None
+
+
+def test_node_refuses_assertion_message_containing_oracle_frame(reports, tmp_path):
+    junit, tap, rc = reports(
+        "test('wrapper',()=>{try {throw new Error('upstream');} "
+        "catch(err) {require('./counter.cjs')(err);}});",
+        product_js="module.exports = err => require('node:assert/strict').fail(err.stack);",
+    )
+    assert rc == 1
+    assert ingest_node_junit(junit, rc, tmp_path, "oracle.cjs", tap=tap) is None
+
+
+@pytest.mark.parametrize(("source", "diagnostic", "expected_rc"), [
+    ("test('fail',()=>assert.fail()); test('late',()=>setImmediate(()=>{throw new TypeError('late');}));",
+     b"uncaughtException", 1),
+    ("test('fail',()=>assert.fail()); test('late',()=>setImmediate(()=>{Promise.reject(new TypeError('late'));}));",
+     b"unhandledRejection", 1),
+    ("test.describe('group',()=>test('pass',t=>t.diagnostic('diagnostic content')));",
+     b"diagnostic content", 0),
+], ids=["uncaught", "rejection", "test-diagnostic"])
+def test_node_refuses_report_with_diagnostic_comment(reports, tmp_path, source, diagnostic, expected_rc):
+    junit, tap, rc = reports(source)
+    assert diagnostic in junit and diagnostic in tap and rc == expected_rc
+    assert ingest_node_junit(junit, rc, tmp_path, "oracle.cjs", tap=tap) is None
 
 
 @pytest.mark.parametrize("error", [subprocess.TimeoutExpired, delivery._NativeProcessTreeUnconfirmed])
@@ -290,10 +430,11 @@ def test_node_timeout_does_not_retry(flow, node, error):
     (Path(sys.executable).parent / "absent-node.exe", ("oracle.cjs",), ("counter.txt",), "existing"),
     (NODE, ("oracle.cjs",), ("counter.txt", "sub/Package.json"), "test-runner policy"),
     (NODE, ("oracle.cjs",), ("counter.txt", "node_modules/pkg/index.js"), "test-runner policy"),
+    (NODE, ("oracle[ab].cjs",), ("counter.txt",), "glob character"),
     (None, ("second.js",), ("counter.txt",), "existing Python test files"),
 ])
 def test_node_preflight_refuses_before_any_worker(flow, node_arg, files, paths, message):
-    advance, _, launches, runs, _ = flow()
+    advance, _, launches, runs, _ = flow(glob_oracle=message == "glob character")
     with pytest.raises(ValueError, match=message):
         advance(node_arg, files, paths)
     assert not launches and not runs
@@ -336,7 +477,8 @@ def alter_report(receipt, alteration, reporter):
     else:
         raw = base64.b64decode(report["raw_base64"])
         if reporter == "tap" and alteration == "both":
-            raw = raw.split(b"# tests ")[0]
+            assert raw.endswith(b"\n")
+            raw = raw[:-1]
         elif reporter == "tap":
             raw = raw.replace(b"# duration_ms ", b"# duration_ms 1")
         else:

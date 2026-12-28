@@ -59,6 +59,7 @@ items before reporting that the Mission has no work it can run.
 
 On Windows, use `orchestrator_dispatch --delivery-worktree ... --node 'C:\Program Files\nodejs\node.exe'`
 with exactly one approved tracked `--test-file` ending in `.js`, `.mjs`, or `.cjs`.
+The test path is refused before dispatch if it contains any of `* ? [ ] { } ( ) ! + @ |`.
 Omitting `--node` selects the existing pytest path. The writable allowlist
 cannot include `package.json` or paths under `node_modules` in a Node delivery.
 The controller binds the executable path, SHA-256, version, platform and
@@ -68,14 +69,25 @@ for both JUnit and TAP in each test audit.
 Node v22.16.0 runs without test process isolation. A case named like the
 approved file itself is disqualified, including a real test with that name,
 because Node can emit the same case for a file that registers no tests.
-The controller requires a complete report whose case counts agree with the
-runner totals. A failed todo does not count as a pass or a failure. Only
-assertions originating in the approved test file can trigger bounded correction.
+The controller checks JUnit rows against Node's totals, accounting for passing
+`t.test()` parents, nested suites, and empty or skipped `describe` blocks.
+A failed todo counts as skipped in the delivery summary. Any JUnit comment
+outside the eight footer entries disqualifies the run at any exit code. This
+includes late uncaught exceptions, unhandled rejections, and `t.diagnostic()`.
+Correction requires a JUnit assertion failure row for every counted failure.
+The first stack frame outside `node:` must point to the approved test file, and
+messages containing a stack-frame line make the origin ambiguous. A failing
+`t.test()` parent has no JUnit failure row, so even a child assertion that
+makes its parent fail cannot trigger correction. A failure row with Node's
+suite-construction stack frame cannot trigger correction either.
 Node v22.16.0 can omit a throwing suite-level `after()` hook from JUnit and
 exit 0 with passing counts. The controller checks TAP from the same run for
-matching totals and rejects hook failures at any exit code. It also rejects
-an exit code of 0 if TAP reports a failure without a TODO directive. JUnit
-provides the test cases, counts, and correction details.
+the version 13 header, matching totals, a numeric final `# duration_ms` line
+ending in a newline, and one result line per counted test or suite. It rejects
+hook failures at any exit code and rejects exit code 0 if TAP reports a
+failure without a TODO directive. JUnit provides the cases and correction details.
+Failure labels include enclosing suite and test names. Duplicate full labels
+disqualify the run.
 Product code shares the runner process and can deliberately forge a report.
 This option applies only to foreground delivery. The Codex Stop controller,
 quick closeout, and session closeout do not run Node delivery tests.

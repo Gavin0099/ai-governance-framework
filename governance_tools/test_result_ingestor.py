@@ -371,10 +371,13 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
 
 _NODE_TOTALS = ("tests", "suites", "pass", "fail", "cancelled", "skipped", "todo")
 _NODE_ASSERTION = re.compile(
-    r"^  code: 'ERR_TEST_FAILURE',\n  failureType: 'testCodeFailure',\n"
-    r"  cause: (?:\[)?AssertionError \[ERR_ASSERTION\](?=[:\s\]])", re.MULTILINE,
+    r"\A\n(?P<bracket>\[)?Error \[ERR_TEST_FAILURE\]: (?P<message>[\s\S]*?)"
+    r"(?(bracket)\]|(?:\n[ \t]+at [^\n]+)+) \{\n"
+    r"  code: 'ERR_TEST_FAILURE',\n  failureType: 'testCodeFailure',\n"
+    r"  cause: (?:\[)?AssertionError \[ERR_ASSERTION\](?=[:\s\]])",
 )
-_NODE_FRAME = re.compile(r"^\s+at (.+)$", re.MULTILINE)
+_NODE_FRAME = re.compile(r"^[ \t]+at (.+)$", re.MULTILINE)
+_NODE_TAP_ROW = re.compile(r"[ \t]*(?:not )?ok [0-9]+(?:[ \t]|$)")
 
 
 def _node_report_path(name: str, worktree: Path) -> str:
@@ -383,10 +386,19 @@ def _node_report_path(name: str, worktree: Path) -> str:
 
 def _node_oracle_assertion(failure: ET.Element, worktree: Path, test_path: str) -> bool:
     detail = failure.text or ""
-    cause = _NODE_ASSERTION.search(detail)
+    cause = _NODE_ASSERTION.match(detail)
+    message = failure.get("message", "")
     if (failure.get("type") != "testCodeFailure" or cause is None
             or _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(detail)
-            or _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(failure.get("message", ""))):
+            or _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(message)):
+        return False
+    # The detail keeps message line breaks; the XML attribute flattens them.
+    original = cause["message"]
+    if ("".join(original.split()) != "".join(message.split())
+            or re.search(r"^[ \t]*at ", original, re.MULTILINE)):
+        return False
+    # A describe callback can fail as a testcase without counting as a test.
+    if re.search(r"^[ \t]+at Suite\.createBuild \(node:internal/test_runner/test:", detail[cause.end():], re.MULTILINE):
         return False
     for frame in _NODE_FRAME.finditer(detail, cause.end()):
         location = frame[1].removeprefix("async ")
@@ -410,21 +422,23 @@ def _node_oracle_assertion(failure: ET.Element, worktree: Path, test_path: str) 
 
 def _node_tap_agrees(raw: bytes, rc: int, totals: list[int]) -> bool:
     try:
-        lines = raw.decode("utf-8").splitlines()
+        lines = raw.decode("utf-8").split("\n")
     except UnicodeError:
         return False
-    if not lines or lines[0] != "TAP version 13":
+    if (len(lines) < 3 or lines[0] != "TAP version 13" or lines[-1]
+            or not re.fullmatch(r"# duration_ms [0-9]+(?:\.[0-9]+)?", lines[-2])):
         return False
-    if lines[-1].startswith("# duration_ms "):
-        lines.pop()
     footer = [f"# {label} {count}" for label, count in zip(_NODE_TOTALS, totals, strict=True)]
-    if lines[-len(footer):] != footer:
+    if lines[-len(footer) - 2:-2] != footer:
+        return False
+    rows = [line for line in lines if _NODE_TAP_ROW.match(line)]
+    if len(rows) != totals[0] + totals[1]:
         return False
     if any(line.strip() == "failureType: 'hookFailed'" for line in lines):
         return False
     return rc != 0 or not any(
-        re.match(r"[ \t]*not ok [0-9]+\b", line) and not re.search(r"[ \t]# TODO(?:[ \t]|$)", line)
-        for line in lines
+        line.lstrip(" \t").startswith("not ok ") and not re.search(r"[ \t]# TODO(?:[ \t]|$)", line)
+        for line in rows
     )
 
 
@@ -441,7 +455,7 @@ def ingest_node_junit(raw: bytes, rc: int, worktree: Path, test_file: str, *,
     if root.tag != "testsuites" or root.attrib or len(root) < 9:
         return None
     footer = root[-8:]
-    if any(node.tag is not ET.Comment for node in footer):
+    if any(node.tag is not ET.Comment for node in footer) or raw.count(b"<!--") != len(footer):
         return None
     totals = []
     for label, comment in zip(_NODE_TOTALS, footer[:-1], strict=True):
@@ -456,25 +470,29 @@ def ingest_node_junit(raw: bytes, rc: int, worktree: Path, test_file: str, *,
 
     test_path = _node_report_path(test_file, worktree)
     cases = []
-    for group in root.iter():
-        if group.tag not in ("testsuites", "testsuite"):
-            continue
-        children = [child for child in group if child.tag is not ET.Comment]
+    parents = {}
+    groups = list(root.iter("testsuite"))
+    for group in [root, *groups]:
+        children = root[:-8] if group is root else list(group)
         if ((group.text or "").strip() or any((child.tail or "").strip() for child in group)
                 or any(child.tag not in ("testcase", "testsuite") for child in children)):
             return None
-        if group.tag == "testsuite":
-            # A failed child suite is counted as both failed and skipped by Node.
-            def failed_suite(child):
-                return child.tag == "testsuite" and child.get("failures") not in (None, "0")
-
-            expected = (len(children), sum(failed_suite(c) or c.find("failure") is not None for c in children),
-                        sum(failed_suite(c) or c.find("skipped") is not None for c in children), 0, 0)
+        if group is not root:
+            name = group.get("name")
+            if not children or not name or _node_report_path(name, worktree) == test_path:
+                return None
+            # The suite attributes tally immediate children, counting a child
+            # suite with a nonzero failures attribute as both failed and skipped.
+            failed_suites = sum(c.tag == "testsuite" and c.get("failures") not in (None, "0") for c in children)
+            expected = (len(children), failed_suites + sum(c.find("failure") is not None for c in children),
+                        failed_suites + sum(c.find("skipped") is not None for c in children), 0, 0)
             if tuple(group.get(key) for key in ("tests", "failures", "skipped", "errors", "disabled")) != tuple(map(str, expected)):
                 return None
+        parents.update((child, group) for child in children)
         cases.extend(child for child in children if child.tag == "testcase")
 
     failed = []
+    failed_groups = set()
     for case in cases:
         name = case.get("name")
         if not name or _node_report_path(name, worktree) == test_path:
@@ -489,12 +507,27 @@ def ingest_node_junit(raw: bytes, rc: int, worktree: Path, test_file: str, *,
                 or (failures and failures[0].get("message") != case.get("failure"))):
             return None
         if failures and not skipped:
-            failed.append((f"{test_file}::{name}", failures[0]))
+            parts = [name]
+            group = parents[case]
+            while group is not root:
+                parts.append(group.attrib["name"])
+                failed_groups.add(group)
+                group = parents[group]
+            parts.append(test_file)
+            failed.append(("::".join(reversed(parts)), failures[0]))
 
-    counts = _junit_case_counts(cases, node=True)
-    passed, skipped, todo = (counts[key] for key in ("passed", "skipped", "todo"))
-    if (not cases or totals != [len(cases), sum(1 for _ in root.iter("testsuite")),
-                               passed, len(failed), 0, skipped, todo]):
+    row_counts = _junit_case_counts(cases, node=True)
+    tests, suites, passed, failures, cancelled, skipped, todo = totals
+    # Each TAP result has one JUnit node. A t.test() parent is a testsuite,
+    # while an empty or skipped describe is a testcase. Only test outcomes
+    # enter pass/fail/skip/todo. A failing parent has no JUnit failure row,
+    # so require every counted failure to have one and reserve its ancestors
+    # as suites. Excess skipped rows must also fit in the suite total.
+    skipped_suites = row_counts["skipped"] - skipped
+    if (not cases or tests + suites != len(cases) + len(groups)
+            or tests != passed + failures + skipped + todo or cancelled
+            or failures != len(failed) or todo != row_counts["todo"]
+            or skipped_suites < 0 or len(failed_groups) + skipped_suites > suites):
         return None
     summary = {"passed": passed, "failed": len(failed), "skipped": skipped + todo}
     if rc == 0:
