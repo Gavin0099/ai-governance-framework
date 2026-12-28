@@ -337,12 +337,39 @@ def test_junit_node_failed_todo_does_not_hide_a_pass():
     good = '<testcase name="good"/>'
     flat = f'<testsuite tests="2" failures="1" skipped="1">{todo}{good}</testsuite>'
     assert ingest_junit_xml(flat)["summary"] == {"passed": 1, "failed": 1, "skipped": 0}
-    nested = f"""<testsuite name="outer" tests="2" failures="1" skipped="2">
+    nested = f"""<testsuite name="outer" tests="2" failures="2" skipped="2">
       <testsuite name="a" tests="1" failures="1" skipped="1">{todo}</testsuite>
       <testsuite name="b" tests="2" failures="1" skipped="0">
         <testcase name="bad"><failure message="unexpected"/></testcase>{good}
       </testsuite></testsuite>"""
     assert ingest_junit_xml(nested)["summary"] == {"passed": 1, "failed": 2, "skipped": 0}
+
+
+def test_junit_pytest_teardown_skip_after_a_failure_stays_a_separate_event(tmp_path):
+    xml, _ = run_pytest_report(tmp_path, """
+import pytest
+
+@pytest.fixture
+def late_skip():
+    yield
+    pytest.skip("not available")
+
+@pytest.fixture
+def late_error():
+    yield
+    raise RuntimeError("teardown broke")
+
+def test_boundary_failure(late_skip):
+    assert 1 == 2
+
+def test_invalid_input(late_error):
+    assert 1 == 2
+
+def test_valid():
+    pass
+""")
+    assert 'tests="4"' in xml and xml.count("<testcase") == 4
+    assert ingest_junit_xml(xml)["summary"] == {"passed": 0, "failed": 3, "skipped": 1}
 
 
 def test_junit_node_failed_child_suite_is_not_also_a_skip():

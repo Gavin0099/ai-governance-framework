@@ -277,12 +277,9 @@ def _junit_suite_counts(suite: ET.Element) -> tuple[int, int, int]:
     local_skipped = sum(case.find("skipped") is not None and case.find("failure") is None
                         and case.find("error") is None for case in local)
     if not children:
-        skipped_rows = [case for case in local if case.find("skipped") is not None]
-        if ((tests, failed, skipped) == (len(local), local_failed, len(skipped_rows))
-                and all(case.find("error") is None for case in skipped_rows)):
-            # A failed Node todo is one row with both marks; subtracting both would lose a pass.
-            # An error on a skipped pytest row is a separate teardown event.
-            return tests - local_failed - local_skipped, local_failed, local_skipped
+        # A failed Node todo is one test that both counters include.
+        skipped -= sum(case.find("failure") is not None and case.find("skipped[@type='todo']") is not None
+                       for case in local)
         failed, skipped = max(failed, local_failed), max(skipped, local_skipped)
         return max(tests - failed - skipped, 0), failed, skipped
 
