@@ -1122,10 +1122,19 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Daily record: memory/2026-12-26.md (memory_record, commit a7c87ab7)
 
 ## CANDIDATE / UNREVIEWED: Codex continuation and closeout accepted evidence that did not prove the work (2026-12-28)
-- Root cause: Closeout compared a claimed pytest run with a report by file name ending or by any summary in the text, so a report of another run, or one with only an error summary, could count. The dispatcher could retry inside one budget debit, and a test run that timed out without a confirmed end could be followed by a retry or the next unit.
-- Fix: A claimed pytest run needs one closing summary with matching counts, and the report target is parsed from the command. Budget and admission are checked again before each start, and an uncertain test cleanup stops the queue. Receipts closed before the upgrade stay valid under the rules of their time.
+- Root cause: Closeout compared a claimed pytest run with a report by file name ending or by any summary in the text. A report of another run could count, and so could text output that showed passing counts next to an error marker that was missed, or that had no matching summary at its end. The dispatcher could retry inside one budget debit, and a test run that timed out without a confirmed end could be followed by a retry or the next unit.
+- Fix: A pytest text report needs exactly one summary, at its end, with matching counts; a JUnit XML report is read again and must equal the stored result. When the command names a report target, that target must be the report; otherwise a reference in prose is still accepted. Where the launcher supplies the checks, admission is checked again before each pytest and model start, including retries, and the budget is debited before each model start and retry, not for pytest. An uncertain test cleanup stops the queue. Receipts closed before the upgrade stay valid under the rules of their time.
 - Gotcha: Two review fixes broke valid work and needed a further fix: older ledgers with a wider allowlist could not resume, and a command that writes both XML and console output was refused. Test old records and normal commands whenever a check becomes stricter.
 - Limits: Some repairs open at the time of the upgrade can show UNKNOWN; a crash after a receipt is published keeps the hold; a few free-text spellings of a command are refused.
 - Fix commit: b1835284 (c00d193a, 438e3262, d20f31a2, 3903673d, 7a0b2c6a, earlier 442b533e, 79665ebf, 6159421e; baseline e0d6d821), merged as f68bebbd
-- Test evidence: On Windows 778 closeout cases passed on the final version; pull request CI and main CI passed.
+- Test evidence: Pull request CI on b1835284 and main CI run 52195010798 on f68bebbd passed. A local Windows run of 778 closeout cases on the final version was reported as passing, but no receipt was kept, so it cannot be checked from this repository.
 - Daily record: memory/2026-12-28.md (memory_record, commit b1835284)
+
+## CANDIDATE / UNREVIEWED: JUnit reports were counted from suite totals, so tests that did not pass could count as passes (2026-12-28)
+- Root cause: The ingestor added up the totals of every suite in a JUnit file. Nested suites were counted again through their parents, and Node writes a failed child suite, or a failed todo or skipped test, with marks that the totals do not show as a failure. Passes were what remained after subtraction, so a wrong total became extra passes.
+- Fix: Nested suites are counted once, and a test row that is seen as failed or skipped is never counted as a pass. A passing Node parent is not a test that ran: when every leaf is skipped the result is zero passes and quick closeout refuses it. The owner chose that meaning (#499 comment 8136174613).
+- Gotcha: Do not require the totals of a report to agree with its rows. Real pytest subtests and Node reports disagree and are valid. Do not guess from message text whether a failure belongs to the product; each review found another wording.
+- Limits: Node 22 drops a failure that only the parent test has, before and after this fix. Fresh reports of Jest, Vitest, Surefire, Gradle, Go and .NET were not run; only fixtures of their format were read.
+- Fix commit: 880d5c977af3d1ba501ea42e8cf6ead160bc8dc5, merged as a45e54b0
+- Test evidence: Pull request CI passed on 880d5c97 (11 passed, 1 skipped). Local comparison runs kept no receipt.
+- Daily record: memory/2026-12-28.md (memory_record, commit 880d5c97)
