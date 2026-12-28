@@ -317,28 +317,21 @@ def test_junit_skipped_row_without_a_skip_total_is_not_a_pass():
     assert ingest_junit_xml(xml)["summary"] == {"passed": 0, "failed": 0, "skipped": 1}
 
 
-def test_junit_parent_pass_needs_a_passing_row_below_it():
-    xml = """<testsuite tests="2" skipped="1"><testsuite tests="1" skipped="1">
-      <testcase name="test_invalid_boundary_failure"><skipped/></testcase>
-    </testsuite></testsuite>"""
-    result = ingest_junit_xml(xml)
-    assert not result["ok"]
-    assert any("mismatch" in error for error in result["errors"])
-
-
 def test_junit_parent_skip_total_covers_a_summary_only_child():
     xml = '<testsuite tests="1" skipped="1"><testsuite tests="1"/></testsuite>'
     assert ingest_junit_xml(xml)["summary"] == {"passed": 0, "failed": 0, "skipped": 1}
 
 
-def test_junit_overdeclared_tests_cannot_pass():
-    case = '<testcase name="test_invalid_boundary_failure"/>'
-    result = ingest_junit_xml(f'<testsuite tests="100">{case}</testsuite>')
-    assert not result["ok"]
-    assert any("100" in error for error in result["errors"])
-    # Wrapper totals never enter the summary, so they cannot add a pass.
-    wrapped = ingest_junit_xml(f'<testsuites tests="100"><testsuite tests="1">{case}</testsuite></testsuites>')
-    assert wrapped["summary"] == {"passed": 1, "failed": 0, "skipped": 0}
+def test_junit_node_suite_counts_a_child_suite_as_one_item():
+    # Layout written by `node --test-reporter=junit` (Node 22).
+    xml = """<testsuites><testsuite name="outer" tests="2" failures="0" skipped="0">
+      <testcase name="test_invalid_boundary_failure" classname="test"/>
+      <testsuite name="inner" tests="1" failures="0" skipped="1">
+        <testcase name="optional" classname="test"><skipped type="skipped" message="true"/></testcase>
+      </testsuite></testsuite></testsuites>"""
+    result = ingest_junit_xml(xml)
+    assert result["summary"] == {"passed": 1, "failed": 0, "skipped": 1}
+    assert result["ok"], result["errors"]
 
 
 @pytest.mark.parametrize("tests", ['tests="0"', "", 'tests="1"'])
@@ -636,10 +629,6 @@ def test_junit_assertion_beside_another_error_is_unknown(tmp_path, error, handle
 def test_junit_mixed_detailed_and_summary_only_suites_are_accepted(report):
     result = ingest_junit_xml(report)
     assert result["summary"] == {"passed": 3, "failed": 0, "skipped": 0}
-    assert not any("mismatch" in error for error in result["errors"])
-    if report.startswith("<testsuite "):
-        excess = ingest_junit_xml(report.replace('tests="3"', 'tests="4"'))
-        assert any("mismatch" in error for error in excess["errors"])
 
 
 def test_junit_pytest_skip_during_teardown_is_accepted(tmp_path):
@@ -660,10 +649,25 @@ def test_invalid_input():
     assert run.returncode == 0 and 'tests="3"' in xml
     result = ingest_junit_xml(xml)
     assert result["summary"] == {"passed": 2, "failed": 0, "skipped": 1}
-    assert not any("mismatch" in error for error in result["errors"])
 
 
-@pytest.mark.parametrize("words", [("access ", "denied"), ("FileNotFound", "Error: no browser")])
+@pytest.mark.skipif(pytest.version_tuple < (9,), reason="built-in subtests need pytest 9")
+def test_junit_pytest_subtests_count_more_than_their_row(tmp_path):
+    xml, run = run_pytest_report(tmp_path, """
+def test_invalid_boundary_failure(subtests):
+    for i in range(2):
+        with subtests.test(i=i):
+            pass
+""")
+    assert run.returncode == 0 and 'tests="3"' in xml and xml.count("<testcase") == 1
+    result = ingest_junit_xml(xml)
+    assert result["summary"] == {"passed": 3, "failed": 0, "skipped": 0}
+    assert result["ok"]
+
+
+@pytest.mark.parametrize("words", [
+    ("access ", "denied"), ("FileNotFound", "Error: no browser"), ("can't open file: [Errno", " 2] No such file"),
+])
 def test_junit_diagnostic_recorded_only_in_the_report_is_unknown(tmp_path, words):
     source = (
         "def test_boundary_failure():\n"

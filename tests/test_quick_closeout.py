@@ -494,8 +494,7 @@ def test_generic_negative_and_incomplete_evidence_cannot_invent_passes(unit, out
     assert_rejected(call(root, test_cmd=command(output), test_kind="generic"), calls)
 
 
-@pytest.mark.parametrize("xml", ["<bad>", "<invalid/>", '<testsuite tests="0"/>',
-                                     '<testsuite tests="2"><testcase name="test_invalid_boundary_failure"/></testsuite>'])
+@pytest.mark.parametrize("xml", ["<bad>", "<invalid/>", '<testsuite tests="0"/>'])
 def test_malformed_or_contradictory_junit_rejects(unit, xml):
     root, calls = unit
     assert_rejected(call(root, test_cmd=command(xml), test_kind="junit-xml"), calls)

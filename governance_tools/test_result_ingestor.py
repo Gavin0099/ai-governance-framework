@@ -266,17 +266,11 @@ def _junit_suites(container: ET.Element) -> Iterator[ET.Element]:
             pending.extend(reversed(child))
 
 
-def _check_junit_passes(declared: int, supported: int, errors: list[str]) -> None:
-    if declared > supported:
-        errors.append(f"JUnit tests count mismatch: declared {declared} passes, found {supported}")
-
-
-def _junit_suite_counts(suite: ET.Element, errors: list[str]) -> tuple[int, int, int]:
+def _junit_suite_counts(suite: ET.Element) -> tuple[int, int, int]:
     tests = int(suite.get("tests") or 0)
     failed = int(suite.get("failures") or 0) + int(suite.get("errors") or 0)
     skipped = int(suite.get("skipped", suite.get("skip", "0")) or 0)
     cases = list(suite.iter("testcase"))
-    declared = tests - failed - skipped
 
     children = list(_junit_suites(suite))
     child_cases = {case for child in children for case in child.iter("testcase")}
@@ -285,17 +279,13 @@ def _junit_suite_counts(suite: ET.Element, errors: list[str]) -> tuple[int, int,
     local_skipped = sum(case.find("skipped") is not None and case.find("failure") is None
                         and case.find("error") is None for case in local)
     if not children:
-        if cases:  # Pytest adds teardown skips and errors to a row that passed.
-            _check_junit_passes(declared, len(cases), errors)
         failed, skipped = max(failed, local_failed), max(skipped, local_skipped)
         return max(tests - failed - skipped, 0), failed, skipped
 
     # Parent counters can describe the whole subtree or only its own rows.
     # Deduct every failure and skip from one total, so none can become a pass.
-    child_counts = [_junit_suite_counts(child, errors) for child in children]
-    child_passed, child_failed, child_skipped = map(sum, zip(*child_counts))
-    if cases:
-        _check_junit_passes(declared, child_passed + len(local) - local_failed - local_skipped, errors)
+    child_counts = [_junit_suite_counts(child) for child in children]
+    _, child_failed, child_skipped = map(sum, zip(*child_counts))
     failed = max(failed, child_failed + local_failed)
     skipped = max(skipped, child_skipped + local_skipped)
     total = max(tests, sum(map(sum, child_counts)) + len(local))
@@ -324,7 +314,7 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
     failed_rows = 0
 
     for suite in suites:
-        suite_passed, suite_failed, suite_skipped = _junit_suite_counts(suite, errors)
+        suite_passed, suite_failed, suite_skipped = _junit_suite_counts(suite)
         passed += suite_passed
         failed += suite_failed
         skipped += suite_skipped
@@ -467,7 +457,7 @@ def _pytest_junit_outcome(cases: list[ET.Element], paths: dict[str, str], counts
     captured = [node.text or "" for case in cases for node in case if node.tag in ("system-out", "system-err")]
     if (rc != 1 or len(headings) != 1
             or any(_PYTEST_ENVIRONMENT_DIAGNOSTIC.search(text)
-                   or re.search(r"\b(?!AssertionError\b)\w*(?:Error|Exception):", text)
+                   or re.search(r"\[(?:Errno|WinError) -?\d+\]|\b(?!AssertionError\b)\w*(?:Error|Exception):", text)
                    for text in lines[:start] + captured)):
         return "unknown"
 
