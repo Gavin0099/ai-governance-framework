@@ -23,6 +23,17 @@ def git(root, *args):
     return proc.stdout.strip()
 
 
+def test_pytest_review_receipt_missing_rc_and_stdout_raises_for_rc_first(tmp_path):
+    (tmp_path / "test_product.py").write_text("def test_product(): pass\n", encoding="utf-8")
+    test_files = ("test_product.py",)
+    files_digest = delivery._files_digest(delivery._scoped_files(tmp_path, set(test_files)))
+    evidence = {"candidate_sha256": "unused", "checks": {"status": "PASS", "attempts": [{}]}}
+
+    with pytest.raises(KeyError) as exc:
+        delivery._review_test_evidence(tmp_path, evidence, set(), test_files, files_digest, [], patch="")
+    assert exc.value.args == ("rc",)
+
+
 @pytest.fixture
 def product(tmp_path, plan_policy):
     root = tmp_path / "product"

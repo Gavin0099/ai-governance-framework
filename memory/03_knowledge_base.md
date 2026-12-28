@@ -1138,3 +1138,12 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 880d5c977af3d1ba501ea42e8cf6ead160bc8dc5, merged as a45e54b0
 - Test evidence: Pull request CI passed on 880d5c97 (11 passed, 1 skipped). Local comparison runs kept no receipt.
 - Daily record: memory/2026-12-28.md (memory_record, commit 880d5c97)
+
+## CANDIDATE / UNREVIEWED: Codex workers could start sub-agents although the feature was switched off (2026-12-28)
+- Root cause: The worker command disabled the old feature flag `multi_agent`. In codex-cli 0.180.0-alpha.5.1 that flag controls only a fallback; the model can choose the newer sub-agent tool. Its usage is not attributed, so the dispatch check held the run.
+- Fix: The command also sets `agents.enabled=false`, which removes the tool.
+- Gotcha: Codex prints a deprecation message for the old flag that names the new setting. The framework already filtered that message as harmless. Read a deprecation message before filtering it.
+- Limits: Checked with one CLI version on Windows. A user configuration that enables `multi_agent_v2` was not tested; according to the message it would override the setting.
+- Fix commit: 13202fb0
+- Test evidence: Two of four real deliveries were held for this reason. A direct comparison on the real CLI started a sub-agent with the old command and answered that no such tool exists with the new one. 758 dispatch cases pass locally; no receipt was kept.
+- Daily record: memory/2026-12-28.md (memory_record, commit 13202fb0)

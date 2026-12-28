@@ -1776,7 +1776,8 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         if effort:
             command += ["-c", f"model_reasoning_effort={effort}"]
         # These features add input to every model call and are not needed by a read-only worker.
-        command += ["--disable", "multi_agent", "--disable", "memories", "--disable", "plugins", "--disable", "apps", "-C", cwd, "-s", "read-only", "--json", "-"]
+        # Newer Codex versions let the model start sub-agents unless agents.enabled is false.
+        command += ["-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "memories", "--disable", "plugins", "--disable", "apps", "-C", cwd, "-s", "read-only", "--json", "-"]
         prompt = task_description
     elif route["platform"] == "copilot":
         native_options["env"] = {**os.environ, "AI_GOVERNANCE_COPILOT_ROUTED": "1"}

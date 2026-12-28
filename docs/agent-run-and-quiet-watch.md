@@ -55,6 +55,45 @@ without a packet, check its existing authorization and normal entry point. An em
 only describes the supplied packets. Account for the remaining acceptance
 items before reporting that the Mission has no work it can run.
 
+### Run Node product tests in foreground delivery
+
+On Windows, use `orchestrator_dispatch --delivery-worktree ... --node 'C:\Program Files\nodejs\node.exe'`
+with exactly one approved tracked `--test-file` ending in `.js`, `.mjs`, or `.cjs`.
+The test path is refused before dispatch if it contains any of `* ? [ ] { } ( ) ! + @ |`.
+Omitting `--node` selects the existing pytest path. The writable allowlist
+cannot include `package.json` or paths under `node_modules` in a Node delivery.
+The controller binds the executable path, SHA-256, version, platform and
+architecture and retains the exact test arguments and up to 1 MiB per report
+for both JUnit and TAP in each test audit.
+
+Node v22.16.0 runs without test process isolation. A case named like the
+approved file itself is disqualified, including a real test with that name,
+because Node can emit the same case for a file that registers no tests.
+Node's test, suite, pass, fail, skip and todo totals must exactly match the
+JUnit rows, with zero cancellations. Flat tests and nested `describe` suites
+can qualify with skips and todos. `t.test()` subtests, empty `describe` and
+`describe.skip` are unsupported and refused when their totals differ. Mixed
+structures can offset each other's counts. A pass requires exit code 0 and
+at least one passing row with zero failures. Todos count as skipped in the
+delivery summary.
+Any JUnit comment beyond the eight footer entries disqualifies the run,
+including late exceptions, unhandled rejections and `t.diagnostic()`.
+
+TAP must have the version 13 header, matching totals, a numeric final
+`# duration_ms` line ending in a newline, and one result line per test or
+suite outside YAML diagnostics. Diagnostics open with `---` and must close
+with `...` at the same indentation. TAP hook failures disqualify any run.
+At exit code 0, every TAP failure row must carry a TODO directive.
+
+Correction requires exit code 1 and a JUnit test-code `ERR_ASSERTION` for
+every non-todo failure. Its first frame outside `node:` must point to the
+approved test file. Environment diagnostics also disqualify correction.
+Stack-frame lines in the message and sync or async suite-build frames
+disqualify correction. Failure labels include enclosing names and must be unique.
+Product code shares the runner process and can deliberately forge a report.
+This option applies only to foreground delivery. The Codex Stop controller,
+quick closeout, and session closeout do not run Node delivery tests.
+
 ### Reconcile a held reservation
 
 An advance attempt is recorded as `RESERVED` before its adapter starts. If

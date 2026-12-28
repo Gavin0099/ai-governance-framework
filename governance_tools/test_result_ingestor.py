@@ -6,12 +6,15 @@ Normalize test runner output into runtime-governance check payloads.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -154,6 +157,7 @@ _PYTEST_TEST_SELECTOR = re.compile(r"\w+(?:::\w+)*(?:\[.*\])?")
 _PYTEST_ASSERTION_REASON = re.compile(r"assert .+|AssertionError(?:: .*)?")
 _PYTEST_SUMMARY_SEPARATOR = re.compile(r" - ")
 _PYTEST_EVIDENCE_LIMIT = 2000
+_MAX_FAILED_TESTS = 32
 _PYTEST_FAILURE_TOTAL = re.compile(
     r"(?:=+ )?([1-9]\d{0,3}) failed(?:, \d+ (?:passed|skipped|deselected|xfailed|warnings?))*"
     r" in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?(?: =+)?"
@@ -216,7 +220,7 @@ def classify_product_test_failure(audit: dict, test_files: list[str]) -> dict | 
         return None
     heading = headings[0]
     diagnostics = lines[heading + 1:-1]
-    if (len(diagnostics) != int(total[1]) or not 1 <= len(diagnostics) <= 32
+    if (len(diagnostics) != int(total[1]) or not 1 <= len(diagnostics) <= _MAX_FAILED_TESTS
             or any(_PYTEST_INFRASTRUCTURE.match(line) or _PYTEST_ENVIRONMENT_DIAGNOSTIC.match(line)
                    or (line.startswith("E ") and _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(line))
                    for line in lines[:heading])):
@@ -253,6 +257,19 @@ def _collect_junit_testcase_errors(testcase: ET.Element, label: str, errors: lis
     return bool(failure_nodes)
 
 
+def _junit_case_outcome(case: ET.Element, *, node: bool = False) -> str:
+    skipped = case.find("skipped")
+    if node and skipped is not None:
+        return skipped.attrib["type"]
+    if case.find("failure") is not None or case.find("error") is not None:
+        return "failed"
+    return "skipped" if skipped is not None else "passed"
+
+
+def _junit_case_counts(cases: list[ET.Element], *, node: bool = False) -> Counter:
+    return Counter(_junit_case_outcome(case, node=node) for case in cases)
+
+
 def _junit_suites(container: ET.Element) -> Iterator[ET.Element]:
     """Yield the outermost descendant suites, including those under wrappers."""
     pending = list(reversed(container))
@@ -273,9 +290,8 @@ def _junit_suite_counts(suite: ET.Element) -> tuple[int, int, int]:
     children = list(_junit_suites(suite))
     child_cases = {case for child in children for case in child.iter("testcase")}
     local = [case for case in cases if case not in child_cases]
-    local_failed = sum(case.find("failure") is not None or case.find("error") is not None for case in local)
-    local_skipped = sum(case.find("skipped") is not None and case.find("failure") is None
-                        and case.find("error") is None for case in local)
+    local_counts = _junit_case_counts(local)
+    local_failed, local_skipped = local_counts["failed"], local_counts["skipped"]
     if not children:
         # Node includes one failed todo or skipped test in both counters.
         skipped -= sum(case.find("failure") is not None and node.get("type") in ("skipped", "todo")
@@ -332,16 +348,14 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
 
     for testcase in direct_testcases:
         label = _junit_testcase_label(testcase)
-        if _collect_junit_testcase_errors(testcase, label, errors):
-            failed += 1
-            failed_rows += 1
-        elif testcase.find("skipped") is not None:
-            skipped += 1
-        else:
-            passed += 1
+        failed_rows += _collect_junit_testcase_errors(testcase, label, errors)
         if label not in test_names:
             test_names.append(label)
 
+    direct_counts = _junit_case_counts(direct_testcases)
+    passed += direct_counts["passed"]
+    failed += direct_counts["failed"]
+    skipped += direct_counts["skipped"]
     if failed_rows:
         failed = max(failed, failed_rows)
     if not suites and not direct_testcases:
@@ -353,6 +367,184 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
     result["test_names"] = test_names
     result["errors"] = errors
     return _finalize_result(result, require_rollback=require_rollback)
+
+
+_NODE_TOTALS = ("tests", "suites", "pass", "fail", "cancelled", "skipped", "todo")
+_NODE_ASSERTION = re.compile(
+    r"\A\n(?P<bracket>\[)?Error \[ERR_TEST_FAILURE\]: (?P<message>[\s\S]*?)"
+    r"(?(bracket)\]|(?:\n[ \t]+at [^\n]+)+) \{\n"
+    r"  code: 'ERR_TEST_FAILURE',\n  failureType: 'testCodeFailure',\n"
+    r"  cause: (?:\[)?AssertionError \[ERR_ASSERTION\](?=[:\s\]])",
+)
+_NODE_FRAME = re.compile(r"^[ \t]+at (.+)$", re.MULTILINE)
+_NODE_TAP_ROW = re.compile(r"[ \t]*(?:not )?ok [0-9]+(?:[ \t]|$)")
+
+
+def _node_report_path(name: str, worktree: Path) -> str:
+    return os.path.normcase(os.path.normpath(os.path.join(worktree, name)))
+
+
+def _node_oracle_assertion(failure: ET.Element, worktree: Path, test_path: str) -> bool:
+    detail = failure.text or ""
+    cause = _NODE_ASSERTION.match(detail)
+    message = failure.get("message", "")
+    if (failure.get("type") != "testCodeFailure" or cause is None
+            or _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(detail)
+            or _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(message)):
+        return False
+    # The detail keeps message line breaks; the XML attribute flattens them.
+    original = cause["message"]
+    if ("".join(original.split()) != "".join(message.split())
+            or re.search(r"^[ \t]*at ", original, re.MULTILINE)):
+        return False
+    # A suite failure can appear as a testcase while masking a missing parent failure.
+    if re.search(r"^[ \t]+at (?:async )?Suite\.createBuild \(node:internal/test_runner/test:",
+                 detail[cause.end():], re.MULTILINE):
+        return False
+    for frame in _NODE_FRAME.finditer(detail, cause.end()):
+        location = frame[1].removeprefix("async ")
+        if location.endswith(")") and " (" in location:
+            location = location.split(" (", 1)[1][:-1]
+        if location.startswith("node:"):
+            continue
+        source, *position = location.rsplit(":", 2)
+        if len(position) != 2 or not all(part.isdecimal() for part in position):
+            return False
+        if source.startswith("file://"):
+            uri = urlsplit(source)
+            source = unquote(uri.path)
+            if uri.netloc:
+                source = "//" + uri.netloc + source
+            elif os.name == "nt" and re.match(r"^/[a-zA-Z]:", source):
+                source = source[1:]
+        return _node_report_path(source, worktree) == test_path
+    return False
+
+
+def _node_tap_agrees(raw: bytes, rc: int, totals: list[int]) -> bool:
+    try:
+        lines = raw.decode("utf-8").split("\n")
+    except UnicodeError:
+        return False
+    if (len(lines) < 3 or lines[0] != "TAP version 13" or lines[-1]
+            or not re.fullmatch(r"# duration_ms [0-9]+(?:\.[0-9]+)?", lines[-2])):
+        return False
+    footer = [f"# {label} {count}" for label, count in zip(_NODE_TOTALS, totals, strict=True)]
+    if lines[-len(footer) - 2:-2] != footer:
+        return False
+    rows = []
+    diagnostic_end = None
+    for line in lines:
+        if diagnostic_end is not None:
+            if line == diagnostic_end:
+                diagnostic_end = None
+        elif opener := re.fullmatch(r"([ \t]*)---", line):
+            diagnostic_end = opener[1] + "..."
+        elif _NODE_TAP_ROW.match(line):
+            rows.append(line)
+    if diagnostic_end is not None or len(rows) != totals[0] + totals[1]:
+        return False
+    if any(line.strip() == "failureType: 'hookFailed'" for line in lines):
+        return False
+    return rc != 0 or not any(
+        line.lstrip(" \t").startswith("not ok ") and not re.search(r"[ \t]# TODO(?:[ \t]|$)", line)
+        for line in rows
+    )
+
+
+def ingest_node_junit(raw: bytes, rc: int, worktree: Path, test_file: str, *,
+                      tap: bytes, stderr: str = "") -> tuple[dict, dict | None] | None:
+    """Qualify the Node reporter's case rows against its own terminal counters."""
+    if type(rc) is not int or rc not in (0, 1) or b"<!DOCTYPE" in raw:
+        return None
+    try:
+        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+        root = ET.fromstring(raw.decode("utf-8"), parser=parser)
+    except (ET.ParseError, UnicodeError, ValueError):
+        return None
+    if root.tag != "testsuites" or root.attrib or len(root) < 9:
+        return None
+    footer = root[-8:]
+    if any(node.tag is not ET.Comment for node in footer) or raw.count(b"<!--") != len(footer):
+        return None
+    totals = []
+    for label, comment in zip(_NODE_TOTALS, footer[:-1], strict=True):
+        match = re.fullmatch(rf" {label} ([0-9]{{1,9}}) ", comment.text or "")
+        if match is None:
+            return None
+        totals.append(int(match[1]))
+    if not re.fullmatch(r" duration_ms [0-9]+(?:\.[0-9]+)? ", footer[-1].text or ""):
+        return None
+    if not _node_tap_agrees(tap, rc, totals):
+        return None
+
+    test_path = _node_report_path(test_file, worktree)
+    cases = []
+    parents = {}
+    groups = list(root.iter("testsuite"))
+    for group in [root, *groups]:
+        children = root[:-8] if group is root else list(group)
+        if ((group.text or "").strip() or any((child.tail or "").strip() for child in group)
+                or any(child.tag not in ("testcase", "testsuite") for child in children)):
+            return None
+        if group is not root:
+            name = group.get("name")
+            if not children or not name or _node_report_path(name, worktree) == test_path:
+                return None
+            # The suite attributes tally immediate children, counting a child
+            # suite with a nonzero failures attribute as both failed and skipped.
+            failed_suites = sum(c.tag == "testsuite" and c.get("failures") not in (None, "0") for c in children)
+            expected = (len(children), failed_suites + sum(c.find("failure") is not None for c in children),
+                        failed_suites + sum(c.find("skipped") is not None for c in children), 0, 0)
+            if tuple(group.get(key) for key in ("tests", "failures", "skipped", "errors", "disabled")) != tuple(map(str, expected)):
+                return None
+        parents.update((child, group) for child in children)
+        cases.extend(child for child in children if child.tag == "testcase")
+
+    failed = []
+    for case in cases:
+        name = case.get("name")
+        if not name or _node_report_path(name, worktree) == test_path:
+            return None
+        skipped, failures = case.findall("skipped"), case.findall("failure")
+        if (len(case) != len(skipped) + len(failures) or len(skipped) > 1 or len(failures) > 1
+                or (case.text or "").strip() or any(len(child) or (child.tail or "").strip() for child in case)
+                or (skipped and skipped[0].get("type") not in ("todo", "skipped"))
+                or (skipped and failures and (skipped[0].get("type") != "todo"
+                                             or failures[0].get("type") != "testCodeFailure"))
+                or bool(failures) != ("failure" in case.attrib)
+                or (failures and failures[0].get("message") != case.get("failure"))):
+            return None
+        if failures and not skipped:
+            parts = [name]
+            group = parents[case]
+            while group is not root:
+                parts.append(group.attrib["name"])
+                group = parents[group]
+            parts.append(test_file)
+            failed.append(("::".join(reversed(parts)), failures[0]))
+
+    row_counts = _junit_case_counts(cases, node=True)
+    if totals != [len(cases), len(groups), row_counts["passed"], len(failed), 0,
+                  row_counts["skipped"], row_counts["todo"]]:
+        return None
+    passed = row_counts["passed"]
+    skipped = row_counts["skipped"] + row_counts["todo"]
+    summary = {"passed": passed, "failed": len(failed), "skipped": skipped}
+    if rc == 0:
+        return (summary, None) if passed and not failed else None
+    if not 1 <= len(failed) <= _MAX_FAILED_TESTS or _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(stderr):
+        return None
+    names = [name for name, _ in failed]
+    if (sum(map(len, names)) > _PYTEST_EVIDENCE_LIMIT or len(set(names)) != len(names)
+            or any(not _node_oracle_assertion(failure, worktree, test_path) for _, failure in failed)):
+        return None
+    diagnostic_limit = _PYTEST_EVIDENCE_LIMIT // len(failed)
+    return summary, {
+        "summary": f"{len(failed)} failed, {passed} passed, {skipped} skipped",
+        "failed_tests": names,
+        "diagnostics": [f"{name} - {failure.get('message', '')}"[:diagnostic_limit] for name, failure in failed],
+    }
 
 
 def ingest_sdv_text(text: str, require_rollback: bool = False) -> dict:

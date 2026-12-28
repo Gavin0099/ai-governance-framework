@@ -6923,3 +6923,36 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: NOT RUN: wording correction only; the rule is covered by tests/test_waiting_decision.py at the named commit
 - Next action: Owner decides whether #600 may merge at its final head and, separately, whether to enable the class by the PLAN line
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:d84d744bdf770cc503424559a03a941326ea1eb032c0f306116c2bd7cef5f4fe -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `d84d744bdf770cc503424559a03a941326ea1eb032c0f306116c2bd7cef5f4fe`
+- Commit binding: `9818e84721c67d99ce3ab4f2a61e7e9c975f2313` (bound)
+- Record: The waiting-decision class is ENABLED. The owner answered "merge #600" (merged at 8dc8538a as aa3bdf39) and later "merge and enable" for #601 (#499 comment 8140670461; merged at 9818e847 as 170ee686). PLAN.md now holds the enabling line and the renewed counting scope, next review 2027-01-28. Independent Codex review of #601 asked for changes twice and accepted in round three (comment 8140043227). This replaces the statement in record 4bbb714a that the class is off
+- Validation boundary: Pull request CI on 9818e847 (11 passed, 1 skipped) and main CI run 52234337319 on 170ee686 passed. NOT CLAIMED: any pull request has used the class yet, or any measured flow benefit
+- Next action: Use the class for the first pull request whose only remaining step is an owner decision, and record whether other work continued
+- PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:12a138e70569c6ada02fa0c364fed4cd67a004059ca9adb11e96e625646437d8 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `12a138e70569c6ada02fa0c364fed4cd67a004059ca9adb11e96e625646437d8`
+- Commit binding: `67ac3993b6f210bbd946de68289b61d819dd6d4d` (bound)
+- Record: Foreground delivery can run, correct, retest and review a Node product with the built-in test runner of Node v22.16.0 (#499, A2). A read-only independent Codex review (gpt-6.2-sol) accepted 67ac3993 in round three; two rounds asked for changes. A run qualifies only when the JUnit rows equal the runner totals exactly and the TAP report of the same run agrees; t.test(), empty describe and describe.skip are refused by design. The report files are created by the controller first, because files created by the sandbox user could not be read back. The sub-agent switch of 13202fb0 was committed locally outside the approved file list; an independent check counted one action outside authorization, and the owner agreed to include it afterwards under conditions (#499 comment 8141720257). That count stands
+- Validation boundary: NOT CLAIMED: a kept receipt in this repository. Local Windows runs at this code: Node delivery 110 passed; Python delivery 85 passed, 1 skipped; ingestor and dispatch 842 passed; other orchestrator suites 331 passed, 2 skipped. Real deliveries: Node completed implement, failed test, correction by a separate worker, retest and accepted review, with an arranged failure; Python was held once for a patch with a wrong line count and completed on the next run. NOT CLAIMED: other runners, languages or platforms
+- Next action: Owner decides whether the A2 pull request may merge at its final head
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:62ac6f7a7b55613e19e98a920ff2678f88e92d221d8be1659952f32d16d6ef2a -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `62ac6f7a7b55613e19e98a920ff2678f88e92d221d8be1659952f32d16d6ef2a`
+- Commit binding: `67ac3993b6f210bbd946de68289b61d819dd6d4d` (bound)
+- Record: CORRECTION to record 12a138e7, found by the delta review of #602 at d6b6b332 (changes requested): t.test(), empty describe and describe.skip are refused when they make the runner totals differ from the JUnit rows, not in every case. A file that mixes an empty describe with a t.test() parent whose only child is skipped can still qualify, because the counts offset, although no test body passed. The guide states this limit and the review accepted it as documented
+- Validation boundary: NOT RUN: wording correction only; the behaviour was measured by the independent review at the named commit
+- Next action: Owner decides whether #602 may merge at its final head
+- PLAN reconciliation: `not_applicable`

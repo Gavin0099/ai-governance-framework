@@ -691,7 +691,7 @@ def test_repeated_injected_observations_produce_identical_audits(policy):
     ("codex", "summary", ["codex.cmd", "exec", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=low",
                           # Memories, plugins/skills and apps add ~14k input tokens to every model
                           # call of a dispatched read-only worker and are never needed there.
-                          "--disable", "multi_agent", "--disable", "memories",
+                          "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "memories",
                           "--disable", "plugins", "--disable", "apps",
                           "-C", str(ROOT), "-s", "read-only", "--json", "-"], CODEX),
 ])
