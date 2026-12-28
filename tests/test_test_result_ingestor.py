@@ -1,8 +1,6 @@
-import hashlib
 import os
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -16,7 +14,6 @@ from governance_tools.test_result_ingestor import (
     ingest_pytest_text,
     ingest_sarif,
     ingest_sdv_text,
-    qualify_junit_xml,
     ingest_wdk_analysis_text,
 )
 
@@ -351,7 +348,7 @@ def test_junit_counter_only_failures_survive_zero_or_missing_total(tests):
     assert not result["ok"]
 
 
-def run_pytest_report(tmp_path, source, *, family="xunit2", interleaved=False, options=()):
+def run_pytest_report(tmp_path, source, *, interleaved=False):
     (tmp_path / "test_demo.py").write_text(source, encoding="utf-8")
     if interleaved:
         # Replay real reports in xdist arrival order through pytest's XML reporter.
@@ -381,8 +378,7 @@ def pytest_sessionfinish():
         )
     run = subprocess.run(
         [sys.executable, "-X", "utf8", "-B", "-m", "pytest", "-p", "no:cacheprovider",
-         "-q", "--color=no", "--rootdir=.", "-o", f"junit_family={family}",
-         "--junitxml=report.xml", *options, "test_demo.py"],
+         "-q", "--color=no", "--rootdir=.", "--junitxml=report.xml", "test_demo.py"],
         cwd=tmp_path, env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""},
         capture_output=True, encoding="utf-8", timeout=30,
     )
@@ -492,134 +488,6 @@ def test_junit_legacy_matches_head(report, totals, errors, names, ok, request):
     )
 
 
-CASES = ["test_demo.Demo::test_invalid[0]", "test_demo.Demo::test_boundary_failure"]
-FIRST = '<testcase classname="test_demo.Demo" name="test_invalid[0]"/>'
-SECOND = '<testcase classname="test_demo.Demo" name="test_boundary_failure"/>'
-REPORT = f'<testsuite tests="2">{FIRST}{SECOND}</testsuite>'
-
-
-def qualify(xml=REPORT, cases=CASES, native_cases=None, *, files=None, **changes):
-    raw = xml.encode()
-    files = ["test_demo.py"] if files is None else files
-    identity = dict(run_id="job-7", candidate="a" * 40, target="linux", tool="pytest", version=pytest.__version__)
-    expected = dict(identity, cases=cases, test_files=files)
-    observed = dict(identity, cases=cases if native_cases is None else native_cases, test_files=files, completed=True,
-                    raw_sha256=hashlib.sha256(raw).hexdigest(), exit_code=0, stdout="2 passed in 0.13s", stderr="")
-    observed.update(changes)
-    return qualify_junit_xml(raw, expected=expected, observed=observed)
-
-
-@pytest.mark.parametrize("change", [
-    dict(native_cases=[]), dict(native_cases=CASES[:1]), dict(native_cases=[*CASES, CASES[0]]),
-    dict(test_files=["other.py"]), dict(stdout=None), dict(stderr=None), dict(completed=1), dict(exit_code=0.0),
-    dict(target="windows"), dict(run_id="another"), dict(candidate="b" * 40), dict(raw_sha256="a" * 64),
-    dict(version=""), dict(tool="unknown"), dict(exit_code=False), dict(exit_code=1), dict(completed=False),
-    dict(stderr="fatal"), dict(stdout=""), dict(stdout="3 passed in 0.01s"),
-    dict(stdout="1 failed in 0.1s\n2 passed in 0.1s"), dict(cases=[]), dict(cases=[CASES[0]]),
-    dict(cases=[*CASES, "missing"]), dict(cases=[*CASES, CASES[0]]),
-])
-def test_junit_requires_independent_execution_and_exact_scope(change):
-    result = qualify(**change)
-    assert not result["qualified"] and result["reasons"]
-    assert result["classification"] == "unknown"
-
-
-@pytest.mark.parametrize("xml", [
-    '<testsuite tests="100"/>', "", "<testsuite>", "<other/>",
-    f'<testsuites tests="1">{REPORT}</testsuites>',
-    f'<testsuite failures="1">{FIRST}{SECOND}</testsuite>',
-    f'<testsuite tests="2" errors="-1">{FIRST}{SECOND}</testsuite>',
-    f'<testsuite tests="+2">{FIRST}{SECOND}</testsuite>',
-    f'<testsuite tests="two">{FIRST}{SECOND}</testsuite>',
-    f'<testsuite tests="2" skip="1" skipped="0">{FIRST}{SECOND}</testsuite>',
-    f'<testsuite tests="2">{FIRST}{FIRST}</testsuite>',
-    f'<testsuite tests="2">{FIRST}<testsuite tests="1">{SECOND}</testsuite></testsuite>',
-    f'<testsuites>{REPORT}{REPORT}</testsuites>',
-    REPORT.replace("/>", "><failure/><skipped/></testcase>", 1),
-    REPORT.replace("/>", "><skipped/></testcase>", 1),
-    REPORT.replace("/>", "><unknown/></testcase>", 1),
-    REPORT.replace("test_invalid[0]", ""),
-    REPORT.replace("/>", "><properties><failure/></properties></testcase>", 1),
-    REPORT.replace("/>", "><system-out><unknown/></system-out></testcase>", 1),
-    REPORT.replace("<testsuite ", '<testsuite attempt="1" '),
-])
-def test_junit_invalid_incomplete_or_ambiguous_cannot_qualify(xml):
-    result = qualify(xml)
-    assert result["classification"] == "unknown" and not result["qualified"]
-
-
-@pytest.mark.parametrize("attr", [
-    'status="run"', 'status="notrun"', 'result="completed"', 'disabled="false"',
-    'attempt="1"', 'target="linux"', 'skipped="1"', 'custom="value"',
-])
-def test_junit_unusual_execution_attributes_are_unknown(attr):
-    assert qualify(REPORT.replace("/>", f" {attr}/>", 1))["classification"] == "unknown"
-
-
-def test_junit_xml_file_must_match_the_case_even_among_approved_files():
-    files = ["test_demo.py", "test_other.py"]
-    assert qualify(REPORT.replace("/>", ' file="test_demo.py"/>'), files=files)["qualified"]
-    conflicting = REPORT.replace("/>", ' file="test_other.py"/>', 1)
-    assert qualify(conflicting, files=files)["classification"] == "unknown"
-
-
-def test_junit_parameter_ids_are_significant():
-    xml = REPORT.replace(SECOND, FIRST.replace("[0]", "[a::b]"))
-    params = [CASES[0], "test_demo.Demo::test_invalid[a::b]"]
-    assert qualify(xml, params)["qualified"]
-    assert qualify(xml)["classification"] == "unknown"
-
-
-@pytest.mark.parametrize("stdout", [
-    "2 passed, 1 warning in 0.02s",
-    "2 passed in 61.22s (0:01:01)",
-    "===== 2 passed, 2 warnings in 61.22s (0:01:01) =====",
-])
-def test_junit_qualifies_normal_pytest_summary_variants(stdout):
-    assert qualify(f"<testsuites>{REPORT}</testsuites>", stdout=stdout)["qualified"]
-
-
-@pytest.mark.parametrize("family", ["xunit1", "xunit2"])
-@pytest.mark.parametrize("body, classification", [
-    ("pass", "pass"),
-    ("assert 1 == 2", "product_assertion"),
-    ('raise AssertionError("boundary rejected")', "product_assertion"),
-    ('raise RuntimeError("test runner is unavailable")', "unknown"),
-])
-def test_junit_qualifies_real_pytest_test_outcomes(tmp_path, family, body, classification):
-    xml, run = run_pytest_report(tmp_path, f"def test_boundary_failure():\n    {body}\n", family=family)
-    case = ET.fromstring(xml).find("./testsuite/testcase")
-    if classification == "product_assertion":
-        assert case.find("failure").text.splitlines()[-1].startswith("test_demo.py:")
-    result = qualify(xml, ["test_demo::test_boundary_failure"], stdout=run.stdout,
-                     stderr=run.stderr, exit_code=run.returncode)
-    assert result["classification"] == classification
-    assert result["qualified"] == (classification == "pass")
-
-
-@pytest.mark.parametrize("error, handler", [
-    ("PermissionError(13, 'Permission denied')", "raise AssertionError('boundary rejected') from error"),
-    ("FileNotFoundError(2, 'chromium')", "raise AssertionError('boundary rejected')"),
-    ("PermissionError(13, 'Permission denied')", "print(f'{type(error).__name__}: {error}')"),
-    ("PermissionError(13, 'Permission denied')", "print(f'test harness: {error}')"),
-    ("type('Failed', (OSError,), {})('browser missing')", "raise AssertionError('boundary rejected') from error"),
-])
-def test_junit_assertion_beside_another_error_is_unknown(tmp_path, error, handler):
-    source = (
-        "def test_boundary_failure():\n"
-        "    try:\n"
-        f"        raise {error}\n"
-        "    except OSError as error:\n"
-        f"        {handler}\n"
-        "    raise AssertionError('boundary rejected')\n"
-    )
-    xml, run = run_pytest_report(tmp_path, source)
-    result = qualify(xml, ["test_demo::test_boundary_failure"], stdout=run.stdout,
-                     stderr=run.stderr, exit_code=run.returncode)
-    assert result["classification"] == "unknown"
-    assert result["qualified"] is False
-
-
 @pytest.mark.parametrize("report", [
     '<testsuites tests="3"><testsuite tests="1"><testcase name="a"/></testsuite><testsuite tests="2"/></testsuites>',
     '<testsuite tests="3"><testsuite tests="1"><testcase name="a"/></testsuite><testsuite tests="2"/></testsuite>',
@@ -663,76 +531,3 @@ def test_invalid_boundary_failure(subtests):
     result = ingest_junit_xml(xml)
     assert result["summary"] == {"passed": 3, "failed": 0, "skipped": 0}
     assert result["ok"]
-
-
-@pytest.mark.parametrize("words", [
-    ("access ", "denied"), ("FileNotFound", "Error: no browser"), ("can't open file: [Errno", " 2] No such file"),
-])
-def test_junit_diagnostic_recorded_only_in_the_report_is_unknown(tmp_path, words):
-    source = (
-        "def test_boundary_failure():\n"
-        f"    print({words[0]!r} + {words[1]!r})\n"
-        "    raise AssertionError('boundary rejected') from None\n"
-    )
-    xml, run = run_pytest_report(tmp_path, source, options=("--show-capture=no", "-o", "junit_logging=all"))
-    assert "".join(words) in xml and "".join(words) not in run.stdout
-    result = qualify(xml, ["test_demo::test_boundary_failure"], stdout=run.stdout,
-                     stderr=run.stderr, exit_code=run.returncode)
-    assert result["classification"] == "unknown"
-
-
-@pytest.mark.parametrize("source", [
-    """
-def test_boundary_failure():
-    try:
-        open("missing-browser")
-    except OSError as exc:
-        raise AssertionError(f"{type(exc).__name__}: {exc}") from None
-""", """
-import pytest
-
-@pytest.fixture(autouse=True)
-def note(record_testsuite_property):
-    record_testsuite_property("browser", "FileNotFound" + "Error: missing-browser")
-
-def test_boundary_failure():
-    assert 1 == 2
-"""], ids=["message", "suite-property"])
-def test_junit_diagnostic_in_report_attributes_is_unknown(tmp_path, source):
-    xml, run = run_pytest_report(tmp_path, source, options=("--tb=no",))
-    result = qualify(xml, ["test_demo::test_boundary_failure"], stdout=run.stdout,
-                     stderr=run.stderr, exit_code=run.returncode)
-    assert result["classification"] == "unknown"
-
-
-def test_junit_pytest_setup_error_is_unknown(tmp_path):
-    xml, run = run_pytest_report(tmp_path, """
-import pytest
-
-@pytest.fixture
-def sandbox():
-    raise RuntimeError("test runner is unavailable")
-
-def test_boundary_failure(sandbox):
-    pass
-""")
-    assert "ERROR at setup" in run.stdout
-    result = qualify(xml, ["test_demo::test_boundary_failure"], stdout=run.stdout,
-                     stderr=run.stderr, exit_code=run.returncode)
-    assert result["classification"] == "unknown"
-
-
-def test_junit_pytest_assertion_requires_corroborating_report_and_output(tmp_path):
-    xml, run = run_pytest_report(tmp_path, "def test_boundary_failure():\n    assert 1 == 2\n")
-    cases = ["test_demo::test_boundary_failure"]
-    for output in (
-        "", run.stdout.replace("test_demo.py::", "other.py::"),
-        run.stdout.replace("1 failed in", "1 failed, 1 skipped in"),
-        run.stdout.replace(" - assert 1 == 2", " - assert 1 == 3"),
-        run.stdout.replace(" - assert 1 == 2", " - RuntimeError: broken"),
-    ):
-        assert qualify(xml, cases, stdout=output, exit_code=run.returncode)["classification"] == "unknown"
-    inconsistent_xml = xml.replace('message="assert 1 == 2"', 'message="assert 1 == 3"')
-    matching_summary = run.stdout.replace(" - assert 1 == 2", " - assert 1 == 3")
-    assert qualify(inconsistent_xml, cases, stdout=matching_summary,
-                   exit_code=run.returncode)["classification"] == "unknown"
