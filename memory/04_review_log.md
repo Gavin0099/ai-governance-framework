@@ -6857,3 +6857,25 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Windows, on a7c87ab7 merged with main: 60 sealed cases (one had a wrong assumption of mine and was corrected first), 66 native-work passed and 1 skipped, 190 role-guard and format-retry, 30 delivery passed and 1 skipped. NOT RUN: the full test suite locally; CI runs it on the pull request. NOT CLAIMED: an ACCEPT at the time of writing
 - Next action: Independent review of the exact pull request version, then the owner decides on the merge
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:1c0926d4456e5dcfa5655d537b4fdd9d6ff61a28cf8c45993fc256c44e7d9ab5 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `1c0926d4456e5dcfa5655d537b4fdd9d6ff61a28cf8c45993fc256c44e7d9ab5`
+- Commit binding: `b1835284793fb8dcc69ac1357adeffdd94dd98d7` (bound)
+- Record: Codex continuation, repaired work and closeout evidence (#597) is merged as f68bebbd. The owner answered 'all four approved' to four items: merge #597 at b1835284 only with full CI; park #585 and #576 until 2027-01-22; commit the JUnit candidate and open a pull request that states its review was not accepted; extend the parks of the architecture candidate and W10-C02 to 2027-01-22 (#499 comment 8134328398). Independent review of #597 (Codex gpt-6.2-sol, read-only) asked for changes six times and accepted b1835284 in round seven; the last rounds read the difference only. After the parks the capacity tool reported 1 of 4 active slots in use
+- Validation boundary: Pull request CI passed on b1835284 (11 passed, 1 skipped) and main CI run 52195010798 passed on f68bebbd. On Windows 778 closeout cases passed on the final version. NOT CLAIMED: a native Desktop handover, a cost comparison or any Gate 4 benefit
+- Next action: Owner decides on the open objection against #598; the second phase of lane A still needs its own scope authorization
+- PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:4cd2f291664ea3ba99704ca4e28030841e1a61127fe29d5ae5aa63aae36af77b -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `4cd2f291664ea3ba99704ca4e28030841e1a61127fe29d5ae5aa63aae36af77b`
+- Commit binding: `880d5c977af3d1ba501ea42e8cf6ead160bc8dc5` (bound)
+- Record: Independent reviews of the JUnit counting fix (#598), all CHANGES_REQUESTED, last on 880d5c97 (pull request comment 8135777352). The change counts nested suites once and never reads an observed failed or skipped row as a pass. A second function that guessed from text whether a failure was the product's fault was removed after three reviews broke it with new wordings; it had no caller and is kept on the local branch w12/junit-qualifier at 75c364ac. Remaining objection: when every parent test in a Node report passes but its only leaf is skipped, the base counts one pass and this counts none, so quick closeout refuses it. The controller stopped adding rules and leaves this to the owner
+- Validation boundary: Windows, on 880d5c97: 275 affected cases passed, 16 of them fail on main. Of 500 random real Node 22 reports with known answers main misreads 429 and this version none; that generator does not include a nested test whose leaves are all skipped. 4,000 flat random reports read as on main. The comparison scripts are not in the repository. The full CI test suite was still running when this was written. NOT CLAIMED: an accepted review
+- Next action: Owner decides whether #598 may merge with this limitation once CI is green
+- PLAN reconciliation: `not_applicable`

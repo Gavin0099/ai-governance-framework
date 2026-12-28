@@ -1120,3 +1120,12 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: a7c87ab7 (96c87075, delivery size limit ed0e890e, size limit fc0071de, option A 785c5a7e, first version 63525404, baseline e468785c)
 - Test evidence: On Windows, 60 sealed cases by the controller, 66 native-work (1 link case skipped), 190 role-guard and format-retry and 30 delivery cases (1 skipped) pass. NOT CLAIMED: fewer reruns or lower cost in general.
 - Daily record: memory/2026-12-26.md (memory_record, commit a7c87ab7)
+
+## CANDIDATE / UNREVIEWED: Codex continuation and closeout accepted evidence that did not prove the work (2026-12-28)
+- Root cause: Closeout compared a claimed pytest run with a report by file name ending or by any summary in the text, so a report of another run, or one with only an error summary, could count. The dispatcher could retry inside one budget debit, and a test run that timed out without a confirmed end could be followed by a retry or the next unit.
+- Fix: A claimed pytest run needs one closing summary with matching counts, and the report target is parsed from the command. Budget and admission are checked again before each start, and an uncertain test cleanup stops the queue. Receipts closed before the upgrade stay valid under the rules of their time.
+- Gotcha: Two review fixes broke valid work and needed a further fix: older ledgers with a wider allowlist could not resume, and a command that writes both XML and console output was refused. Test old records and normal commands whenever a check becomes stricter.
+- Limits: Some repairs open at the time of the upgrade can show UNKNOWN; a crash after a receipt is published keeps the hold; a few free-text spellings of a command are refused.
+- Fix commit: b1835284 (c00d193a, 438e3262, d20f31a2, 3903673d, 7a0b2c6a, earlier 442b533e, 79665ebf, 6159421e; baseline e0d6d821), merged as f68bebbd
+- Test evidence: On Windows 778 closeout cases passed on the final version; pull request CI and main CI passed.
+- Daily record: memory/2026-12-28.md (memory_record, commit b1835284)
