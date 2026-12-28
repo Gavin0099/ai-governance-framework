@@ -269,6 +269,7 @@ and acceptance path. Keep the existing approved digest and route controls.
 * `--o300-start ID` for a qualified new packet outside the active list.
   Requires a known Active count under two in old mode, or Active < 4, Ready < 4 and
   Active + Ready + 1 ≤ 8 with a complete fresh inventory in enabled dual mode.
+  When waiting is enabled, waiting units count together with Ready.
 * `--o300-finish ID` only for the exact active `--unit ID=PACKET` and existing
   authorized scope (repair, test, review or delivery). This remains possible
   at capacity and when other sources fail. It cannot restart parked work.
@@ -364,6 +365,55 @@ In dual mode, the ordinary inventory CLI projects the existing count, limit,
 mode and blocking-reason fields. Reuse `--maintenance-details` for the full WIP
 and maintenance observation; `observe`, `admit` and `advance` always retain full
 evidence. No summary is used as a substitute for admission.
+
+### Waiting for an Owner decision
+
+Waiting classification is implemented and currently disabled. Enable it only
+after a separate Owner decision by adding this line to PLAN's existing
+`WIP 條件（Owner 核准，已啟用）` section in dual mode:
+
+```text
+- 等待裁決分類：啟用；依據 YYYY-MM-DD Owner 裁決。
+```
+
+Use the actual decision date. Removing the line or setting it to `停用`
+disables waiting. An invalid declaration blocks new starts. Write the line
+exactly as shown.
+
+The Controller supplies `--waiting OWNER/REPO#N HEAD REQUEST_REF` for each
+publication of a linked, unparked unit. Each PR must be open and non-draft, have
+matching HEADs in the inventory and live view, and pass the same required
+checks as Ready. Any linked Run State must match its packet and have no
+reserved or held attempts. The Controller attests that no engineering work
+remains, the decision is new and necessary, the request states the options and
+their impact, and the original authorization and budget are still valid. The
+tool checks the marker line, not the meaning of the request. Work unpublished
+from another computer is covered only by the Controller's complete inventory.
+
+In a PR issue comment, state the options and their impact and include the
+first line below with the full SHA. Supply that comment's URL as `REQUEST_REF`.
+When the decision is made, add a PR issue comment containing the second line
+with the same URL. The ordinary summary lists the waiting PRs;
+`--maintenance-details` adds each request URL and the attested conditions.
+The summary keeps every PR and every reason. With several different reasons, or
+more than one repository in scope, it can exceed the summary size above.
+
+```text
+DECISION NEEDED for HEAD <sha>
+DECISION ANSWERED for <request url>
+```
+
+An answer or a change that invalidates the evidence returns the unit to
+Active on the next observation. A failed or possibly truncated query for one
+entry also leaves its unit Active; a stale inventory, a failed PR list or an
+unreadable Run State is UNKNOWN and blocks new starts. So is an entry for a PR
+that is closed or outside the scope, as with Ready: remove the entry and any `--unit-pr` link to that PR. Leaving
+waiting grants neither review acceptance nor merge authority. A waiting PR is refused as `--next-merge`. The merge step tool does
+not read this class: it still needs an explicit Owner order for the exact HEAD.
+Active has four slots, Ready and waiting share four slots with Ready first, and
+the total ceiling is eight. A full pool blocks starts. When a slot frees up, the Controller recomputes
+capacity and follows [Select the next approved unit](#select-the-next-approved-unit).
+The Controller does this during its existing invocation.
 
 ### AUTO-03a passive maintenance shadow
 

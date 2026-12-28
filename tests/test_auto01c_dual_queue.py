@@ -1657,7 +1657,10 @@ def diagnostic_cli(scope_plan, monkeypatch, capsys):
 
     def capture(req, fake, fmt="json", *, module=current, details=False):
         if module is not current:
-            req = module.O300(**{name: getattr(req, name) for name in req.__dataclass_fields__})
+            # The base predates later fields. They must be at their defaults here.
+            added = req.__dataclass_fields__.keys() - module.O300.__dataclass_fields__.keys()
+            assert not any(getattr(req, name) for name in added)
+            req = module.O300(**{name: getattr(req, name) for name in module.O300.__dataclass_fields__})
         monkeypatch.setattr(module, "datetime", Clock)
         monkeypatch.setattr(module, "o300_request", lambda args: req)
         monkeypatch.setattr(module.t0, "_runner", fake)
