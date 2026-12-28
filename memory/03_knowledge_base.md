@@ -1120,3 +1120,21 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: a7c87ab7 (96c87075, delivery size limit ed0e890e, size limit fc0071de, option A 785c5a7e, first version 63525404, baseline e468785c)
 - Test evidence: On Windows, 60 sealed cases by the controller, 66 native-work (1 link case skipped), 190 role-guard and format-retry and 30 delivery cases (1 skipped) pass. NOT CLAIMED: fewer reruns or lower cost in general.
 - Daily record: memory/2026-12-26.md (memory_record, commit a7c87ab7)
+
+## CANDIDATE / UNREVIEWED: Codex continuation and closeout accepted evidence that did not prove the work (2026-12-28)
+- Root cause: Closeout of a session that claims a pytest run did not check that the stored result came from the report the session names. Continuation could start another model or test run without asking for admission again, and could go on after a pytest process whose end was not confirmed.
+- Fix: For such a claim the stored result is read again from the named report and must be equal; a text report also needs exactly one summary, at its end. A launcher can supply admission and budget checks that are asked again before later starts. An unconfirmed end of a pytest process stops retries and the next unit.
+- Gotcha: Two review fixes broke valid work and needed a further fix: older ledgers with a wider allowlist could not resume, and a command that writes both XML and console output was refused. Test old records and normal commands whenever a check becomes stricter.
+- Limits: This entry is a summary. The exact rules, with their exceptions for older and interrupted receipts, are in `shared_closeout_ownership.py`, `orchestrator_delivery.py` and `tests/test_codex_closeout_consistency.py`.
+- Fix commit: b1835284 (c00d193a, 438e3262, d20f31a2, 3903673d, 7a0b2c6a, earlier 442b533e, 79665ebf, 6159421e; baseline e0d6d821), merged as f68bebbd
+- Test evidence: Pull request CI on b1835284 and main CI run 52195010798 on f68bebbd passed. A local Windows run of 778 closeout cases on the final version was reported as passing, but no receipt was kept, so it cannot be checked from this repository.
+- Daily record: memory/2026-12-28.md (memory_record, commit b1835284)
+
+## CANDIDATE / UNREVIEWED: JUnit pass counts came from suite totals and could be too high or too low (2026-12-28)
+- Root cause: Under a `<testsuites>` root the ingestor added up tests minus failures, errors and skips of every suite, although a parent suite can already include its children. With Node 22.16.0 one skipped leaf under one, two or three passing parents gave 0, 1 or 2 passes. In the other direction, Node counts a failed child suite, and a nested todo or skipped test that fails, as both a failure and a skip; subtracting both hid a real pass.
+- Fix: Nested suites are counted once and Node's double entry is taken off once. A passing Node parent is not a test that ran: when every leaf is skipped the result is zero passes and quick closeout refuses it. The owner chose that meaning (#499 comment 8136174613).
+- Gotcha: Do not require the totals of a report to agree with its rows. Real pytest reports, for example a test that passes and then skips in teardown, and Node reports disagree and are valid. Do not guess from message text whether a failure belongs to the product; each review found another wording.
+- Limits: Node 22 leaves a failure that only the parent test has out of the report, before and after this fix. Fresh reports of Jest, Vitest, Surefire, Gradle, Go and .NET were not run; only fixtures of their format were read.
+- Fix commit: 880d5c977af3d1ba501ea42e8cf6ead160bc8dc5, merged as a45e54b0
+- Test evidence: Pull request CI passed on 880d5c97 (11 passed, 1 skipped). Local comparison runs kept no receipt.
+- Daily record: memory/2026-12-28.md (memory_record, commit 880d5c97)
