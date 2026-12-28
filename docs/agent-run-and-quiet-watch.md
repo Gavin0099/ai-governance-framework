@@ -55,6 +55,31 @@ without a packet, check its existing authorization and normal entry point. An em
 only describes the supplied packets. Account for the remaining acceptance
 items before reporting that the Mission has no work it can run.
 
+### Run Node product tests in foreground delivery
+
+On Windows, use `orchestrator_dispatch --delivery-worktree ... --node 'C:\Program Files\nodejs\node.exe'`
+with exactly one approved tracked `--test-file` ending in `.js`, `.mjs`, or `.cjs`.
+Omitting `--node` selects the existing pytest path. The writable allowlist
+cannot include `package.json` or paths under `node_modules` in a Node delivery.
+The controller binds the executable path, SHA-256, version, platform and
+architecture and retains the exact test arguments and up to 1 MiB per report
+for both JUnit and TAP in each test audit.
+
+Node v22.16.0 runs without test process isolation. A case named like the
+approved file itself is disqualified, including a real test with that name,
+because Node can emit the same case for a file that registers no tests.
+The controller requires a complete report whose case counts agree with the
+runner totals. A failed todo does not count as a pass or a failure. Only
+assertions originating in the approved test file can trigger bounded correction.
+Node v22.16.0 can omit a throwing suite-level `after()` hook from JUnit and
+exit 0 with passing counts. The controller checks TAP from the same run for
+matching totals and rejects hook failures at any exit code. It also rejects
+an exit code of 0 if TAP reports a failure without a TODO directive. JUnit
+provides the test cases, counts, and correction details.
+Product code shares the runner process and can deliberately forge a report.
+This option applies only to foreground delivery. The Codex Stop controller,
+quick closeout, and session closeout do not run Node delivery tests.
+
 ### Reconcile a held reservation
 
 An advance attempt is recorded as `RESERVED` before its adapter starts. If

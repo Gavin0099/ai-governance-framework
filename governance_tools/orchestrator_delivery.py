@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import hashlib
 from itertools import groupby
@@ -24,7 +25,7 @@ from governance_tools.orchestrator_status import (
     TARGET, _dependencies, _json_block, _packet, _relative_parts, _route_key, _section, _section_match, _state_lock,
     advance, choose_route, repair_trigger,
 )
-from governance_tools.test_result_ingestor import classify_product_test_failure, ingest_pytest_text
+from governance_tools.test_result_ingestor import classify_product_test_failure, ingest_node_junit, ingest_pytest_text
 from runtime_hooks.core._bound_session_start import has_memory_delivery_opt_in
 from runtime_hooks.core.memory_delivery import build_memory_delivery
 
@@ -45,6 +46,13 @@ _PATCH_FORMAT_HINTS = (
 _PROTECTED = {".git", ".gitattributes", ".gitmodules", ".codex", ".agents", "agents.md", "memory", "artifacts"}
 _TEST_POLICY = {"pytest.py", "pytest", "conftest.py", "pytest.ini", ".pytest.ini", "pyproject.toml",
                 "setup.cfg", "tox.ini", "sitecustomize.py", "usercustomize.py"}
+_NODE_TEST_POLICY = {"package.json", "node_modules"}
+_NODE_TEST_SUFFIXES = {".js", ".mjs", ".cjs"}
+_NODE_FLAGS = ("--test", "--experimental-test-isolation=none", "--test-reporter=junit")
+_NODE_DESTINATION = "--test-reporter-destination="
+_NODE_REPORT_NAME = "node-junit.xml"
+_NODE_TAP_NAME = "node.tap"
+_NODE_REPORT_LIMIT = 1024 * 1024
 
 
 def _digest(text: str) -> str:
@@ -414,6 +422,97 @@ def _product_summary(stdout: str) -> dict:
     return {**result, "verified_run": bool(terminal_match and counts["passed"] > 0 and not counts["failed"])}
 
 
+def _node_environment() -> dict[str, str]:
+    return {key: value for key, value in _git_environment().items()
+            if not key.upper().startswith(("NODE_", "UV_", "OPENSSL_", "LD_", "DYLD_"))}
+
+
+def _node_identity(node: Path, cwd: Path) -> dict:
+    if not node.is_absolute() or not node.is_file():
+        raise ValueError("Node executable must be an absolute existing file")
+    with node.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    env = _node_environment()
+    version = _run_bounded_codex([str(node), "--version"], "", cwd, 15, env=env, output_limit=4096)
+    system = _run_bounded_codex([str(node), "-p", "process.platform + ' ' + process.arch"],
+                                "", cwd, 15, env=env, output_limit=4096)
+    platform_arch = system.stdout.split()
+    if (version.returncode or system.returncode or version.stderr or system.stderr
+            or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][\w.-]+)?\s*", version.stdout)
+            or len(platform_arch) != 2):
+        raise ValueError("cannot observe Node version, platform and architecture")
+    platform, arch = platform_arch
+    return {"path": str(node), "sha256": digest, "version": version.stdout,
+            "platform": platform, "arch": arch}
+
+
+def _node_argv(node: dict, scratch: Path, worktree: Path, test_file: str) -> list[str]:
+    return [node["path"], *_NODE_FLAGS, _NODE_DESTINATION + str(scratch / _NODE_REPORT_NAME),
+            "--test-reporter=tap", _NODE_DESTINATION + str(scratch / _NODE_TAP_NAME), str(worktree / test_file)]
+
+
+def _read_node_report(scratch: Path, name: str) -> dict:
+    try:
+        with _safe_path(scratch, name).open("rb") as stream:
+            raw = stream.read(_NODE_REPORT_LIMIT + 1)
+    except (OSError, ValueError):
+        raw = None
+    if raw is None or len(raw) > _NODE_REPORT_LIMIT:
+        return {"raw_base64": None, "sha256": None}
+    return {"raw_base64": base64.b64encode(raw).decode("ascii"), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def _verified_node_report(report: object) -> bytes | None:
+    if not isinstance(report, dict):
+        return None
+    encoded = report.get("raw_base64")
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((_NODE_REPORT_LIMIT + 2) // 3):
+        return None
+    raw = base64.b64decode(encoded, validate=True)
+    if len(raw) > _NODE_REPORT_LIMIT or hashlib.sha256(raw).hexdigest() != report.get("sha256"):
+        raise ValueError("Node raw report digest or size mismatch")
+    return raw
+
+
+def _node_result(report: dict, attempt: dict, worktree: Path, test_file: str) -> tuple[dict, dict | None] | None:
+    if attempt.get("timed_out") or attempt.get("dispatch_uncertain") or attempt.get("process_tree_stopped") is False:
+        return None
+    junit = _verified_node_report(report)
+    tap = _verified_node_report(report.get("tap"))
+    if junit is None or tap is None:
+        return None
+    return ingest_node_junit(junit, attempt["rc"], worktree, test_file, tap=tap, stderr=attempt["stderr"])
+
+
+def _node_evidence(audit: dict, node: dict, worktree: Path, test_file: str) -> tuple[dict, dict | None] | None:
+    report = audit["node_report"]
+    argv = report["argv"]
+    if not isinstance(argv, list) or len(argv) != 8 or not all(isinstance(arg, str) for arg in argv):
+        raise ValueError("invalid Node test argv in receipt")
+    destination = Path(argv[4].removeprefix(_NODE_DESTINATION))
+    if (report["identity"] != node or not destination.is_absolute() or destination.is_relative_to(worktree)
+            or destination.name != _NODE_REPORT_NAME or not destination.parent.name.startswith("cf-t0-")
+            or argv != _node_argv(node, destination.parent, worktree, test_file)):
+        raise ValueError("Node test receipt differs from bound runner or oracle")
+    attempt, = audit["attempts"]
+    outcome = _node_result(report, attempt, worktree, test_file)
+    summary, failure = outcome if outcome else (None, None)
+    passed = outcome is not None and failure is None
+    if (audit["executed"] is not True or audit["initial_tier"] != "T0" or audit["final_tier"] != "T0"
+            or audit["final_profile"] != "deterministic" or report["summary"] != summary
+            or attempt["accepted"] is not passed or (audit["status"] == "COMPLETED") != passed
+            or (failure is not None and audit["status"] != "FAILED")):
+        raise ValueError("Node raw report does not reproduce the recorded test outcome")
+    return outcome
+
+
+def _product_failure(audit: dict, test_files, node: dict | None, worktree: Path) -> dict | None:
+    if node is None:
+        return classify_product_test_failure(audit, test_files)
+    outcome = _node_evidence(audit, node, worktree, test_files[0])
+    return outcome[1] if outcome else None
+
+
 def _review_join_provenance(test_route: dict, items: dict, evidence: dict, bound_receipt) -> list[dict]:
     proposals = []
     scopes = set()
@@ -457,19 +556,26 @@ def _git_unquote(text: str) -> str:
 
 def _review_test_evidence(
     worktree: Path, evidence: dict, scope: set[str], test_files: tuple[str, ...], files_digest: str,
-    proposals: list[dict], *, patch: str,
+    proposals: list[dict], *, patch: str, node: dict | None = None,
 ) -> str:
     """Add bounded oracle source and exact output bytes to the existing review evidence."""
     files = _scoped_files(worktree, scope.union(test_files))
     if _files_digest(files) != files_digest:
         raise ValueError("review evidence files no longer match the tested snapshot")
     checks = evidence["checks"]
+    if node is None:
+        counts = _product_summary(checks["attempts"][-1]["stdout"])["summary"]
+    else:
+        outcome = _node_evidence(checks, node, worktree, test_files[0])
+        if outcome is None or outcome[1] is not None:
+            raise ValueError("Node raw report does not qualify the reviewed candidate")
+        counts = outcome[0]
     summary = {
         "candidate_sha256": evidence["candidate_sha256"],
         "test_files": test_files,
         "status": checks["status"],
         "exit_codes": [item["rc"] for item in checks["attempts"]],
-        "summary": _product_summary(checks["attempts"][-1]["stdout"])["summary"],
+        "summary": counts,
         "bound_files_sha256": files_digest,
         "integrated_proposals": proposals,
         "oracle_sources": {},
@@ -630,10 +736,16 @@ def _dispatch_uncertain(audit: dict) -> bool:
 
 
 def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str | None = None,
-            scratch: Path | None = None) -> dict:
+            scratch: Path | None = None, node: dict | None = None, node_argv: list[str] | None = None) -> dict:
+    report = None
+    if node is not None:
+        report = {"identity": node, "argv": node_argv, "summary": None,
+                  "raw_base64": None, "sha256": None, "tap": {"raw_base64": None, "sha256": None}}
+        test_file = Path(node_argv[-1]).relative_to(worktree).as_posix()
+
     def execute(route, task, *, cwd, deterministic_cmd):
-        env = _git_environment()
-        if expected is None:
+        env = _git_environment() if node is None else _node_environment()
+        if expected is None and node is None:
             for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH"):
                 env.pop(key, None)
             env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
@@ -647,6 +759,17 @@ def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str |
         except _NativeProcessTreeUnconfirmed as exc:
             return {"rc": 1, "stderr": str(exc), "dispatch_uncertain": True,
                     "timed_out": True, "process_tree_stopped": False}
+        except subprocess.TimeoutExpired as exc:
+            if node is None:
+                raise
+            timed_out = {"rc": 1, "stderr": str(exc), "timed_out": True, "process_tree_stopped": True}
+        else:
+            timed_out = None
+        if report is not None:
+            report.update(_read_node_report(scratch, _NODE_REPORT_NAME))
+            report["tap"] = _read_node_report(scratch, _NODE_TAP_NAME)
+        if timed_out is not None:
+            return timed_out
         return {"rc": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr,
                 "effective_model": "deterministic", "usage": {"input_tokens": 0, "output_tokens": 0}}
 
@@ -654,13 +777,22 @@ def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str |
         if expected is not None:
             matches = attempt["stdout"].strip() == expected
             return matches, None if matches else "sandbox_head_mismatch"
-        report = _product_summary(attempt["stdout"])
-        tested = report["verified_run"]
+        if report is not None:
+            tested = _node_result(report, attempt, worktree, test_file) is not None
+        else:
+            tested = _product_summary(attempt["stdout"])["verified_run"]
         return tested, None if tested else "no successful product tests observed"
 
-    return dispatch_task("Run approved deterministic engineering check", platform="codex", cwd=worktree,
-                         task_kind="test_run", deterministic_cmd=command, executor=execute,
-                         acceptance_check=accept, max_escalations=0)
+    audit = dispatch_task("Run approved deterministic engineering check", platform="codex", cwd=worktree,
+                          task_kind="test_run", deterministic_cmd=command, executor=execute,
+                          acceptance_check=accept, max_escalations=0)
+    if report is not None:
+        audit["node_report"] = report
+        if len(audit["attempts"]) == 1:
+            outcome = _node_result(report, audit["attempts"][0], worktree, test_file)
+            if outcome is not None:
+                report["summary"] = outcome[0]
+    return audit
 
 
 def _validate_graph(routing: dict, approved: set[str], allow_repair: bool) -> dict:
@@ -724,6 +856,7 @@ def _repair_authority(packet, document, routing, state):
     scope = sorted({path for row in routing["routes"] for path in row["write_paths"]})
     tests = ledger["test_files"]
     models = ledger["profiles"]
+    node = ledger.get("node")
     if (ledger["allow_repair"] is not True or not root.is_absolute() or not worktree.is_absolute() or ".." in worktree.parts
             or root.is_relative_to(worktree) or worktree.is_relative_to(root)
             or not packet.is_relative_to(root / "memory")
@@ -731,15 +864,26 @@ def _repair_authority(packet, document, routing, state):
             or f"- worktree: {json.dumps(str(root), ensure_ascii=False)}" not in identity
             or not scope or f"- allowed_files: {json.dumps(scope, ensure_ascii=False)}" not in
             _section_match(document, "write_scope")[1].splitlines()
-            or not isinstance(tests, list) or not tests or not all(t.endswith(".py") for t in tests)
+            or not isinstance(tests, list) or not tests
+            or (node is None and not all(t.endswith(".py") for t in tests))
+            or (node is not None and (len(tests) != 1 or Path(tests[0]).suffix.lower() not in _NODE_TEST_SUFFIXES
+                                      or any(part.casefold() in _NODE_TEST_POLICY
+                                             for name in scope for part in _relative_parts(name))))
             or not isinstance(models, list) or not models or models != sorted(set(models))
             or len({p.casefold() for p in scope + tests}) != len(scope) + len(tests)):
         raise ValueError("invalid recorded repair authority")
     for path in scope + tests:
         _relative_parts(path)
-    return {"controller": str(root), "worktree": str(worktree), "head": ledger["head"],
-            "paths": scope, "profiles": models, "test_files": tests, "allow_repair": True,
-            "materialize_at": "test_candidate"}
+    authority = {"controller": str(root), "worktree": str(worktree), "head": ledger["head"],
+                 "paths": scope, "profiles": models, "test_files": tests, "allow_repair": True,
+                 "materialize_at": "test_candidate"}
+    if node is not None:
+        if (not isinstance(node, dict) or set(node) != {"path", "sha256", "version", "platform", "arch"}
+                or not all(isinstance(value, str) and value.strip() for value in node.values())
+                or not Path(node["path"]).is_absolute() or not re.fullmatch(r"[a-f0-9]{64}", node["sha256"])):
+            raise ValueError("invalid recorded Node authority")
+        authority["node"] = node
+    return authority
 
 
 def _verify_integrated_proposals(route, task_id, attempts, evidence, receipts):
@@ -842,13 +986,20 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
     first, fix, test, review = (receipts[k] for k in (failed_key, fix_key, test_key, review_key))
     for key in (failed_key, test_key):
         _verify_integrated_proposals(routes[key], task_id, attempts, receipts[key], receipts)
-    failure = classify_product_test_failure(first["checks"], authority["test_files"])
+    node = authority.get("node")
+    worktree = Path(authority["worktree"])
+    failure = _product_failure(first["checks"], authority["test_files"], node, worktree)
     if (not failure or failure != first["product_test_failure"]
             or first["candidate_sha256"] != fix["base_patch_sha256"]
             or first["scoped_files_sha256"] != fix["base_files_sha256"]):
         raise ValueError("repair does not address the qualified test failure")
     checks = test["checks"]
     tested, = checks["attempts"]
+    if node is None:
+        verified = _product_summary(tested["stdout"])["verified_run"]
+    else:
+        outcome = _node_evidence(checks, node, worktree, authority["test_files"][0])
+        verified = outcome is not None and outcome[1] is None
     target = test["candidate_sha256"]
     refs = [attempts[test_key]["evidence_ref"]]
     verdict = review["native"]["review"]
@@ -857,7 +1008,7 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
             or checks["status"] != "COMPLETED" or checks["executed"] is not True
             or tested["accepted"] is not True or tested["rc"] != 0
             or tested.get("dispatch_uncertain", False) is not False
-            or not _product_summary(tested["stdout"])["verified_run"]
+            or not verified
             or attempts[test_key]["review_candidate"] != {"target": target, "evidence_refs": refs}
             or test["scoped_files_sha256"] != review["scoped_files_sha256"]
             or target != evaluated["review"]["target"] or target != verdict["target"]
@@ -871,7 +1022,7 @@ def advance_delivery(
     packet: Path, *, repo_root: Path, worktree: Path, expected_head: str,
     approved_packet_sha256: str, approved_paths: tuple[str, ...],
     approved_profiles: tuple[str, ...], test_files: tuple[str, ...], allow_repair: bool = False, o300=None,
-    dispatch_guard=None, before_model=None,
+    dispatch_guard=None, before_model=None, node: Path | None = None,
 ) -> dict:
     """Execute an approved packet using a controller-owned checkout and existing Run State."""
     root, worktree = repo_root.resolve(strict=True), worktree.resolve(strict=True)
@@ -888,6 +1039,8 @@ def advance_delivery(
     registered = {Path(line[9:]).resolve() for line in registrations if line.startswith("worktree ")}
     if worktree == root or worktree.is_relative_to(root) or root.is_relative_to(worktree) or worktree not in registered:
         raise ValueError("delivery requires a distinct linked Git worktree")
+    if node is not None and (len(test_files) != 1 or Path(test_files[0]).suffix.lower() not in _NODE_TEST_SUFFIXES):
+        raise ValueError("Node delivery requires one existing .js, .mjs or .cjs test file")
     approved = set(approved_paths)
     file_keys = {name.casefold() for name in approved}
     test_keys = {name.casefold() for name in test_files}
@@ -903,11 +1056,13 @@ def advance_delivery(
                for link in gitlinks):
             raise ValueError("file scope crosses a Git submodule boundary")
         _safe_path(worktree, name)
-    if any(part.casefold() in _TEST_POLICY for name in approved for part in _relative_parts(name)):
+    test_policy = _TEST_POLICY if node is None else _TEST_POLICY | _NODE_TEST_POLICY
+    if any(part.casefold() in test_policy for name in approved for part in _relative_parts(name)):
         raise ValueError("writable scope contains a test-runner policy or startup path")
     for name in test_files:
-        if not name.endswith(".py") or not (worktree / name).is_file():
-            raise ValueError("tests must name existing Python test files")
+        if not (worktree / name).is_file() or (node is None and not name.endswith(".py")):
+            raise ValueError("tests must name existing Python test files" if node is None
+                             else "tests must name an existing Node test file")
         _git(worktree, "cat-file", "-e", f"{expected_head}:{name}")
     approved_document = raw.decode("utf-8")
     task_id, routing = _packet(approved_document)
@@ -984,13 +1139,17 @@ def advance_delivery(
         if dispatch_guard is not None and dispatch_guard() is not True:
             raise ValueError("delivery admission expired or revoked")
 
-    def run_pytest(test_cmd, scratch):
+    def run_product_tests(test_cmd, scratch):
         if scratch == worktree or worktree in scratch.parents:
             raise ValueError("test scratch directory must be outside the candidate worktree")
+        if node_binding is not None:
+            test_cmd = _node_argv(node_binding, scratch, worktree, test_files[0])
         command = _sandbox(worktree, git_exe, test_cmd, scratch=scratch)
         if dispatch_guard is not None and dispatch_guard() is not True:
             raise ValueError("test admission expired or revoked")
-        return _run_t0(worktree, command, timeout=120, scratch=scratch)
+        if node_binding is None:
+            return _run_t0(worktree, command, timeout=120, scratch=scratch)
+        return _run_t0(worktree, command, timeout=120, scratch=scratch, node=node_binding, node_argv=test_cmd)
 
     def integrate(route, items, before, record):
         patches = []
@@ -1040,7 +1199,7 @@ def advance_delivery(
             if (item.get("failure_kind") != kind or prior["candidate_sha256"] != _digest(patch)
                     or prior["test_files"] != list(test_files)):
                 raise ValueError("repair input does not bind the failed product tests")
-            evidence = classify_product_test_failure(prior["checks"], test_files)
+            evidence = _product_failure(prior["checks"], test_files, node_binding, worktree)
             if evidence is None or evidence != prior["product_test_failure"]:
                 raise ValueError("repair input does not reproduce qualified test failure evidence")
             return (task + "\nAddress only the verified product test failures below. "
@@ -1079,20 +1238,23 @@ def advance_delivery(
                     test_cmd[1:1] = ["-X", "utf8"]
                 scratch = Path(mkdtemp(prefix="cf-t0-")).resolve()
                 try:
-                    audit = run_pytest(test_cmd, scratch)
+                    audit = run_product_tests(test_cmd, scratch)
                 finally:
                     record["test_scratch_removed"] = _clear_scratch(worktree, git_exe, python_exe, scratch)
                 # Record each audit before its drift check so a held receipt keeps the evidence.
                 record.update(checks=audit, test_files=list(test_files))
                 if before != bound_snapshot():
                     raise ValueError("test altered the candidate worktree")
+                failure = _product_failure(audit, test_files, node_binding, worktree) if audit["status"] != "COMPLETED" else None
                 if (audit["status"] != "COMPLETED"
                         and not _dispatch_uncertain(audit)
-                        and classify_product_test_failure(audit, test_files) is None):
+                        and failure is None
+                        and (node_binding is None or (record["test_scratch_removed"] and
+                             not any(a.get("timed_out") for a in audit["attempts"])))):
                     record["unqualified_test_runs"] = [audit]
                     scratch = Path(mkdtemp(prefix="cf-t0-")).resolve()
                     try:
-                        audit = run_pytest(test_cmd, scratch)
+                        audit = run_product_tests(test_cmd, scratch)
                         record["checks"] = audit
                     finally:
                         record["test_scratch_removed"] = (_clear_scratch(worktree, git_exe, python_exe, scratch)
@@ -1100,12 +1262,12 @@ def advance_delivery(
                         # The retry is checked for drift even when it ends in an exception.
                         if before != bound_snapshot():
                             raise ValueError("test altered the candidate worktree")
+                    failure = _product_failure(audit, test_files, node_binding, worktree) if audit["status"] != "COMPLETED" else None
                 if audit["status"] == "COMPLETED":
                     result.update(status="COMPLETED", review_candidate={
                         "target": _digest(patch), "evidence_refs": [ref],
                     })
                 else:
-                    failure = classify_product_test_failure(audit, test_files)
                     if failure is not None:
                         record["product_test_failure"] = failure
                         result.update(status="FAILED", failure_kind="product_test_failure",
@@ -1209,7 +1371,8 @@ def advance_delivery(
                             or evidence["checks"]["status"] != "COMPLETED"):
                         raise ValueError("test receipt does not bind this candidate")
                     proposals = _review_join_provenance(routes[_route_key(test)], items, evidence, bound_receipt)
-                    summary = _review_test_evidence(worktree, evidence, scope, test_files, file_digest, proposals, patch=patch)
+                    summary = _review_test_evidence(worktree, evidence, scope, test_files, file_digest, proposals,
+                                                    patch=patch, node=node_binding)
                     if before_model is not None and before_model() is not True:
                         raise ValueError("review budget unavailable")
                     if dispatch_guard is not None and dispatch_guard() is not True:
@@ -1255,6 +1418,9 @@ def advance_delivery(
     with _state_lock(git_dir / "cf-delivery"):
         verify_tests()
         state = _read_state(state_file)
+        node_binding = None if node is None else _node_identity(Path(node), root)
+        if "advance" in state and state["advance"]["authority"].get("node") != node_binding:
+            raise ValueError("Run State is already bound to different Node dispatch authority")
         recorded = state["advance"]["authority"]["paths"] if "advance" in state else declared
         if (not isinstance(recorded, list) or not all(isinstance(name, str) for name in recorded)
                 or recorded != sorted(set(recorded)) or not set(declared) <= set(recorded) <= approved):
@@ -1269,6 +1435,11 @@ def advance_delivery(
             if (attempt["status"] == "COMPLETED"
                     or (operation == "test_candidate" and attempt.get("receipt_sha256"))):
                 receipt = bound_receipt(attempt, operation)
+                if node_binding is not None and operation == "test_candidate" and attempt["status"] in {"COMPLETED", "FAILED"}:
+                    outcome = _node_evidence(receipt["checks"], node_binding, worktree, test_files[0])
+                    if (outcome is None or (outcome[1] is None) != (attempt["status"] == "COMPLETED")
+                            or outcome[1] != receipt.get("product_test_failure")):
+                        raise ValueError("Node raw report does not reproduce the prior test outcome")
                 if operation == "test_candidate" and "integrated_proposals" in receipt:
                     last_patch = receipt["candidate_sha256"]
                     last_files = receipt["scoped_files_sha256"]
@@ -1298,10 +1469,11 @@ def advance_delivery(
                         f"model {profile['model']}, requested effort {profile.get('effort')}"
                         f"{missing_task}; no worker was started"
                     )
+        authority = {"controller": str(root), "worktree": str(worktree), "head": expected_head,
+                     "paths": sorted(scope), "profiles": sorted(set(approved_profiles)),
+                     "test_files": list(test_files), "allow_repair": allow_repair,
+                     "materialize_at": "test_candidate"}
+        if node_binding is not None:
+            authority["node"] = node_binding
         return advance(packet, approved_packet_sha256=approved_packet_sha256,
-                       authorize=authorize, dispatch=dispatch, o300=o300, authority_binding={
-                           "controller": str(root), "worktree": str(worktree), "head": expected_head,
-                           "paths": sorted(scope), "profiles": sorted(set(approved_profiles)),
-                           "test_files": list(test_files), "allow_repair": allow_repair,
-                           "materialize_at": "test_candidate",
-                       })
+                       authorize=authorize, dispatch=dispatch, o300=o300, authority_binding=authority)

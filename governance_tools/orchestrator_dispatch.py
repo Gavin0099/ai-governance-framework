@@ -219,7 +219,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--approved-profile", action="append", default=[])
     parser.add_argument("--delivery-worktree", type=Path, help="Explicitly authorized linked worktree for patch delivery")
     parser.add_argument("--allow-path", action="append", default=[], help="Exact approved writable file in the linked worktree")
-    parser.add_argument("--test-file", action="append", default=[], help="Approved tracked pytest file outside the writable scope")
+    parser.add_argument("--test-file", action="append", default=[], help="Approved tracked test file outside the writable scope")
+    parser.add_argument("--node", type=Path, help="Absolute path to node.exe for one approved JavaScript test file")
     parser.add_argument("--allow-repair", action="store_true", help="Authorize the approved Packet's one conditional correction")
     add_o300_arguments(parser)
     args = parser.parse_args(argv)
@@ -233,8 +234,9 @@ def main(argv: list[str] | None = None) -> int:
                 approved_packet_sha256=args.approved_packet_sha256, expected_head=args.expected_head,
                 approved_profiles=tuple(args.approved_profile), approved_paths=tuple(args.allow_path),
                 test_files=tuple(args.test_file), allow_repair=args.allow_repair, o300=o300,
+                **({"node": args.node} if args.node is not None else {}),
             )
-        elif args.allow_path or args.test_file or args.allow_repair:
+        elif args.allow_path or args.test_file or args.allow_repair or args.node is not None:
             parser.error("engineering delivery flags require --delivery-worktree")
         else:
             outcome = advance_codex(
