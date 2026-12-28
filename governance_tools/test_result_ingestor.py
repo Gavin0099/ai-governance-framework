@@ -10,6 +10,7 @@ import json
 import re
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -252,6 +253,50 @@ def _collect_junit_testcase_errors(testcase: ET.Element, label: str, errors: lis
     return bool(failure_nodes)
 
 
+def _junit_suites(container: ET.Element) -> Iterator[ET.Element]:
+    """Yield the outermost descendant suites, including those under wrappers."""
+    pending = list(reversed(container))
+    while pending:
+        child = pending.pop()
+        if child.tag == "testsuite":
+            yield child
+        else:
+            pending.extend(reversed(child))
+
+
+def _junit_suite_counts(suite: ET.Element) -> tuple[int, int, int]:
+    tests = int(suite.get("tests") or 0)
+    failed = int(suite.get("failures") or 0) + int(suite.get("errors") or 0)
+    skipped = int(suite.get("skipped", suite.get("skip", "0")) or 0)
+    cases = list(suite.iter("testcase"))
+
+    children = list(_junit_suites(suite))
+    child_cases = {case for child in children for case in child.iter("testcase")}
+    local = [case for case in cases if case not in child_cases]
+    local_failed = sum(case.find("failure") is not None or case.find("error") is not None for case in local)
+    local_skipped = sum(case.find("skipped") is not None and case.find("failure") is None
+                        and case.find("error") is None for case in local)
+    if not children:
+        # Node includes one failed todo or skipped test in both counters.
+        skipped -= sum(case.find("failure") is not None and node.get("type") in ("skipped", "todo")
+                       for case in local for node in case.findall("skipped"))
+        failed, skipped = max(failed, local_failed), max(skipped, local_skipped)
+        return max(tests - failed - skipped, 0), failed, skipped
+
+    child_counts = [_junit_suite_counts(child) for child in children]
+    _, child_failed, child_skipped = map(sum, zip(*child_counts))
+    row_failed, row_skipped = child_failed + local_failed, child_skipped + local_skipped
+    total = sum(map(sum, child_counts)) + len(local)
+    # Node counts a failed child suite as one failure and one skip of its parent.
+    if tests <= total == len(cases) and (row_failed or row_skipped and not failed):
+        return total - row_failed - row_skipped, row_failed, row_skipped
+
+    # Parent counters can describe the whole subtree or only its own rows.
+    # Deduct every failure and skip from one total, so none can become a pass.
+    failed, skipped, total = max(failed, row_failed), max(skipped, row_skipped), max(tests, total)
+    return max(total - failed - skipped, 0), failed, skipped
+
+
 def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
     root = ET.fromstring(text)
     if root.tag not in ("testsuite", "testsuites"):
@@ -259,7 +304,7 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
         result["errors"] = [f"Unsupported JUnit XML root element: <{root.tag}>"]
         return _finalize_result(result, require_rollback=require_rollback)
 
-    suites = [root] if root.tag == "testsuite" else list(root.findall(".//testsuite"))
+    suites = [root] if root.tag == "testsuite" else list(_junit_suites(root))
     direct_testcases = (
         [child for child in root if child.tag == "testcase"]
         if root.tag == "testsuites"
@@ -271,21 +316,17 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
     skipped = 0
     errors: list[str] = []
     test_names: list[str] = []
+    failed_rows = 0
 
     for suite in suites:
-        tests = int(suite.attrib.get("tests", "0") or 0)
-        failures = int(suite.attrib.get("failures", "0") or 0)
-        suite_errors = int(suite.attrib.get("errors", "0") or 0)
-        suite_skipped = int(
-            suite.attrib.get("skipped", suite.attrib.get("skip", "0")) or 0
-        )
-        passed += max(tests - failures - suite_errors - suite_skipped, 0)
-        failed += failures + suite_errors
+        suite_passed, suite_failed, suite_skipped = _junit_suite_counts(suite)
+        passed += suite_passed
+        failed += suite_failed
         skipped += suite_skipped
 
         for testcase in suite.findall(".//testcase"):
             label = _junit_testcase_label(testcase)
-            _collect_junit_testcase_errors(testcase, label, errors)
+            failed_rows += _collect_junit_testcase_errors(testcase, label, errors)
             if label not in test_names:
                 test_names.append(label)
 
@@ -293,6 +334,7 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
         label = _junit_testcase_label(testcase)
         if _collect_junit_testcase_errors(testcase, label, errors):
             failed += 1
+            failed_rows += 1
         elif testcase.find("skipped") is not None:
             skipped += 1
         else:
@@ -300,6 +342,8 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
         if label not in test_names:
             test_names.append(label)
 
+    if failed_rows:
+        failed = max(failed, failed_rows)
     if not suites and not direct_testcases:
         errors.append("JUnit XML contains no test suites or test cases")
     elif passed + failed + skipped == 0 and not test_names:
