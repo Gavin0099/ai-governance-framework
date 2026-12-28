@@ -6879,3 +6879,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Windows, on 880d5c97: 275 affected cases passed, 16 of them fail on main. Of 500 random real Node 22 reports with known answers main misreads 429 and this version none; that generator does not include a nested test whose leaves are all skipped. 4,000 flat random reports read as on main. The comparison scripts are not in the repository. The full CI test suite was still running when this was written. NOT CLAIMED: an accepted review
 - Next action: Owner decides whether #598 may merge with this limitation once CI is green
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:92dd828970d9cb0f52d80214c6e4e8218c2211591b41da8cd453aaf3e5e38c0a -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `92dd828970d9cb0f52d80214c6e4e8218c2211591b41da8cd453aaf3e5e38c0a`
+- Commit binding: `880d5c977af3d1ba501ea42e8cf6ead160bc8dc5` (bound)
+- Record: The JUnit counting fix (#598) is merged as a45e54b0. The owner answered 'all three approved' to three items (#499 comment 8136174613): build the waiting-decision class up to an open pull request, without merging or enabling it; closeout evidence needs at least one leaf test that ran and passed, a passing Node parent does not count, and #598 may merge at 880d5c97 once a review under that rule accepts and CI is green; #599 may merge at de8b9f96 once its review accepts. A fresh read-only Codex review accepted 880d5c97 under that rule (pull request comment 8136287563). The review of #599 at de8b9f96 asked for changes, so that approval was not used. CORRECTION to record 1c0926d4: its 778 local Windows cases have no kept receipt and cannot be checked from this repository. CORRECTION to record 4cd2f291: the same holds for its 275 cases and its comparison runs; its remaining objection is settled by the owner's rule and its review state is superseded by the acceptance
+- Validation boundary: Pull request CI passed on 880d5c97 (11 passed, 1 skipped). Main CI run 52207037825 on a45e54b0 had not finished when this was written. NOT CLAIMED: the waiting-decision class is finished, reviewed or enabled; any measured benefit
+- Next action: Review and open the pull request for the waiting-decision class; the owner then decides on its merge and, separately, on enabling it
+- PLAN reconciliation: `not_applicable`

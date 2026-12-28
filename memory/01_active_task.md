@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- 2026-12-28: G4-W12: #597 (Codex continuation and closeout evidence) is merged as f68bebbd, main CI passed. #585, #576, the architecture candidate and W10-C02 are parked until 2027-01-22. #598 (JUnit counting fix, 880d5c97) is open; its independent review is not accepted and the remaining objection waits for the owner. Lanes B, C, D and E have not started; Gate 4 is not passed <!-- memory_record_projection:active-task-summary:1c0926d4456e5dcfa5655d537b4fdd9d6ff61a28cf8c45993fc256c44e7d9ab5 -->
+- 2026-12-28: G4-W12: #597 (f68bebbd) and #598 (JUnit counting, a45e54b0) are merged. #585, #576, the architecture candidate and W10-C02 are parked until 2027-01-22. A waiting-decision class for the work queue is being built, off by default; merging and enabling it need separate owner decisions. Lanes B, C, D and E have not started; Gate 4 is not passed <!-- memory_record_projection:active-task-summary:92dd828970d9cb0f52d80214c6e4e8218c2211591b41da8cd453aaf3e5e38c0a -->
