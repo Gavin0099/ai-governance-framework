@@ -419,7 +419,7 @@ def _pytest_junit_assertion(failure: ET.Element, detail: str) -> bool:
     # Another exception in the chain leaves the origin of the assertion open.
     if any(re.match(r"E +(?!AssertionError\b)[\w.]*(?:Error|Exception|Exit|Interrupt)\b", line)
            or line.startswith(("The above exception was the direct cause", "During handling of the above exception"))
-           or line.startswith("E ") and _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(line) for line in lines):
+           or line.startswith("E ") and _names_another_error(line) for line in lines):
         return False
     # Pytest ends the traceback with its E lines and an optional source location.
     if lines and re.fullmatch(r"[^\n]+:\d+: AssertionError", lines[-1]):
@@ -432,7 +432,12 @@ def _pytest_junit_assertion(failure: ET.Element, detail: str) -> bool:
     return False
 
 
-def _pytest_junit_outcome(cases: list[ET.Element], paths: dict[str, str], counts: Counter,
+def _names_another_error(text: str) -> bool:
+    return bool(_PYTEST_ENVIRONMENT_DIAGNOSTIC.search(text) or re.search(
+        r"\[(?:Errno|WinError) -?\d+\]|\b(?!AssertionError\b)\w*(?:Error|Exception):", text))
+
+
+def _pytest_junit_outcome(raw: bytes, cases: list[ET.Element], paths: dict[str, str], counts: Counter,
                           stdout: str, rc: int) -> str:
     if counts["error"] or counts["skipped"]:
         return "unknown"
@@ -453,12 +458,11 @@ def _pytest_junit_outcome(cases: list[ET.Element], paths: dict[str, str], counts
         return "unknown"
     if rc == 0 and not counts["failure"] and start == len(lines) - 1:
         return "pass"
-    # Captured streams may appear only in the report, for example with --show-capture=no.
-    captured = [node.text or "" for case in cases for node in case if node.tag in ("system-out", "system-err")]
+    # The report can hold diagnostics that the console omits, for example with --tb=no.
+    recorded = [value for node in ET.fromstring(raw).iter()
+                for value in (*node.attrib.values(), node.text if node.tag.startswith("system-") else "") if value]
     if (rc != 1 or len(headings) != 1
-            or any(_PYTEST_ENVIRONMENT_DIAGNOSTIC.search(text)
-                   or re.search(r"\[(?:Errno|WinError) -?\d+\]|\b(?!AssertionError\b)\w*(?:Error|Exception):", text)
-                   for text in lines[:start] + captured)):
+            or any(map(_names_another_error, lines[:start] + recorded))):
         return "unknown"
 
     failures = {_junit_testcase_label(case): case.find("failure") for case in cases
@@ -526,7 +530,7 @@ def qualify_junit_xml(raw: bytes, *, expected: dict, observed: dict) -> dict:
     except ValueError as error:
         result["reasons"].append(str(error))
     else:
-        classification = _pytest_junit_outcome(cases, paths, counts, stdout, rc)
+        classification = _pytest_junit_outcome(raw, cases, paths, counts, stdout, rc)
         result.update(qualified=classification == "pass", classification=classification)
         if classification != "pass":
             result["reasons"].append("Native pytest assertion matches the failing case" if classification == "product_assertion"

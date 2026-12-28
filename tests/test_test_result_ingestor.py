@@ -681,6 +681,30 @@ def test_junit_diagnostic_recorded_only_in_the_report_is_unknown(tmp_path, words
     assert result["classification"] == "unknown"
 
 
+@pytest.mark.parametrize("source", [
+    """
+def test_boundary_failure():
+    try:
+        open("missing-browser")
+    except OSError as exc:
+        raise AssertionError(f"{type(exc).__name__}: {exc}") from None
+""", """
+import pytest
+
+@pytest.fixture(autouse=True)
+def note(record_testsuite_property):
+    record_testsuite_property("browser", "FileNotFound" + "Error: missing-browser")
+
+def test_boundary_failure():
+    assert 1 == 2
+"""], ids=["message", "suite-property"])
+def test_junit_diagnostic_in_report_attributes_is_unknown(tmp_path, source):
+    xml, run = run_pytest_report(tmp_path, source, options=("--tb=no",))
+    result = qualify(xml, ["test_demo::test_boundary_failure"], stdout=run.stdout,
+                     stderr=run.stderr, exit_code=run.returncode)
+    assert result["classification"] == "unknown"
+
+
 def test_junit_pytest_setup_error_is_unknown(tmp_path):
     xml, run = run_pytest_report(tmp_path, """
 import pytest
