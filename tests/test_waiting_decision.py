@@ -167,7 +167,7 @@ def test_off_mode_matches_base_bytes_and_ready_query_order(
     ("missing-rules-check", (4, 0, 0, False)), ("draft", (4, 0, 0, False)),
     ("changed-live-head", (4, 0, 0, False)), ("other-pr-comment", (4, 0, 0, False)),
     ("missing-request-line", (4, 0, 0, False)), ("unlinked", (4, 0, 0, False)),
-    ("marker-only-request", (4, 0, 0, False)), ("url-of-other-pr", (4, 0, 0, False)),
+    ("url-of-other-pr", (4, 0, 0, False)),
     ("changed-list-head", ("UNKNOWN", "UNKNOWN", "UNKNOWN", False)),
     ("closed-after-list", (4, 0, 0, False)),
     ("view-failure", (4, 0, 0, False)),
@@ -198,8 +198,6 @@ def test_unverified_waiting_never_frees_capacity(dual, scenario, expected):
         fake.responses[request_endpoint] = comment(2)
     elif scenario == "missing-request-line":
         fake.responses[request_endpoint] = comment(1, body=f"Prose DECISION NEEDED for HEAD {HEAD}")
-    elif scenario == "marker-only-request":
-        fake.responses[request_endpoint] = comment(1, body=f"DECISION NEEDED for HEAD {HEAD}\n\n---\n")
     elif scenario == "url-of-other-pr":
         req = request(1, waiting=((*waiting(1)[:2], waiting(2)[2]),))
     elif scenario == "unlinked":

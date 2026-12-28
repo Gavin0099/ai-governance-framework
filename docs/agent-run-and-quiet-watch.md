@@ -377,11 +377,8 @@ after a separate Owner decision by adding this line to PLAN's existing
 ```
 
 Use the actual decision date. Removing the line or setting it to `停用`
-disables waiting. An invalid declaration blocks new starts. The line is read
-like the dual queue line: on a line of its own inside a multiline HTML comment
-it still counts, and a line that does not start with the declaration or a `-`,
-`*` or `+` item, such as a numbered item, is not a declaration, so waiting
-stays off.
+disables waiting. An invalid declaration blocks new starts. The line is
+read by the same rules as the dual queue line, so write it exactly as shown.
 
 The Controller supplies `--waiting OWNER/REPO#N HEAD REQUEST_REF` for each
 publication of a linked, unparked unit. Each PR must be open and non-draft, have
@@ -390,8 +387,8 @@ checks as Ready. Any linked Run State must match its packet and have no
 reserved or held attempts. The Controller attests that no engineering work
 remains, the decision is new and necessary, the request states the options and
 their impact, and the original authorization and budget are still valid. The
-tool only checks that the request says more than its marker line. Work unpublished from another computer is covered
-only by the Controller's complete inventory.
+tool checks the marker line, not the meaning of the request. Work unpublished
+from another computer is covered only by the Controller's complete inventory.
 
 In a PR issue comment, state the options and their impact and include the
 first line below with the full SHA. Supply that comment's URL as `REQUEST_REF`.
@@ -408,12 +405,12 @@ DECISION ANSWERED for <request url>
 
 An answer or a change that invalidates the evidence returns the unit to
 Active on the next observation. A failed or possibly truncated query for one
-entry also leaves its unit Active; a stale or failed inventory is UNKNOWN and
-blocks new starts. Leaving waiting grants neither review acceptance nor merge
+entry also leaves its unit Active; a stale inventory, a failed PR list or an
+unreadable Run State is UNKNOWN and blocks new starts. Leaving waiting grants neither review acceptance nor merge
 authority. A waiting PR is refused as `--next-merge`. The merge step tool does
-not read this class: it still needs an explicit Owner order for the exact HEAD. Active has four slots, Ready and waiting
-share four slots with Ready first, and the total ceiling is eight. A full
-pool blocks starts. When a slot frees up, the Controller recomputes
+not read this class: it still needs an explicit Owner order for the exact HEAD.
+Active has four slots, Ready and waiting share four slots with Ready first, and
+the total ceiling is eight. A full pool blocks starts. When a slot frees up, the Controller recomputes
 capacity and follows [Select the next approved unit](#select-the-next-approved-unit).
 The Controller does this during its existing invocation.
 

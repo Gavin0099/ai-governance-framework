@@ -418,15 +418,11 @@ def _issue_comment(repo, comment_id, runner):
     return comment
 
 
-def _comment_line_matches(body, marker, value):
+def _has_comment_line(body, marker, value):
     literal = re.escape(value)
     pattern = marker + r" (?:`" + literal + r"`|" + literal + r")\.?"
-    return [bool(re.fullmatch(pattern, re.sub(r"^(\*\*|__)(.*)\1$", r"\2", line.strip()).strip()))
-            for line in body.splitlines()]
-
-
-def _has_comment_line(body, marker, value):
-    return any(_comment_line_matches(body, marker, value))
+    return any(re.fullmatch(pattern, re.sub(r"^(\*\*|__)(.*)\1$", r"\2", line.strip()).strip())
+               for line in body.splitlines())
 
 
 def _waiting_blocker(key, head, comment_id, ref, listed, runner, required_cache):
@@ -446,13 +442,9 @@ def _waiting_blocker(key, head, comment_id, ref, listed, runner, required_cache)
     comment = _issue_comment(repo, comment_id, runner)
     if comment["issue_url"].casefold() != f"https://api.github.com/repos/{repo}/issues/{number}":
         return "request belongs to another PR"
-    marked = _comment_line_matches(comment["body"], "DECISION NEEDED for HEAD", head)
-    if not any(marked):
+    # Whether it states the options and their impact is the Controller's attestation.
+    if not _has_comment_line(comment["body"], "DECISION NEEDED for HEAD", head):
         return "request does not identify HEAD"
-    # Whether the text really gives options and impact is the Controller's attestation.
-    if not any(not marker and re.search(r"\w", line)
-               for marker, line in zip(marked, comment["body"].splitlines())):
-        return "request states no options or impact"
     created = comment.get("created_at")
     if not isinstance(created, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", created):
         raise ValueError("waiting request creation time unverifiable")
