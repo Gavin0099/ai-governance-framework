@@ -757,7 +757,8 @@ class O300:
                                               runner, required_cache)
                 except Exception as exc:
                     # Unverified entries stay Active, which never frees capacity.
-                    reason = str(exc) if type(exc) is ValueError else f"waiting query failed: {type(exc).__name__}"
+                    # An empty message must not read as "no reason", which would qualify the entry.
+                    reason = (str(exc) if type(exc) is ValueError else "") or f"waiting query failed: {type(exc).__name__}"
             if reason:
                 not_ready[key] = reason
             else:

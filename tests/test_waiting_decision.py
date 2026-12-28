@@ -259,6 +259,15 @@ def test_invalid_waiting_declaration_blocks_even_at_low_inventory(dual, entries,
     assert counts(result) == ("UNKNOWN", "UNKNOWN", "UNKNOWN", False)
 
 
+@pytest.mark.parametrize("error", [ValueError(), RuntimeError()])
+def test_query_error_without_a_message_never_frees_a_slot(dual, error):
+    fake = WaitingT0(4)
+    fake.responses[f"repos/{REPO}/issues/comments/101"] = error
+    result = admit(dual, fake, request(1))
+    assert counts(result) == (4, 0, 0, False)
+    assert "waiting query failed" in result["shadow"]["not_ready"][waiting(1)[0]]
+
+
 def test_request_url_of_other_pr_does_not_block_a_start_with_free_capacity(dual):
     req = request(1, waiting=((*waiting(1)[:2], waiting(2)[2]),))
     result = admit(dual, WaitingT0(2), req)

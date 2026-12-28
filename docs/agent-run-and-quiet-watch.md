@@ -377,8 +377,8 @@ after a separate Owner decision by adding this line to PLAN's existing
 ```
 
 Use the actual decision date. Removing the line or setting it to `停用`
-disables waiting. An invalid declaration blocks new starts. The line is
-read by the same rules as the dual queue line, so write it exactly as shown.
+disables waiting. An invalid declaration blocks new starts. Write the line
+exactly as shown.
 
 The Controller supplies `--waiting OWNER/REPO#N HEAD REQUEST_REF` for each
 publication of a linked, unparked unit. Each PR must be open and non-draft, have
@@ -406,8 +406,9 @@ DECISION ANSWERED for <request url>
 An answer or a change that invalidates the evidence returns the unit to
 Active on the next observation. A failed or possibly truncated query for one
 entry also leaves its unit Active; a stale inventory, a failed PR list or an
-unreadable Run State is UNKNOWN and blocks new starts. Leaving waiting grants neither review acceptance nor merge
-authority. A waiting PR is refused as `--next-merge`. The merge step tool does
+unreadable Run State is UNKNOWN and blocks new starts. So is an entry for a PR
+that is closed or outside the scope, as with Ready: remove the entry. Leaving waiting grants neither review acceptance
+nor merge authority. A waiting PR is refused as `--next-merge`. The merge step tool does
 not read this class: it still needs an explicit Owner order for the exact HEAD.
 Active has four slots, Ready and waiting share four slots with Ready first, and
 the total ceiling is eight. A full pool blocks starts. When a slot frees up, the Controller recomputes
