@@ -6890,3 +6890,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Pull request CI passed on 880d5c97 (11 passed, 1 skipped). Main CI run 52207037825 on a45e54b0 had not finished when this was written. NOT CLAIMED: the waiting-decision class is finished, reviewed or enabled; any measured benefit
 - Next action: Review and open the pull request for the waiting-decision class; the owner then decides on its merge and, separately, on enabling it
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:9d6796a2ab9bb92f88f9d72fe5bdd6d8ec42c99b87fc19e24e48ab6f35bd7120 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `9d6796a2ab9bb92f88f9d72fe5bdd6d8ec42c99b87fc19e24e48ab6f35bd7120`
+- Commit binding: `880d5c977af3d1ba501ea42e8cf6ead160bc8dc5` (bound)
+- Record: CORRECTION to record 4cd2f291, found by the second review of #599 at 619639eb (changes requested): its sentence that the base counts one pass when every Node parent passes and the only leaf is skipped holds for two levels of parents only. Measured with Node 22.16.0 and one skipped leaf: one, two and three passing parents gave 0, 1 and 2 passes on f68bebbd and 0 each on 880d5c97. The knowledge entries for #597 (budget check) and #598 (root cause) were corrected in the same change
+- Validation boundary: NOT CLAIMED: the measurement was run locally on small generated reports and kept no receipt
+- Next action: Independent review of the corrected #599, then an owner decision on its new version
+- PLAN reconciliation: `not_applicable`
