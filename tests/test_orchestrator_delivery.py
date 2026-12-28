@@ -96,12 +96,13 @@ def make_plan(product, repair=False, *, parallel=False, repair_on_test_failure=F
     )
 
 
-def advance(product, packet, *, allow_repair=False, paths=("counter.txt",)):
+def advance(product, packet, *, allow_repair=False, paths=("counter.txt",), **callbacks):
     root, candidate, head = product
     return delivery.advance_delivery(
         Path(packet["task_packet"]), repo_root=root, worktree=candidate, expected_head=head,
         approved_packet_sha256=packet["packet_sha256"], approved_paths=paths,
         approved_profiles=("gpt-6.1-terra",), test_files=("test_counter.py",), allow_repair=allow_repair,
+        **callbacks,
     )
 
 
@@ -343,12 +344,12 @@ def test_independent_implementations_overlap_and_join_at_product_test(product, m
                             "test": "HOLD", "review": "BLOCKED"}
         assert not reviews and not test_commands and not result["review"]["candidate_for_commit"]
         held = next(item for item in result["advance"]["attempts"] if item["stage"] == "test")
-        assert "differs from the approved proposals" in held["reason"]
+        assert f"out-of-scope change: {extra_path}" in held["reason"]
         if case == "join_mode_drift":
             assert "new mode 100755" in git(candidate, "diff", "--", extra_path)
         else:
             assert (candidate / extra_path).read_bytes() == b"unexpected edit\n"
-        with pytest.raises(ValueError, match="last controller-applied candidate"):
+        with pytest.raises(ValueError, match=f"out-of-scope change: {extra_path}"):
             advance(product, plan, paths=paths)
     else:
         assert not reviews and not result["review"]["candidate_for_commit"]
@@ -428,6 +429,197 @@ def test_product_assertions_repair_once_and_retest_before_independent_review(pro
         assert receipt["unqualified_test_runs"][0]["status"] != "COMPLETED"
     assert result["review"]["candidate_for_commit"] == (case == "fixed")
     assert advance(product, plan, allow_repair=True) == result
+
+
+@pytest.mark.parametrize("allowed_runs", [0, 1], ids=["first-launch", "retry"])
+def test_pytest_launch_rechecks_dispatch_guard(product, monkeypatch, allowed_runs):
+    plan = make_plan(product)
+    admitted = True
+    runs = []
+    first_audit = {"status": "FAILED", "attempts": [{"stderr": "runner unavailable"}]}
+
+    def sandbox(_cwd, _git_exe, command=None, **_kwargs):
+        nonlocal admitted
+        if command is not None and len(runs) == allowed_runs:
+            admitted = False
+        return command
+
+    def run(_worktree, command, *, expected=None, **_kwargs):
+        if expected is not None:
+            return {"status": "COMPLETED"}
+        runs.append(command)
+        return first_audit
+
+    monkeypatch.setattr(delivery, "_sandbox", sandbox)
+    monkeypatch.setattr(delivery, "_run_t0", run)
+    monkeypatch.setattr(delivery, "_clear_scratch", lambda _w, _g, _p, scratch: scratch.rmdir() is None)
+    monkeypatch.setattr(delivery, "request_patch", lambda **_: native_completed("worker", patch=patch(1, 2)))
+
+    result = advance(product, plan, dispatch_guard=lambda: admitted)
+    attempt = next(row for row in result["advance"]["attempts"] if row["stage"] == "test")
+    assert attempt["status"] == "HOLD"
+    assert len(runs) == allowed_runs
+    assert "admission expired or revoked" in attempt["reason"]
+    receipt = json.loads((product[0] / attempt["evidence_ref"]).read_bytes())
+    if allowed_runs:
+        assert receipt["checks"] == first_audit
+        assert receipt["unqualified_test_runs"] == [first_audit]
+    else:
+        assert "checks" not in receipt
+
+
+@pytest.mark.parametrize("initial_failure", [False, True], ids=["first-launch", "retry"])
+def test_unconfirmed_pytest_cleanup_blocks_retry_and_stop_peer(product, monkeypatch, initial_failure):
+    from unittest.mock import Mock
+
+    from governance_tools import codex_stop_controller as stop
+    from governance_tools.model_select_dispatch import _NativeProcessTreeUnconfirmed
+
+    root, worktree, head = product
+    plan = make_plan(product)
+    path = Path(plan["task_packet"])
+    admission = Mock()
+    admission.admit.return_value = {"allowed": True, "decision": "finish"}
+    check = stop.Delivery(path, plan["packet_sha256"], head, worktree, "counter.txt",
+                          "test_counter.py", "gpt-6.1-terra", lambda: True, admission)
+    task = "counter-improvement"
+    controller = stop.StopController(root, "main-thread", root / "request", {task: check, "peer": check},
+                                     lambda: True, limit=2, expires_at=float("inf"))
+    monkeypatch.setattr(controller, "next_check", lambda completed: "peer" if completed else task)
+    event = dict(hook_event_name="Stop", cwd=str(root), session_id="main-thread", turn_id="turn")
+    launches = []
+    execute = delivery._run_bounded_codex
+
+    def run(command, *args, **kwargs):
+        if command[0] != "fixture-oracle":
+            return execute(command, *args, **kwargs)
+        if "pytest" not in command:
+            return subprocess.CompletedProcess(command, 0, head + "\n", "")
+        launches.append(command)
+        if len(launches) == 1 and initial_failure:
+            return subprocess.CompletedProcess(command, 2, "no tests ran in 0.02s\n", "")
+        raise _NativeProcessTreeUnconfirmed(command, 120)
+
+    monkeypatch.setattr(delivery, "_run_bounded_codex", run)
+    monkeypatch.setattr(delivery, "_sandbox", lambda _w, _g, command=None, **_: ["fixture-oracle", *(command or [])])
+    monkeypatch.setattr(delivery, "_clear_scratch", lambda _w, _g, _p, scratch: scratch.rmdir() is None)
+    monkeypatch.setattr(delivery, "request_patch", lambda **_: native_completed("worker", patch=patch(1, 2)))
+    assert controller.stop({**event, "stop_hook_active": False})["decision"] == "block"
+    result = controller.resume({"type": "item.completed", "item": {"type": "hook_prompt", "id": "prompt"}})
+    attempt = next(row for row in result["advance"]["attempts"] if row["stage"] == "test")
+    assert attempt["status"] == "HOLD"
+    assert len(launches) == 1 + initial_failure
+    receipt = json.loads((root / attempt["evidence_ref"]).read_bytes())
+    audit = receipt["checks"]
+    assert audit["hold_reason"] == "executor_timeout_unconfirmed_cleanup"
+    timed_out, = audit["attempts"]
+    assert timed_out["dispatch_uncertain"] is timed_out["timed_out"] is True
+    assert timed_out["process_tree_stopped"] is False
+    assert len(receipt.get("unqualified_test_runs", [])) == initial_failure
+    assert controller.stop({**event, "stop_hook_active": True}) == {}
+    assert not (root / "request-0.held").exists()
+    assert not (root / "request-1").exists()
+
+
+def test_resume_base_delivery_keeps_approved_wider_scope(product, monkeypatch):
+    _, _, head = product
+    plan = make_plan(product)
+    path = Path(plan["task_packet"])
+    wide = ("counter.txt", "extra.txt")
+    receipt_calls = []
+    execute = delivery._run_bounded_codex
+
+    def review(**kwargs):
+        receipt_calls.append(kwargs["target"])
+        return accept_review("independent", kwargs["task_id"], kwargs["target"], kwargs["evidence_refs"])
+
+    def run(command, *args, **kwargs):
+        if command[0] != "fixture-oracle":
+            return execute(command, *args, **kwargs)
+        output = "1 passed in 0.02s\n" if "pytest" in command else head + "\n"
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    # Run the base delivery writer up to the review reservation, then reopen its ledger.
+    from governance_tools import orchestrator_status as status
+
+    source = "e0d6d821:governance_tools/orchestrator_delivery.py"
+    base = {"__name__": "base_delivery"}
+    framework = Path(__file__).resolve().parents[1]
+    raw = subprocess.check_output(["git", "-c", f"safe.directory={framework.as_posix()}", "show", source],
+                                  cwd=framework)
+    exec(compile(raw, source, "exec"), base)
+
+    def pause_before_review(packet, *, authorize, **kwargs):
+        return status.advance(packet, authorize=lambda task, route, profile:
+                              route["operation"] != "review_candidate" and authorize(task, route, profile), **kwargs)
+
+    replacements = {
+        "_run_bounded_codex": run,
+        "_sandbox": lambda _w, _g, command=None, **_: ["fixture-oracle", *(command or [])],
+        "_clear_scratch": lambda _w, _g, _p, scratch: scratch.rmdir() is None,
+        "request_patch": lambda **_: native_completed("worker", patch=patch(1, 2)),
+        "review_patch": review,
+    }
+    base.update(replacements, advance=pause_before_review)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(delivery, "advance_delivery", base["advance_delivery"])
+        partial = advance(product, plan, paths=wide)
+    assert [row["status"] for row in partial["advance"]["attempts"]] == ["COMPLETED", "COMPLETED"]
+    state_file = path.parent / "run-state.md"
+    assert delivery._read_state(state_file)["advance"]["authority"]["paths"] == list(wide)
+    before = state_file.read_bytes()
+    for name, replacement in replacements.items():
+        monkeypatch.setattr(delivery, name, replacement)
+    with pytest.raises(ValueError, match="dispatch authority|approved allowlist"):
+        advance(product, plan)
+    assert state_file.read_bytes() == before
+    assert not receipt_calls
+    result = advance(product, plan, paths=wide)
+    assert result["review"]["candidate_for_commit"]
+    assert delivery._read_state(state_file)["advance"]["authority"]["paths"] == list(wide)
+    assert len(receipt_calls) == 1
+
+
+@pytest.mark.parametrize("stage", ["implement", "review", "correct"])
+def test_model_launches_do_not_retry_inside_a_single_budget_debit(product, monkeypatch, stage):
+    from governance_tools import model_select_dispatch as dispatcher
+
+    plan = make_plan(product, repair=stage == "correct", repair_on_test_failure=stage == "correct")
+    events, launches = [], []
+    request_patch = delivery.request_patch
+
+    def debit():
+        events.append("debit")
+        return True
+
+    def guard():
+        events.append("guard")
+        return True
+
+    def launch(*args, **kwargs):
+        launches.append(events[-2:])
+        events.append("launch")
+        return {"rc": 1, "stderr": "ECONNRESET"}
+
+    def implement(**kwargs):
+        if stage == "implement" or "verified product test failures" in kwargs["task"]:
+            return request_patch(**kwargs)
+        return native_completed("implementer", patch=patch(1, 0 if stage == "correct" else 2))
+
+    def sandbox(_cwd, git_exe, command=None, **_kwargs):
+        return command if command is not None else [git_exe, "rev-parse", "HEAD"]
+
+    monkeypatch.setenv("MODEL_SELECT_CODEX_BIN", "codex-worker-fixture")
+    monkeypatch.setattr(dispatcher, "_live_executor", launch)
+    monkeypatch.setattr(delivery, "request_patch", implement)
+    monkeypatch.setattr(delivery, "_sandbox", sandbox)
+    result = advance(product, plan, allow_repair=stage == "correct", before_model=debit, dispatch_guard=guard)
+    assert launches == [["debit", "guard"]]
+    attempt = next(row for row in result["advance"]["attempts"] if row["stage"] == stage)
+    assert attempt["status"] == "HOLD"
+    receipt = json.loads((product[0] / attempt["evidence_ref"]).read_bytes())
+    native_attempt, = receipt["native"]["audit"]["attempts"]
+    assert native_attempt["failure_class"] == "transient"
 
 
 def test_unowned_changes_and_unapproved_repair_fail_before_a_worker_starts(product):

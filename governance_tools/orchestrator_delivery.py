@@ -16,7 +16,7 @@ import sys
 from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 
 from governance_tools.composed_hook import _git_environment
-from governance_tools.model_select_dispatch import _run_bounded_codex, dispatch_task
+from governance_tools.model_select_dispatch import _NativeProcessTreeUnconfirmed, _run_bounded_codex, dispatch_task
 from governance_tools.model_select_router import select_route
 from governance_tools.orchestrator_dispatch import _codex_sandbox_command, _git_root
 from governance_tools.orchestrator_native_work import _MAX_EVIDENCE_BYTES, request_patch, review_patch
@@ -369,6 +369,8 @@ _T0_SCRATCH_PROFILE = "cf-t0-scratch"
 
 def _sandbox(worktree: Path, git_exe: str, command=None, *, scratch: Path | None = None) -> list[str]:
     argv = _codex_sandbox_command(worktree, git_exe)
+    if os.name == "nt" and os.getenv("AGF_TRIAL_MXC") == "1":
+        argv[1:2] = ["-c", "windows.sandbox=mxc", "sandbox", "--include-managed-config"]
     if scratch is not None:
         # Read-only everywhere except one fresh directory that the controller
         # creates outside the worktree and removes after the run.
@@ -623,6 +625,10 @@ def _review_test_evidence(
     return render()
 
 
+def _dispatch_uncertain(audit: dict) -> bool:
+    return any(attempt.get("dispatch_uncertain") for attempt in audit.get("attempts", ()))
+
+
 def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str | None = None,
             scratch: Path | None = None) -> dict:
     def execute(route, task, *, cwd, deterministic_cmd):
@@ -636,7 +642,11 @@ def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str |
         if scratch is not None:
             for key in ("TEMP", "TMP", "TMPDIR"):
                 env[key] = str(scratch)
-        proc = _run_bounded_codex(deterministic_cmd, "", cwd, timeout, env=env)
+        try:
+            proc = _run_bounded_codex(deterministic_cmd, "", cwd, timeout, env=env)
+        except _NativeProcessTreeUnconfirmed as exc:
+            return {"rc": 1, "stderr": str(exc), "dispatch_uncertain": True,
+                    "timed_out": True, "process_tree_stopped": False}
         return {"rc": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr,
                 "effective_model": "deterministic", "usage": {"input_tokens": 0, "output_tokens": 0}}
 
@@ -690,10 +700,178 @@ def _validate_graph(routing: dict, approved: set[str], allow_repair: bool) -> di
     return routes
 
 
+def _receipt_path(packet, identifier):
+    if not re.fullmatch(r"[a-f0-9]{32}", identifier):
+        raise ValueError("invalid attempt receipt name")
+    return packet.parent / f"dispatch-{identifier}.json"
+
+
+def _bound_receipt(packet, task_id, item, operation):
+    entry = _read_receipt(_receipt_path(packet, item["attempt_id"]), item["receipt_sha256"])
+    expected = (task_id, item["attempt_id"], operation, _route_key(item))
+    found = (entry.get("task_id"), entry.get("attempt_id"), entry.get("operation"),
+             (entry.get("stage"), entry.get("role")))
+    if found != expected or entry.get("status") != item["status"]:
+        raise ValueError("dispatch receipt belongs to another stage or outcome")
+    return entry
+
+
+def _repair_authority(packet, document, routing, state):
+    """Check the recorded delivery boundary, without accessing the recorded worktree."""
+    ledger = state["advance"]["authority"]
+    root, worktree = Path(ledger["controller"]), Path(ledger["worktree"])
+    identity = _section_match(document, "identity")[1].splitlines()
+    scope = sorted({path for row in routing["routes"] for path in row["write_paths"]})
+    tests = ledger["test_files"]
+    models = ledger["profiles"]
+    if (ledger["allow_repair"] is not True or not root.is_absolute() or not worktree.is_absolute() or ".." in worktree.parts
+            or root.is_relative_to(worktree) or worktree.is_relative_to(root)
+            or not packet.is_relative_to(root / "memory")
+            or not TARGET.fullmatch(ledger["head"]) or f"- base_commit: {ledger['head']}" not in identity
+            or f"- worktree: {json.dumps(str(root), ensure_ascii=False)}" not in identity
+            or not scope or f"- allowed_files: {json.dumps(scope, ensure_ascii=False)}" not in
+            _section_match(document, "write_scope")[1].splitlines()
+            or not isinstance(tests, list) or not tests or not all(t.endswith(".py") for t in tests)
+            or not isinstance(models, list) or not models or models != sorted(set(models))
+            or len({p.casefold() for p in scope + tests}) != len(scope) + len(tests)):
+        raise ValueError("invalid recorded repair authority")
+    for path in scope + tests:
+        _relative_parts(path)
+    return {"controller": str(root), "worktree": str(worktree), "head": ledger["head"],
+            "paths": scope, "profiles": models, "test_files": tests, "allow_repair": True,
+            "materialize_at": "test_candidate"}
+
+
+def _verify_integrated_proposals(route, task_id, attempts, evidence, receipts):
+    """Bind stored worker bytes to the proposal(s) the tester actually integrated."""
+    from governance_tools.orchestrator_native_work import _MAX_PATCH_BYTES, _native_result, _proposal
+
+    proposals = _review_join_provenance(route, attempts, evidence,
+                                        lambda item, operation: receipts[_route_key(item)])
+    pinned = "proposal_digests" in evidence
+    if pinned and evidence["proposal_digests"] != proposals:
+        raise ValueError("tested proposal content differs from recorded provenance")
+    for dep in route["depends_on"]:
+        proposal = receipts[_route_key(dep)]
+        worker = proposal["native"]
+        *_, last = worker["audit"]["attempts"]
+        session, transport, payload = _native_result(last, frozenset(), _MAX_PATCH_BYTES * 2)
+        if session != worker["session_id"] or transport != worker["transport"]:
+            raise ValueError("different native implementation session")
+        edits = worker.get("repairs")
+        if edits is not None:
+            # A normalized patch is distinct from its raw transport. Never
+            # re-run normalization against a different historical checkout.
+            if (not pinned or not edits["changes"] or edits["raw_sha256"] != _digest(payload["patch"])
+                    or edits["patch_sha256"] != _digest(worker["patch"])):
+                raise ValueError("normalized proposal lacks its tested binding")
+            payload = {**payload, "patch": worker["patch"]}
+        parsed = _proposal(payload, task_id, tuple(proposal["write_paths"]))
+        if parsed["patch"] != worker["patch"]:
+            raise ValueError("proposal differs from native output")
+
+
+def _verify_test_repair(packet_path, routing, state, evaluated, correction, failed_key):
+    """Read an existing delivery only. Never resolve a receipt path supplied by a worker."""
+    from governance_tools.orchestrator_status import _advance_state, _timestamp
+
+    packet = packet_path.absolute()
+    raw = packet.read_bytes()
+    document = raw.decode("utf-8")
+    task_id, declared = _packet(document)
+    if packet.resolve(strict=True) != packet or packet.stat().st_nlink != 1 or declared != routing or task_id != evaluated["task_id"]:
+        raise ValueError("unbound delivery repair")
+    authority = _repair_authority(packet, document, routing, state)
+    root = Path(authority["controller"])
+    routes = _validate_graph(routing, set(authority["paths"]), True)
+    state_file = packet.parent.joinpath(*_relative_parts(routing["run_state"]))
+    source, _, current, _, attempts = _advance_state(
+        state_file, task_id, routing, hashlib.sha256(raw).hexdigest(), _dependencies(routing["routes"]), authority,
+    )
+    primary = _route_key(correction["repair_for"])
+    if (current != state or set(attempts) != set(routes) - {primary}
+            or any(a["status"] != ("FAILED" if key == failed_key else "COMPLETED")
+                   for key, a in attempts.items())):
+        raise ValueError("incomplete or concurrent repair")
+
+    observations = {d["dispatch_id"]: d for d in evaluated["dispatches"]}
+    expected = {a["attempt_id"] for k, a in attempts.items() if routes[k]["operation"] != "test_candidate"}
+    if set(observations) != expected:
+        raise ValueError("unexpected concurrent or missing dispatch")
+    receipts = {}
+    for key, item in attempts.items():
+        route = routes[key]
+        op = route["operation"]
+        receipt = receipts[key] = _bound_receipt(packet, task_id, item, op)
+        ref = _receipt_path(packet, item["attempt_id"]).relative_to(root).as_posix()
+        if (item["evidence_ref"] != ref or _timestamp(item["finished_at"]) < _timestamp(item["reserved_at"])):
+            raise ValueError("invalid delivery receipt reference or time")
+        if op == "test_candidate":
+            if receipt["test_files"] != authority["test_files"] or receipt["test_scratch_removed"] is not True:
+                raise ValueError("test scope mismatch")
+            continue
+        obs = observations[item["attempt_id"]]
+        worker = receipt["native"]
+        selection = choose_route(route)
+        profile = selection.get("profile") or {}
+        suffix = "review" if op == "review_candidate" else "patch"
+        if (not obs["result_received"] or not obs["acknowledged"] or _route_key(obs) != key
+                or obs["result_evidence"] != ref + "#/native/" + suffix
+                or worker["status"] != "COMPLETED" or worker["session_id"] != obs["thread_id"]
+                or worker["transport"]["thread_started"]["thread_id"] != obs["thread_id"]
+                or obs["ack_evidence"] != ref + "#/native/transport/thread_started"
+                or worker["transport"]["turn_completed"]["type"] != "turn.completed"
+                or worker["audit"]["model_verified"] is not True
+                or selection.get("status") != "SELECT" or item["profile"] != profile.get("id")
+                or profile.get("model") not in authority["profiles"]
+                or worker["audit"]["final_profile"] != profile.get("model")):
+            raise ValueError("repair receipt does not match the observed worker")
+        if op == "implement_patch" and (receipt["base_commit"] != authority["head"]
+                                        or receipt["write_paths"] != sorted(route["write_paths"])):
+            raise ValueError("repair implementation outside approved base or scope")
+
+    by_op = {r["operation"]: k for k, r in routes.items() if "repair_for" in r}
+    fix_key, test_key, review_key = (by_op[k] for k in ("implement_patch", "test_candidate", "review_candidate"))
+    for key, route in routes.items():
+        if key == primary:
+            continue
+        for dep in route["depends_on"]:
+            previous = failed_key if key == fix_key else _route_key(dep)
+            if _timestamp(attempts[previous]["finished_at"]) > _timestamp(attempts[key]["reserved_at"]):
+                raise ValueError("repair started before dependency completion")
+    first, fix, test, review = (receipts[k] for k in (failed_key, fix_key, test_key, review_key))
+    for key in (failed_key, test_key):
+        _verify_integrated_proposals(routes[key], task_id, attempts, receipts[key], receipts)
+    failure = classify_product_test_failure(first["checks"], authority["test_files"])
+    if (not failure or failure != first["product_test_failure"]
+            or first["candidate_sha256"] != fix["base_patch_sha256"]
+            or first["scoped_files_sha256"] != fix["base_files_sha256"]):
+        raise ValueError("repair does not address the qualified test failure")
+    checks = test["checks"]
+    tested, = checks["attempts"]
+    target = test["candidate_sha256"]
+    refs = [attempts[test_key]["evidence_ref"]]
+    verdict = review["native"]["review"]
+    if (target == first["candidate_sha256"] or first["scoped_files_sha256"] == test["scoped_files_sha256"]
+            or evaluated["review"]["evidence_ref"] != attempts[review_key]["evidence_ref"] + "#/native/review"
+            or checks["status"] != "COMPLETED" or checks["executed"] is not True
+            or tested["accepted"] is not True or tested["rc"] != 0
+            or tested.get("dispatch_uncertain", False) is not False
+            or not _product_summary(tested["stdout"])["verified_run"]
+            or attempts[test_key]["review_candidate"] != {"target": target, "evidence_refs": refs}
+            or test["scoped_files_sha256"] != review["scoped_files_sha256"]
+            or target != evaluated["review"]["target"] or target != verdict["target"]
+            or verdict["task_id"] != task_id or verdict["verdict"] != "ACCEPT"
+            or verdict["inspected_evidence_refs"] != refs or attempts[review_key]["review_decision"] != "ACCEPT_FOR_COMMIT"
+            or packet.read_bytes() != raw or state_file.read_bytes() != source):
+        raise ValueError("unverified or stale repair acceptance")
+
+
 def advance_delivery(
     packet: Path, *, repo_root: Path, worktree: Path, expected_head: str,
     approved_packet_sha256: str, approved_paths: tuple[str, ...],
     approved_profiles: tuple[str, ...], test_files: tuple[str, ...], allow_repair: bool = False, o300=None,
+    dispatch_guard=None, before_model=None,
 ) -> dict:
     """Execute an approved packet using a controller-owned checkout and existing Run State."""
     root, worktree = repo_root.resolve(strict=True), worktree.resolve(strict=True)
@@ -710,22 +888,22 @@ def advance_delivery(
     registered = {Path(line[9:]).resolve() for line in registrations if line.startswith("worktree ")}
     if worktree == root or worktree.is_relative_to(root) or root.is_relative_to(worktree) or worktree not in registered:
         raise ValueError("delivery requires a distinct linked Git worktree")
-    scope = set(approved_paths)
-    file_keys = {name.casefold() for name in scope}
+    approved = set(approved_paths)
+    file_keys = {name.casefold() for name in approved}
     test_keys = {name.casefold() for name in test_files}
-    if (not scope or not test_files or file_keys.intersection(test_keys)
+    if (not approved or not test_files or file_keys.intersection(test_keys)
             or len(file_keys) != len(approved_paths) or len(test_keys) != len(test_files)):
         raise ValueError("writable file scope and independent tracked test files are required")
     gitlinks = {
         row.split("\t", 1)[1] for row in _git(worktree, "ls-files", "--stage", "-z").split("\0")
         if row.startswith("160000 ")
     }
-    for name in scope.union(test_files):
+    for name in approved.union(test_files):
         if any(name.casefold() == link.casefold() or name.casefold().startswith(link.casefold() + "/")
                for link in gitlinks):
             raise ValueError("file scope crosses a Git submodule boundary")
         _safe_path(worktree, name)
-    if any(part.casefold() in _TEST_POLICY for name in scope for part in _relative_parts(name)):
+    if any(part.casefold() in _TEST_POLICY for name in approved for part in _relative_parts(name)):
         raise ValueError("writable scope contains a test-runner policy or startup path")
     for name in test_files:
         if not name.endswith(".py") or not (worktree / name).is_file():
@@ -733,7 +911,11 @@ def advance_delivery(
         _git(worktree, "cat-file", "-e", f"{expected_head}:{name}")
     approved_document = raw.decode("utf-8")
     task_id, routing = _packet(approved_document)
-    routes = _validate_graph(routing, scope, allow_repair)
+    declared = sorted({name for route in routing["routes"] for name in route["write_paths"]})
+    if (not set(declared) <= approved or f"- allowed_files: {json.dumps(declared, ensure_ascii=False)}" not in
+            _section_match(approved_document, "write_scope")[1].splitlines()):
+        raise ValueError("packet write scope differs from its routes or exceeds the approved allowlist")
+    routes = _validate_graph(routing, set(declared), allow_repair)
     state_file = packet.parent.joinpath(*_relative_parts(routing["run_state"]))
     git_exe = shutil.which("git")
     if not git_exe:
@@ -757,22 +939,13 @@ def advance_delivery(
         raise ValueError("delivery requires the approved product requirement")
     done = _section_match(approved_document, "done_definition")[1].strip()
 
-    def receipt_path(identifier):
-        if not re.fullmatch(r"[a-f0-9]{32}", identifier):
-            raise ValueError("invalid attempt receipt name")
-        return packet.parent / f"dispatch-{identifier}.json"
-
     def bound_receipt(item, operation):
-        entry = _read_receipt(receipt_path(item["attempt_id"]), item["receipt_sha256"])
-        expected = (task_id, item["attempt_id"], operation, _route_key(item))
-        found = (entry.get("task_id"), entry.get("attempt_id"), entry.get("operation"),
-                 (entry.get("stage"), entry.get("role")))
-        if found != expected or entry.get("status") != item["status"]:
-            raise ValueError("dispatch receipt belongs to another stage or outcome")
-        return entry
+        return _bound_receipt(packet, task_id, item, operation)
 
     def authorize(submitted_task, route, profile):
         if submitted_task != task_id or route["provider"] != "openai":
+            return False
+        if dispatch_guard is not None and dispatch_guard() is not True:
             return False
         tier, model = route["tier"], profile["model"]
         if route["operation"] == "test_candidate":
@@ -808,6 +981,16 @@ def advance_delivery(
         record["codex_sandbox_preflight"] = probe
         if probe["status"] != "COMPLETED":
             raise ValueError("Codex read-only sandbox cannot verify approved HEAD")
+        if dispatch_guard is not None and dispatch_guard() is not True:
+            raise ValueError("delivery admission expired or revoked")
+
+    def run_pytest(test_cmd, scratch):
+        if scratch == worktree or worktree in scratch.parents:
+            raise ValueError("test scratch directory must be outside the candidate worktree")
+        command = _sandbox(worktree, git_exe, test_cmd, scratch=scratch)
+        if dispatch_guard is not None and dispatch_guard() is not True:
+            raise ValueError("test admission expired or revoked")
+        return _run_t0(worktree, command, timeout=120, scratch=scratch)
 
     def integrate(route, items, before, record):
         patches = []
@@ -840,6 +1023,8 @@ def advance_delivery(
         if not after[0] or before[0] == after[0]:
             raise ValueError("integration did not produce a distinct candidate")
         record.update(integrated_proposals=refs, candidate_sha256=_digest(after[0]), scoped_files_sha256=after[1])
+        if any(r.get("repair_on_test_failure") for r in routes.values()):
+            record["proposal_digests"] = _review_join_provenance(route, items, record, bound_receipt)
         return after
 
     def repair_task(task, route, items, patch, file_digest):
@@ -873,7 +1058,7 @@ def advance_delivery(
         started = datetime.now(timezone.utc).isoformat()
         state = _read_state(state_file)
         items = {_route_key(item): item for item in state["advance"]["attempts"]}
-        path = receipt_path(attempt_id)
+        path = _receipt_path(packet, attempt_id)
         ref = path.relative_to(root).as_posix()
         operation = route["operation"]
         record = {"task_id": submitted_task, "attempt_id": attempt_id, "operation": operation,
@@ -890,12 +1075,11 @@ def advance_delivery(
                 patch, file_digest = before = integrate(route, items, before, record)
                 test_cmd = [python_exe, "-I", "-B", "-m", "pytest", "-q", "--color=no", "-o", "addopts=",
                             "-p", "no:cacheprovider", "--", *test_files]
+                if os.name == "nt" and os.getenv("AGF_TRIAL_MXC") == "1":
+                    test_cmd[1:1] = ["-X", "utf8"]
                 scratch = Path(mkdtemp(prefix="cf-t0-")).resolve()
                 try:
-                    if scratch == worktree.resolve() or worktree.resolve() in scratch.parents:
-                        raise ValueError("test scratch directory must be outside the candidate worktree")
-                    audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd, scratch=scratch),
-                                    timeout=120, scratch=scratch)
+                    audit = run_pytest(test_cmd, scratch)
                 finally:
                     record["test_scratch_removed"] = _clear_scratch(worktree, git_exe, python_exe, scratch)
                 # Record each audit before its drift check so a held receipt keeps the evidence.
@@ -903,14 +1087,12 @@ def advance_delivery(
                 if before != bound_snapshot():
                     raise ValueError("test altered the candidate worktree")
                 if (audit["status"] != "COMPLETED"
+                        and not _dispatch_uncertain(audit)
                         and classify_product_test_failure(audit, test_files) is None):
                     record["unqualified_test_runs"] = [audit]
                     scratch = Path(mkdtemp(prefix="cf-t0-")).resolve()
                     try:
-                        if scratch == worktree.resolve() or worktree.resolve() in scratch.parents:
-                            raise ValueError("test scratch directory must be outside the candidate worktree")
-                        audit = _run_t0(worktree, _sandbox(worktree, git_exe, test_cmd, scratch=scratch),
-                                        timeout=120, scratch=scratch)
+                        audit = run_pytest(test_cmd, scratch)
                         record["checks"] = audit
                     finally:
                         record["test_scratch_removed"] = (_clear_scratch(worktree, git_exe, python_exe, scratch)
@@ -936,6 +1118,9 @@ def advance_delivery(
                 task = route["task"] + "\n" + done
                 common = {"cwd": worktree, "task_id": task_id, "task": task, "tier": route["tier"],
                           "profile": profile["model"], "excluded_sessions": tuple(sorted(excluded))}
+                if before_model is not None or dispatch_guard is not None:
+                    # Delivery owns retries when each launch needs a fresh debit or admission check.
+                    common["allow_same_tier_retry"] = False
                 if operation == "implement_patch":
                     if has_memory_delivery_opt_in(root, "codex"):
                         context = build_memory_delivery(root, task_paths=route["write_paths"])
@@ -945,6 +1130,10 @@ def advance_delivery(
                     if "repair_for" in route:
                         common["task"] = repair_task(common["task"], route, items, patch, file_digest)
                     for attempt in range(2):
+                        if before_model is not None and before_model() is not True:
+                            raise ValueError("model budget unavailable")
+                        if dispatch_guard is not None and dispatch_guard() is not True:
+                            raise ValueError("implementation admission expired or revoked")
                         previous_outcome = outcome if attempt else None
                         outcome = request_patch(**common, allowed_paths=tuple(route["write_paths"]))
                         if previous_outcome is not None:
@@ -1021,6 +1210,10 @@ def advance_delivery(
                         raise ValueError("test receipt does not bind this candidate")
                     proposals = _review_join_provenance(routes[_route_key(test)], items, evidence, bound_receipt)
                     summary = _review_test_evidence(worktree, evidence, scope, test_files, file_digest, proposals, patch=patch)
+                    if before_model is not None and before_model() is not True:
+                        raise ValueError("review budget unavailable")
+                    if dispatch_guard is not None and dispatch_guard() is not True:
+                        raise ValueError("review admission expired or revoked")
                     outcome = review_patch(**common, target=frozen["target"], patch=patch,
                                            evidence_refs=tuple(frozen["evidence_refs"]),
                                            evidence_text={frozen["evidence_refs"][0]: summary})
@@ -1033,6 +1226,10 @@ def advance_delivery(
                                                  + ", ".join(frozen["evidence_refs"]) + ".")
                         record["native"] = outcome
                         previous_outcome = outcome
+                        if before_model is not None and before_model() is not True:
+                            raise ValueError("review retry budget unavailable")
+                        if dispatch_guard is not None and dispatch_guard() is not True:
+                            raise ValueError("review retry admission expired or revoked")
                         outcome = review_patch(**retry_common, target=frozen["target"], patch=patch,
                                                evidence_refs=tuple(frozen["evidence_refs"]),
                                                evidence_text={frozen["evidence_refs"][0]: summary})
@@ -1058,6 +1255,12 @@ def advance_delivery(
     with _state_lock(git_dir / "cf-delivery"):
         verify_tests()
         state = _read_state(state_file)
+        recorded = state["advance"]["authority"]["paths"] if "advance" in state else declared
+        if (not isinstance(recorded, list) or not all(isinstance(name, str) for name in recorded)
+                or recorded != sorted(set(recorded)) or not set(declared) <= set(recorded) <= approved):
+            raise ValueError("recorded dispatch authority differs from the packet or approved allowlist")
+        # Older ledgers hashed the wider scope into their candidate snapshots.
+        scope = set(recorded)
         last_patch = last_files = None
         for attempt in state.get("advance", {}).get("attempts", []):
             operation = routes[_route_key(attempt)]["operation"]

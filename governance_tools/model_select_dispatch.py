@@ -1770,6 +1770,9 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
         prompt = task_description
     elif route["platform"] == "codex":
         command = [_cli("codex"), "exec", "-m", profile]
+        if os.name == "nt" and os.getenv("AGF_TRIAL_MXC") == "1":
+            command[1:1] = ["-c", "windows.sandbox=mxc"]
+            command += ["--no-subagents", "--web-search", "disabled"]
         if effort:
             command += ["-c", f"model_reasoning_effort={effort}"]
         # These features add input to every model call and are not needed by a read-only worker.
@@ -2030,7 +2033,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   codex_sessions_root=None, copilot_state_root=None, account_mode="full",
                   antigravity_conversations_root=None, vscode_profiles=None, codex_timeout=None,
                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS, tool_grant=None, allowed_commands=(),
-                  allow_code_execution=False, invocation_source="operator", dry_run=False) -> dict:
+                  allow_code_execution=False, invocation_source="operator", dry_run=False,
+                  allow_same_tier_retry=True) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -2168,6 +2172,8 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                      "unknown": "unclassified_failure"}
             if cls in holds:
                 return audit("HOLD", tier, reason, route, attempts, escalations, holds[cls])
+            if not allow_same_tier_retry:
+                return audit("HOLD", tier, reason, route, attempts, escalations, "same_tier_retry_disabled")
             if same_tier_retries:
                 hold = ("transient_environment_failure_persisted" if cls == "transient"
                         else "format_failure_persisted")

@@ -134,7 +134,7 @@ def test_unprepared_codex_smoke_is_not_R2_activation(repo):
     assert not (repo/'artifacts/runtime/closeout-completions/session-A.json').exists()
     assert not (repo/'artifacts/runtime/closeout-completions/session-B.json').exists()
 CALENDAR_CHECK = (
-    'python -B -m pytest -q test_calendar.py --junitxml test-results/calendar.xml '
+    'External tester ran python -B -m pytest -q test_calendar.py --junitxml test-results/calendar.xml '
     '-p no:cacheprovider; 7 passed'
 )
 
@@ -144,7 +144,7 @@ def prepare_with_tool_inventory(root, sid, version, tools_used, *, test_report=F
     fields = {**json.loads(raw), 'tools_used': tools_used}
     if test_report:
         fields['artifacts_referenced'].append('test-results/calendar.xml')
-        fields['work_summary'] = 'Inspected evidence.txt and ran the seven calendar cases.'
+        fields['work_summary'] = 'Inspected evidence.txt and the external tester report calendar.xml.'
         text = text.replace(
             f'WORK_COMPLETED: Inspected evidence.txt for {sid}'.encode(),
             f"WORK_COMPLETED: {fields['work_summary']}".encode(),
@@ -193,6 +193,45 @@ def record_pytest_report(root):
     latest = root / 'artifacts/runtime/test-results/latest.json'
     latest.parent.mkdir(parents=True)
     latest.write_text(json.dumps(normalized), encoding='utf-8')
+
+
+def test_direct_wrapper_keeps_external_results_for_same_session_correction(protected_repo):
+    root, sid = protected_repo, 'session-A'
+    start_session(root, sid)
+    record_pytest_report(root)
+    original = prepare_with_tool_inventory(root, sid, 1, ['PyTest'], test_report=True)
+    report = root / 'test-results/calendar.xml'
+    frozen = original.read_bytes(), report.read_bytes()
+    command = '', '--session-id', sid, '--trigger-mode', 'wrapper'
+    before = snapshot(root)
+
+    # A test report does not establish a tool call by the controller.
+    rejected = invoke(root, *command)
+    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+    assert 'CODEX_STOP_TOOL_EVIDENCE_MISSING' in json.loads(rejected.stdout)['error']
+    assert snapshot(root) == before
+    assert owner(root)['state'] == 'OWNED' and owner(root)['receipt_identity'] is None
+
+    corrected = prepare_with_tool_inventory(root, sid, 2, [], test_report=True)
+    assert corrected != original and owner(root)['generation'] == 2
+    assert CALENDAR_CHECK in (root / ownership.TEXT).read_text(encoding='utf-8')
+    result = invoke(root, *command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert owner(root)['state'] == 'RELEASED'
+    assert (original.read_bytes(), report.read_bytes()) == frozen
+    canonical = json.loads((root / f'artifacts/runtime/closeouts/{sid}.json').read_bytes())
+    assert canonical['closeout_status'] == 'valid'
+    assert canonical['evidence_summary']['tools_used'] == []
+    assert 'test-results/calendar.xml' in canonical['evidence_summary']['artifacts_referenced']
+    assert (root / f'artifacts/runtime/closeout-completions/{sid}.json').is_file()
+    receipt = json.loads((root / ownership._receipt_relative(owner(root))).read_bytes())
+    assert receipt['session_id'] == sid and receipt['trigger_mode'] == 'wrapper'
+    assert receipt['hook_outcome']['gate_blocked'] is False
+
+    released = snapshot(root)
+    replay = invoke(root, *command)
+    assert replay.returncode == 1 and 'CONSUMED_SESSION' in replay.stdout
+    assert snapshot(root) == released
 
 
 def test_native_stop_rejects_unsupported_tool_claim_before_reservation(protected_repo):
@@ -294,3 +333,75 @@ def test_native_stop_preserves_bindings_before_tool_claims(protected_repo, varia
         assert result.returncode == 1
         error = json.loads(result.stdout)['error']
         assert ('CODEX_IDENTITY_NOT_ROOT_BOUND' if variant == 'provider' else 'PAYLOAD_MISMATCH') in error
+
+
+def test_read_only_continuation_is_bound_to_the_run_state_controller(repo):
+    from unittest.mock import Mock
+
+    from governance_tools.codex_stop_controller import ActiveCheck, StopController
+    from tests.test_orchestrator_packet import _compile, _route
+
+    root = repo.resolve()
+    (root / 'memory').mkdir(exist_ok=True)
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+    packet = _compile((root, head), [_route('head', 'tester', 'verify_git_head', 'T0')],
+                      allowed_profiles=(), controller_thread_id='session-A')
+    path = Path(packet['task_packet'])
+    admission = Mock()
+    admission.admit.return_value = {'allowed': True, 'decision': 'finish'}
+    inventory = {'stats': ActiveCheck(path, packet['packet_sha256'], head, admission)}
+    before = snapshot(root)
+    other = StopController(root, 'session-B', root / 'request', inventory, lambda: True)
+    assert other.next_check() is None
+    admission.admit.assert_not_called()
+    controller = StopController(root, 'session-A', root / 'request', inventory, lambda: True)
+    assert controller.next_check() == 'stats'
+    admission.admit.assert_called_once_with('stats', path)
+    assert snapshot(root) == before
+
+
+@pytest.mark.parametrize("boundary", ["reservation", "execution"])
+def test_active_check_rechecks_expiry_at_reservation_and_execution(repo, monkeypatch, boundary):
+    from unittest.mock import Mock
+
+    from governance_tools import codex_stop_controller as stop, orchestrator_dispatch as dispatch
+    from tests.test_orchestrator_packet import _compile, _route
+
+    root = repo.resolve()
+    (root / "memory").mkdir(exist_ok=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    packet = _compile((root, head), [_route("head", "tester", "verify_git_head", "T0")],
+                      allowed_profiles=(), controller_thread_id="session-A")
+    path = Path(packet["task_packet"])
+    admission = Mock()
+    admission.admit.return_value = {"allowed": True, "decision": "finish"}
+    inventory = {"stats": stop.ActiveCheck(path, packet["packet_sha256"], head, admission)}
+    controller = stop.StopController(root, "session-A", root / "request", inventory,
+                                     lambda: True, expires_at=2)
+    now = 1
+    launches = []
+    invoke = dispatch.dispatch_task
+    monkeypatch.setattr(stop, "time", lambda: now)
+
+    def run(command, *_args, **_kwargs):
+        nonlocal now
+        launches.append(command)
+        if boundary == "reservation":
+            now = 2
+        return subprocess.CompletedProcess(command, 0, head + "\n", "")
+
+    def dispatch_task(*args, **kwargs):
+        nonlocal now
+        if launches and boundary == "execution":
+            now = 2
+        return invoke(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch, "_run_bounded_codex", run)
+    monkeypatch.setattr(dispatch, "dispatch_task", dispatch_task)
+    assert controller.stop({"hook_event_name": "Stop", "cwd": str(root), "session_id": "session-A",
+                            "turn_id": "turn", "stop_hook_active": False})["decision"] == "block"
+    result = controller.resume({"type": "item.completed", "item": {"type": "hook_prompt"}})
+    assert len(launches) == 1
+    attempts = result["advance"]["attempts"]
+    assert [row["status"] for row in attempts] == ([] if boundary == "reservation" else ["HOLD"])
+    assert not controller.request.with_name("request-0.done").exists()
