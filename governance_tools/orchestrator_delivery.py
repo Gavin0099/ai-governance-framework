@@ -189,6 +189,13 @@ def _preview_files(
     # and Git config. Nothing is staged and the observed checkout stays intact.
     with TemporaryDirectory(prefix="cf-join-", dir=git_dir) as private_dir:
         preview = Path(private_dir).resolve()
+        # A plain `git apply` reads .gitattributes only from the work tree, never
+        # from the index. Without these files it can write other line endings.
+        for folder in sorted({parent for name in writable for parent in Path(*_relative_parts(name)).parents}):
+            source = worktree / folder / ".gitattributes"
+            if source.is_file() and not source.is_symlink():  # Git ignores a linked one too.
+                (preview / folder).mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, preview / folder / ".gitattributes")
         for name in sorted(writable):
             if base_files[name] is None:
                 continue
