@@ -6956,3 +6956,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: NOT RUN: wording correction only; the behaviour was measured by the independent review at the named commit
 - Next action: Owner decides whether #602 may merge at its final head
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:22aa8d5b9a06bc1338615753048263a5acdabe322876cec15ac4117aa03316dd -->
+### Canonical memory checkpoint — 8956b280-37b8-4663-b1f2-b0cb2ee5db5f
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `22aa8d5b9a06bc1338615753048263a5acdabe322876cec15ac4117aa03316dd`
+- Commit binding: `1f2b9c9705a25f5a0c167dd14ff81e7ae017805a` (bound)
+- Record: A worker patch whose hunk count is wrong is asked for once more instead of stopping the delivery (#499, A01). Implemented by Codex gpt-6.1-terra; a separate read-only Codex session of the same model accepted 1f2b9c97 in the first round without findings. A second read-only Codex session checked the authorization boundary (A02): the grant checker covers several named slices, revocation, expiry, dependencies and local holds, but no trusted source supplies approval, revocation and shared usage, repair does not reserve three stages first, and revocation is not checked again between reservation and launch. Wiring (A03) stays on HOLD and the grant stays off
+- Validation boundary: NOT CLAIMED: a kept receipt. Local Windows runs at this code: 5 controller cases frozen before the fix, 71 adjacent cases and 196 delivery cases without a failure. NOT CLAIMED: a natural miscounted patch has gone through the retry
+- Next action: Owner decides whether the A01 pull request may merge at its final head
+- PLAN reconciliation: `not_applicable`
