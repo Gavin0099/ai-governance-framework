@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 from governance_tools import t0_delivery_status as t0
 from governance_tools import passive_maintenance
@@ -210,6 +211,33 @@ def maintenance_mode(path):
         raise ValueError(str(exc) if type(exc) is ValueError else "invalid maintenance mode source") from exc
 
 
+def _waiting_enabled(path, raw):
+    error = "invalid waiting decision source"
+    try:
+        summary = build_plan_summary(path, path.parent)
+        if summary["source"]["sha256"] != hashlib.sha256(raw).hexdigest() or path.read_bytes() != raw:
+            raise ValueError("PLAN changed during waiting decision query")
+        lines, code = plan_source_lines(raw.decode("utf-8"))
+        sections = [s for s in summary["section_index"]
+                    if s["heading"] == "WIP 條件（Owner 核准，已啟用）"]
+        if len(sections) != 1:
+            raise ValueError(error)
+        section = sections[0]
+        declarations = [lines[i - 1] for i in range(section["line"] + 1, section["end_line"] + 1)
+                        if i not in code and re.match(r"\s*(?:[-*+]\s*)?[\x60*_]*等待裁決分類", lines[i - 1])]
+        if not declarations:
+            return False
+        if len(declarations) != 1:
+            raise ValueError("duplicate waiting decision declaration")
+        match = re.fullmatch(r"- 等待裁決分類：(啟用|停用)；依據 (\d{4}-\d{2}-\d{2}) Owner 裁決。", declarations[0])
+        if not match:
+            raise ValueError("invalid waiting decision declaration")
+        date.fromisoformat(match[2])
+        return match[1] == "啟用"
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise ValueError(str(exc) if type(exc) is ValueError else error) from exc
+
+
 def _checks_pass(required, head, repo, runner, number, *, merge=False):
     """Use GitHub's complete exact-commit rollup, without collapsing workflows."""
     if not required:
@@ -308,6 +336,126 @@ def _checks_pass(required, head, repo, runner, number, *, merge=False):
     return True
 
 
+def _required_checks(row, repo, runner, required_cache):
+    base = row.get("baseRefName")
+    cache_key = (repo, base) if isinstance(base, str) else (repo, None)
+    if cache_key not in required_cache:
+        required = set()
+        succeeded = 0
+        branch = quote(base, safe='') if isinstance(base, str) and base else None
+        for source in ("protection", "rules"):
+            try:
+                if not branch:
+                    raise ValueError("missing base")
+                endpoint = (f"repos/{repo}/branches/{branch}/protection/required_status_checks"
+                            if source == "protection" else f"repos/{repo}/rules/branches/{branch}?per_page=100")
+                data = json.loads(runner(["gh", "api", endpoint], timeout=15))
+                if source == "protection":
+                    checks = data.get("checks")
+                    entries = checks if checks is not None else [{"context": c} for c in data["contexts"]]
+                else:
+                    # The rules list is paginated with no total count:
+                    # a full page may hide a required rule on the next
+                    # page, so the set is unverifiable.
+                    if not isinstance(data, list) or len(data) >= 100:
+                        raise ValueError("invalid or possibly truncated rules")
+                    entries = [entry for rule in data if rule["type"] == "required_status_checks"
+                               for entry in rule["parameters"]["required_status_checks"]]
+                if not isinstance(entries, list):
+                    raise ValueError("invalid required checks")
+                parsed = set()
+                for entry in entries:
+                    name = entry["context"]
+                    app = entry.get("app_id" if source == "protection" else "integration_id")
+                    if not isinstance(name, str) or not name or (app is not None and type(app) is not int):
+                        raise ValueError("invalid required check")
+                    parsed.add((name, app))
+                required.update(parsed)
+                succeeded += 1
+            except Exception:
+                pass
+        # Both sources must be read: a requirement from an unread
+        # source is unknown, so the set is unverifiable.
+        required_cache[cache_key] = required if succeeded == 2 else None
+    return required_cache[cache_key]
+
+
+def _check_status(required, head, repo, runner, number):
+    if not required:
+        return False
+    try:
+        return _checks_pass(required, head, repo, runner, number)
+    except Exception:
+        return None
+
+
+def _publication_entry(key, head, ref, kind):
+    match = re.fullmatch(r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)", key)
+    url = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)", ref)
+    if (not match or not url or not re.fullmatch(r"[0-9a-f]{40}", head)
+            or url[1].casefold() != match[1].casefold() or url[2] != match[2]):
+        raise ValueError(f"malformed {kind} entry")
+    return key.casefold(), match[1].casefold(), url[3]
+
+
+def _live_publication(repo, number, runner, *, next_merge=False):
+    fields = "number,state,isDraft,headRefOid,baseRefName"
+    if next_merge:
+        fields += ",mergeable,baseRefOid"
+    row = json.loads(runner(["gh", "pr", "view", number, "--repo", repo, "--json", fields], timeout=15))
+    if not isinstance(row, dict) or row.get("number") != int(number) or row.get("state") != "OPEN" or not isinstance(row.get("isDraft"), bool):
+        raise ValueError("invalid PR view response")
+    return row
+
+
+def _issue_comment(repo, comment_id, runner):
+    comment = json.loads(runner(["gh", "api", f"repos/{repo}/issues/comments/{comment_id}"], timeout=15))
+    if not isinstance(comment, dict) or not isinstance(comment.get("body"), str) or not isinstance(comment.get("issue_url"), str):
+        raise ValueError("invalid comment response")
+    return comment
+
+
+def _has_comment_line(body, marker, value):
+    literal = re.escape(value)
+    pattern = marker + r" (?:`" + literal + r"`|" + literal + r")\.?"
+    return any(re.fullmatch(pattern, re.sub(r"^(\*\*|__)(.*)\1$", r"\2", line.strip()).strip())
+               for line in body.splitlines())
+
+
+def _waiting_blocker(key, head, comment_id, ref, listed, runner, required_cache):
+    repo, _, number = key.partition("#")
+    row = _live_publication(repo, number, runner)
+    # _count already bound the link HEAD to the list HEAD.
+    if row.get("headRefOid") != head or listed.get("headRefOid") != head:
+        return "HEAD changed between observations"
+    if row["isDraft"]:
+        return "draft"
+    required = _required_checks(row, repo, runner, required_cache)
+    passing = _check_status(required, head, repo, runner, number)
+    if required is None or passing is None:
+        raise ValueError("waiting required checks unverifiable")
+    if not passing:
+        return "checks missing or not passing"
+    comment = _issue_comment(repo, comment_id, runner)
+    if comment["issue_url"].casefold() != f"https://api.github.com/repos/{repo}/issues/{number}":
+        return "request belongs to another PR"
+    if not _has_comment_line(comment["body"], "DECISION NEEDED for HEAD", head):
+        return "request does not identify HEAD"
+    created = comment.get("created_at")
+    if not isinstance(created, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", created):
+        raise ValueError("waiting request creation time unverifiable")
+    # REST's since filter is exclusive. Include answers in the request's second.
+    since = (datetime.fromisoformat(created) - timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
+    endpoint = f"repos/{repo}/issues/{number}/comments?since={since}&per_page=100"
+    comments = json.loads(runner(["gh", "api", endpoint], timeout=15))
+    if (not isinstance(comments, list) or len(comments) >= 100
+            or any(not isinstance(item, dict) or not isinstance(item.get("body"), str) for item in comments)):
+        raise ValueError("waiting comment page invalid or possibly truncated")
+    if any(_has_comment_line(item["body"], "DECISION ANSWERED for", ref) for item in comments):
+        return "decision answered"
+    return ""
+
+
 def _refresh_merge(repo, number, row, required, runner):
     """Refresh only the next merge candidate, under the existing merge contract."""
     if row.get("mergeable") != "MERGEABLE":
@@ -370,6 +518,7 @@ def add_o300_arguments(parser, *, dispatch=True):
     group.add_argument("--consumer", action="append", metavar="OWNER/REPO")
     group.add_argument("--complete-at", help="UTC timestamp attesting complete O300 inventory")
     group.add_argument("--ready", action="append", nargs=3, metavar=("OWNER/REPO#N", "HEAD", "REVIEW_REF"))
+    group.add_argument("--waiting", action="append", nargs=3, metavar=("OWNER/REPO#N", "HEAD", "REQUEST_REF"))
     group.add_argument("--next-merge", metavar="OWNER/REPO#N", help="Refresh current-base integration for only this Ready candidate")
     group.add_argument("--unit-pr", action="append", nargs=3, metavar=("ID", "OWNER/REPO#N", "HEAD"))
     group.add_argument("--owner-park", action="append", nargs=4, metavar=("ID", "DECISION_REF", "REASON", "REVIEW_AT"))
@@ -385,6 +534,7 @@ def o300_request(args):
         units=tuple(args.unit or ()), consumers=tuple(args.consumer or ()), complete_at=args.complete_at,
         links=tuple(args.unit_pr or ()), parked=tuple(args.owner_park or ()),
         ready=tuple(getattr(args, "ready", None) or ()),
+        waiting=tuple(getattr(args, "waiting", None) or ()),
         next_merge=getattr(args, "next_merge", None),
         start=getattr(args, "o300_start", None), finish=getattr(args, "o300_finish", None),
         qualified_by=getattr(args, "qualified_by", None),
@@ -409,6 +559,7 @@ class O300:
     finish: str | None = None
     qualified_by: str | None = None
     next_merge: str | None = None
+    waiting: tuple = ()
 
     def _active(self, now):
         expected = unit_inventory(dict.fromkeys(self.units))
@@ -465,7 +616,8 @@ class O300:
         # Unclassified PRs count individually, including identical heads.
         return len(expected.keys() - parked) + len(prs)
 
-    def _shadow(self, count, observations, repos, parked, runner, expected, maintenance_exempt=(), *, mode="old"):
+    def _shadow(self, count, observations, repos, parked, runner, expected, maintenance_exempt=(),
+                *, mode="old", waiting_enabled=False):
         active_limit, ready_limit, total_limit = _queue_limits(mode)
         result = {"active": UNKNOWN, "ready": UNKNOWN, "ready_limit": ready_limit,
                   "total_limit": total_limit, "start_allowed": False, "ready_prs": [],
@@ -475,16 +627,17 @@ class O300:
         try:
             candidates = {}
             for key, head, ref in self.ready:
-                match = re.fullmatch(r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)", key)
-                url = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)", ref)
-                if (not match or not url or not re.fullmatch(r"[0-9a-f]{40}", head)
-                        or url.group(1).casefold() != match.group(1).casefold()
-                        or url.group(2) != match.group(2)):
-                    raise ValueError("malformed ready entry")
-                key = key.casefold()
-                if key in candidates or match.group(1).casefold() not in repos or key not in observations:
+                key, repo, comment_id = _publication_entry(key, head, ref, "ready")
+                if key in candidates or repo not in repos or key not in observations:
                     raise ValueError("duplicate, out of scope, or non-open ready PR")
-                candidates[key] = head, url.group(3)
+                candidates[key] = head, comment_id
+            waiting = {}
+            if waiting_enabled:
+                for key, head, ref in self.waiting:
+                    key, repo, comment_id = _publication_entry(key, head, ref, "waiting")
+                    if key in waiting or key in candidates or repo not in repos or key not in observations:
+                        raise ValueError("duplicate, also Ready, out of scope, or non-open waiting PR")
+                    waiting[key] = head, comment_id, ref
             # A passive publication never consumes a second Ready slot.
             for key in maintenance_exempt:
                 candidates.pop(key, None)
@@ -504,64 +657,10 @@ class O300:
             for key in sorted(candidates):
                 head, comment_id = candidates[key]
                 repo, _, number = key.partition("#")
-                fields = "number,state,isDraft,headRefOid,baseRefName"
-                if key == next_merge:
-                    fields += ",mergeable,baseRefOid"
-                row = json.loads(runner(["gh", "pr", "view", number, "--repo", repo, "--json", fields], timeout=15))
-                if not isinstance(row, dict) or row.get("number") != int(number) or row.get("state") != "OPEN" or not isinstance(row.get("isDraft"), bool):
-                    raise ValueError("invalid PR view response")
-                comment = json.loads(runner(["gh", "api", f"repos/{repo}/issues/comments/{comment_id}"], timeout=15))
-                if not isinstance(comment, dict) or not isinstance(comment.get("body"), str) or not isinstance(comment.get("issue_url"), str):
-                    raise ValueError("invalid comment response")
-                base = row.get("baseRefName")
-                cache_key = (repo, base) if isinstance(base, str) else (repo, None)
-                if cache_key not in required_cache:
-                    required = set()
-                    succeeded = 0
-                    from urllib.parse import quote
-                    branch = quote(base, safe='') if isinstance(base, str) and base else None
-                    for source in ("protection", "rules"):
-                        try:
-                            if not branch:
-                                raise ValueError("missing base")
-                            endpoint = (f"repos/{repo}/branches/{branch}/protection/required_status_checks"
-                                        if source == "protection" else f"repos/{repo}/rules/branches/{branch}?per_page=100")
-                            data = json.loads(runner(["gh", "api", endpoint], timeout=15))
-                            if source == "protection":
-                                checks = data.get("checks")
-                                entries = checks if checks is not None else [{"context": c} for c in data["contexts"]]
-                            else:
-                                # The rules list is paginated with no total count:
-                                # a full page may hide a required rule on the next
-                                # page, so the set is unverifiable.
-                                if not isinstance(data, list) or len(data) >= 100:
-                                    raise ValueError("invalid or possibly truncated rules")
-                                entries = [entry for rule in data if rule["type"] == "required_status_checks"
-                                           for entry in rule["parameters"]["required_status_checks"]]
-                            if not isinstance(entries, list):
-                                raise ValueError("invalid required checks")
-                            parsed = set()
-                            for entry in entries:
-                                name = entry["context"]
-                                app = entry.get("app_id" if source == "protection" else "integration_id")
-                                if not isinstance(name, str) or not name or (app is not None and type(app) is not int):
-                                    raise ValueError("invalid required check")
-                                parsed.add((name, app))
-                            required.update(parsed)
-                            succeeded += 1
-                        except Exception:
-                            pass
-                    # Both sources must be read: a requirement from an unread
-                    # source is unknown, so the set is unverifiable.
-                    required_cache[cache_key] = required if succeeded == 2 else set()
-                required = required_cache[cache_key]
-                checks_passing = False
-                checks_unverifiable = False
-                if required:
-                    try:
-                        checks_passing = _checks_pass(required, head, repo, runner, number)
-                    except Exception:
-                        checks_unverifiable = True
+                row = _live_publication(repo, number, runner, next_merge=key == next_merge)
+                comment = _issue_comment(repo, comment_id, runner)
+                required = _required_checks(row, repo, runner, required_cache)
+                passing = _check_status(required, head, repo, runner, number)
                 # §1.3(4–5): only exact-HEAD required checks gate Ready.
                 # Mergeability belongs to the next candidate's merge-time refresh.
                 reason = ""
@@ -570,15 +669,14 @@ class O300:
                     reason = "HEAD changed between observations"
                 elif row.get("isDraft"):
                     reason = "draft"
-                elif not required or checks_unverifiable:
+                elif not required or passing is None:
                     reason = "required check set unverifiable"
-                elif not checks_passing:
+                elif not passing:
                     reason = "checks missing or not passing"
                 elif not comment["issue_url"].casefold().endswith(f"/repos/{repo}/issues/{number}"):
                     reason = "review belongs to another PR"
                 # Reviewer identity and independence are attested by the trusted Controller (§1.2).
-                elif not any(re.fullmatch(r"ACCEPT for HEAD (?:`" + re.escape(head) + r"`|" + re.escape(head) + r")\.?", re.sub(r"^(\*\*|__)(.*)\1$", r"\2", line.strip()).strip())
-                             for line in comment["body"].splitlines()):
+                elif not _has_comment_line(comment["body"], "ACCEPT for HEAD", head):
                     reason = "review does not accept HEAD"
                 unit = links.get(key)
                 if not reason and unit in unknown_effects:
@@ -610,15 +708,61 @@ class O300:
                 else:
                     result["ready_prs"].extend(keys)
                     result["ready"] += 1
-            result["active"] = count - result["ready"]
+            pool = result["ready"]
+            if waiting_enabled:
+                waiting_count, waiting_prs = self._waiting_slots(
+                    waiting, observations, links, parked, maintenance_exempt, unknown_effects,
+                    runner, required_cache, ready_limit - pool, result["not_ready"])
+                result.update(waiting=waiting_count, waiting_prs=waiting_prs)
+                pool += waiting_count
+            result["active"] = count - pool
             result["start_allowed"] = (result["active"] < active_limit
-                                       and result["ready"] < ready_limit
-                                       and result["active"] + result["ready"] + 1 <= total_limit)
+                                       and pool < ready_limit
+                                       and count + 1 <= total_limit)
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError,
                 KeyError, RecursionError, OverflowError, IndexError) as exc:
             result.update(active=UNKNOWN, ready=UNKNOWN, start_allowed=False,
                           ready_prs=[], reason=str(exc) or type(exc).__name__)
         return result
+
+    @staticmethod
+    def _waiting_slots(candidates, observations, links, parked, exempt, unresolved,
+                       runner, required_cache, slots, not_ready):
+        publications = {}
+        for pr, unit in links.items():
+            publications.setdefault(unit, set()).add(pr)
+        qualified = {}
+        for key, (head, comment_id, ref) in sorted(candidates.items()):
+            unit = links.get(key)
+            if unit is None:
+                reason = "waiting PR has no linked unit"
+            elif unit in parked:
+                reason = "owner parked"
+            elif key in exempt:
+                reason = "maintenance exempt"
+            elif unit in unresolved:
+                reason = "Run State has unresolved attempts or changed packet"
+            else:
+                try:
+                    reason = _waiting_blocker(key, head, comment_id, ref, observations[key],
+                                              runner, required_cache)
+                except Exception as exc:
+                    # Unverified entries stay Active, which never frees capacity.
+                    reason = str(exc) if type(exc) is ValueError else f"waiting query failed: {type(exc).__name__}"
+            if reason:
+                not_ready[key] = reason
+            else:
+                qualified.setdefault(unit, {})[key] = ref
+        count, waiting_prs = 0, {}
+        for unit, keys in qualified.items():
+            if publications[unit] <= keys.keys() and count < slots:
+                count += 1
+                waiting_prs.update(keys)
+            else:
+                reason = ("linked candidate has a non-waiting publication"
+                          if publications[unit] - keys.keys() else "shared Ready and waiting limit reached")
+                not_ready.update(dict.fromkeys(keys, reason))
+        return count, waiting_prs
 
     def observe(self, *, now=None, runner=None, plan=None):
         now = now or datetime.now(timezone.utc)
@@ -632,6 +776,12 @@ class O300:
             result["mode"], result["mode_basis"] = wip_mode(plan)
         except (OSError, ValueError) as exc:
             result.update(mode=UNKNOWN, mode_basis=str(exc))
+        waiting_enabled, waiting_error = False, ""
+        if result["mode"] == "dual":
+            try:
+                waiting_enabled = _waiting_enabled(plan, source_raw)
+            except ValueError as exc:
+                waiting_error = str(exc)
         try:
             maintenance_mode_value, maintenance_limit, maintenance_basis = maintenance_mode(plan)
         except (OSError, ValueError) as exc:
@@ -662,16 +812,18 @@ class O300:
             except Exception as exc:
                 exempt_count = 0
                 result["maintenance"].update(mode=UNKNOWN, mode_basis=type(exc).__name__, exempt_prs=[])
-            try:
-                result["shadow"] = self._shadow(count - exempt_count, observations, repos, parked,
-                                               runner or t0._runner, expected,
-                                               result["maintenance"]["exempt_prs"], mode=result["mode"])
-            except Exception as exc:
-                # Ready shadow failures cannot invalidate known maintenance
-                # observations or change the default-old admission verdict.
-                result["shadow"] = self._shadow_unknown(type(exc).__name__, mode=result["mode"])
+            if not waiting_error:
+                try:
+                    result["shadow"] = self._shadow(count - exempt_count, observations, repos, parked,
+                                                   runner or t0._runner, expected,
+                                                   result["maintenance"]["exempt_prs"],
+                                                   mode=result["mode"], waiting_enabled=waiting_enabled)
+                except Exception as exc:
+                    # Ready shadow failures cannot invalidate known maintenance
+                    # observations or change the default-old admission verdict.
+                    result["shadow"] = self._shadow_unknown(type(exc).__name__, mode=result["mode"])
         if "shadow" not in result:
-            result["shadow"] = self._shadow_unknown(result["reason"], mode=result["mode"])
+            result["shadow"] = self._shadow_unknown(waiting_error or result["reason"], mode=result["mode"])
         try:
             if source_raw is not None and plan.read_bytes() != source_raw:
                 raise ValueError("PLAN changed during admission")
@@ -685,6 +837,16 @@ class O300:
                       ready=0 if result["mode"] == "old" else result["shadow"]["ready"])
         if result["mode"] == UNKNOWN or result["maintenance"]["mode"] == UNKNOWN:
             result.update(active=UNKNOWN, ready=UNKNOWN)
+        if waiting_enabled or waiting_error or (self.waiting and result["mode"] == UNKNOWN):
+            result["waiting"] = result["shadow"].setdefault("waiting", UNKNOWN)
+            result["shadow"].setdefault("waiting_prs", {})
+            result["shadow"]["waiting_controller_attested"] = [
+                "no engineering work remains", "decision is new and necessary",
+                "original authorization and budget still valid"]
+        elif self.waiting:
+            result["shadow"]["waiting_reason"] = (
+                "waiting requires dual queue mode" if result["mode"] == "old"
+                else "waiting classification disabled in PLAN")
         result["limit"] = _queue_limits(result["mode"])[0]
         return result
 
@@ -828,7 +990,12 @@ def _wip_summary(observation):
     for key, reason in shadow["not_ready"].items():
         not_ready.setdefault(reason, []).append(pr_ref(key))
     shadow["not_ready"] = not_ready
-    for key in ("active", "ready"):
+    if "waiting_prs" in shadow:
+        shadow["waiting_prs"] = {pr_ref(key): ref for key, ref in shadow["waiting_prs"].items()}
+        if not shadow["waiting_prs"]:
+            shadow.pop("waiting_prs")
+            shadow.pop("waiting_controller_attested", None)
+    for key in ("active", "ready", "waiting"):
         if shadow.get(key) == observation.get(key):
             shadow.pop(key, None)
     # This flag describes queue arithmetic, not eligibility or permission.
