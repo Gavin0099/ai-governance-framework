@@ -394,6 +394,12 @@ def test_maintenance_exempt_waiting_unit_does_not_free_second_slot(dual):
     assert result["shadow"]["not_ready"] == {waiting(547)[0]: "maintenance exempt"}
 
 
+def test_waiting_pr_is_refused_as_next_merge(dual):
+    result = admit(dual, WaitingT0(1), request(1, next_merge=waiting(1)[0]))
+    assert counts(result) == ("UNKNOWN", "UNKNOWN", "UNKNOWN", False)
+    assert "next merge candidate" in result["shadow"]["reason"]
+
+
 def test_waiting_pr_does_not_bypass_existing_merge_rejection(dual):
     assert counts(admit(dual, WaitingT0(1), request(1))) == (0, 0, 1, True)
     order = {"repo": REPO, "pr": 1, "head": HEAD, "steps": ["merge"],
