@@ -6923,3 +6923,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: NOT RUN: wording correction only; the rule is covered by tests/test_waiting_decision.py at the named commit
 - Next action: Owner decides whether #600 may merge at its final head and, separately, whether to enable the class by the PLAN line
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:d84d744bdf770cc503424559a03a941326ea1eb032c0f306116c2bd7cef5f4fe -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `d84d744bdf770cc503424559a03a941326ea1eb032c0f306116c2bd7cef5f4fe`
+- Commit binding: `9818e84721c67d99ce3ab4f2a61e7e9c975f2313` (bound)
+- Record: The waiting-decision class is ENABLED. The owner answered "merge #600" (merged at 8dc8538a as aa3bdf39) and later "merge and enable" for #601 (#499 comment 8140670461; merged at 9818e847 as 170ee686). PLAN.md now holds the enabling line and the renewed counting scope, next review 2027-01-28. Independent Codex review of #601 asked for changes twice and accepted in round three (comment 8140043227). This replaces the statement in record 4bbb714a that the class is off
+- Validation boundary: Pull request CI on 9818e847 (11 passed, 1 skipped) and main CI run 52234337319 on 170ee686 passed. NOT CLAIMED: any pull request has used the class yet, or any measured flow benefit
+- Next action: Use the class for the first pull request whose only remaining step is an owner decision, and record whether other work continued
+- PLAN reconciliation: `updated`
