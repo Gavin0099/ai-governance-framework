@@ -280,13 +280,17 @@ def _junit_suite_counts(suite: ET.Element) -> tuple[int, int, int]:
         failed, skipped = max(failed, local_failed), max(skipped, local_skipped)
         return max(tests - failed - skipped, 0), failed, skipped
 
-    # Parent counters can describe the whole subtree or only its own rows.
-    # Deduct every failure and skip from one total, so none can become a pass.
     child_counts = [_junit_suite_counts(child) for child in children]
     _, child_failed, child_skipped = map(sum, zip(*child_counts))
-    failed = max(failed, child_failed + local_failed)
-    skipped = max(skipped, child_skipped + local_skipped)
-    total = max(tests, sum(map(sum, child_counts)) + len(local))
+    row_failed, row_skipped = child_failed + local_failed, child_skipped + local_skipped
+    total = sum(map(sum, child_counts)) + len(local)
+    # Node counts a failed child suite as one failure and one skip of its parent.
+    if tests <= total == len(cases) and (row_failed or row_skipped and not failed):
+        return total - row_failed - row_skipped, row_failed, row_skipped
+
+    # Parent counters can describe the whole subtree or only its own rows.
+    # Deduct every failure and skip from one total, so none can become a pass.
+    failed, skipped, total = max(failed, row_failed), max(skipped, row_skipped), max(tests, total)
     return max(total - failed - skipped, 0), failed, skipped
 
 

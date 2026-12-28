@@ -331,6 +331,16 @@ def test_junit_node_suite_counts_a_child_suite_as_one_item():
     assert result["ok"], result["errors"]
 
 
+def test_junit_node_failed_child_suite_is_not_also_a_skip():
+    # Node 22 sets both counters of "outer" for its one failed child suite.
+    xml = """<testsuites><testsuite name="outer" tests="1" failures="1" skipped="1">
+      <testsuite name="inner" tests="2" failures="1" skipped="0">
+        <testcase name="bad" classname="test"><failure message="boom"/></testcase>
+        <testcase name="good" classname="test"/>
+      </testsuite></testsuite></testsuites>"""
+    assert ingest_junit_xml(xml)["summary"] == {"passed": 1, "failed": 1, "skipped": 0}
+
+
 @pytest.mark.parametrize("tests", ['tests="0"', "", 'tests="1"'])
 @pytest.mark.parametrize("node", ["<failure/>", "<error/>"])
 def test_junit_failure_rows_set_a_floor_even_without_total(tests, node):
