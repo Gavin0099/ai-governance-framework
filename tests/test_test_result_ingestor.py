@@ -317,6 +317,15 @@ def test_junit_skipped_row_without_a_skip_total_is_not_a_pass():
     assert ingest_junit_xml(xml)["summary"] == {"passed": 0, "failed": 0, "skipped": 1}
 
 
+def test_junit_parent_pass_needs_a_passing_row_below_it():
+    xml = """<testsuite tests="2" skipped="1"><testsuite tests="1" skipped="1">
+      <testcase name="test_invalid_boundary_failure"><skipped/></testcase>
+    </testsuite></testsuite>"""
+    result = ingest_junit_xml(xml)
+    assert not result["ok"]
+    assert any("mismatch" in error for error in result["errors"])
+
+
 def test_junit_parent_skip_total_covers_a_summary_only_child():
     xml = '<testsuite tests="1" skipped="1"><testsuite tests="1"/></testsuite>'
     assert ingest_junit_xml(xml)["summary"] == {"passed": 0, "failed": 0, "skipped": 1}
