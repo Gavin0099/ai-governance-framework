@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- G4-W12: #602 is merged (6af6cd51); this replaces the waiting state above. A01 (one re-request for a wrong hunk count) is accepted by independent review at 1f2b9c97 and waits for an owner merge decision. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:22aa8d5b9a06bc1338615753048263a5acdabe322876cec15ac4117aa03316dd -->
+- G4-W12: #603 (A01, one re-request for a wrong hunk count) is merged (f9dc73d7); this replaces the waiting state above. The line-ending mismatch between delivery preview and worktree is fixed at 15323dae, accepted by independent review, and waits for an owner merge decision. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:c666b6c273136b307162c036d329ada8f915f61ef7d7b9eee795997e25bf7320 -->

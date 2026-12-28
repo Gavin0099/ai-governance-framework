@@ -1164,3 +1164,12 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 128f0e79, merged as 6af6cd51
 - Test evidence: Main CI run 52246385905 on 6af6cd51 passed (7 passed, 5 skipped).
 - Daily record: memory/2026-12-28.md (memory_record, commit 128f0e79)
+
+## CANDIDATE / UNREVIEWED: A delivery stopped when core.autocrlf and the project's line-ending rules disagreed (2026-12-28)
+- Root cause: The integration preview runs a plain `git apply` in a temporary directory. That command reads .gitattributes only from the work tree, not from the index, and the directory had none. The preview then wrote other line endings than the real worktree, and the equality check stopped with `integrated candidate differs from the approved proposals`. It happened with autocrlf=true in an LF project, which is the Git for Windows default, and also with autocrlf false or input in an eol=crlf project.
+- Fix: The preview gets the .gitattributes files of the root and every folder above an approved path. The equality check is unchanged.
+- Gotcha: Test fixtures that set core.autocrlf=false with an LF rule hide this. Test both settings, and compare with literal expected bytes.
+- Limits: Checked with controlled replies on Windows, not yet with a real worker delivery.
+- Fix commit: 15323daeb3457bac71f0036ec7de5b6c1fcd2f8a
+- Test evidence: Local Windows runs: 8 of 19 new cases failed on f9dc73d7; all 19 pass at the fix, with 85 other delivery and 110 Node cases. No receipt was kept.
+- Daily record: memory/2026-12-28.md (memory_record, commit 15323dae)
