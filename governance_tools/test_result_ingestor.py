@@ -397,8 +397,9 @@ def _node_oracle_assertion(failure: ET.Element, worktree: Path, test_path: str) 
     if ("".join(original.split()) != "".join(message.split())
             or re.search(r"^[ \t]*at ", original, re.MULTILINE)):
         return False
-    # A describe callback can fail as a testcase without counting as a test.
-    if re.search(r"^[ \t]+at Suite\.createBuild \(node:internal/test_runner/test:", detail[cause.end():], re.MULTILINE):
+    # A suite failure can appear as a testcase while masking a missing parent failure.
+    if re.search(r"^[ \t]+at (?:async )?Suite\.createBuild \(node:internal/test_runner/test:",
+                 detail[cause.end():], re.MULTILINE):
         return False
     for frame in _NODE_FRAME.finditer(detail, cause.end()):
         location = frame[1].removeprefix("async ")
@@ -431,8 +432,17 @@ def _node_tap_agrees(raw: bytes, rc: int, totals: list[int]) -> bool:
     footer = [f"# {label} {count}" for label, count in zip(_NODE_TOTALS, totals, strict=True)]
     if lines[-len(footer) - 2:-2] != footer:
         return False
-    rows = [line for line in lines if _NODE_TAP_ROW.match(line)]
-    if len(rows) != totals[0] + totals[1]:
+    rows = []
+    diagnostic_end = None
+    for line in lines:
+        if diagnostic_end is not None:
+            if line == diagnostic_end:
+                diagnostic_end = None
+        elif opener := re.fullmatch(r"([ \t]*)---", line):
+            diagnostic_end = opener[1] + "..."
+        elif _NODE_TAP_ROW.match(line):
+            rows.append(line)
+    if diagnostic_end is not None or len(rows) != totals[0] + totals[1]:
         return False
     if any(line.strip() == "failureType: 'hookFailed'" for line in lines):
         return False
@@ -492,7 +502,6 @@ def ingest_node_junit(raw: bytes, rc: int, worktree: Path, test_file: str, *,
         cases.extend(child for child in children if child.tag == "testcase")
 
     failed = []
-    failed_groups = set()
     for case in cases:
         name = case.get("name")
         if not name or _node_report_path(name, worktree) == test_path:
@@ -511,25 +520,17 @@ def ingest_node_junit(raw: bytes, rc: int, worktree: Path, test_file: str, *,
             group = parents[case]
             while group is not root:
                 parts.append(group.attrib["name"])
-                failed_groups.add(group)
                 group = parents[group]
             parts.append(test_file)
             failed.append(("::".join(reversed(parts)), failures[0]))
 
     row_counts = _junit_case_counts(cases, node=True)
-    tests, suites, passed, failures, cancelled, skipped, todo = totals
-    # Each TAP result has one JUnit node. A t.test() parent is a testsuite,
-    # while an empty or skipped describe is a testcase. Only test outcomes
-    # enter pass/fail/skip/todo. A failing parent has no JUnit failure row,
-    # so require every counted failure to have one and reserve its ancestors
-    # as suites. Excess skipped rows must also fit in the suite total.
-    skipped_suites = row_counts["skipped"] - skipped
-    if (not cases or tests + suites != len(cases) + len(groups)
-            or tests != passed + failures + skipped + todo or cancelled
-            or failures != len(failed) or todo != row_counts["todo"]
-            or skipped_suites < 0 or len(failed_groups) + skipped_suites > suites):
+    if totals != [len(cases), len(groups), row_counts["passed"], len(failed), 0,
+                  row_counts["skipped"], row_counts["todo"]]:
         return None
-    summary = {"passed": passed, "failed": len(failed), "skipped": skipped + todo}
+    passed = row_counts["passed"]
+    skipped = row_counts["skipped"] + row_counts["todo"]
+    summary = {"passed": passed, "failed": len(failed), "skipped": skipped}
     if rc == 0:
         return (summary, None) if passed and not failed else None
     if not 1 <= len(failed) <= _MAX_FAILED_TESTS or _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(stderr):
@@ -540,7 +541,7 @@ def ingest_node_junit(raw: bytes, rc: int, worktree: Path, test_file: str, *,
         return None
     diagnostic_limit = _PYTEST_EVIDENCE_LIMIT // len(failed)
     return summary, {
-        "summary": f"{len(failed)} failed, {passed} passed, {skipped + todo} skipped",
+        "summary": f"{len(failed)} failed, {passed} passed, {skipped} skipped",
         "failed_tests": names,
         "diagnostics": [f"{name} - {failure.get('message', '')}"[:diagnostic_limit] for name, failure in failed],
     }

@@ -564,19 +564,17 @@ def _review_test_evidence(
     if _files_digest(files) != files_digest:
         raise ValueError("review evidence files no longer match the tested snapshot")
     checks = evidence["checks"]
-    if node is None:
-        counts = _product_summary(checks["attempts"][-1]["stdout"])["summary"]
-    else:
+    outcome = None
+    if node is not None:
         outcome = _node_evidence(checks, node, worktree, test_files[0])
         if outcome is None or outcome[1] is not None:
             raise ValueError("Node raw report does not qualify the reviewed candidate")
-        counts = outcome[0]
     summary = {
         "candidate_sha256": evidence["candidate_sha256"],
         "test_files": test_files,
         "status": checks["status"],
         "exit_codes": [item["rc"] for item in checks["attempts"]],
-        "summary": counts,
+        "summary": outcome[0] if outcome is not None else _product_summary(checks["attempts"][-1]["stdout"])["summary"],
         "bound_files_sha256": files_digest,
         "integrated_proposals": proposals,
         "oracle_sources": {},
