@@ -6945,3 +6945,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: NOT CLAIMED: a kept receipt in this repository. Local Windows runs at this code: Node delivery 110 passed; Python delivery 85 passed, 1 skipped; ingestor and dispatch 842 passed; other orchestrator suites 331 passed, 2 skipped. Real deliveries: Node completed implement, failed test, correction by a separate worker, retest and accepted review, with an arranged failure; Python was held once for a patch with a wrong line count and completed on the next run. NOT CLAIMED: other runners, languages or platforms
 - Next action: Owner decides whether the A2 pull request may merge at its final head
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:62ac6f7a7b55613e19e98a920ff2678f88e92d221d8be1659952f32d16d6ef2a -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `62ac6f7a7b55613e19e98a920ff2678f88e92d221d8be1659952f32d16d6ef2a`
+- Commit binding: `67ac3993b6f210bbd946de68289b61d819dd6d4d` (bound)
+- Record: CORRECTION to record 12a138e7, found by the delta review of #602 at d6b6b332 (changes requested): t.test(), empty describe and describe.skip are refused when they make the runner totals differ from the JUnit rows, not in every case. A file that mixes an empty describe with a t.test() parent whose only child is skipped can still qualify, because the counts offset, although no test body passed. The guide states this limit and the review accepted it as documented
+- Validation boundary: NOT RUN: wording correction only; the behaviour was measured by the independent review at the named commit
+- Next action: Owner decides whether #602 may merge at its final head
+- PLAN reconciliation: `not_applicable`
