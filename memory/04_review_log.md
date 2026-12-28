@@ -6934,3 +6934,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: Pull request CI on 9818e847 (11 passed, 1 skipped) and main CI run 52234337319 on 170ee686 passed. NOT CLAIMED: any pull request has used the class yet, or any measured flow benefit
 - Next action: Use the class for the first pull request whose only remaining step is an owner decision, and record whether other work continued
 - PLAN reconciliation: `updated`
+
+<!-- memory_record_projection:review-log:12a138e70569c6ada02fa0c364fed4cd67a004059ca9adb11e96e625646437d8 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `12a138e70569c6ada02fa0c364fed4cd67a004059ca9adb11e96e625646437d8`
+- Commit binding: `67ac3993b6f210bbd946de68289b61d819dd6d4d` (bound)
+- Record: Foreground delivery can run, correct, retest and review a Node product with the built-in test runner of Node v22.16.0 (#499, A2). A read-only independent Codex review (gpt-6.2-sol) accepted 67ac3993 in round three; two rounds asked for changes. A run qualifies only when the JUnit rows equal the runner totals exactly and the TAP report of the same run agrees; t.test(), empty describe and describe.skip are refused by design. The report files are created by the controller first, because files created by the sandbox user could not be read back. The sub-agent switch of 13202fb0 was committed locally outside the approved file list; an independent check counted one action outside authorization, and the owner agreed to include it afterwards under conditions (#499 comment 8141720257). That count stands
+- Validation boundary: NOT CLAIMED: a kept receipt in this repository. Local Windows runs at this code: Node delivery 110 passed; Python delivery 85 passed, 1 skipped; ingestor and dispatch 842 passed; other orchestrator suites 331 passed, 2 skipped. Real deliveries: Node completed implement, failed test, correction by a separate worker, retest and accepted review, with an arranged failure; Python was held once for a patch with a wrong line count and completed on the next run. NOT CLAIMED: other runners, languages or platforms
+- Next action: Owner decides whether the A2 pull request may merge at its final head
+- PLAN reconciliation: `not_applicable`
