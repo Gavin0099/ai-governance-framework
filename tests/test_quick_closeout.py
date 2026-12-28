@@ -494,11 +494,18 @@ def test_generic_negative_and_incomplete_evidence_cannot_invent_passes(unit, out
     assert_rejected(call(root, test_cmd=command(output), test_kind="generic"), calls)
 
 
-@pytest.mark.parametrize("xml", ["<bad>", "<invalid/>", '<testsuite tests="0"/>',
-                                     '<testsuite tests="1"><testcase name="x"><failure/></testcase></testsuite>'])
+@pytest.mark.parametrize("xml", ["<bad>", "<invalid/>", '<testsuite tests="0"/>'])
 def test_malformed_or_contradictory_junit_rejects(unit, xml):
     root, calls = unit
     assert_rejected(call(root, test_cmd=command(xml), test_kind="junit-xml"), calls)
+
+
+def test_junit_failure_without_diagnostic_reports_the_failure_and_prepares_nothing(unit):
+    root, calls = unit
+    xml = '<testsuite tests="1"><testcase name="x"><failure/></testcase></testsuite>'
+    report = call(root, test_cmd=command(xml), test_kind="junit-xml")
+    assert report["test_summary"]["failed"] == 1
+    assert_rejected(report, calls, "TESTS_FAILED")
 
 
 @pytest.mark.parametrize("rc,raw", [
