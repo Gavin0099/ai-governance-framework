@@ -209,6 +209,9 @@ def test_node_assertion_correction_and_batch_acceptance(flow, node):
 
 
 def test_pytest_repair_checks_stale_candidate_before_reading_retest_stdout(flow, monkeypatch):
+    # pytest prints multi-line assertion details under CI, which delivery refuses to qualify.
+    for variable in ("CI", "BUILD_NUMBER"):
+        monkeypatch.delenv(variable, raising=False)
     advance, packet, _, _, _ = flow(initial=0, pytest_oracle=True)
     result = advance(None, ("test_counter.py",))
     _, _, first = receipt_for(packet, result, "test")
