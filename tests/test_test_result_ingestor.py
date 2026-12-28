@@ -331,6 +331,20 @@ def test_junit_node_suite_counts_a_child_suite_as_one_item():
     assert result["ok"], result["errors"]
 
 
+def test_junit_node_failed_todo_does_not_hide_a_pass():
+    # Node 22 writes a failed todo as one row that is both skipped and failed.
+    todo = """<testcase name="known"><skipped type="todo" message="true"/><failure message="known"/></testcase>"""
+    good = '<testcase name="good"/>'
+    flat = f'<testsuite tests="2" failures="1" skipped="1">{todo}{good}</testsuite>'
+    assert ingest_junit_xml(flat)["summary"] == {"passed": 1, "failed": 1, "skipped": 0}
+    nested = f"""<testsuite name="outer" tests="2" failures="1" skipped="2">
+      <testsuite name="a" tests="1" failures="1" skipped="1">{todo}</testsuite>
+      <testsuite name="b" tests="2" failures="1" skipped="0">
+        <testcase name="bad"><failure message="unexpected"/></testcase>{good}
+      </testsuite></testsuite>"""
+    assert ingest_junit_xml(nested)["summary"] == {"passed": 1, "failed": 2, "skipped": 0}
+
+
 def test_junit_node_failed_child_suite_is_not_also_a_skip():
     # Node 22 sets both counters of "outer" for its one failed child suite.
     xml = """<testsuites><testsuite name="outer" tests="1" failures="1" skipped="1">
