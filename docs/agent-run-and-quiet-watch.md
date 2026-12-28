@@ -136,12 +136,13 @@ PLAN or a missing/ambiguous WIP section produce `mode=UNKNOWN` and hold new star
   every would-be Ready candidate, counts against the existing limit of two.
   Shadow failures cannot change the old admission verdict, count, reason or decision.
 * `mode=dual`: live counts reuse the verified shadow classification. A new start
-  requires Active < 4, Ready < 4 and the same complete, fresh inventory. A Ready
+  requires Active < 4, Ready + waiting < 4, total + 1 ≤ 8 and the same complete,
+  fresh inventory (waiting is 0 unless enabled). A Ready
   candidate beyond the four available slots stays Active. Unverifiable shadow
   classification gives UNKNOWN; rejected Ready evidence leaves the candidate
   Active. Neither case can free capacity. `global` retains the original total
   count in both modes, for reconciliation rather than a second inventory.
-* Rollback reclassifies all Ready candidates as Active on the next observation.
+* Rollback reclassifies all Ready and waiting candidates as Active on the next observation.
   Owner parking requirements and incomplete-inventory UNKNOWN are unchanged.
   A restored Active count above two freezes new starts. The exact admitted
   packet can still finish under the existing finish exception. Observation and
@@ -267,9 +268,9 @@ the controller's verified scope, value basis, budget, dependencies, environment
 and acceptance path. Keep the existing approved digest and route controls.
 
 * `--o300-start ID` for a qualified new packet outside the active list.
-  Requires a known Active count under two in old mode, or Active < 4, Ready < 4 and
-  Active + Ready + 1 ≤ 8 with a complete fresh inventory in enabled dual mode.
-  When waiting is enabled, waiting units count together with Ready.
+  Requires a known Active count under two in old mode, or Active < 4,
+  Ready + waiting < 4 and Active + Ready + waiting + 1 ≤ 8 with a complete fresh
+  inventory in enabled dual mode. Waiting is 0 unless enabled.
 * `--o300-finish ID` only for the exact active `--unit ID=PACKET` and existing
   authorized scope (repair, test, review or delivery). This remains possible
   at capacity and when other sources fail. It cannot restart parked work.
@@ -325,7 +326,8 @@ work needed to drain a full portfolio. Keep live admission at dispatch.
 
 ### WIP4 dual capacity and rollback
 
-The Owner-selected dual capacities are Active **4**, Ready **4**, total **8**.
+The Owner-selected dual capacities are Active **4**, Ready **4** (shared with
+waiting units when enabled), total **8**.
 The historical dual baseline was 2/4/6; default-old and rollback admission stay
 at **2**. The fixed capacities live only in `plan_current_state.py`; PLAN chooses
 the mode, not arbitrary capacity values. Capacity is neither worker count nor
