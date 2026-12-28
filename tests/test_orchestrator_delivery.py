@@ -993,3 +993,117 @@ def test_t0_scratch_points_temp_variables_at_the_granted_directory(monkeypatch, 
     seen.clear()
     delivery._run_t0(tmp_path, ["py"], timeout=5)
     assert all(seen.get(key) != str(tmp_path) for key in ("TEMP", "TMP", "TMPDIR"))
+
+
+def _eol_repo(tmp_path, autocrlf, attributes, blob):
+    root = (tmp_path / "eol").resolve()
+    (root / "src").mkdir(parents=True)
+    git(root, "init")
+    git(root, "config", "core.autocrlf", "false")
+    for name, text in attributes.items():
+        (root / name).write_bytes(text)
+    (root / "src" / "value.txt").write_bytes(blob)
+    git(root, "add", ".")
+    git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "eol")
+    # Let Git write the file again the way a normal checkout with this setting does.
+    git(root, "config", "core.autocrlf", autocrlf)
+    (root / "src" / "value.txt").unlink()
+    git(root, "checkout", "--", "src/value.txt")
+    return root
+
+
+_LF_RULE = b"*.txt text eol=lf\n"
+_CRLF_RULE = b"*.txt text eol=crlf\n"
+
+
+# Expected bytes are Git's documented checkout rules, not values read from the code.
+@pytest.mark.parametrize("change", ["edit", "add"])
+@pytest.mark.parametrize("autocrlf,attributes,crlf", [
+    pytest.param("true", {}, True, id="autocrlf-no-attributes"),
+    pytest.param("false", {}, False, id="plain-lf"),
+    pytest.param("true", {".gitattributes": _LF_RULE}, False, id="autocrlf-lf-project"),
+    pytest.param("false", {".gitattributes": _LF_RULE}, False, id="lf-project"),
+    pytest.param("true", {".gitattributes": _CRLF_RULE}, True, id="autocrlf-crlf-project"),
+    pytest.param("false", {".gitattributes": _CRLF_RULE}, True, id="crlf-project"),
+    pytest.param("true", {"src/.gitattributes": _LF_RULE}, False, id="autocrlf-nested-lf"),
+    pytest.param("true", {".gitattributes": _LF_RULE, "src/.gitattributes": _CRLF_RULE}, True,
+                 id="nested-overrides-root"),
+])
+def test_integration_preview_matches_applied_line_endings(tmp_path, autocrlf, attributes, crlf, change):
+    root = _eol_repo(tmp_path, autocrlf, attributes, b"one\ntwo\n")
+    eol = b"\r\n" if crlf else b"\n"
+    assert (root / "src" / "value.txt").read_bytes() == b"one" + eol + b"two" + eol
+    if change == "edit":
+        name, expected = "src/value.txt", b"one" + eol + b"2" + eol
+        diff = (f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n"
+                "@@ -1,2 +1,2 @@\n one\n-two\n+2\n")
+    else:
+        name, expected = "src/added.txt", b"new" + eol
+        diff = (f"diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n"
+                "@@ -0,0 +1 @@\n+new\n")
+    writable = {name}
+    base = delivery._scoped_files(root, writable)
+    before = git(root, "status", "--porcelain")
+
+    preview = delivery._preview_files(root, root / ".git", diff, writable, base)
+    assert git(root, "status", "--porcelain") == before
+    assert not list((root / ".git").glob("cf-join-*"))
+    delivery._apply(root, diff, writable)
+
+    assert (root / name).read_bytes() == expected
+    assert preview == delivery._files_digest(delivery._scoped_files(root, writable))
+
+
+def test_integration_preview_matches_for_committed_crlf_bytes(tmp_path):
+    root = _eol_repo(tmp_path, "false", {}, b"one\r\ntwo\r\n")
+    name = "src/value.txt"
+    diff = (f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n"
+            "@@ -1,2 +1,2 @@\n one\r\n-two\r\n+2\r\n")
+    preview = delivery._preview_files(root, root / ".git", diff, {name}, delivery._scoped_files(root, {name}))
+    delivery._apply(root, diff, {name})
+
+    assert (root / name).read_bytes() == b"one\r\n2\r\n"
+    assert preview == delivery._files_digest(delivery._scoped_files(root, {name}))
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_delivery_completes_with_autocrlf_in_an_lf_project_and_still_refuses_drift(product, monkeypatch, drift):
+    # Git for Windows sets core.autocrlf=true; four real deliveries stopped here.
+    root, candidate, _ = product
+    git(root, "config", "core.autocrlf", "true")
+    plan = make_plan(product)
+    launched = []
+
+    def sandbox(_cwd, git_exe, command=None, **_kwargs):
+        return [git_exe, "rev-parse", "HEAD"] if command is None else command
+
+    def implement(**_kwargs):
+        launched.append("implementer")
+        return native_completed("worker", patch=patch(1, 2))
+
+    def review(*, task_id, target, evidence_refs, **_kwargs):
+        launched.append("reviewer")
+        return accept_review("independent-reviewer", task_id, target, evidence_refs)
+
+    monkeypatch.setattr(delivery, "_sandbox", sandbox)
+    monkeypatch.setattr(delivery, "request_patch", implement)
+    monkeypatch.setattr(delivery, "review_patch", review)
+    if drift:
+        original_apply = delivery._apply
+
+        def apply_other_line_endings(worktree, joined_patch, writable, *, check_only=False):
+            original_apply(worktree, joined_patch, writable, check_only=check_only)
+            if not check_only:
+                (worktree / "counter.txt").write_bytes(b"2\r\n")
+
+        monkeypatch.setattr(delivery, "_apply", apply_other_line_endings)
+
+    result = advance(product, plan)
+    if drift:
+        assert "integrated candidate differs from the approved proposals" in json.dumps(result)
+        assert not result["review"]["candidate_for_commit"]
+        assert launched == ["implementer"]
+    else:
+        assert result["review"]["candidate_for_commit"], json.dumps(result["advance"], indent=2)
+        assert (candidate / "counter.txt").read_bytes() == b"2\n"
+        assert launched == ["implementer", "reviewer"]
