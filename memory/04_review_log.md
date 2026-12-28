@@ -6912,3 +6912,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: NOT CLAIMED: a kept receipt. Local Windows runs on the reviewed version: 69 waiting cases passed; the wider affected suites passed before the last test and documentation edits. Pull request CI for the final version runs after this record is committed. NOT CLAIMED: any use in a real queue or any measured flow benefit
 - Next action: Owner decides whether #600 may merge at its final head and, separately, whether to enable the class by the PLAN line
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:9833bb9a4f21abc92b3b1e67f258804fd246a6ea0caeb512d4529fc218099d13 -->
+### Canonical memory checkpoint — 62091657-6599-41bd-baa8-7ee8011ed4f0
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `9833bb9a4f21abc92b3b1e67f258804fd246a6ea0caeb512d4529fc218099d13`
+- Commit binding: `b5fd3deaf56bac5efd5b75c8fbf48ac530542707` (bound)
+- Record: CORRECTION to record 4bbb714a, found by the independent review of #600 at f272c20e (changes requested): the queue counts work units, not pull requests. With the class on, a linked work unit leaves the active slots once, only when every pull request linked to it qualifies and the four slots shared with Ready still have room after the Ready units. If one linked pull request does not qualify, the whole unit stays active and no slot is freed. That review found the product code, tests and guide identical to the accepted b5fd3dea
+- Validation boundary: NOT RUN: wording correction only; the rule is covered by tests/test_waiting_decision.py at the named commit
+- Next action: Owner decides whether #600 may merge at its final head and, separately, whether to enable the class by the PLAN line
+- PLAN reconciliation: `not_applicable`
