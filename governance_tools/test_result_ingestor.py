@@ -6,10 +6,13 @@ Normalize test runner output into runtime-governance check payloads.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -252,6 +255,61 @@ def _collect_junit_testcase_errors(testcase: ET.Element, label: str, errors: lis
     return bool(failure_nodes)
 
 
+def _junit_suites(container: ET.Element) -> Iterator[ET.Element]:
+    """Yield the outermost descendant suites, including those under wrappers."""
+    pending = list(reversed(container))
+    while pending:
+        child = pending.pop()
+        if child.tag == "testsuite":
+            yield child
+        else:
+            pending.extend(reversed(child))
+
+
+def _junit_supported_tests(node: ET.Element) -> int:
+    """Count testcase rows plus the totals of suites that report no rows."""
+    children = list(_junit_suites(node))
+    rows = sum(1 for _ in node.iter("testcase"))
+    direct = rows - sum(1 for child in children for _ in child.iter("testcase"))
+    supported = direct + sum(map(_junit_supported_tests, children))
+    return supported if rows else max(supported, int(node.get("tests") or 0))
+
+
+def _check_junit_passes(node: ET.Element, errors: list[str]) -> None:
+    """Refuse passes that rows cannot support; pytest counts teardown skips and errors separately."""
+    passed = int(node.get("tests") or 0) - sum(
+        int(value or 0) for value in (node.get("failures"), node.get("errors"), node.get("skipped", node.get("skip"))))
+    if node.find(".//testcase") is not None and passed > (supported := _junit_supported_tests(node)):
+        errors.append(f"JUnit tests count mismatch: declared {passed} passes, found {supported} tests")
+
+
+def _junit_suite_counts(suite: ET.Element, errors: list[str]) -> tuple[int, int, int]:
+    tests = int(suite.get("tests") or 0)
+    failed = int(suite.get("failures") or 0) + int(suite.get("errors") or 0)
+    skipped = int(suite.get("skipped", suite.get("skip", "0")) or 0)
+    cases = list(suite.iter("testcase"))
+    _check_junit_passes(suite, errors)
+
+    children = list(_junit_suites(suite))
+    child_cases = {case for child in children for case in child.iter("testcase")}
+    local = [case for case in cases if case not in child_cases]
+    local_failed = sum(case.find("failure") is not None or case.find("error") is not None for case in local)
+    local_skipped = sum(case.find("skipped") is not None and case.find("failure") is None
+                        and case.find("error") is None for case in local)
+    if not children:
+        failed, skipped = max(failed, local_failed), max(skipped, local_skipped)
+        return max(tests - failed - skipped, 0), failed, skipped
+
+    # Parent counters can describe the whole subtree or only its own rows.
+    # Deduct every failure and skip from one total, so none can become a pass.
+    child_counts = [_junit_suite_counts(child, errors) for child in children]
+    _, child_failed, child_skipped = map(sum, zip(*child_counts))
+    failed = max(failed, child_failed + local_failed)
+    skipped = max(skipped, child_skipped + local_skipped)
+    total = max(tests, sum(map(sum, child_counts)) + len(local))
+    return max(total - failed - skipped, 0), failed, skipped
+
+
 def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
     root = ET.fromstring(text)
     if root.tag not in ("testsuite", "testsuites"):
@@ -259,7 +317,7 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
         result["errors"] = [f"Unsupported JUnit XML root element: <{root.tag}>"]
         return _finalize_result(result, require_rollback=require_rollback)
 
-    suites = [root] if root.tag == "testsuite" else list(root.findall(".//testsuite"))
+    suites = [root] if root.tag == "testsuite" else list(_junit_suites(root))
     direct_testcases = (
         [child for child in root if child.tag == "testcase"]
         if root.tag == "testsuites"
@@ -271,21 +329,17 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
     skipped = 0
     errors: list[str] = []
     test_names: list[str] = []
+    failed_rows = 0
 
     for suite in suites:
-        tests = int(suite.attrib.get("tests", "0") or 0)
-        failures = int(suite.attrib.get("failures", "0") or 0)
-        suite_errors = int(suite.attrib.get("errors", "0") or 0)
-        suite_skipped = int(
-            suite.attrib.get("skipped", suite.attrib.get("skip", "0")) or 0
-        )
-        passed += max(tests - failures - suite_errors - suite_skipped, 0)
-        failed += failures + suite_errors
+        suite_passed, suite_failed, suite_skipped = _junit_suite_counts(suite, errors)
+        passed += suite_passed
+        failed += suite_failed
         skipped += suite_skipped
 
         for testcase in suite.findall(".//testcase"):
             label = _junit_testcase_label(testcase)
-            _collect_junit_testcase_errors(testcase, label, errors)
+            failed_rows += _collect_junit_testcase_errors(testcase, label, errors)
             if label not in test_names:
                 test_names.append(label)
 
@@ -293,6 +347,7 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
         label = _junit_testcase_label(testcase)
         if _collect_junit_testcase_errors(testcase, label, errors):
             failed += 1
+            failed_rows += 1
         elif testcase.find("skipped") is not None:
             skipped += 1
         else:
@@ -300,6 +355,8 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
         if label not in test_names:
             test_names.append(label)
 
+    if failed_rows:
+        failed = max(failed, failed_rows)
     if not suites and not direct_testcases:
         errors.append("JUnit XML contains no test suites or test cases")
     elif passed + failed + skipped == 0 and not test_names:
@@ -309,6 +366,190 @@ def ingest_junit_xml(text: str, require_rollback: bool = False) -> dict:
     result["test_names"] = test_names
     result["errors"] = errors
     return _finalize_result(result, require_rollback=require_rollback)
+
+
+_PYTEST_JUNIT_SHAPE = {
+    "testsuites": ("name tests failures errors skipped time", {"testsuite"}),
+    "testsuite": ("name tests failures errors skipped time timestamp hostname", {"testcase", "properties"}),
+    "testcase": (
+        "classname name time file line",
+        {"failure", "error", "skipped", "properties", "system-out", "system-err"},
+    ),
+    "properties": ("", {"property"}),
+    "property": ("name value", set()),
+    "system-out": ("", set()),
+    "system-err": ("", set()),
+    "failure": ("message", set()),
+    "error": ("message", set()),
+    "skipped": ("message type", set()),
+}
+
+
+def _pytest_junit_cases(raw: bytes) -> tuple[list[ET.Element], Counter]:
+    root = ET.fromstring(raw)
+    suite = root[0] if root.tag == "testsuites" and len(root) == 1 else root
+    if suite.tag != "testsuite":
+        raise ValueError("Expected one pytest testsuite")
+    for node in root.iter():
+        attrs, children = _PYTEST_JUNIT_SHAPE[node.tag]
+        tags = Counter(child.tag for child in node)
+        if (node.attrib.keys() - set(attrs.split()) or tags.keys() - children
+                or any(count > 1 for tag, count in tags.items() if tag not in ("testcase", "property"))
+                or (children and (node.text or "").strip()) or (node.tail or "").strip()):
+            raise ValueError("Unexpected pytest JUnit content")
+
+    cases = suite.findall("testcase")
+    counts = Counter()
+    for case in cases:
+        outcomes = [child.tag for child in case if child.tag in ("failure", "error", "skipped")]
+        if len(outcomes) > 1:
+            raise ValueError("Contradictory pytest JUnit outcomes")
+        counts[outcomes[0] if outcomes else "pass"] += 1
+    totals = dict(tests=len(cases), failures=counts["failure"], errors=counts["error"], skipped=counts["skipped"])
+    if not cases or any(node.get(key, str(total)) != str(total)
+                        for node in (root, suite) for key, total in totals.items()):
+        raise ValueError("Inconsistent pytest JUnit totals")
+    return cases, counts
+
+
+def _pytest_case_paths(cases: list[ET.Element], approved: set[str]) -> dict[str, str]:
+    modules = {path: path.removesuffix(".py").replace("/", ".") for path in approved if path.endswith(".py")}
+    paths = {}
+    for case in cases:
+        classname, name = case.get("classname", ""), case.get("name", "")
+        matching = [path for path, module in modules.items()
+                    if re.fullmatch(rf"{re.escape(module)}(?:\.\w+)*", classname)]
+        label = f"{classname}::{name}"
+        if (len(matching) != 1 or not re.fullmatch(r"\w+(?:\[.*\])?", name) or label in paths
+                or case.get("file", matching[0]).replace("\\", "/") != matching[0]):
+            raise ValueError("Unexpected, duplicate or conflicting pytest case identity")
+        paths[label] = matching[0]
+    return paths
+
+
+def _pytest_junit_assertion(failure: ET.Element, detail: str) -> bool:
+    message = failure.get("message", "").partition("\n")[0]
+    if not _PYTEST_ASSERTION_REASON.fullmatch(message):
+        return False
+    if message != detail and not (detail.endswith("...") and message.startswith(detail[:-3])):
+        return False
+    lines = (failure.text or "").rstrip().splitlines()
+    # Another exception in the chain leaves the origin of the assertion open.
+    if any(re.match(r"E +(?!AssertionError\b)[\w.]*(?:Error|Exception|Exit|Interrupt)\b", line)
+           or line.startswith(("The above exception was the direct cause", "During handling of the above exception"))
+           or line.startswith("E ") and _PYTEST_ENVIRONMENT_DIAGNOSTIC.search(line) for line in lines):
+        return False
+    # Pytest ends the traceback with its E lines and an optional source location.
+    if lines and re.fullmatch(r"[^\n]+:\d+: AssertionError", lines[-1]):
+        lines.pop()
+        while lines and not lines[-1].strip():
+            lines.pop()
+    while lines and re.match(r"E +", lines[-1]):
+        if lines.pop()[1:].strip() == message:
+            return True
+    return False
+
+
+def _pytest_junit_outcome(cases: list[ET.Element], paths: dict[str, str], counts: Counter,
+                          stdout: str, rc: int) -> str:
+    if counts["error"] or counts["skipped"]:
+        return "unknown"
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    totals = ", ".join(f"{counts[key]} {word}" for key, word in (("failure", "failed"), ("pass", "passed"))
+                       if counts[key])
+    if not lines or not re.fullmatch(
+        rf"(?:=+ )?{totals}(?:, [0-9]+ warnings?)? in [0-9]+(?:\.[0-9]+)?s"
+        r"(?: \([0-9]+:[0-9]{2}:[0-9]{2}\))?(?: =+)?", lines[-1],
+    ):
+        return "unknown"
+    headings = [i for i, line in enumerate(lines) if _PYTEST_SHORT_SUMMARY.fullmatch(line)]
+    start = headings[0] + 1 if len(headings) == 1 else len(lines) - 1
+    if len(headings) > 1 or any(
+        line.startswith(("ERROR ", "ERROR:", "INTERNALERROR", "FAILED ", "SKIPPED ", "RERUN ", "XFAIL ", "XPASS "))
+        or re.match(r"(?:=+ )?\d+ (?:passed|failed|errors?|skipped)\b", line) for line in lines[:start]
+    ):
+        return "unknown"
+    if rc == 0 and not counts["failure"] and start == len(lines) - 1:
+        return "pass"
+    # Captured streams may appear only in the report, for example with --show-capture=no.
+    captured = [node.text or "" for case in cases for node in case if node.tag in ("system-out", "system-err")]
+    if (rc != 1 or len(headings) != 1
+            or any(_PYTEST_ENVIRONMENT_DIAGNOSTIC.search(text)
+                   or re.search(r"\b(?!AssertionError\b)\w*(?:Error|Exception):", text)
+                   for text in lines[:start] + captured)):
+        return "unknown"
+
+    failures = {_junit_testcase_label(case): case.find("failure") for case in cases
+                if case.find("failure") is not None}
+    approved = set(paths.values())
+    for line in lines[start:-1]:
+        row = _pytest_failure_row(line, approved)
+        if row is None:
+            return "unknown"
+        node, detail = row
+        path, _, selector = node.partition("::")
+        base, bracket, params = selector.partition("[")
+        owner, _, name = base.rpartition("::")
+        module = path.replace("\\", "/").removesuffix(".py").replace("/", ".")
+        classname = module + "." + owner.replace("::", ".") if owner else module
+        label = f"{classname}::{name}{bracket}{params}"
+        failure = failures.pop(label, None)
+        if failure is None or not _pytest_junit_assertion(failure, detail):
+            return "unknown"
+    return "product_assertion" if counts["failure"] and not failures else "unknown"
+
+
+def qualify_junit_xml(raw: bytes, *, expected: dict, observed: dict) -> dict:
+    """Corroborate pytest xUnit rows with the approved plan and native capture.
+
+    The plan and capture bind run_id, target, candidate, tool, version, test_files
+    and cases. The capture also supplies raw_sha256, completed, exit_code and streams.
+    """
+    result = dict(qualified=False, classification="unknown", summary=dict(passed=0, failed=0, skipped=0),
+                  test_names=[], reasons=[])
+    try:
+        if not isinstance(raw, bytes):
+            raise ValueError("Missing raw report bytes")
+        cases, counts = _pytest_junit_cases(raw)
+        result["summary"] = dict(passed=counts["pass"], failed=counts["failure"] + counts["error"],
+                                 skipped=counts["skipped"])
+        result["test_names"] = [_junit_testcase_label(case) for case in cases]
+        if not isinstance(expected, dict) or not isinstance(observed, dict):
+            raise ValueError("Missing execution identity")
+        for key in ("run_id", "target", "candidate", "tool", "version"):
+            value = expected.get(key)
+            if not isinstance(value, str) or not value.strip() or value != observed.get(key):
+                raise ValueError(f"Missing or mismatched {key}")
+        files = expected.get("test_files")
+        if (not isinstance(files, list) or not files or files != observed.get("test_files")
+                or not all(isinstance(path, str) and path.strip() for path in files)):
+            raise ValueError("Missing or mismatched test files")
+        paths = _pytest_case_paths(cases, {path.replace("\\", "/") for path in files})
+        for capture in (expected, observed):
+            labels = capture.get("cases")
+            if not isinstance(labels, list) or len(labels) != len(paths):
+                raise ValueError("Missing, duplicated or mismatched cases")
+            labels = [label[0] if isinstance(label, (tuple, list)) and tuple(label[1:]) == ("", "") else label
+                      for label in labels]
+            if not all(isinstance(label, str) for label in labels) or set(labels) != paths.keys():
+                raise ValueError("Missing, duplicated or mismatched cases")
+        if observed.get("raw_sha256") != hashlib.sha256(raw).hexdigest():
+            raise ValueError("Raw report digest mismatch")
+        stdout, rc = observed.get("stdout"), observed.get("exit_code")
+        if (observed.get("completed") is not True or type(rc) is not int or observed.get("tool") != "pytest"
+                or observed.get("stderr") != "" or not isinstance(stdout, str) or len(stdout) > 1_000_000):
+            raise ValueError("Incomplete or unsupported native execution")
+    except (ET.ParseError, LookupError):
+        result["reasons"].append("Malformed or unsupported pytest JUnit XML")
+    except ValueError as error:
+        result["reasons"].append(str(error))
+    else:
+        classification = _pytest_junit_outcome(cases, paths, counts, stdout, rc)
+        result.update(qualified=classification == "pass", classification=classification)
+        if classification != "pass":
+            result["reasons"].append("Native pytest assertion matches the failing case" if classification == "product_assertion"
+                                     else "Outcomes or diagnostics do not corroborate the report")
+    return result
 
 
 def ingest_sdv_text(text: str, require_rollback: bool = False) -> dict:
