@@ -345,31 +345,27 @@ def test_junit_node_failed_todo_does_not_hide_a_pass():
     assert ingest_junit_xml(nested)["summary"] == {"passed": 1, "failed": 2, "skipped": 0}
 
 
-def test_junit_pytest_teardown_skip_after_a_failure_stays_a_separate_event(tmp_path):
-    xml, _ = run_pytest_report(tmp_path, """
-import pytest
-
-@pytest.fixture
-def late_skip():
-    yield
-    pytest.skip("not available")
-
-@pytest.fixture
-def late_error():
-    yield
-    raise RuntimeError("teardown broke")
-
-def test_boundary_failure(late_skip):
-    assert 1 == 2
-
-def test_invalid_input(late_error):
-    assert 1 == 2
-
-def test_valid():
-    pass
-""")
-    assert 'tests="4"' in xml and xml.count("<testcase") == 4
+def test_junit_pytest_teardown_skip_after_a_failure_stays_a_separate_event():
+    # Rows and totals written by pytest 9.0.2. Other versions declare another total.
+    xml = """<testsuite name="pytest" tests="4" failures="2" errors="1" skipped="1">
+      <testcase classname="test_demo" name="test_boundary_failure">
+        <failure message="assert 1 == 2"/><skipped type="pytest.skip" message="not available"/></testcase>
+      <testcase classname="test_demo" name="test_invalid_input"><failure message="assert 1 == 2"/></testcase>
+      <testcase classname="test_demo" name="test_invalid_input"><error message="teardown broke"/></testcase>
+      <testcase classname="test_demo" name="test_valid"/></testsuite>"""
     assert ingest_junit_xml(xml)["summary"] == {"passed": 0, "failed": 3, "skipped": 1}
+
+
+@pytest.mark.parametrize("mark", ["skipped", "todo"])
+def test_junit_node_row_that_skips_and_then_throws_is_one_failure(mark):
+    xml = f"""<testsuite name="outer" tests="2" failures="2" skipped="2">
+      <testsuite name="a" tests="1" failures="1" skipped="1">
+        <testcase name="x"><skipped type="{mark}" message="blocked"/><failure message="boom"/></testcase>
+      </testsuite>
+      <testsuite name="b" tests="2" failures="1" skipped="0">
+        <testcase name="y"><failure message="bad"/></testcase><testcase name="good"/>
+      </testsuite></testsuite>"""
+    assert ingest_junit_xml(xml)["summary"] == {"passed": 1, "failed": 2, "skipped": 0}
 
 
 def test_junit_node_failed_child_suite_is_not_also_a_skip():

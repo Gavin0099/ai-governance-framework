@@ -277,9 +277,9 @@ def _junit_suite_counts(suite: ET.Element) -> tuple[int, int, int]:
     local_skipped = sum(case.find("skipped") is not None and case.find("failure") is None
                         and case.find("error") is None for case in local)
     if not children:
-        # A failed Node todo is one test that both counters include.
-        skipped -= sum(case.find("failure") is not None and case.find("skipped[@type='todo']") is not None
-                       for case in local)
+        # Node includes one failed todo or skipped test in both counters.
+        skipped -= sum(case.find("failure") is not None and node.get("type") in ("skipped", "todo")
+                       for case in local for node in case.findall("skipped"))
         failed, skipped = max(failed, local_failed), max(skipped, local_skipped)
         return max(tests - failed - skipped, 0), failed, skipped
 
