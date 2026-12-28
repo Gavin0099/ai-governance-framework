@@ -1147,3 +1147,20 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 13202fb0
 - Test evidence: Two of four real deliveries were held for this reason. A direct comparison on the real CLI started a sub-agent with the old command and answered that no such tool exists with the new one. 758 dispatch cases pass locally; no receipt was kept.
 - Daily record: memory/2026-12-28.md (memory_record, commit 13202fb0)
+
+## CANDIDATE / UNREVIEWED: A worker patch with a wrong hunk count stopped a delivery at once (2026-12-28)
+- Root cause: Git accepts a diff whose hunk has more rows than its header declares and ignores the rest. The strict local check then refuses it with `patch hunk length mismatch`. Only errors that Git reports were asked for again, so this one went to HOLD after the first answer, twice on one day.
+- Fix: This exact message now uses the existing single re-request, with the same budget, admission and guard checks and a fixed hint. The strict check and all other local refusals are unchanged; a second format failure holds and nothing is applied.
+- Gotcha: On Windows a test that sends a patch to git in text mode changes the line endings, and git then refuses it for another reason. Send bytes.
+- Limits: Checked with controlled replies, not yet with a natural miscounted patch. The same message can also mean a hunk without a change.
+- Fix commit: 1f2b9c9705a25f5a0c167dd14ff81e7ae017805a
+- Test evidence: Local Windows runs: 5 cases frozen by the controller before the fix (2 failed on 6af6cd51), 71 adjacent cases and 196 delivery cases (Python and Node) finished without a failure. No receipt was kept.
+- Daily record: memory/2026-12-28.md (memory_record, commit 1f2b9c97)
+
+## CANDIDATE / UNREVIEWED: A delivery test failed only on hosted CI because pytest printed more text (2026-12-28)
+- Root cause: pytest prints multi-line assertion details when `CI` or `BUILD_NUMBER` is set. Delivery does not qualify that output, so the stale-candidate case passed locally and failed on hosted CI.
+- Fix: The test no longer depends on these variables.
+- Gotcha: Before a push, run a case that reads pytest output once with `CI=true`.
+- Fix commit: 128f0e79, merged as 6af6cd51
+- Test evidence: Main CI run 52246385905 on 6af6cd51 passed (7 passed, 5 skipped).
+- Daily record: memory/2026-12-28.md (memory_record, commit 128f0e79)

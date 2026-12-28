@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- G4-W12: #597 to #601 are merged and the waiting-decision class is on; no flow benefit measured yet. Node product tests in foreground delivery (A2) are accepted by independent review at 67ac3993 and wait for an owner merge decision. #585, #576, the architecture candidate and W10-C02 stay parked until 2027-01-22; the token comparison (lane B) was closed without a run. Lanes C, D and E need an owner decision; Gate 4 is not passed <!-- memory_record_projection:active-task-summary:12a138e70569c6ada02fa0c364fed4cd67a004059ca9adb11e96e625646437d8 -->
+- G4-W12: #602 is merged (6af6cd51); this replaces the waiting state above. A01 (one re-request for a wrong hunk count) is accepted by independent review at 1f2b9c97 and waits for an owner merge decision. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:22aa8d5b9a06bc1338615753048263a5acdabe322876cec15ac4117aa03316dd -->

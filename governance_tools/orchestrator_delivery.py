@@ -35,6 +35,7 @@ _PATCH_LIMIT = 48_000
 # Patch format failures that earn one bounded re-request, each with the only
 # text the implementer sees about it.
 _PATCH_FORMAT_HINTS = (
+    ("patch hunk length mismatch", "hunk header line counts do not match the hunk body"),
     ("corrupt patch", "git reported a corrupt patch (bad hunk header or line counts)"),
     ("dev/null: No such file or directory",
      "git reported 'dev/null: No such file or directory': a new file needs "
@@ -1315,10 +1316,11 @@ def advance_delivery(
                                 _apply(worktree, outcome["patch"], set(route["write_paths"]), check_only=True)
                             except ValueError as error:
                                 message = str(error)
-                                if ("Git apply failed" not in message or not any(
+                                if (message != "patch hunk length mismatch" and
+                                        ("Git apply failed" not in message or not any(
                                         marker in message for marker in (
                                             "corrupt patch", "patch failed", "does not apply",
-                                            "dev/null: No such file or directory"))):
+                                            "dev/null: No such file or directory")))):
                                     raise
                                 format_error = message
                             if format_error is None:
@@ -1352,7 +1354,8 @@ def advance_delivery(
                         # Only a fixed class description reaches the implementer: raw git
                         # output can carry path text, which must not become instructions.
                         diagnostic = next(text for marker, text in _PATCH_FORMAT_HINTS
-                                          if marker in format_error)
+                                          if (marker == format_error if marker == "patch hunk length mismatch"
+                                              else marker in format_error))
                         line = re.search(r"corrupt patch at line (\d{1,7})\b", format_error)
                         if line:
                             diagnostic += f" (at patch line {line.group(1)})"
