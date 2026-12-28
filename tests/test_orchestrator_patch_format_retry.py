@@ -62,6 +62,8 @@ from tests.test_orchestrator_delivery import (  # noqa: F401  (product is a fixt
 # Header says 3 old / 3 new lines but the hunk carries one: the r3 failure shape.
 MALFORMED = ("diff --git a/counter.txt b/counter.txt\n--- a/counter.txt\n+++ b/counter.txt\n"
              "@@ -1,3 +1,3 @@\n-1\n+2\n")
+MISCOUNTED = ("diff --git a/counter.txt b/counter.txt\n--- a/counter.txt\n+++ b/counter.txt\n"
+              "@@ -1 +1 @@\n-1\n+2\n+extra\n")
 
 
 def _plan_with_budget(product, budget):
@@ -248,3 +250,58 @@ def test_raw_git_output_never_reaches_the_retry_prompt(product, monkeypatch):
     added = calls[1]["task"][len(calls[0]["task"]):]
     assert injected not in added and "passwd" not in added
     assert "corrupt patch" in added and "line 12" in added
+
+
+def test_miscounted_fixture_git_accepts_but_strict_check_rejects(product):
+    proc = subprocess.run(["git", "apply", "--check", "-"], cwd=product[1],
+                          input=MISCOUNTED.encode("utf-8"), capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+    with pytest.raises(ValueError, match="^patch hunk length mismatch$"):
+        delivery._apply(product[1], MISCOUNTED, {"counter.txt"}, check_only=True)
+    assert (product[1] / "counter.txt").read_bytes() == b"1\n"
+
+
+def test_miscount_then_valid_retries_with_fixed_hint(product, monkeypatch):
+    result, stages, calls, reviews = _run(product, monkeypatch, [MISCOUNTED, patch(1, 2)])
+    assert len(calls) == 2 and stages["implement"]["status"] == "COMPLETED"
+    assert len(reviews) == 1 and result["review"]["candidate_for_commit"]
+    hint = "hunk header line counts do not match the hunk body"
+    assert hint in calls[1]["task"] and hint not in calls[0]["task"]
+    assert _receipt(product, result)["patch_format_retry"] == {"attempts": 2, "first_error": hint}
+    assert (product[1] / "counter.txt").read_bytes() == b"2\n"
+
+
+def test_miscount_twice_holds_without_applying(product, monkeypatch):
+    result, stages, calls, reviews = _run(product, monkeypatch, [MISCOUNTED, MISCOUNTED])
+    assert len(calls) == 2 and not reviews
+    assert stages["implement"]["status"] == "HOLD"
+    assert stages["implement"]["reason"] == "patch hunk length mismatch"
+    assert _receipt(product, result)["patch_format_retry"]["attempts"] == 2
+    assert (product[1] / "counter.txt").read_bytes() == b"1\n"
+
+
+def test_miscount_with_insufficient_budget_holds(product, monkeypatch):
+    result, stages, calls, reviews = _run(product, monkeypatch, [MISCOUNTED, patch(1, 2)], budget=1)
+    assert len(calls) == 1 and not reviews and stages["implement"]["status"] == "HOLD"
+    assert stages["implement"]["reason"] == "patch hunk length mismatch"
+    assert "patch_format_retry" not in _receipt(product, result)
+    assert (product[1] / "counter.txt").read_bytes() == b"1\n"
+
+
+def test_miscount_then_path_violation_holds_without_applying(product, monkeypatch):
+    _, stages, calls, reviews = _run(
+        product, monkeypatch, [MISCOUNTED, patch("unchanged", "forbidden", "fixed.txt")])
+    assert len(calls) == 2 and not reviews and stages["implement"]["status"] == "HOLD"
+    assert "unapproved or repeated file" in stages["implement"]["reason"]
+    assert (product[1] / "counter.txt").read_bytes() == b"1\n"
+    assert (product[1] / "fixed.txt").read_bytes() == b"unchanged\n"
+
+
+def test_other_local_value_error_containing_mismatch_is_not_retried(product, monkeypatch):
+    message = "unapproved or repeated file: patch hunk length mismatch"
+    monkeypatch.setattr(delivery, "_apply", lambda *a, **k: (_ for _ in ()).throw(ValueError(message)))
+    result, stages, calls, reviews = _run(product, monkeypatch, [patch(1, 2), patch(1, 2)])
+    assert len(calls) == 1 and not reviews and stages["implement"]["status"] == "HOLD"
+    assert stages["implement"]["reason"] == message
+    assert "patch_format_retry" not in _receipt(product, result)
+    assert (product[1] / "counter.txt").read_bytes() == b"1\n"
