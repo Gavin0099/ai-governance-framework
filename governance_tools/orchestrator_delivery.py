@@ -1144,6 +1144,9 @@ def advance_delivery(
             raise ValueError("test scratch directory must be outside the candidate worktree")
         if node_binding is not None:
             test_cmd = _node_argv(node_binding, scratch, worktree, test_files[0])
+            # A file the sandbox user creates denies the controller, so the controller owns both reports.
+            for name in (_NODE_REPORT_NAME, _NODE_TAP_NAME):
+                (scratch / name).touch(exist_ok=False)
         command = _sandbox(worktree, git_exe, test_cmd, scratch=scratch)
         if dispatch_guard is not None and dispatch_guard() is not True:
             raise ValueError("test admission expired or revoked")

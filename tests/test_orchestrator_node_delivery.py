@@ -63,6 +63,8 @@ def flow(tmp_path, monkeypatch, plan_policy):
                 return execute(command, prompt, cwd, timeout, env=env, **kwargs)
             runs.append(command)
             assert timeout == 120
+            # The real sandbox user's own files would be unreadable to the controller.
+            assert [Path(command[index].split("=", 1)[1]).read_bytes() for index in (4, 6)] == [b"", b""]
             assert {"NODE_OPTIONS", "NODE_PATH"}.isdisjoint(key.upper() for key in env)
             if process_error:
                 raise process_error(command, timeout)
