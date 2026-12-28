@@ -340,6 +340,9 @@ def test_two_publications_wait_only_together_and_consume_one_slot(dual):
     result = admit(dual, fake, both)
     assert counts(result) == (3, 0, 1, True)
     assert result["shadow"]["waiting_prs"] == {waiting(1)[0]: waiting(1)[2], other[0]: other[2]}
+    # Both declared, one unverified: the whole unit stays Active and counts once.
+    fake.responses[f"repos/{OTHER}/issues/comments/102"] = subprocess.CalledProcessError(1, "gh")
+    assert counts(admit(dual, fake, both)) == (4, 0, 0, False)
 
 
 @pytest.mark.parametrize("ready_entries,wait,pr_count,expected", [

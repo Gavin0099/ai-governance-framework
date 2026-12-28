@@ -407,8 +407,8 @@ An answer or a change that invalidates the evidence returns the unit to
 Active on the next observation. A failed or possibly truncated query for one
 entry also leaves its unit Active; a stale inventory, a failed PR list or an
 unreadable Run State is UNKNOWN and blocks new starts. So is an entry for a PR
-that is closed or outside the scope, as with Ready: remove the entry. Leaving waiting grants neither review acceptance
-nor merge authority. A waiting PR is refused as `--next-merge`. The merge step tool does
+that is closed or outside the scope, as with Ready: remove the entry and any `--unit-pr` link to a closed PR. Leaving
+waiting grants neither review acceptance nor merge authority. A waiting PR is refused as `--next-merge`. The merge step tool does
 not read this class: it still needs an explicit Owner order for the exact HEAD.
 Active has four slots, Ready and waiting share four slots with Ready first, and
 the total ceiling is eight. A full pool blocks starts. When a slot frees up, the Controller recomputes
