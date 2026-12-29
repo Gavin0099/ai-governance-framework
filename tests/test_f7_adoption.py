@@ -1,6 +1,8 @@
 """Product entry checks. The native process and version backend are controlled here."""
+from io import BytesIO, StringIO, TextIOWrapper
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +11,68 @@ from governance_tools import f7_adoption as a
 from governance_tools import f7_adoption_report as report
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("output_format", ["human", "json"])
+@pytest.mark.parametrize("status, exit_code", [("local_only", 0), ("partial", 1)])
+def test_report_output_preserves_unicode_on_legacy_redirect(monkeypatch, output_format, status, exit_code):
+    path = "E:/繁中/日本語/測試‑🙂"
+    result = {"status": status, "identity": {"root": path, "revision": "abc"}, "target": "abc"}
+    readable = StringIO()
+    monkeypatch.setattr(sys, "stdout", readable)
+    assert a._emit(result, output_format) == exit_code
+    expected = readable.getvalue()
+    assert path in expected
+
+    for encoding in ("cp950", "utf-8"):
+        with BytesIO() as destination, TextIOWrapper(destination, encoding=encoding, newline="\n") as stream:
+            monkeypatch.setattr(sys, "stdout", stream)
+            assert a._emit(result, output_format) == exit_code
+            stream.flush()
+            assert stream.encoding == encoding
+            actual = destination.getvalue().decode("utf-8")
+            assert actual == expected
+            if output_format == "json":
+                assert json.loads(actual) == result
+
+
+def test_output_does_not_swallow_a_write_error(monkeypatch):
+    class FailingStream(StringIO):
+        def write(self, text):
+            raise OSError("cannot write output")
+
+    monkeypatch.setattr(sys, "stdout", FailingStream())
+    with pytest.raises(OSError, match="cannot write output"):
+        a._emit({"status": "local_only"}, "human")
+
+
+@pytest.mark.parametrize("next_write", ["continue", None, 0])
+def test_legacy_binary_output_handles_short_write_and_no_progress(monkeypatch, next_write):
+    delivered = bytearray()
+
+    def write(chunk):
+        if delivered and next_write != "continue":
+            return next_write
+        count = min(len(chunk), 7)
+        delivered.extend(chunk[:count])
+        return count
+
+    def must_not_write_text(text):
+        pytest.fail("Legacy fallback must write only to the binary stream")
+
+    stream = SimpleNamespace(encoding="cp950", buffer=SimpleNamespace(write=write),
+                             flush=lambda: None, write=must_not_write_text)
+    monkeypatch.setattr(sys, "stdout", stream)
+    result = {"status": "local_only", "identity": {"root": "E:/繁中‑🙂"}}
+    expected = (json.dumps(result, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+    if next_write == "continue":
+        assert a._emit(result, "json") == 0
+        assert delivered == expected
+    else:
+        with pytest.raises(BlockingIOError, match="output made no progress"):
+            a._emit(result, "json")
+        assert delivered == expected[:7]
 
 
 @pytest.fixture
