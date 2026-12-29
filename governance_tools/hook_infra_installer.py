@@ -76,6 +76,10 @@ COPILOT_TOOL_BASELINE = (1, 0, 15)
 UNVERIFIED = 'UNVERIFIED: '
 
 
+class UnverifiedHookPath(ValueError):
+    """The host shell cannot be verified for this literal hook path."""
+
+
 def _event_block(platform, event, host, *, vscode_copilot=False, claude_cleanup=False):
     version = host.get('version')
     events = host.get('events')
@@ -161,6 +165,19 @@ def _path(repo, platform):
     if platform not in LOCATIONS:
         raise ValueError('unknown platform: ' + str(platform))
     return Path(repo) / LOCATIONS[platform]
+
+
+def _local_config_path(repo, platform):
+    root = Path(repo).resolve()
+    path = _path(root, platform)
+    # A junction or symlink can point at another worktree's settings.
+    try:
+        redirected = path.resolve() != path
+    except RuntimeError as exc:
+        raise ValueError('Cannot resolve hook configuration within this worktree.') from exc
+    if redirected:
+        raise ValueError('Hook configuration path is redirected outside its worktree location.')
+    return path
 
 
 def _grouped(platform, event):
@@ -284,33 +301,41 @@ def _command(repo, framework, platform, script, args):
     except ValueError:
         rel = None
     path = target.as_posix()
+    literal_args = [path, *args]
+    shell_sensitive = any(re.search(r'[\x24`"\\]', arg) for arg in literal_args)
+    windows = {}
     if platform == 'claude' and rel is not None:
         bash = 'python "$CLAUDE_PROJECT_DIR"/' + shlex.quote(rel)
     elif platform == 'copilot':
         bash = 'python ' + shlex.quote(rel if rel is not None else path)
     else:
-        bash = 'python ' + _cmd_quote(path)
-    tail = ' '.join(args)
-    bash += (' ' + tail) if tail else ''
+        if platform == 'antigravity' and os.name == 'nt' and (
+            shell_sensitive or any('%' in arg or '!' in arg for arg in literal_args)
+        ):
+            raise UnverifiedHookPath('Antigravity Windows hook shell is unverified for this literal path.')
+        bash = 'python ' + (shlex.quote(path) if shell_sensitive else _cmd_quote(path))
+        if shell_sensitive and platform == 'codex':
+            from runtime_hooks.adapters.codex.session_start import encode_powershell
+
+            command = '& python ' + ' '.join(map(_ps_quote, literal_args))
+            windows['commandWindows'] = encode_powershell(command + '; exit $LASTEXITCODE')
+        elif shell_sensitive and platform == 'vscode':
+            windows['powershell'] = 'python ' + ' '.join(map(_ps_quote, literal_args))
+    quote = shlex.quote if shell_sensitive or platform == 'copilot' else _cmd_quote
+    if args:
+        bash += ' ' + ' '.join(map(quote, args))
     if platform == 'copilot':
         ps = 'python ' + _ps_quote(rel if rel is not None else path)
-        ps += (' ' + tail) if tail else ''
+        if args:
+            ps += ' ' + ' '.join(map(_ps_quote, args))
         return {'type': 'command', 'bash': bash, 'powershell': ps, 'timeoutSec': 10}
-    return {'type': 'command', 'command': bash, 'timeout': 10}
+    return {'type': 'command', 'command': bash, **windows, 'timeout': 10}
 
 
 def codex_observer_handler(repo, framework, event):
     root = Path(repo).resolve().as_posix()
-    entry = (Path(framework).resolve() / CODEX_OBSERVER).as_posix()
     handler = _command(repo, framework, 'codex', CODEX_OBSERVER,
-                       ['--event', event, '--project-root', _cmd_quote(root)])
-    if any(char in entry + root for char in ('$', '`', '"', chr(92))):
-        from runtime_hooks.adapters.codex.session_start import encode_powershell
-
-        arguments = [entry, '--event', event, '--project-root', root]
-        handler['command'] = shlex.join(['python', *arguments])
-        command = '& python ' + ' '.join(_ps_quote(arg) for arg in arguments)
-        handler['commandWindows'] = encode_powershell(command + '; exit $LASTEXITCODE')
+                       ['--event', event, '--project-root', root])
     if event == 'SessionEnd':
         handler['timeout'] = 3
     return handler
@@ -327,7 +352,7 @@ def _claude_cleanup_entries(repo, framework):
 def _expected(repo, platform, framework, caps):
     events = []
     if caps['antigravity_core']:
-        events.extend((event, script, ['--project-root', _cmd_quote(Path(repo).resolve().as_posix())] if event == 'SessionStart' else []) for event, script in CORE.items())
+        events.extend((event, script, ['--project-root', Path(repo).resolve().as_posix()] if event == 'SessionStart' else []) for event, script in CORE.items())
     if caps['tool_hooks']:
         for name, event in [('PreToolUse', 'pre_tool_use'), ('PostToolUse', 'post_tool_use')]:
             args = ['--platform', platform, '--event', event]
@@ -561,7 +586,7 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     if platform == 'codex':
         result['trust_note'] = CODEX_TRUST_NOTE
     try:
-        data = _load(path, platform)
+        data = _load(_local_config_path(repo_root, platform), platform)
     except (OSError, ValueError) as exc:
         result.update(state='UNREADABLE', error=str(exc))
         return result
@@ -593,7 +618,11 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     caps['permission_hooks'] = bool(names & {'permissionrequest', 'permissiondenied'})
     caps['extended_claude_events'] = any(event.lower() in {'taskcreated', 'taskcompleted', 'teammateidle', 'worktreecreate', 'worktreeremove', 'instructionsloaded', 'configchange'} and LIFE in str(handler) for _, event, _, handler in found)
     caps.update({capability: event.casefold() in names for capability, event in CODEX_OBSERVATIONS.items()})
-    expected = _expected(repo_root, platform, framework_root, caps)
+    try:
+        expected = _expected(repo_root, platform, framework_root, caps)
+    except ValueError as exc:
+        result.update(state='HOST_COMPATIBILITY_UNVERIFIED', error=str(exc))
+        return result
     blocked = _blocked_events(platform, expected, host, vscode_copilot=vscode_copilot)
     expected = {event: entry for event, entry in expected.items() if event not in blocked}
     blocked_config = {event: blocked[key] for _, event, _, handler in found
@@ -649,13 +678,20 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
     reason = _validate_caps(platform, caps)
     if reason:
         return outcome(status='blocked', location=str(path), message=reason)
+    try:
+        path = _local_config_path(repo_root, platform)
+    except (OSError, ValueError) as exc:
+        return outcome(status='blocked', location=str(path), message=str(exc))
     if not any(caps.values()):
         try:
             _load(path, platform)
         except (OSError, ValueError) as exc:
             return outcome(status='blocked', location=str(path), message=str(exc))
         return outcome(status='noop', location=str(path))
-    expected = _expected(repo_root, platform, framework_root, caps)
+    try:
+        expected = _expected(repo_root, platform, framework_root, caps)
+    except ValueError as exc:
+        return outcome(status='blocked', location=str(path), message=str(exc))
     skipped = _blocked_events(platform, expected, host, vscode_copilot=vscode_copilot)
     unverified = {event: reason for event, reason in skipped.items() if reason.startswith(UNVERIFIED)}
     expected = {event: entry for event, entry in expected.items() if event not in skipped}
@@ -686,7 +722,7 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
                            skipped_events=skipped, unverified_events=unverified)
         if platform in ('copilot', 'vscode'):
             alternate = 'vscode' if platform == 'copilot' else 'copilot'
-            alternate_data = _load(_path(repo_root, alternate), alternate)
+            alternate_data = _load(_local_config_path(repo_root, alternate), alternate)
             other_events = {event.casefold() for _, event, _, _ in _entries(alternate_data, alternate)}
             overlap = sorted(event for event in expected if event.casefold() in other_events)
             if overlap:
@@ -721,6 +757,7 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
 def _uninstall(repo_root, platform, framework_root=DEFAULT_FRAMEWORK_ROOT):
     path = _path(repo_root, platform)
     try:
+        path = _local_config_path(repo_root, platform)
         data = _load(path, platform)
         if not _remove(data, platform):
             return {'status': 'not_installed', 'location': str(path)}
@@ -745,8 +782,8 @@ def _harness(repo, mode=None):
 
 def _overlap(repo):
     try:
-        a = {event.lower() for _, event, _, _ in _entries(_load(_path(repo, 'copilot'), 'copilot'), 'copilot')}
-        b = {event.lower() for _, event, _, _ in _entries(_load(_path(repo, 'vscode'), 'vscode'), 'vscode')}
+        a = {event.lower() for _, event, _, _ in _entries(_load(_local_config_path(repo, 'copilot'), 'copilot'), 'copilot')}
+        b = {event.lower() for _, event, _, _ in _entries(_load(_local_config_path(repo, 'vscode'), 'vscode'), 'vscode')}
         return sorted(a & b)
     except (OSError, ValueError):
         return []
@@ -823,6 +860,7 @@ def _install_harness(repo_root, platform, framework_root, host, effective, optio
         if antigravity_core is None and any(flags.get('enable_' + name) for name in CAPS):
             antigravity_core = False  # A replacement install would remove the managed start.
     try:
+        _local_config_path(repo_root, effective)
         path, enabled = (None, False)
         if memory is not None or antigravity_core is not None:
             path, enabled = _memory_option(repo_root, platform)
