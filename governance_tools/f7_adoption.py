@@ -130,9 +130,9 @@ def _exclusive(folder):
         lock.unlink()
 
 
-def _backup(repo, files, identity):
+def _backup(repo, files, identity, *, git_dir=None):
     # No automatic tree reset. Only the original file bytes are copied here.
-    folder = Path(mkdtemp(prefix="agf-before-", dir=repo / ".git"))
+    folder = Path(mkdtemp(prefix="agf-before-", dir=git_dir or repo / ".git"))
     for name, digest in files.items():
         if digest:
             data = (repo / name).read_bytes()
@@ -376,6 +376,109 @@ def _resolve_grants(args, catalog, identity, selected, plan):
     return {k: sorted(v) for k, v in targets.items()}, disabled
 
 
+def _local_configuration_path(repo, name):
+    return (name in infra.LOCATIONS.values() and not _git(repo, "ls-files", "--", name)
+            and f7._git(repo, ["check-ignore", "-q", "--", name])[0] == 0)
+
+
+def _pinned_revision(repo, path, selected):
+    return (_git(repo, "ls-files", "--stage", "-z", "--", path) == f"160000 {selected} 0\t{path}\0"
+            and _git(repo, "ls-tree", "-z", "HEAD", "--", path) == f"160000 commit {selected}\t{path}\0")
+
+
+def _linked_local_inputs(repo, path, framework, identity, selected, git_dir, files, args, sources):
+    """Prove the linked worktree and each write destination without touching shared Git state."""
+    dot_git = repo / ".git"
+    reverse = git_dir / "gitdir"
+    worktrees = backend._git_common_dir(repo) / "worktrees"
+    if (worktrees.resolve() != worktrees or git_dir.parent != worktrees
+            or backend._git_dir(repo) != git_dir or not dot_git.is_file() or dot_git.resolve() != dot_git
+            or reverse.resolve() != reverse
+            or (git_dir / reverse.read_text(encoding="utf-8").strip()).resolve() != dot_git
+            or Path(_git(repo, "rev-parse", "--show-toplevel")).resolve() != repo):
+        raise ValueError("Cannot verify the linked worktree's private Git directory")
+    if (framework.resolve() != framework
+            or Path(_git(framework, "rev-parse", "--show-toplevel")).resolve() != framework
+            or _identity(repo, framework, effective_hooks_dir(repo, safe_directory=True)) != identity
+            or identity["revision"] != selected
+            or not _pinned_revision(repo, path, selected)):
+        raise ValueError("Linked recovery requires the selected revision at the registered, committed framework pin")
+    if f7._has_staged_changes(repo) or _git(repo, "diff", "HEAD", "--name-only", "--", ".gitmodules"):
+        raise ValueError("Existing staged changes or framework registration edits are protected")
+    entries = _git(framework, "ls-files", "-v", "-z").rstrip("\0").split("\0")
+    if any(entry[:1].islower() or entry.startswith("S ") for entry in entries):
+        raise ValueError("Framework index flags hide tracked files; use a verifiable framework checkout")
+    backend._require_clean_nested(framework)
+    tracked = {entry[2:] for entry in entries}
+    for script in infra.SCRIPTS:
+        adapter = framework / script
+        if adapter.resolve() != adapter or (adapter.exists() and (script not in tracked or not adapter.is_file())):
+            raise ValueError(f"Framework adapter must be a tracked, non-redirected regular file: {script}")
+    if _source(repo, path, args.fetch_remote) != sources:
+        raise ValueError("Framework source changed after inspection")
+    for name in files:
+        if not _local_configuration_path(repo, name):
+            raise ValueError(f"Linked recovery may write only ignored, untracked worktree configuration: {name}")
+    return _snapshot(repo, [repo / name for name in files])
+
+
+def _recover_linked(args, out, repo, path, framework, identity, selected, sources, targets,
+                    options, preview, approved, recheck_grants):
+    if not path or getattr(args, "init_missing", False):
+        raise _LinkedWorktreeBlocked(repo, path)
+    git_dir = backend._git_dir(repo)
+    protected = [name for name in preview["planned_files"] if not _local_configuration_path(repo, name)]
+    if protected:
+        options = {**options, "protected_paths": protected}
+        preview = reconcile(repo, framework, targets, **options)
+        out.update(preview=preview, configuration=preview)
+    files = preview["planned_files"]
+
+    def current_inputs():
+        return _linked_local_inputs(repo, path, framework, identity, selected, git_dir, files, args, sources)
+
+    snapshot = current_inputs()
+    fingerprint = sha256(json.dumps([str(git_dir), snapshot], sort_keys=True).encode()).hexdigest()
+    out.update(managed_paths=list(snapshot), managed_fingerprint=fingerprint, conflicts=[],
+               local_recovery={"status": "preview", "shared_update": "blocked", "pin_verified": True,
+                               "protected_files": protected})
+    out["planned_write_targets"] = {name: row["write_goals"] for name, row in preview["platforms"].items()
+                                    if row["write_goals"]}
+    if approved is not None and (approved.get("managed_fingerprint") != fingerprint
+                                or approved["preview"].get("fingerprint") != preview["fingerprint"]):
+        raise ValueError("Worktree or platform inputs changed since approval. Preview again.")
+    if not args.apply:
+        out["status"] = "preview"
+        return
+    out["status"] = "partial"
+    out["changed"] = []
+    if not targets:
+        out["local_recovery"]["status"] = "authorization_required"
+        return
+    if not files:
+        out["local_recovery"]["status"] = "already_configured" if preview["complete"] else "incomplete"
+        return
+
+    def guard_write():
+        recheck_grants()
+        current_inputs()
+
+    def record_authorized_write(platform):
+        out["write_targets"][platform] = out["planned_write_targets"][platform]
+
+    with _exclusive(git_dir):
+        recheck_grants()
+        if current_inputs() != snapshot:
+            raise ValueError("Worktree configuration changed after preview. Preview again.")
+        out["backup"] = str(_backup(repo, snapshot, identity, git_dir=git_dir))
+        result = reconcile(repo, framework, targets, apply=True, before_write=guard_write,
+                           expected_fingerprint=preview["fingerprint"], on_write_authorized=record_authorized_write,
+                           **options)
+        out["configuration"] = result
+        out["changed"] = result["changed_files"]
+        out["local_recovery"]["status"] = "configured" if result["complete"] else "incomplete"
+
+
 def _execute(args, out):
     if args.codex_lifecycle:
         raise ValueError("The legacy --codex-lifecycle switch cannot override adoption targets or exclusions")
@@ -446,10 +549,15 @@ def _execute(args, out):
     out["configuration"] = preview
     if args.status:
         out["status"] = "local_only"
+        if path:
+            out["local_pin_matches"] = (_pinned_revision(repo, path, selected)
+                                        and Path(_git(framework, "rev-parse", "--show-toplevel")).resolve() == framework)
         out["f7_summary"] = f7._governance_maturity_stage(repo, framework)
         return
     if linked:
-        raise _LinkedWorktreeBlocked(repo, path)
+        _recover_linked(args, out, repo, path, framework, identity, selected, sources, targets,
+                        options, preview, approved, recheck_grants)
+        return
     paths = _scope(repo, hook_dir)
     snapshot = _snapshot(repo, paths)
     out["managed_paths"] = list(snapshot)
@@ -568,8 +676,18 @@ def _run(args):
                    main_tree=exc.recovery["primary_tree"], linked_worktree_recovery=exc.recovery)
     except _ERROR as exc:
         out.update(status="blocked", error=str(exc))
+        if "local_recovery" in out:
+            out["local_recovery"]["status"] = "blocked"
     if out.get("error") and out.get("backup"):
-        out["recovery"] = "Preserve the listed backup; reconcile unexpected base changes before resuming."
+        out["recovery"] = ("Preserve the listed backup; reconcile unexpected configuration changes before resuming."
+                           if "local_recovery" in out else
+                           "Preserve the listed backup; reconcile unexpected base changes before resuming.")
+    if out.get("linked") and not args.status:
+        identity = out.get("identity")
+        out["f7_summary"] = (f7._governance_maturity_stage(Path(identity["root"]), Path(identity["framework"]))
+                             if identity else {"status": "not_available", "reason": out.get("error")})
+        out["final_report_table_required"] = f7._build_final_report_table_required(
+            f7._build_final_report_requirement(out["f7_summary"]))
     if "configuration" in out:
         try:
             identity = out.get("after", out["identity"])
@@ -619,6 +737,16 @@ def _emit(out, output_format):
             print("執行工具含未提交變更，無法以版本號單獨證明功能已發布。")
         if out.get("linked") and "linked_worktree_recovery" not in out:
             print("此樹共用 Git 設定。可在核准的主工作樹或獨立副本操作。主樹", out["main_tree"] or "未能核實")
+        if "local_recovery" in out:
+            states = {"preview": "唯讀預覽", "authorization_required": "等待本工作樹的現行授權",
+                      "already_configured": "核准項設定已符合", "configured": "已補齊核准的本機設定",
+                      "incomplete": "仍有設定缺口", "blocked": "無法安全套用"}
+            print("目前工作樹", states[out["local_recovery"]["status"]], "；共用更新仍受保護。")
+            if out["local_recovery"]["protected_files"]:
+                print("受保護的設定路徑，請在核准的主工作樹或獨立副本處理",
+                      ", ".join(out["local_recovery"]["protected_files"]))
+        if "local_pin_matches" in out:
+            print("本機框架版本與已提交及暫存區的 gitlink", "一致" if out["local_pin_matches"] else "不一致")
         if "report" in out:
             print("\n".join(format_report(out["report"])))
         if out.get("status") == "partial" and out.get("framework_status") == "partially_updated":
@@ -630,6 +758,9 @@ def _emit(out, output_format):
             print(f7.format_human(f7.F7Result(**out["f7"])))
         if "f7_summary" in out:
             print("\n".join(f7._format_governance_maturity_stage(out["f7_summary"])))
+        if out.get("final_report_table_required", {}).get("status") == "not_available":
+            print("導入表無法取得（human_readable_adoption_summary: NOT REPORTED）")
+            print("update_report_complete=false, completion_claim_allowed=false")
         if "identity" in out:
             print("在此產品重查可說「檢查這個 Repo 的 AGF 狀態」。查詢不重新派工。")
     return int(out["status"] in ("blocked", "incomplete", "partial") or bool(out.get("conflicts")))
