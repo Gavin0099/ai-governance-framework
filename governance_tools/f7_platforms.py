@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -29,7 +30,9 @@ def _flags(enabled):
 def capability_catalog() -> dict:
     """Return installer capability declarations, before inspecting any installation."""
     catalog = {}
-    root = infra.DEFAULT_FRAMEWORK_ROOT
+    # Classify command templates with a literal-safe placeholder. Actual host
+    # paths are validated separately during inspection and reconciliation.
+    root = Path('C:/') if os.name == 'nt' else Path('/')
     for platform in infra.LOCATIONS:
         catalog[platform] = {}
         for cap in infra.CAPS:
@@ -349,19 +352,23 @@ def _observe(repo, framework, platform, row, catalog):
     for cap, entry in capabilities.items():
         if entry['classification'] != 'supported':
             continue
+        opt_out = disabled or ('Capability explicitly disabled in this selection.' if cap in row['disabled'] else None)
         if cap == 'memory_delivery':
             _observe_memory(repo, framework, platform, host, entry)
         else:
             deps = _REQUIRES.get(cap, ())
-            expected = infra._expected(repo, platform, framework, _flags(observed | {cap, *deps}))
-            requirements = _requirements(repo, platform, framework, cap, expected)
-            # A prerequisite can be present on a host with no event for the
-            # capability itself. Keep each required group distinguishable.
-            groups = [set(requirements)]
-            for dep in deps:
-                dependency = _requirements(repo, platform, framework, dep, expected)
-                groups.append(set(dependency))
-                requirements.update(dependency)
+            try:
+                expected = infra._expected(repo, platform, framework, _flags(observed | {cap, *deps}))
+                requirements = _requirements(repo, platform, framework, cap, expected)
+                # Keep each prerequisite distinct if this capability has no host event of its own.
+                groups = [set(requirements)]
+                for dep in deps:
+                    dependency = _requirements(repo, platform, framework, dep, expected)
+                    groups.append(set(dependency))
+                    requirements.update(dependency)
+            except infra.UnverifiedHookPath as exc:
+                entry.update(status='disabled' if opt_out else 'unknown', reason=opt_out or str(exc))
+                continue
             unavailable = infra._blocked_events(platform, requirements, host)
             unsupported = {event for event, reason in unavailable.items() if not reason.startswith(infra.UNVERIFIED)}
             applicable = requirements.keys() - unsupported
@@ -395,8 +402,8 @@ def _observe(repo, framework, platform, row, catalog):
                              reason='Missing exact definitions: ' + ', '.join(sorted(applicable - matched)))
             else:
                 entry.update(status='missing', configured=False, reason='No matching repository hook definitions found.')
-        if disabled or cap in row['disabled']:
-            entry.update(status='disabled', reason=disabled or 'Capability explicitly disabled in this selection.')
+        if opt_out:
+            entry.update(status='disabled', reason=opt_out)
 
 
 def _project_disabled(repo, platform, data, local):
@@ -460,7 +467,8 @@ def _inspect_selection(repo, framework, platform, row, inputs, *, codex_schema, 
     return result
 
 
-def _inventory(repo, framework, targets, disabled, *, codex_schema, allow_plan, independent=False):
+def _inventory(repo, framework, targets, disabled, *, codex_schema, allow_plan, independent=False,
+               protected_paths=()):
     catalog = capability_catalog()
     rows, inputs, pending = {}, {}, {}
     for platform in sorted(catalog.keys() | targets.keys() | disabled.keys()):
@@ -499,6 +507,11 @@ def _inventory(repo, framework, targets, disabled, *, codex_schema, allow_plan, 
                     risk = claude_load_risk(row, row['host_version'])
                     if risk and row['status'] in ('missing', 'configured'):
                         row.update(status='blocked', reason=risk, action='none', planned_files=[])
+                        change = None
+                    protected = sorted(set(row['planned_files']) & set(protected_paths))
+                    if protected:
+                        row.update(status='blocked', action='none', planned_files=[],
+                                   reason='Linked recovery protects tracked or non-local settings: ' + ', '.join(protected))
                         change = None
                     if allow_plan and row['status'] in ('missing', 'configured'):
                         row['eligible'] = row['requested']
@@ -557,13 +570,14 @@ def reconcile(
     repo_root: Path, framework_root: Path, targets: dict[str, list[str]], *,
     apply: bool = False, disabled: dict[str, list[str]] | None = None, codex_schema: bool = False,
     allow_plan: bool = True, expected_fingerprint: str | None = None, independent: bool = False,
-    before_write=None,
+    before_write=None, protected_paths=(), on_write_authorized=None,
 ) -> dict:
     """Reconcile explicit targets, optionally using Codex's offline CLI schema export."""
     repo, framework = repo_root.resolve(), framework_root.resolve()
     targets = {platform: list(caps) for platform, caps in targets.items()}
     disabled = {platform: list(caps) for platform, caps in (disabled or {}).items()}
-    inventory_options = {'codex_schema': codex_schema, 'allow_plan': allow_plan, 'independent': independent}
+    inventory_options = {'codex_schema': codex_schema, 'allow_plan': allow_plan,
+                         'independent': independent, 'protected_paths': protected_paths}
     rows, inputs, pending, fingerprint = _inventory(repo, framework, targets, disabled, **inventory_options)
     # A freshly inspected plan cannot supersede an already approved one.
     if apply and expected_fingerprint is not None and fingerprint != expected_fingerprint:
@@ -571,24 +585,26 @@ def reconcile(
     planned_files = sorted({path for row in rows.values() for path in row['planned_files']})
     changed_files = set()
 
-    def guard_write():
+    def guard_write(platform):
         if before_write is not None:
             before_write()
         # Recheck *after* a potentially blocking approval lookup. It cannot
         # authorize replacement of a file edited since the plan was built.
         if any(_signature(repo, rel) != signature for rel, signature in inputs.items()):
             raise ValueError('Platform configuration changed after inspection. Preview again.')
+        if on_write_authorized is not None:
+            on_write_authorized(platform)
 
     for platform, (host, options, updated) in pending.items() if apply else ():
         location = rows[platform]['location']
         try:
             if updated is not None:
-                guard_write()
+                guard_write(platform)
                 infra._write(repo / location, updated)
                 changed_files.add(location)
             config_options = {name: enabled for name, enabled in options.items() if name != 'enable_memory_delivery'}
             if config_options:
-                guard_write()
+                guard_write(platform)
                 outcome = infra._install_harness(repo, platform, framework, host, platform, config_options)
                 if outcome['status'] == 'blocked':
                     raise ValueError(outcome['message'])
@@ -599,7 +615,7 @@ def reconcile(
                 # opt-in file must still match its pre-install signature.
                 if location in changed_files:
                     inputs[location] = _signature(repo, location)
-                guard_write()
+                guard_write(platform)
                 outcome = infra._install_harness(repo, platform, framework, host, platform,
                                                 {'enable_memory_delivery': True})
                 if outcome['status'] == 'blocked':

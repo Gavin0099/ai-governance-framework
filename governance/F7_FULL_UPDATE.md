@@ -104,6 +104,30 @@ A missing base checkpoint after an interrupted base write requires reconciliatio
 of the affected files. No whole-tree resets. A completed base with unchanged
 identity and fingerprints can resume only the remaining runtime work.
 
+### Local configuration recovery in a linked worktree
+
+The same product entry can preview and reconcile local platform settings in
+an initialized linked worktree when its clean framework checkout, committed
+gitlink, index and selected revision agree. It requires tracked adapter files
+and an index without assume-unchanged or skip-worktree flags. The current authorization
+and opt-out rules still apply to each capability. An approved preview binds
+the exact worktree and settings. Re-run the same authorized invocation to
+recheck and fill any remaining gaps.
+
+Recovery only writes ignored, untracked platform settings in the current
+worktree. It reports tracked or non-ignored settings as protected and preserves
+settings that conflict with the expected installer definition. The preview
+shows the eligible local changes. Backups for those changes go in the linked
+worktree's private Git directory. Shared hooks, `core.hooksPath`, submodule
+initialization, pointer updates, trust, and Memory Delivery switches are
+outside of this operation.
+
+An apply result remains `partial` and exits nonzero because the shared F-7
+update requires a separately approved primary worktree or independent clone.
+The JSON `local_recovery` result distinguishes configured settings, remaining
+gaps and missing current authorization. Readback describes the worktree
+configuration. Use native observations to verify host loading and behavior.
+
 ### Using previously approved support at task time
 
 The trusted controller can supply observations and per-entrypoint tool
