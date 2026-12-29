@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -X utf8 -m pytest tests/test_f7_mission_entry.py tests/test_f7_platforms.py tests/test_f7_adoption_report.py -p no:cacheprovider -q --tb=short -k \"real_cli_scope or independent_mode_cannot or revocation_during or edit_during_authority or parent_lifecycle or unverified_schema_memory or known_load_conflict\"",
+  "exit_code": 0,
+  "started_at": "2026-12-29T10:18:29Z",
+  "finished_at": "2026-12-29T10:18:46Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "308557a417e46449d4f5a4d1ca64ce16fc416d79",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-g4-f7-308557a4.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 117,
+    "lines": 2,
+    "sha256": "11f1d3aac6b91a6e90cd95c99d2cfe9f031cd6a0042c6cd358c4d7eb105b1415"
+  }
+}
