@@ -3,12 +3,16 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict
+import errno
+from functools import partial
 from hashlib import sha256
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 from tempfile import mkdtemp
 
 from governance_tools import external_governance_submodule_updater as backend
@@ -717,6 +721,32 @@ def _run(args):
 
 def _emit(out, output_format):
     """Render one completed inspection without executing the update again."""
+    output = StringIO()
+    exit_code = _render(out, output_format, print=partial(print, file=output))
+    report = output.getvalue()
+    stream = sys.stdout
+    encoding = getattr(stream, "encoding", None)
+    buffer = getattr(stream, "buffer", None)
+    if encoding and buffer is not None:
+        try:
+            report.encode(encoding)
+        except UnicodeEncodeError:
+            # A redirected Windows stream can use a legacy code page. Write a
+            # complete UTF-8 report without reconfiguring stdout or replaying bytes.
+            remaining = memoryview(report.encode("utf-8"))
+            stream.flush()
+            while remaining:
+                written = buffer.write(remaining)
+                if written is None or written <= 0:
+                    raise BlockingIOError(errno.EAGAIN, "F-7 report output made no progress")
+                remaining = remaining[written:]
+            stream.flush()
+            return exit_code
+    stream.write(report)
+    return exit_code
+
+
+def _render(out, output_format, *, print):
     from governance_tools.f7_adoption_report import format_report
 
     if output_format == "json":

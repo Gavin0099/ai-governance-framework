@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B -m pytest -q --tb=short -p no:cacheprovider tests/test_f7_adoption.py tests/test_f7_adoption_report.py tests/test_f7_mission_entry.py",
+  "exit_code": 0,
+  "started_at": "2026-12-29T15:43:10Z",
+  "finished_at": "2026-12-29T15:45:24Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "5c761952cca13aefe25f664ab762e224d8b4e04c",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/adopt24-f7-5c761952cca13aefe25f664ab762e224d8b4e04c.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 195,
+    "lines": 3,
+    "sha256": "c4bcb7090f2ed9b0e2cce5d7f4581ed647cf64d2e869fe5dc277d0872fca9436"
+  }
+}
