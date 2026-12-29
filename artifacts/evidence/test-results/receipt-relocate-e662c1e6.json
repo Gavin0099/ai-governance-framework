@@ -1,0 +1,22 @@
+{
+  "receipt_schema": "test_evidence_receipt.v0.1",
+  "status": "report_only",
+  "command": "python -B -m pytest -q --tb=short -p no:cacheprovider tests/test_adoption_doctor_hooks.py tests/test_claude_hook_binding_visibility.py tests/test_f7_adoption.py tests/test_f7_adoption_report.py tests/test_f7_controller_targets.py tests/test_f7_full_update.py tests/test_f7_hook_safety.py tests/test_f7_linked_recovery.py tests/test_f7_mission_entry.py tests/test_f7_platforms.py tests/test_f7_relocate_worktree.py tests/test_hook_infra_installer.py tests/test_hook_infra_relocate.py",
+  "exit_code": 0,
+  "started_at": "2026-12-29T14:30:43Z",
+  "finished_at": "2026-12-29T14:45:20Z",
+  "runner": "governance_tools.test_evidence_receipt_writer",
+  "linked_commit": "e662c1e69a57b02cce18fa4a3d7209be2141063a",
+  "output_artifacts": [
+    "artifacts/evidence/test-results/receipt-relocate-e662c1e6.txt.gz"
+  ],
+  "cannot_claim": [
+    "semantic correctness of the tested behavior",
+    "receipt authenticity: every field is fabricatable by a direct writer"
+  ],
+  "raw_output": {
+    "bytes": 854,
+    "lines": 11,
+    "sha256": "2feb9a20fc08243af4ec9074fca1feb333a7ead7d1dae11c2b9164ce04810d06"
+  }
+}
