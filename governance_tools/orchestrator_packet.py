@@ -16,6 +16,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from governance_tools.composed_hook import _git_environment
+from governance_tools.dispatch_support import compile_implementation_support, implementation_support_by_stage
 from governance_tools.orchestrator_status import (
     TARGET,
     TIERS,
@@ -269,7 +270,8 @@ def materialize_packet(
     *, repo_root: Path, output_dir: Path, task_id: str, requirement: str, done: str,
     routes: list[dict], controller_thread_id: str, controller_invocation_id: str,
     allowed_paths: tuple[str, ...] = (), allowed_profiles: tuple[str, ...] = (),
-    expected_head: str | None = None,
+    expected_head: str | None = None, implementation_dispatch_support: dict | None = None,
+    controller_capabilities: dict | None = None,
 ) -> dict:
     """Write a new candidate Packet and Run State from an existing controller's plan.
 
@@ -314,12 +316,22 @@ def materialize_packet(
         f"- worktree: {json.dumps(str(repo), ensure_ascii=False)}\n- branch: {branch}\n- base_commit: {head}\n"
     )
     selected_paths = sorted({path for row in proposed for path in row["write_paths"]})
+    support = None
+    packet_ref = (output / "task-packet.md").relative_to(repo).as_posix()
+    if controller_capabilities is not None:
+        if implementation_dispatch_support is not None:
+            raise ValueError("dispatch support needs one controller source")
+        support = compile_implementation_support(controller_capabilities, packet_ref, proposed)
+    elif implementation_dispatch_support is not None:
+        stages = {route["stage"] for route in proposed if route["operation"] == "implement_patch"}
+        support = implementation_support_by_stage(implementation_dispatch_support, packet_ref, stages)
+    support_section = "" if support is None else "\n## dispatch_support\n\n" + _object_block(support)
     task_packet = _encode(
         "# Task Packet\n\n" + identity + "\n## product_requirement\n\n" + _object_block({"requirement": requirement})
         + f"\n## done_definition\n\nDONE = {done}\n\n## write_scope\n\n- loop_mode: {loop}\n- allowed_files: "
         + json.dumps(selected_paths, ensure_ascii=False)
         + "\n\n## forbidden_actions\n\n- commit\n- push\n- authorize or expand scope\n- run destructive actions\n"
-        + "\n## routing\n\n" + _object_block(routing)
+        + "\n## routing\n\n" + _object_block(routing) + support_section
     )
     run_state = _encode(
         "# Run State\n\n" + identity + f"- loop_mode: {loop}\n\n## current_stage\n\n"
@@ -360,6 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--requirement-file", required=True, type=Path)
     parser.add_argument("--plan-file", required=True, type=Path, help="JSON object with done and existing routing entries")
+    parser.add_argument("--controller-capabilities-file", type=Path,
+                        help="Controller-owned observations and per-entrypoint tool inventory for approved dispatch support")
     parser.add_argument("--controller-thread-id", required=True)
     parser.add_argument("--controller-invocation-id", required=True)
     parser.add_argument("--allow-path", action="append", default=[])
@@ -370,12 +384,17 @@ def main(argv: list[str] | None = None) -> int:
         plan = json.loads(_read_input(args.plan_file), object_pairs_hook=_unique_keys)
         if not isinstance(plan, dict) or plan.keys() != {"done", "routes"}:
             raise ValueError("planner input must supply done and routes")
+        capabilities = None
+        if args.controller_capabilities_file is not None:
+            capabilities = json.loads(_read_input(args.controller_capabilities_file), object_pairs_hook=_unique_keys)
+            if not isinstance(capabilities, dict):
+                raise ValueError("controller capabilities must contain observations and tool environments")
         result = materialize_packet(
             repo_root=args.repo_root, output_dir=args.output_dir, task_id=args.task_id,
             requirement=_read_input(args.requirement_file), done=plan["done"], routes=plan["routes"],
             controller_thread_id=args.controller_thread_id, controller_invocation_id=args.controller_invocation_id,
             allowed_paths=tuple(args.allow_path), allowed_profiles=tuple(args.allow_profile),
-            expected_head=args.expected_head,
+            expected_head=args.expected_head, controller_capabilities=capabilities,
         )
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(2, f"orchestrator packet: {error}\n")

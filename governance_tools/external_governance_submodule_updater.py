@@ -1989,6 +1989,7 @@ def update_governance_submodule(
     stage: bool = False,
     commit: bool = False,
     allow_detached_target_checkout: bool = False,
+    expected_target: str | None = None,
     commit_message: str = "chore(governance): update ai governance submodule",
 ) -> UpdateResult:
     repo = repo.resolve()
@@ -2070,6 +2071,8 @@ def update_governance_submodule(
             fetch_ref=fetch_ref,
             dry_run=dry_run,
         )
+        if expected_target is not None and target_head != expected_target:
+            raise SubmoduleUpdateError("upstream changed after preview; review the new target before applying")
         target_resolution = {
             "target_ref": target_ref,
             "fetch_remote": fetch_remote,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import hashlib
 from itertools import groupby
@@ -17,12 +18,13 @@ import sys
 from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 
 from governance_tools.composed_hook import _git_environment
-from governance_tools.model_select_dispatch import _NativeProcessTreeUnconfirmed, _run_bounded_codex, dispatch_task
+from governance_tools.dispatch_support import implementation_support_by_stage
+from governance_tools.model_select_dispatch import _NativeProcessTreeUnconfirmed, _run_bounded_codex, _unique_fields, dispatch_task
 from governance_tools.model_select_router import select_route
 from governance_tools.orchestrator_dispatch import _codex_sandbox_command, _git_root
 from governance_tools.orchestrator_native_work import _MAX_EVIDENCE_BYTES, request_patch, review_patch
 from governance_tools.orchestrator_status import (
-    TARGET, _dependencies, _json_block, _packet, _relative_parts, _route_key, _section, _section_match, _state_lock,
+    TARGET, _dependencies, _json_block, _json_block_match, _packet, _relative_parts, _route_key, _section, _section_match, _state_lock,
     advance, choose_route, repair_trigger,
 )
 from governance_tools.test_result_ingestor import classify_product_test_failure, ingest_node_junit, ingest_pytest_text
@@ -1022,13 +1024,50 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
         raise ValueError("unverified or stale repair acceptance")
 
 
+def _approved_dispatch_support(document):
+    headings = re.findall(r"^[ \t]*#{1,6}[ \t]*dispatch[-_ \t]+support\b[^\r\n]*",
+                          document, flags=re.MULTILINE | re.IGNORECASE)
+    if not headings:
+        return None
+    if len(headings) != 1 or not re.fullmatch(r"## dispatch_support[ \t]*", headings[0]):
+        raise ValueError("Task Packet requires exactly one canonical dispatch_support section")
+    section = _section_match(document, "dispatch_support")[1]
+    block = _json_block_match(section)
+    if block[0].strip() != section.strip():
+        raise ValueError("Task Packet dispatch_support must contain only its JSON block")
+    try:
+        value = json.loads(block[1], object_pairs_hook=_unique_fields)
+    except ValueError as exc:
+        raise ValueError("invalid or duplicate Task Packet dispatch_support JSON") from exc
+    if not isinstance(value, dict):
+        raise ValueError("Task Packet dispatch_support must be keyed by implementation stage")
+    return value
+
+
+def _packet_implementation_support(document, packet_ref, routes, explicit=None):
+    inline = _approved_dispatch_support(document)
+    if inline is not None and explicit is not None:
+        raise ValueError("dispatch support must come from one approved source")
+    supplied = inline if inline is not None else explicit
+    if supplied is None:
+        return {}
+    stages = {route["stage"] for route in routes.values() if route["operation"] == "implement_patch"}
+    return implementation_support_by_stage(supplied, packet_ref, stages)
+
+
 def advance_delivery(
     packet: Path, *, repo_root: Path, worktree: Path, expected_head: str,
     approved_packet_sha256: str, approved_paths: tuple[str, ...],
     approved_profiles: tuple[str, ...], test_files: tuple[str, ...], allow_repair: bool = False, o300=None,
     dispatch_guard=None, before_model=None, node: Path | None = None,
+    implementation_dispatch_support: Mapping[str, dict] | None = None,
 ) -> dict:
-    """Execute an approved packet using a controller-owned checkout and existing Run State."""
+    """Execute an approved packet using a controller-owned checkout and existing Run State.
+
+    Optional briefing support is keyed by implementation stage. Inline support
+    is read only after the exact packet bytes match the controller's approved
+    digest. The caller can also supply support separately for older packets.
+    """
     root, worktree = repo_root.resolve(strict=True), worktree.resolve(strict=True)
     packet = packet.absolute()
     if (packet.resolve(strict=True) != packet or not packet.is_relative_to(root / "memory")
@@ -1077,6 +1116,9 @@ def advance_delivery(
             _section_match(approved_document, "write_scope")[1].splitlines()):
         raise ValueError("packet write scope differs from its routes or exceeds the approved allowlist")
     routes = _validate_graph(routing, set(declared), allow_repair)
+    support_by_stage = _packet_implementation_support(
+        approved_document, packet.relative_to(root).as_posix(), routes, explicit=implementation_dispatch_support,
+    )
     state_file = packet.parent.joinpath(*_relative_parts(routing["run_state"]))
     git_exe = shutil.which("git")
     if not git_exe:
@@ -1293,6 +1335,8 @@ def advance_delivery(
                     # Delivery owns retries when each launch needs a fresh debit or admission check.
                     common["allow_same_tier_retry"] = False
                 if operation == "implement_patch":
+                    if route["stage"] in support_by_stage:
+                        common["dispatch_support"] = support_by_stage[route["stage"]]
                     if has_memory_delivery_opt_in(root, "codex"):
                         context = build_memory_delivery(root, task_paths=route["write_paths"])
                         record["memory_delivery"] = {"inject": context["inject"], "reason": context["reason"]}

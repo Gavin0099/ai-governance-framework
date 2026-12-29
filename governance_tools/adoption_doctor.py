@@ -1258,7 +1258,7 @@ def _vscode_harness(repo: Path, observations: dict | None = None) -> dict:
             "observed_runtime_platforms": platforms}
 
 
-def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_id: str | None = None, *, detected_versions: dict[str, str | None] | None = None) -> dict:
+def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_id: str | None = None, *, detected_versions: dict[str, str | None] | None = None, query_codex_trust: bool = True) -> dict:
     """Inspect hook configuration, local host capabilities, and historical evidence."""
     from governance_tools import codex_hook_trust_status, manage_agent_closeout, model_select_hooks
 
@@ -1427,7 +1427,9 @@ def diagnose_hooks(repo_root: Path, framework_root: Path | None = None, session_
     }
     trust_rows = []
     try:
-        trust = codex_hook_trust_status.inspect_codex_hook_trust(repo, timeout_seconds=2.0)
+        trust = codex_hook_trust_status.inspect_codex_hook_trust(
+            repo, timeout_seconds=2.0, **({} if query_codex_trust else {"query_server": False})
+        )
         if not isinstance(trust, dict) or not isinstance(trust.get("hooks"), list):
             raise ValueError("malformed trust result")
         rows = trust["hooks"]

@@ -333,6 +333,10 @@ def classify_repo(repo_root: Path, submodule_path: str = "ai-governance-framewor
         return "blocked"
     if _has_registered_submodule(repo_root, submodule_path):
         return "submodule_consumer"
+    if submodule_path == "ai-governance-framework" and (repo_root / ".gitmodules").is_file():
+        from governance_tools.external_governance_submodule_updater import _governance_submodule_paths_from_gitmodules
+        if _governance_submodule_paths_from_gitmodules(repo_root):
+            return "submodule_consumer"
     if (repo_root / "contract.yaml").is_file():
         return "external_contract_repo"
     if (repo_root / "governance" / "framework.lock.json").is_file() or (repo_root / "AGENTS.base.md").is_file():
@@ -989,6 +993,7 @@ def _run_f7_full_update(
     fetch_remote: str = "origin",
     fetch_ref: str = "main",
     codex_lifecycle: bool = False,
+    expected_target: str | None = None,
 ) -> F7Result:
     # First statement, deliberately. Once the updater fast-forwards, the tool's
     # own checkout may no longer be the one whose code is running.
@@ -1092,6 +1097,7 @@ def _run_f7_full_update(
             fetch_remote=fetch_remote,
             fetch_ref=fetch_ref,
             dry_run=not apply,
+            **({"expected_target": expected_target} if expected_target else {}),
             stage=False,
             commit=False,
         )
@@ -1264,6 +1270,7 @@ def run_f7_full_update(
     fetch_ref: str = "main",
     precheck_observer: Callable[[dict[str, Any]], None] | None = None,
     precheck_scratch_dir: Path | None = None,
+    expected_target: str | None = None,
     codex_lifecycle: bool = False,
 ) -> F7Result:
     """Report instruction compatibility before either backend can mutate the repo."""
@@ -1284,6 +1291,7 @@ def run_f7_full_update(
             )
 
             resolved_path = _resolve_submodule_path(repo_root, submodule_path)
+            submodule_path = resolved_path
             source = repo_root / resolved_path
             _require_initialized_git_checkout(source)
             selected_ref, _source = _resolve_target_head(
@@ -1321,6 +1329,7 @@ def run_f7_full_update(
         repo_root=repo_root, framework_root=framework_root, apply=apply,
         submodule_path=submodule_path, target_ref=target_ref,
         fetch_remote=fetch_remote, fetch_ref=fetch_ref, codex_lifecycle=codex_lifecycle,
+        **({"expected_target": expected_target} if expected_target else {}),
     )
     backend = result.details.get("submodule_backend", {})
     actual_target = backend.get("target_head") if isinstance(backend, dict) else None
@@ -1425,11 +1434,26 @@ def format_human(result: F7Result) -> str:
     return "\n".join(lines)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, runtime_authority=None) -> int:
     from governance_tools.consumer_upgrade_precheck import format_prediction
 
     parser = argparse.ArgumentParser(description="Run repo-role aware F-7 full update.")
-    parser.add_argument("--repo", required=True, type=Path)
+    parser.add_argument("--repo", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--request", action="append", help="Exact AGF product update or read-only status request")
+    mode.add_argument("--adopt-all", action="store_true", help="Reconcile all authorized targets after F-7")
+    mode.add_argument("--status", action="store_true", help="Inspect this worktree without fetching or installing")
+    parser.add_argument("--authorize", action="append", default=[], metavar="PLATFORM:CAP[,CAP]")
+    parser.add_argument("--disable", action="append", default=[], metavar="PLATFORM:CAP[,CAP]")
+    parser.add_argument("--independent-targets", action="store_true",
+                        help="Defer supported host prerequisite gaps within a directly authorized selection")
+    parser.add_argument("--approved-preview", type=Path, help="Operator-approved F-7 JSON preview; requires its independently supplied digest")
+    parser.add_argument("--approved-preview-sha256", help="Current controller authorization for exactly those preview bytes")
+    parser.add_argument("--init-missing", action="store_true", help="Initialize a verified, registered empty submodule")
+    parser.add_argument("--codex-hook-trust", action="store_true",
+                        help="With --status only: explicitly query the local Codex app server for hook trust")
+    parser.add_argument("--codex-schema", action="store_true", help="Inspect the local Codex CLI static hook schema")
+    parser.add_argument("--dispatch-audit", type=Path, help="Read-only assignment evidence")
     parser.add_argument("--framework-root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--submodule-path", default="ai-governance-framework")
     # A consumer whose authoritative framework remote is not `origin` had no way
@@ -1455,6 +1479,40 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="Install the existing Codex lifecycle hooks when applying F-7.")
     parser.add_argument("--format", choices=("human", "json"), default="human")
     args = parser.parse_args(argv)
+    if args.request:
+        # Explicit intent selection only. Never infer authorization from the request text.
+        if len(args.request) != 1:
+            parser.error("Specify one product request")
+        intent = args.request[0].strip().removesuffix("。")
+        if intent == "幫我更新最新版 AGF，導入所有適用功能":
+            if args.target_ref or args.fetch_ref != "main":
+                parser.error("Latest update cannot select a different revision")
+            args.adopt_all = args.apply = True
+        elif intent == "檢查這個 Repo 的 AGF 狀態":
+            if args.authorize or args.disable or args.init_missing or args.target_ref:
+                parser.error("Status request cannot carry installation or target choices")
+            args.status = True
+        else:
+            parser.error("Unknown product request. No update performed")
+    if args.codex_hook_trust and not args.status:
+        parser.error("--codex-hook-trust requires --status")
+    args.runtime_authority = runtime_authority
+    indirect = (args.approved_preview is not None or args.approved_preview_sha256 is not None
+                or runtime_authority is not None)
+    if args.independent_targets and (indirect or not args.adopt_all or not args.authorize or args.init_missing):
+        parser.error("--independent-targets needs direct --authorize in adoption mode without initialization")
+    if indirect and (not args.adopt_all or args.init_missing or args.authorize):
+        parser.error("An approved scope requires --adopt-all, without --authorize or --init-missing")
+    if args.status or args.adopt_all:
+        args.repo = args.repo or Path.cwd()
+        if args.status and args.apply:
+            parser.error("--status never permits --apply")
+        from governance_tools.f7_adoption import run
+        return run(args)
+    if args.authorize or args.disable or args.dispatch_audit or args.codex_schema or args.init_missing:
+        parser.error("adoption options require --adopt-all or --status")
+    if args.repo is None:
+        parser.error("--repo is required for the legacy interface")
 
     result = run_f7_full_update(
         repo_root=args.repo,
