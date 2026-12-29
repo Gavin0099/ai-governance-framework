@@ -426,6 +426,7 @@ def _dispatch(
     cwd: Path, prompt: str, *, tier: str, profile: str, task_kind: str,
     excluded_sessions: Collection[str], accept: Callable[[dict], str | dict], result_key: str,
     output_limit: int, timeout: int = _CODEX_TIMEOUT, allow_same_tier_retry: bool = True,
+    dispatch_support: Mapping | None = None,
 ) -> dict:
     if tier not in ("T2", "T3"):
         raise ValueError("native implementation and review require an approved T2 or T3 route")
@@ -447,12 +448,13 @@ def _dispatch(
         return True, None
 
     codex_home = os.environ.get("CODEX_HOME")
+    support_args = {} if dispatch_support is None else {"dispatch_support": dispatch_support}
     audit = dispatch_task(
         prompt, platform="codex", cwd=cwd, task_kind=task_kind, risk_level="L2" if tier == "T3" else None,
         requested_profile=profile, strict_profile=True, available_profiles=(profile,),
         codex_sessions_root=(cwd / codex_home / "sessions") if codex_home else None,
         acceptance_check=acceptance_check, max_escalations=0, codex_timeout=timeout,
-        allow_same_tier_retry=allow_same_tier_retry,
+        allow_same_tier_retry=allow_same_tier_retry, **support_args,
     )
     if audit["status"] == "COMPLETED" and accepted:
         return {"status": "COMPLETED", "reason": None, "audit": audit, **accepted}
@@ -468,8 +470,16 @@ def request_patch(
     *, cwd: Path, task_id: str, task: str, tier: str, profile: str,
     allowed_paths: Sequence[str], excluded_sessions: Collection[str] = (),
     exclusions: Sequence[str] = (), timeout: int = _CODEX_TIMEOUT, allow_same_tier_retry: bool = True,
+    dispatch_support: Mapping | None = None,
 ) -> dict:
     """Ask a fresh read-only Codex worker for a candidate patch to allowed files."""
+    support_args = {}
+    if dispatch_support is not None:
+        if (not isinstance(dispatch_support, Mapping) or dispatch_support.get("role") != "implementer"
+                or dispatch_support.get("native_responsibilities") or dispatch_support.get("resume")
+                or "restart_checkpoint" in dispatch_support):
+            raise ValueError("fresh read-only implementation requires controller-owned continuation")
+        support_args["dispatch_support"] = dispatch_support
     task_id = _bounded_text(task_id, "task identity", 128)
     paths = _text_values(allowed_paths, "approved paths")
     if (any("/".join(_relative_parts(path)) != path for path in paths)
@@ -539,7 +549,7 @@ def request_patch(
         cwd, prompt, tier=tier, profile=profile, task_kind="implementation",
         excluded_sessions=excluded_sessions, accept=accept,
         result_key="proposal", output_limit=_MAX_PATCH_BYTES * 2, timeout=timeout,
-        allow_same_tier_retry=allow_same_tier_retry,
+        allow_same_tier_retry=allow_same_tier_retry, **support_args,
     )
     proposal = result.pop("proposal")
     result.update({key: proposal[key] if proposal is not None else None

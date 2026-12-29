@@ -56,7 +56,8 @@ class Delivery:
         identity, routing = status._packet(document)
         if identity != task or routing.get("depends_on_merged") or status._mission_grant_mode(document):
             return False
-        delivery._validate_graph(routing, {self.path}, True)
+        routes = delivery._validate_graph(routing, {self.path}, True)
+        delivery._packet_implementation_support(document, self.packet.relative_to(repo).as_posix(), routes)
         state = delivery._read_state(self.packet.parent.joinpath(*status._relative_parts(routing["run_state"])))
         if (state["main"]["thread_id"] != session or state.get("dispatches")
                 or state.get("advance") or _git_root(self.worktree) != self.worktree

@@ -44,6 +44,7 @@ from tempfile import TemporaryFile
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from governance_tools.dispatch_support import mark_support_applied, read_dispatch_support, support_for_route
 from governance_tools.model_select_router import (
     ACCOUNT_MODES,
     COPILOT_FUSION_PROFILES,
@@ -2035,7 +2036,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   antigravity_conversations_root=None, vscode_profiles=None, codex_timeout=None,
                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS, tool_grant=None, allowed_commands=(),
                   allow_code_execution=False, invocation_source="operator", dry_run=False,
-                  allow_same_tier_retry=True) -> dict:
+                  allow_same_tier_retry=True, dispatch_support=None) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -2051,10 +2052,15 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     VS Code uses explicitly configured tier profiles and an Agent Host.
     An unconfirmed turn stops further dispatch for that task. Scoped read
     only processes supplied text, even when a native operator executor exists.
+    An operator may supply Task Packet briefing support with approved capability
+    observations. The support can revise the briefing sent to an existing
+    route. It never grants executor rights or changes route selection.
     """
     tool_grant, allowed_commands, execution_mode = _execution_request(
         tool_grant, allowed_commands, allow_code_execution, invocation_source)
     scoped_read = tool_grant == "read"
+    if dispatch_support is not None and invocation_source != "operator":
+        raise ValueError("agent dispatch reserves operator briefing support")
     filesystem_overrides = (cwd, codex_sessions_root, copilot_state_root, antigravity_conversations_root)
     operator_inputs = (executor, acceptance_check, deterministic_cmd, codex_timeout, *filesystem_overrides)
     if invocation_source == "agent" and (
@@ -2095,10 +2101,23 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                          strict_profile=strict_profile, available_profiles=available_profiles,
                          policy_path=policy_path, account_mode=account_mode, vscode_profiles=vscode_profiles)
     attempts, escalations, same_tier_retries = [], 0, 0
+    support_audit = None
+    support_task_kind = None
+    if dispatch_support is not None:
+        dispatch_support = read_dispatch_support(dispatch_support)
+        support_audit = {
+            "task_packet_ref": dispatch_support["task_packet_ref"],
+            "enabled": dispatch_support["enabled"], "decisions": [],
+        }
+        if task_kind is not None:
+            support_task_kind = re.sub(r"[-\s]+", "_", task_kind.strip().casefold())
 
     def audit(*args, **kwargs):
-        return _audit(*args, same_tier_retry_count=same_tier_retries, tool_grant=tool_grant,
-                      allowed_commands=allowed_commands, execution_mode=execution_mode, **kwargs)
+        result = _audit(*args, same_tier_retry_count=same_tier_retries, tool_grant=tool_grant,
+                        allowed_commands=allowed_commands, execution_mode=execution_mode, **kwargs)
+        if support_audit is not None:
+            result["dispatch_support"] = support_audit
+        return result
 
     attempt_task = task_description
     while True:
@@ -2118,12 +2137,24 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
             scoped_config = _scoped_read_config(platform)
             if scoped_config is None or route["effective_profile"] not in scoped_config["profiles"]:
                 return audit("HOLD", tier, reason, route, attempts, escalations, "native_isolation_unavailable")
+        fusion = platform == "copilot" and route["effective_profile"] in COPILOT_FUSION_PROFILES
+        if fusion and executor is not None and not dry_run:
+            return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_fusion_native_required")
+
+        support_decision = None
+        prompt = attempt_task
+        if dispatch_support is not None:
+            support_decision, support_hold, briefing = support_for_route(
+                dispatch_support, route, support_task_kind, injected=executor is not None,
+                scoped_read=scoped_read, dry_run=dry_run,
+            )
+            support_audit["decisions"].append(support_decision)
+            if support_hold:
+                return audit("HOLD", tier, reason, route, attempts, escalations, support_hold)
+            if briefing is not None:
+                prompt = f"{attempt_task}\n\n{briefing}"
         if dry_run:
             return audit("DRY_RUN", tier, reason, route, attempts, escalations)
-
-        fusion = platform == "copilot" and route["effective_profile"] in COPILOT_FUSION_PROFILES
-        if fusion and executor is not None:
-            return audit("HOLD", tier, reason, route, attempts, escalations, "copilot_fusion_native_required")
 
         if scoped_read:
             execute = partial(_scoped_read_executor, proof=scoped_config, timeout_seconds=timeout_seconds)
@@ -2133,9 +2164,11 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                 _live_executor, codex_sessions_root=codex_sessions_root, copilot_state_root=copilot_state_root,
                 antigravity_conversations_root=antigravity_conversations_root, **executor_limits)
             execution_cwd = str(Path.cwd() if cwd is None else cwd)
-        attempt = _attempt(route, attempt_task, execution_cwd, deterministic_cmd, execute, acceptance_check,
+        attempt = _attempt(route, prompt, execution_cwd, deterministic_cmd, execute, acceptance_check,
                            require_model=fusion or scoped_read or (strict_profile and requested_profile is not None),
                            scoped_read=scoped_read)
+        if support_decision is not None:
+            mark_support_applied(support_decision, prompt, attempt, len(attempts), acceptance_check is not None)
         attempts.append(attempt)
         attempt_task = task_description
         if not attempt["accepted"]:
@@ -2226,6 +2259,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--copilot-state-root", type=Path)
     parser.add_argument("--vscode-profile", dest="vscode_profiles", action="append", metavar="TIER=MODEL")
     parser.add_argument("--require-output-text", help="VS Code acceptance requires this literal text in the verified reply")
+    parser.add_argument("--dispatch-support", type=Path, metavar="JSON",
+                        help="operator-supplied Task Packet briefing support")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--max-escalations", type=int, default=2)
@@ -2249,15 +2284,25 @@ def main(argv: list[str] | None = None) -> int:
     required_text = args.pop("require_output_text")
     patterns, accept_cmd = args.pop("accept_pattern"), args.pop("accept_cmd_json")
     format_patterns = args.pop("format_pattern")
+    support_path = args.pop("dispatch_support")
     try:
         if args["invocation_source"] == "agent" and (
-            out is not None or patterns or format_patterns or accept_cmd is not None or required_text is not None
+            support_path is not None or out is not None or patterns or format_patterns
+            or accept_cmd is not None or required_text is not None
             or args["deterministic_cmd"] is not None
             or any(args.get(name) is not None for name in _AGENT_FILESYSTEM_INPUTS)
         ):
             raise ValueError("agent dispatch reserves operator commands, acceptance and filesystem arguments")
         if args["policy_path"] is None:
             args["policy_path"] = DEFAULT_POLICY_PATH
+        if support_path is not None:
+            try:
+                support = json.loads(support_path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
+            except ValueError as exc:
+                raise ValueError("invalid dispatch support JSON") from exc
+            if not isinstance(support, Mapping):
+                raise ValueError("dispatch support JSON must be an object")
+            args["dispatch_support"] = support
         command = json.loads(accept_cmd) if accept_cmd is not None else None
         cli_check = cli_acceptance_check(patterns, command, format_patterns=format_patterns, cwd=args["cwd"],
                                          timeout_seconds=args["timeout_seconds"])

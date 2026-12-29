@@ -207,6 +207,14 @@ python -B <framework>/governance_tools/prepare_closeout_candidate.py --consumer-
 
 Details: `AGENTS.base.md`, Session Closeout Obligation.
 
+## AGF product update and status
+
+For an owner's「幫我更新最新版 AGF，導入所有適用功能」pass that text to
+the trusted target's `governance_tools/f7_full_update.py --request` from the
+product. Use active controller grants or the approved preview per
+`governance/F7_FULL_UPDATE.md`. For「檢查這個 Repo 的 AGF 狀態」use `--status`.
+Never infer grants from text or receipts.
+
 ## Governance Contract Output (MANDATORY)
 
 The rules in the region below are projected verbatim from the canonical source
