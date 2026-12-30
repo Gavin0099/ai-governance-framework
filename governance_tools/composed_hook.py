@@ -52,11 +52,14 @@ def _regular_source(repo: Path, relative: str) -> bytes:
 def _committed_source(repo: Path, relative: str) -> bytes:
     """HEAD, index and worktree must agree; a dirty declaration is not authority."""
     work = _regular_source(repo, relative)
+    root = repo.resolve()
+    # The scrubbed environment drops any inherited Windows ownership exception.
+    git = ["git", "--no-replace-objects", "-c", f"safe.directory={root.as_posix()}", "-C", str(root)]
     # Blob bytes alone cannot distinguish a committed symlink from a script.
     for args in (("ls-tree", "-z", "HEAD", "--", relative),
                  ("ls-files", "--stage", "-z", "--", relative)):
         entry = subprocess.run(
-            ["git", "--no-replace-objects", "-C", str(repo), *args],
+            [*git, *args],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
             env=_git_environment(),
         )
@@ -67,7 +70,7 @@ def _committed_source(repo: Path, relative: str) -> bytes:
             raise CompositionError(f"composition source must be regular in HEAD and index: {relative}")
     for revision in ("HEAD:", ":"):
         result = subprocess.run(
-            ["git", "--no-replace-objects", "-C", str(repo), "show", revision + relative],
+            [*git, "show", revision + relative],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
             env=_git_environment(),
         )

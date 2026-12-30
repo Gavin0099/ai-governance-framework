@@ -118,6 +118,59 @@ def test_declaration_must_be_committed_and_unchanged(layout, kind):
     assert not (repo / ".git/hooks/pre-push").exists()
 
 
+@pytest.mark.parametrize("state", ["clean", "untracked", "symlink", "missing", "dirty", "directory"])
+def test_committed_source_scopes_safe_directory_to_verified_repo(layout, monkeypatch, state):
+    repo, _ = layout
+    relative = composition.GATE
+    source = repo / relative
+    committed = git(repo, "show", f"HEAD:{relative}")
+    if state == "untracked":
+        git(repo, "rm", "--cached", relative)
+    elif state == "symlink":
+        blob = git(repo, "rev-parse", f"HEAD:{relative}").strip().decode("ascii")
+        git(repo, "update-index", "--cacheinfo", f"120000,{blob},{relative}")
+    elif state in ("missing", "directory"):
+        source.unlink()
+        if state == "directory":
+            source.mkdir()
+    elif state == "dirty":
+        source.write_bytes(committed + b"# dirty\n")
+
+    actual_run = subprocess.run
+    commands = []
+    monkeypatch.setenv("GIT_DIR", str(repo / "wrong.git"))
+
+    def run_with_ownership_check(command, *, env, **kwargs):
+        assert {key for key in env if key.upper().startswith("GIT_")} == {"GIT_GRAFT_FILE"}
+        commands.append(command)
+        return actual_run(command, env={**env, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}, **kwargs)
+
+    monkeypatch.setattr(composition.subprocess, "run", run_with_ownership_check)
+    if state == "clean":
+        assert composition._committed_source(repo, relative) == committed
+        assert len(commands) == 4
+    elif state == "missing":
+        with pytest.raises(FileNotFoundError):
+            composition._committed_source(repo, relative)
+        assert commands == []
+    else:
+        errors = {
+            "untracked": "regular in HEAD and index",
+            "symlink": "regular in HEAD and index",
+            "dirty": "uncommitted or dirty",
+            "directory": "regular in-repo file",
+        }
+        with pytest.raises(composition.CompositionError, match=errors[state]):
+            composition._committed_source(repo, relative)
+        assert bool(commands) == (state != "directory")
+
+    for command in commands:
+        assert command.count("-c") == 1
+        config = command.index("-c") + 1
+        assert command[config] == f"safe.directory={repo.resolve().as_posix()}"
+        assert "--no-replace-objects" in command
+
+
 def test_removed_declaration_cannot_downgrade_installed_composition(layout):
     repo, framework = layout
     assert install(repo, framework).ok
