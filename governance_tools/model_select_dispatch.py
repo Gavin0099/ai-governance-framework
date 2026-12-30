@@ -1936,7 +1936,10 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
         model, usage = None, dict.fromkeys(_USAGE_ALIASES)
         if route["platform"] == "vscode" and route["tier"] != "T0":
             attempt["dispatch_uncertain"] = True
-    if (require_codex_effort and not attempt.get("telemetry_error")
+    # Native Codex reports model evidence or a telemetry error. Operator test
+    # executors may omit evidence, and failed exits keep their own classification.
+    if (rc == 0 and require_codex_effort and (scoped_read or "model_evidence" in attempt)
+            and not attempt.get("telemetry_error")
             and _model_matches("codex", route["effective_profile"], model)):
         evidence = attempt.get("model_evidence")
         observed = evidence.get("observed_efforts") if isinstance(evidence, Mapping) else None
