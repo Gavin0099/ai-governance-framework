@@ -64,6 +64,17 @@ def test_pending_is_not_success_and_identical_polls_stay_quiet(observe, capsys):
         "attempt 2 nonterminal", "attempt 2 completed success jobs=0"]
 
 
+def test_ship30_shaped_quiet_watch_replay(observe, capsys):
+    samples = [observation()] * 103 + [observation("completed", "success")]
+    code, log = observe(samples, deadline=104 * 5)
+    assert code == 0
+    assert len(log) == 104
+    assert capsys.readouterr().out.splitlines() == [
+        "attempt 1 in_progress", "unchanged for three polls: attempt 1 in_progress",
+        "attempt 1 completed success jobs=0",
+    ]
+
+
 @pytest.mark.parametrize("sample,code", [
     (observation("completed", "failure"), 1), (observation("completed", "cancelled"), 1),
     (observation("completed", "skipped"), 1), (observation("completed", ""), 2),
