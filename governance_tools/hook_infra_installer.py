@@ -229,7 +229,7 @@ def _invokes_script(handler, scripts):
         # References in user commands, arguments or backup filenames are retained.
         normalized = command.replace('\\', '/')
         if key == 'powershell':
-            match = re.match(r"^python (?:'((?:''|[^'\n])*)'|([^\s]+))(?=\s|$)", normalized)
+            match = re.match(r"^python3? (?:'((?:''|[^'\n])*)'|([^\s]+))(?=\s|$)", normalized)
             if not match:
                 continue
             segment = next(part for part in match.groups() if part is not None)
@@ -238,7 +238,7 @@ def _invokes_script(handler, scripts):
                 tokens = shlex.split(normalized)
             except ValueError:
                 continue
-            if len(tokens) < 2 or tokens[0] != 'python':
+            if len(tokens) < 2 or tokens[0] not in ('python', 'python3'):
                 continue
             segment = tokens[1]
         if any(segment == script or segment.endswith('/' + script) for script in scripts):
@@ -304,16 +304,17 @@ def _command(repo, framework, platform, script, args):
     literal_args = [path, *args]
     shell_sensitive = any(re.search(r'[\x24`"\\]', arg) for arg in literal_args)
     windows = {}
+    python = 'python' if os.name == 'nt' else 'python3'
     if platform == 'claude' and rel is not None:
-        bash = 'python "$CLAUDE_PROJECT_DIR"/' + shlex.quote(rel)
+        bash = f'{python} "$CLAUDE_PROJECT_DIR"/' + shlex.quote(rel)
     elif platform == 'copilot':
-        bash = 'python ' + shlex.quote(rel if rel is not None else path)
+        bash = f'{python} ' + shlex.quote(rel if rel is not None else path)
     else:
         if platform == 'antigravity' and os.name == 'nt' and (
             shell_sensitive or any('%' in arg or '!' in arg for arg in literal_args)
         ):
             raise UnverifiedHookPath('Antigravity Windows hook shell is unverified for this literal path.')
-        bash = 'python ' + (shlex.quote(path) if shell_sensitive else _cmd_quote(path))
+        bash = f'{python} ' + (shlex.quote(path) if shell_sensitive else _cmd_quote(path))
         if shell_sensitive and platform == 'codex':
             from runtime_hooks.adapters.codex.session_start import encode_powershell
 

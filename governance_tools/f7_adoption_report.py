@@ -400,7 +400,8 @@ def build_report(repo: Path, framework: Path, platforms: dict, *, audit: dict | 
                         _dict(prior.get(name)), goal_source)
         for name, (_, doctor_name) in _HOSTS.items()
     }
-    if include_codex_trust or query_codex_trust:
+    codex_parser_blocked = rows["codex"]["configuration_reason"] == f7_platforms.CODEX_TOML_UNAVAILABLE
+    if (include_codex_trust or query_codex_trust) and not codex_parser_blocked:
         trust = _codex_trust_projection(repo, query_server=query_codex_trust)
         rows["codex"].update(hook_trust=trust, trusted_or_loaded=trust["status"])
     unclassified = sorted(set(configured) - set(rows))

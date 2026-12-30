@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -280,6 +281,7 @@ def test_wrong_command_or_partial_is_stale(roots, mutation):
 
 def test_in_repo_framework_paths(roots):
     repo, _ = roots
+    python = 'python' if os.name == 'nt' else 'python3'
     framework = repo / 'framework'
     for script in h.SCRIPTS:
         path = framework / script
@@ -290,20 +292,43 @@ def test_in_repo_framework_paths(roots):
         config = json.loads((repo / h.LOCATIONS[platform]).read_text(encoding='utf-8'))
         handler = config['hooks']['PreToolUse'][0]['hooks'][0] if platform == 'claude' else config['hooks']['preToolUse'][0]
         if platform == 'claude':
-            assert handler['command'].startswith('python "$CLAUDE_PROJECT_DIR"/framework/')
+            assert handler['command'].startswith(f'{python} "$CLAUDE_PROJECT_DIR"/framework/')
         else:
-            assert handler['bash'].startswith('python framework/')
+            assert handler['bash'].startswith(f'{python} framework/')
             assert handler['powershell'].startswith('python framework/')
         assert h.verify(repo, platform, framework)['installed']
 
 
 def test_cross_platform_quoting(roots):
     repo, framework = roots
+    python = 'python' if os.name == 'nt' else 'python3'
     assert h._ps_quote('c#') == "'c#'"
     assert h._ps_quote("space and ' quote") == "'space and '' quote'"
     for platform in ('claude', 'vscode', 'antigravity'):
         handler = h._command(repo, framework, platform, h.TOOL, [])
-        assert handler['command'] == 'python "' + (framework / h.TOOL).resolve().as_posix() + '"'
+        assert handler['command'] == f'{python} "' + (framework / h.TOOL).resolve().as_posix() + '"'
+
+
+@pytest.mark.parametrize(('os_name', 'python'), [('nt', 'python'), ('posix', 'python3')])
+def test_portable_hook_commands_use_shell_interpreters(tmp_path, monkeypatch, os_name, python):
+    monkeypatch.setattr(h, 'os', SimpleNamespace(name=os_name))
+    root = tmp_path.resolve()
+    framework = root / 'framework'
+    claude = h._command(root, framework, 'claude', h.TOOL, [])
+    copilot = h._command(root, framework, 'copilot', h.TOOL, [])
+    script = f'framework/{h.TOOL}'
+    assert claude['command'] == f'{python} "$CLAUDE_PROJECT_DIR"/{script}'
+    assert copilot['bash'] == f'{python} {script}'
+    assert copilot['powershell'] == f'python {script}'
+    assert h._invokes_script(claude, (h.TOOL,)) and h._invokes_script(copilot, (h.TOOL,))
+
+
+@pytest.mark.parametrize('field', ['command', 'bash', 'powershell'])
+@pytest.mark.parametrize('python', ['python', 'python3'])
+def test_python_hook_recognition_requires_the_exact_script(field, python):
+    assert h._invokes_script({field: f"{python} '{h.TOOL}'"}, (h.TOOL,))
+    assert not h._invokes_script({field: f"{python} '{h.TOOL}.backup'"}, (h.TOOL,))
+    assert not h._invokes_script({field: f"echo {python} '{h.TOOL}'"}, (h.TOOL,))
 
 
 def test_antigravity_disabled_empty_named_hook_is_stale(roots):
@@ -386,10 +411,11 @@ def test_codex_preserves_existing_hooks_and_commands(roots):
         'PreCompact': (h.LIFE, 'pre_compact', ''),
     }
     for event, (script, name, extra) in expected.items():
+        python = 'python' if os.name == 'nt' else 'python3'
         group = config['hooks'][event][-1]
         assert group == {'matcher': '*', 'hooks': [{
             'type': 'command',
-            'command': 'python "' + (framework / script).resolve().as_posix() + '" --platform codex --event ' + name + extra,
+            'command': f'{python} "' + (framework / script).resolve().as_posix() + '" --platform codex --event ' + name + extra,
             'timeout': 10,
         }]}
     verification = h.verify(repo, 'codex', framework)

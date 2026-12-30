@@ -20,7 +20,7 @@ from governance_tools import f7_full_update as f7
 from governance_tools import hook_installer as hooks
 from governance_tools import hook_infra_installer as infra
 from governance_tools.f7_hook_safety import hook_conflicts
-from governance_tools.f7_platforms import capability_catalog, reconcile
+from governance_tools.f7_platforms import CODEX_TOML_UNAVAILABLE, capability_catalog, reconcile
 from governance_tools.pre_push_installation_integrity import effective_hooks_dir
 
 _ERROR = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
@@ -558,6 +558,11 @@ def _execute(args, out):
                                         and Path(_git(framework, "rev-parse", "--show-toplevel")).resolve() == framework)
         out["f7_summary"] = f7._governance_maturity_stage(repo, framework)
         return
+    codex_parser_block = ("codex" in targets
+                          and preview["platforms"]["codex"]["reason"] == CODEX_TOML_UNAVAILABLE)
+    if codex_parser_block and (not args.apply or set(targets) == {"codex"}):
+        out["f7_summary"] = f7._governance_maturity_stage(repo, framework)
+        raise ValueError(CODEX_TOML_UNAVAILABLE)
     if linked:
         _recover_linked(args, out, repo, path, framework, identity, selected, sources, targets,
                         options, preview, approved, recheck_grants)
@@ -628,7 +633,12 @@ def _execute(args, out):
             raise ValueError("Product worktree or index changed during the base update")
         if path and _source(repo, path, args.fetch_remote) != sources:
             raise ValueError("Source changed during base update")
+        # A preview can describe the same revision as current while the last
+        # apply still has incomplete base stages.
+        framework_status = (state.get("framework_status", f7.NOT_VERIFIED) if base_current
+                            else out["f7"]["f7_final_status"])
         record = dict(identity=after, base_files=_base_files(saved), base_ok=True,
+                      framework_status=framework_status,
                       targets=targets, disabled=disabled)
         # Save the successful base checkpoint before optional writes, so re-entry
         # can inspect the remaining differences without rewriting a dirty lock.
@@ -652,7 +662,7 @@ def _execute(args, out):
         out["changed"] = [key for key, value in _snapshot(repo, paths).items() if snapshot[key] != value]
         if path and identity["revision"] != after["revision"]:
             out["changed"].append(path)
-        out["framework_status"] = out["f7"]["f7_final_status"]
+        out["framework_status"] = framework_status
         if out["framework_status"] not in {"completed", "full_update_completed", "already_current", "updated"}:
             out["status"] = "partial"
 

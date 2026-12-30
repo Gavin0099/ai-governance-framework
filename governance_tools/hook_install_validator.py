@@ -272,7 +272,13 @@ def _cli_hook_matches_template(entry: dict, expected: dict) -> bool:
     shell_key = "powershell" if sys.platform == "win32" else "bash"
     absent = object()
     expected_command = expected.get(shell_key, expected.get("command"))
-    if not isinstance(expected_command, str) or entry.get(shell_key, entry.get("command")) != expected_command:
+    if not isinstance(expected_command, str):
+        return False
+    commands = {expected_command}
+    if shell_key == "bash" and expected_command.startswith("python "):
+        commands.add("python3 " + expected_command.removeprefix("python "))
+    actual = entry.get(shell_key, entry.get("command"))
+    if not isinstance(actual, str) or actual not in commands:
         return False
     # exec is a different way to select the executable. The template uses shell commands.
     fields = ("exec", "cwd", "type", "timeoutSec", "timeout")

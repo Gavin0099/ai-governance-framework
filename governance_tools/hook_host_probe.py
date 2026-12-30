@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -44,21 +45,37 @@ def _binary(platform):
     override = os.environ.get(platform.upper() + "_BINARY")
     if override:
         return shutil.which(override)
+    names = (name + ".exe", name + ".cmd", name + ".bat", name) if os.name == "nt" else (name,)
+    for executable in names:
+        if binary := shutil.which(executable):
+            return binary
+
     if os.name == "nt":
-        for suffix in (".exe", ".cmd", ".bat"):
-            binary = shutil.which(name + suffix)
-            if binary:
+        appdata = os.environ.get("APPDATA")
+        directories = [Path(appdata) / "npm"] if appdata and Path(appdata).is_absolute() else []
+    else:
+        directories = [Path.home() / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+        if platform == "vscode" and sys.platform == "darwin":
+            directories.append(Path("/Applications/Visual Studio Code.app/Contents/Resources/app/bin"))
+    for directory in directories:
+        for executable in names:
+            if binary := shutil.which(str(directory / executable)):
                 return binary
-    binary = shutil.which(name)
-    if binary or platform != "claude":
-        return binary
-    # Claude Code may be installed only as a VS Code extension.
+
+    layouts = {"claude": ("anthropic.claude-code-*", "resources/native-binary"),
+               "codex": ("openai.chatgpt-*", "bin/*")}
+    if platform not in layouts:
+        return None
+    extension, layout = layouts[platform]
     directory = Path.home() / ".vscode/extensions"
-    paths = [*directory.glob("anthropic.claude-code-*/resources/native-binary/claude.exe"),
-             *directory.glob("anthropic.claude-code-*/resources/native-binary/claude")]
-    candidates = [(parse_version(path.parents[2].name), path) for path in paths if path.is_file()]
-    candidates = [(version[0], str(path)) for version, path in candidates if version]
-    return max(candidates, default=((), None))[1]
+    candidates = []
+    extension_names = (name + ".exe", name) if os.name == "nt" else (name,)
+    for executable in extension_names:
+        for path in directory.glob(f"{extension}/{layout}/{executable}"):
+            version = parse_version(path.parents[2].name)
+            if version and path.is_file() and os.access(path, os.X_OK):
+                candidates.append((version[0], version[1] is None, str(path)))
+    return max(candidates)[2] if candidates else None
 
 
 def _run(binary, *arguments, cwd):

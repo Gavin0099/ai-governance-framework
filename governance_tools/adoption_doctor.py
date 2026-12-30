@@ -978,7 +978,7 @@ def _extended_installation(repo, framework, platform, path, events):
                             continue
                         for field, command in zip(command_fields, commands):
                             args = _hook_command_tokens(field, command)
-                            if len(args) < 2 or args[0] != "python":
+                            if len(args) < 2 or args[0] not in ("python", "python3"):
                                 valid = False
                                 continue
                             script_arg = args[1].strip("'").replace("''", "'")
@@ -1049,11 +1049,11 @@ def _hook_command_tokens(field, command):
         return []
     command = command.replace(chr(92), "/")
     if field == "powershell":
-        match = re.fullmatch(r"python (?:'((?:''|[^'])*)'|(\S+))(.*)", command)
+        match = re.fullmatch(r"(python3?) (?:'((?:''|[^'])*)'|(\S+))(.*)", command)
         if not match:
             return []
-        script = match[1].replace("''", "'") if match[1] is not None else match[2]
-        return ["python", script, *shlex.split(match[3])]
+        script = match[2].replace("''", "'") if match[2] is not None else match[3]
+        return [match[1], script, *shlex.split(match[4])]
     return shlex.split(command)
 
 
