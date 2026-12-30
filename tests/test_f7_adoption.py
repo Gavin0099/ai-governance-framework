@@ -9,6 +9,7 @@ import pytest
 
 from governance_tools import f7_adoption as a
 from governance_tools import f7_adoption_report as report
+from governance_tools import f7_platforms as platforms
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -245,6 +246,58 @@ def test_status_rejects_apply_without_writes(product):
     assert not (repo / ".git/agf-adoption.json").exists()
 
 
+@pytest.fixture
+def no_toml_parser(monkeypatch):
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    monkeypatch.setitem(sys.modules, "tomli", None)
+    parser = platforms._load_toml_parser()
+    assert parser is None
+    monkeypatch.setattr(platforms, "_tomllib", parser)
+
+
+def test_tomli_backport_is_used_when_stdlib_parser_is_missing(monkeypatch):
+    backport = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    monkeypatch.setitem(sys.modules, "tomli", backport)
+    assert platforms._load_toml_parser() is backport
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_status_without_toml_parser_keeps_other_platforms_visible(product, no_toml_parser, capsys, present):
+    repo, _, calls = product
+    if present:
+        config = repo / ".codex/config.toml"
+        config.parent.mkdir()
+        config.write_text("[features]\nhooks = true\n", encoding="utf-8")
+    assert a.f7.main(["--repo", str(repo), "--status", "--format", "json"]) == 0
+    body = json.loads(capsys.readouterr().out)
+    assert body["status"] == "local_only"
+    row = body["report"]["platforms"]["codex"]
+    assert row["configuration_status"] == ("blocked" if present else "not_requested")
+    if present:
+        assert "Install tomli or use Python 3.11+" in row["configuration_reason"]
+        assert not row["observed_configured"] and "hook_trust" not in row
+    assert body["catalog"]["claude"]["tool_hooks"]["supported"]
+    assert calls == [] and not (repo / ".git/agf-adoption.json").exists()
+
+
+@pytest.mark.parametrize("flags", [[], ["--apply"]], ids=["preview", "apply"])
+def test_adopt_codex_without_toml_parser_fails_closed(product, no_toml_parser, capsys, flags):
+    repo, _, calls = product
+    config = repo / ".codex/config.toml"
+    config.parent.mkdir()
+    config.write_text("[features]\nhooks = true\n", encoding="utf-8")
+    before = config.read_bytes()
+    assert a.f7.main(["--repo", str(repo), "--adopt-all", "--authorize", "codex:tool_hooks",
+                      "--format", "json", *flags]) == 1
+    body = json.loads(capsys.readouterr().out)
+    codex = body["preview"]["platforms"]["codex"]
+    assert codex["status"] == "blocked" and "tomli" in codex["reason"]
+    assert codex["write_goals"] == [] and body["write_targets"] == {}
+    assert config.read_bytes() == before and not (config.parent / "hooks.json").exists()
+    assert calls == [] and not (repo / ".git/agf-adoption.json").exists()
+
+
 def test_initialization_requires_exact_approved_url(product):
     repo, args, calls = product
     path = "additional/ai-governance-framework"
@@ -289,12 +342,69 @@ def test_correct_hooks_do_not_upgrade_incomplete_framework_status(product, monke
 
     def partial(**kwargs):
         result = original(**kwargs)
-        result.f7_final_status = "partially_updated"
+        if kwargs.get("apply"):
+            result.f7_final_status = "partially_updated"
         return result
     monkeypatch.setattr(a.f7, "run_f7_full_update", partial)
     assert a.run(args) == 1
     body = json.loads(capsys.readouterr().out)
     assert body["status"] == "partial" and body["configuration"]["complete"] is True
+    assert a.run(args) == 1
+    repeat = json.loads(capsys.readouterr().out)
+    assert repeat["base_reused"] and repeat["changed"] == []
+    assert repeat["framework_status"] == "partially_updated" and repeat["status"] == "partial"
+    assert calls.count("apply") == 1
+
+
+def test_legacy_partial_exit_hands_off_to_current_adoption(product, monkeypatch, capsys):
+    repo, _, calls = product
+    rev = a._git(ROOT, "rev-parse", "HEAD")
+    path = "ai-governance-framework"
+    original = a.f7.run_f7_full_update
+
+    def legacy_partial(**kwargs):
+        return a.f7.F7Result(True, "apply", str(repo), "submodule_consumer", "partially_updated",
+                             stages={"framework_pointer": "updated"})
+
+    monkeypatch.setattr(a.f7, "run_f7_full_update", legacy_partial)
+    cli = ["--repo", str(repo), "--framework-root", str(ROOT), "--format", "json"]
+    assert a.f7.main([*cli, "--apply"]) == 0
+    legacy = capsys.readouterr()
+    assert json.loads(legacy.out)["f7_final_status"] == "partially_updated"
+    assert "Legacy F-7 apply reported a partial update" in legacy.err
+    assert not (repo / ".git/agf-adoption.json").exists()
+
+    # Model the reviewed legacy pin. Actual runtime reconciliation and
+    # checkpoint persistence are exercised against this on-disk product.
+    monkeypatch.setattr(a, "_locate", lambda args: (repo, path, ROOT))
+    monkeypatch.setattr(a, "_select", lambda *args: (rev, "fixture", None))
+    monkeypatch.setattr(a, "_source", lambda *args: None)
+    monkeypatch.setattr(a, "_pinned_revision", lambda root, module, target: (root, module, target) == (repo, path, rev))
+    monkeypatch.setattr(a.backend, "_require_clean_nested", lambda checkout: None)
+
+    def aligned_backend(**kwargs):
+        result = original(**kwargs)
+        result.details["submodule_backend"] = {"target_head": rev}
+        result.stages["framework_pointer"] = "already_current"
+        return result
+
+    monkeypatch.setattr(a.f7, "run_f7_full_update", aligned_backend)
+    assert a.f7.main([*cli, "--status"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["status"] == "local_only" and status["local_pin_matches"]
+    assert not status["configuration"]["complete"]
+
+    adopt = [*cli, "--adopt-all", "--authorize", "claude:tool_hooks"]
+    assert a.f7.main(adopt) == 0
+    assert json.loads(capsys.readouterr().out)["f7"]["stages"]["framework_pointer"] == "already_current"
+    code = a.f7.main([*adopt, "--apply"])
+    applied = json.loads(capsys.readouterr().out)
+    assert code == 0, (applied.get("error"), applied.get("report_error"), applied.get("common_gaps"))
+    assert applied["status"] == "configured" and path not in applied["changed"]
+    assert a.f7.main([*adopt, "--apply"]) == 0
+    repeated = json.loads(capsys.readouterr().out)
+    assert repeated["base_reused"] and repeated["changed"] == []
+    assert calls.count("apply") == 1
 
 
 def test_no_catalog_no_write(product, capsys):

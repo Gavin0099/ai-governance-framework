@@ -20,7 +20,7 @@ from governance_tools import f7_full_update as f7
 from governance_tools import hook_installer as hooks
 from governance_tools import hook_infra_installer as infra
 from governance_tools.f7_hook_safety import hook_conflicts
-from governance_tools.f7_platforms import capability_catalog, reconcile
+from governance_tools.f7_platforms import CODEX_TOML_UNAVAILABLE, capability_catalog, reconcile
 from governance_tools.pre_push_installation_integrity import effective_hooks_dir
 
 _ERROR = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
@@ -548,7 +548,12 @@ def _execute(args, out):
         options["allow_plan"] = False
     if getattr(args, "codex_schema", False):
         options["codex_schema"] = True
-    preview = reconcile(repo, framework, targets, **options)
+    preview_options = options
+    if path and not linked and not args.status and identity["revision"] != selected:
+        # The selected updater already has the target adapters. Bind commands
+        # to the consumer path, then verify there after the base fast-forward.
+        preview_options = {**options, "adapter_root": tool}
+    preview = reconcile(repo, framework, targets, **preview_options)
     out["preview"] = preview
     out["configuration"] = preview
     if args.status:
@@ -558,6 +563,11 @@ def _execute(args, out):
                                         and Path(_git(framework, "rev-parse", "--show-toplevel")).resolve() == framework)
         out["f7_summary"] = f7._governance_maturity_stage(repo, framework)
         return
+    codex_parser_block = ("codex" in targets
+                          and preview["platforms"]["codex"]["reason"] == CODEX_TOML_UNAVAILABLE)
+    if codex_parser_block and (not args.apply or set(targets) == {"codex"}):
+        out["f7_summary"] = f7._governance_maturity_stage(repo, framework)
+        raise ValueError(CODEX_TOML_UNAVAILABLE)
     if linked:
         _recover_linked(args, out, repo, path, framework, identity, selected, sources, targets,
                         options, preview, approved, recheck_grants)
@@ -577,20 +587,32 @@ def _execute(args, out):
     out["base_reused"] = base_current
     if args.apply and not targets:
         out["authorization_note"] = "No optional runtime capabilities authorized; base surfaces only."
-    plan = f7.run_f7_full_update(**kwargs)
-    out["f7"] = asdict(plan)
+    resume_submodule = bool(path and base_current)
+    plan = None
+    if resume_submodule:
+        # A new base preflight would treat the checkpoint's own unstaged
+        # gitlink and instruction changes as foreign work.
+        out["framework_status"] = state.get("framework_status", f7.NOT_VERIFIED)
+        out["f7_summary"] = f7._governance_maturity_stage(repo, framework)
+    else:
+        plan = f7.run_f7_full_update(**kwargs)
+        out["f7"] = asdict(plan)
+    base_blocked = plan is not None and (not plan.ok or plan.f7_final_status == f7.BLOCKED)
     out["conflicts"] = hook_conflicts(repo, framework)
+    if args.apply and path and not base_blocked and plan is not None:
+        if plan.details.get("submodule_backend", {}).get("target_head") != selected:
+            raise ValueError("Target changed during preview")
+    if path and not base_blocked and not resume_submodule and not _pinned_revision(repo, path, identity["revision"]):
+        raise ValueError("The framework checkout must match the committed gitlink or a verified F-7 checkpoint")
     if not args.apply:
-        out["status"] = "preview" if plan.ok and plan.f7_final_status != f7.BLOCKED else "blocked"
+        out["status"] = "blocked" if base_blocked else "preview"
         return
     if not path and args.target_ref:
         raise ValueError("External contract updates require the approved framework checkout")
     if out["conflicts"]:
         raise ValueError("; ".join(out["conflicts"]))
-    if not plan.ok or plan.f7_final_status == f7.BLOCKED:
+    if base_blocked:
         raise ValueError("; ".join(plan.errors) or "F-7 preflight blocked")
-    if path and plan.details.get("submodule_backend", {}).get("target_head") != selected:
-        raise ValueError("Target changed during preview")
     if f7._has_staged_changes(repo):
         raise ValueError("Existing staged work is protected")
     if not base_current:
@@ -602,8 +624,10 @@ def _execute(args, out):
             raise ValueError(f"Preserve existing managed changes before applying: {dirty}")
     with _exclusive(state_file.parent):
         recheck_grants()
+        if resume_submodule and _select(repo, framework, path, args)[0] != selected:
+            raise ValueError("Target changed during preview")
         _check_base(repo, framework, paths, hook_dir, identity, snapshot, path, args, sources)
-        if preview["fingerprint"] != reconcile(repo, framework, targets, **options)["fingerprint"]:
+        if preview["fingerprint"] != reconcile(repo, framework, targets, **preview_options)["fingerprint"]:
             raise ValueError("Platform inputs changed after preview")
         if _read(state_file) != state:
             raise ValueError("A different F-7 run finished during preview")
@@ -628,7 +652,12 @@ def _execute(args, out):
             raise ValueError("Product worktree or index changed during the base update")
         if path and _source(repo, path, args.fetch_remote) != sources:
             raise ValueError("Source changed during base update")
+        # A preview can describe the same revision as current while the last
+        # apply still has incomplete base stages.
+        framework_status = (state.get("framework_status", f7.NOT_VERIFIED) if base_current
+                            else out["f7"]["f7_final_status"])
         record = dict(identity=after, base_files=_base_files(saved), base_ok=True,
+                      framework_status=framework_status,
                       targets=targets, disabled=disabled)
         # Save the successful base checkpoint before optional writes, so re-entry
         # can inspect the remaining differences without rewriting a dirty lock.
@@ -652,7 +681,7 @@ def _execute(args, out):
         out["changed"] = [key for key, value in _snapshot(repo, paths).items() if snapshot[key] != value]
         if path and identity["revision"] != after["revision"]:
             out["changed"].append(path)
-        out["framework_status"] = out["f7"]["f7_final_status"]
+        out["framework_status"] = framework_status
         if out["framework_status"] not in {"completed", "full_update_completed", "already_current", "updated"}:
             out["status"] = "partial"
 

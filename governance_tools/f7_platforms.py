@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import stat
 import subprocess
-import tomllib
 
 from governance_tools import hook_infra_installer as infra
 
@@ -21,6 +20,24 @@ _REQUIRES = {
     'post_compact': ('lifecycle_ext',),
 }
 _READ_ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
+CODEX_TOML_UNAVAILABLE = (
+    'Cannot safely inspect .codex/config.toml without tomllib or tomli. '
+    'Install tomli or use Python 3.11+.'
+)
+
+
+def _load_toml_parser():
+    try:
+        import tomllib
+    except ImportError:
+        try:
+            import tomli as tomllib
+        except ImportError:
+            return None
+    return tomllib
+
+
+_tomllib = _load_toml_parser()
 
 
 def _flags(enabled):
@@ -89,12 +106,38 @@ def _requirements(repo, platform, framework, cap, expected):
     return {event: expected[event] for event in after if after[event] != before.get(event)}
 
 
-def _matches(platform, event, entry, handler, expected):
+def _matches(platform, event, entry, handler, expected, *, legacy_python=False):
     if expected is None:
         return False
     if infra._grouped(platform, event):
-        return entry.get('matcher') == expected.get('matcher') and handler == expected['hooks'][0]
+        if entry.get('matcher') != expected.get('matcher'):
+            return False
+        expected = expected['hooks'][0]
+    if legacy_python:
+        expected = {
+            key: 'python ' + value.removeprefix('python3 ')
+            if key in ('command', 'bash') and isinstance(value, str) and value.startswith('python3 ') else value
+            for key, value in expected.items()
+        }
     return handler == expected
+
+
+def _codex_disabled(repo, inputs):
+    config = '.codex/config.toml'
+    inputs[config] = _signature(repo, config)
+    if inputs[config] is None:
+        return None
+    if _tomllib is None:
+        raise ValueError(CODEX_TOML_UNAVAILABLE)
+    features = _tomllib.loads((repo / config).read_text(encoding='utf-8')).get('features', {})
+    if not isinstance(features, dict):
+        raise ValueError('Codex features must be a table.')
+    for key in ('hooks', 'codex_hooks'):
+        if key in features and type(features[key]) is not bool:
+            raise ValueError(f'Codex feature {key} must be a boolean.')
+    if any(features.get(key) is False for key in ('hooks', 'codex_hooks')):
+        return 'Codex hooks are disabled in .codex/config.toml.'
+    return None
 
 
 def _install_options(enabled):
@@ -103,11 +146,8 @@ def _install_options(enabled):
 
 def _other_copilot_events(repo, path, platform, inputs):
     alternate = 'vscode' if platform == 'copilot' else 'copilot'
-    candidates = set(path.parent.glob('*.json')) | {infra._path(repo, alternate)}
     events = set()
-    for other in sorted(candidates - {path}):
-        if other.name.startswith('.'):
-            continue
+    for other in infra._other_copilot_configs(path, alternate):
         data = _config(repo, other.relative_to(repo).as_posix(), alternate, inputs)
         events.update(event.casefold() for _, event, _, _ in infra._entries(data, alternate))
     return events
@@ -126,7 +166,7 @@ def _has_batch(data, local):
     return any('PostToolBatch' in config.get('hooks', {}) for config in (data, local))
 
 
-def _inspect(repo, framework, platform, row, inputs, *, codex_schema):
+def _inspect(repo, framework, platform, row, inputs, *, codex_schema, adapter_root):
     path = infra._path(repo, platform)
     data = _config(repo, row['location'], platform, inputs)
     requested = set(row['requested'])
@@ -139,15 +179,6 @@ def _inspect(repo, framework, platform, row, inputs, *, codex_schema):
             return 'blocked', 'Managed hooks are also defined in .claude/settings.local.json.', None
     if platform == 'antigravity' and data.get(infra.ANTIGRAVITY_HOOK_NAME, {}).get('enabled') is False:
         return 'disabled', 'The Antigravity managed hook group is disabled.', None
-    if platform == 'codex':
-        config = '.codex/config.toml'
-        inputs[config] = _signature(repo, config)
-        if inputs[config] is not None:
-            features = tomllib.loads((repo / config).read_text(encoding='utf-8')).get('features', {})
-            if not isinstance(features, dict):
-                raise ValueError('Codex features must be a table.')
-            if any(features.get(key) is False for key in ('hooks', 'codex_hooks')):
-                return 'disabled', 'Codex hooks are disabled in .codex/config.toml.', None
     if platform == 'copilot' and 'version' in data and (type(data['version']) is not int or data['version'] != 1):
         return 'blocked', 'Unsupported existing Copilot hook configuration version.', None
 
@@ -200,12 +231,24 @@ def _inspect(repo, framework, platform, row, inputs, *, codex_schema):
                 deferred[cap] = row['event_gaps'][cap]
 
     found = {}
+    previous_root = None
     for name, event, entry, handler in infra._entries(data, platform):
         key = infra._config_key(event, handler)
         if (platform == 'antigravity' and name != infra.ANTIGRAVITY_HOOK_NAME) or key in found:
             return 'blocked', f'A managed-looking hook is duplicated or in an unexpected source: {event}.', None
-        if not _matches(platform, event, entry, handler, old_expected.get(key)):
-            return 'blocked', f'Existing hook differs from the installer-owned definition: {event}.', None
+        if not (_matches(platform, event, entry, handler, old_expected.get(key))
+                or _matches(platform, event, entry, handler, old_expected.get(key), legacy_python=True)):
+            roots = infra._stale_binding(repo, framework, platform, handler) if key in wanted else None
+            if roots is None or (previous_root is not None and roots[0] != previous_root):
+                return 'blocked', f'Existing hook differs from the installer-owned definition: {event}.', None
+            old_repo, old_framework = roots
+            old_definition = infra._expected(
+                old_repo, platform, old_framework, _flags(observed), resolve_paths=False,
+            ).get(key)
+            if not (_matches(platform, event, entry, handler, old_definition)
+                    or _matches(platform, event, entry, handler, old_definition, legacy_python=True)):
+                return 'blocked', f'Existing hook differs from the installer-owned definition: {event}.', None
+            previous_root = old_repo
         found[key] = (event, entry, handler)
     row['observed_events'] = sorted(found)
     for dependency in requires - requested:
@@ -222,7 +265,7 @@ def _inspect(repo, framework, platform, row, inputs, *, codex_schema):
 
     for event, definition in wanted.items():
         scripts = [script for script in infra.SCRIPTS if script in json.dumps(definition).replace('\\\\', '/')]
-        missing = [script for script in scripts if not (framework / script).is_file()]
+        missing = [script for script in scripts if not (adapter_root / script).is_file()]
         if missing:
             row['event_gaps'][event] = 'Missing adapter scripts: ' + ', '.join(missing)
     if combined & {'claude_worktree_cleanup'} and not infra._has_claude_worktree_remover(data):
@@ -313,7 +356,7 @@ def _applicable_events(row):
     return set(row['events']) - row['unsupported_events'].keys()
 
 
-def _observe(repo, framework, platform, row, catalog):
+def _observe(repo, framework, platform, row, catalog, *, codex_disabled=None, codex_error=None):
     """Assess on-disk bindings without turning observations into authorization."""
     capabilities = row['capabilities'] = {
         cap: dict(classification=decl['classification'], status='unknown' if decl['supported'] else decl['classification'],
@@ -324,13 +367,18 @@ def _observe(repo, framework, platform, row, catalog):
     }
     capabilities['memory_delivery']['opt_in'] = None
     host = {'version': row.get('host_version'), 'events': row.get('host_events')}
+    if codex_error:
+        for entry in capabilities.values():
+            if entry['classification'] == 'supported':
+                entry.update(status='blocked', reason=codex_error)
+        return
     try:
         inputs = {}
         data = _config(repo, row['location'], platform, inputs)
         local = _config(repo, '.claude/settings.local.json', platform, inputs) if platform == 'claude' else {}
         if platform == 'claude':
             row['claude_batch_present'] = _has_batch(data, local)
-        disabled = _project_disabled(repo, platform, data, local)
+        disabled = codex_disabled if platform == 'codex' else _project_disabled(platform, data, local)
         if platform == 'copilot' and 'version' in data and (type(data['version']) is not int or data['version'] != 1):
             raise ValueError('Unsupported existing Copilot hook configuration version.')
         foreign = _other_copilot_events(repo, repo / row['location'], platform, inputs) if platform in ('copilot', 'vscode') else set()
@@ -406,18 +454,12 @@ def _observe(repo, framework, platform, row, catalog):
             entry.update(status='disabled', reason=opt_out)
 
 
-def _project_disabled(repo, platform, data, local):
+def _project_disabled(platform, data, local):
     if platform == 'claude':
         if data.get('disableAllHooks') is True or local.get('disableAllHooks') is True:
             return 'Claude hooks are disabled in repository settings.'
     if platform == 'antigravity' and data.get(infra.ANTIGRAVITY_HOOK_NAME, {}).get('enabled') is False:
         return 'The Antigravity managed hook group is disabled.'
-    if platform == 'codex' and _signature(repo, '.codex/config.toml') is not None:
-        features = tomllib.loads((repo / '.codex/config.toml').read_text(encoding='utf-8')).get('features', {})
-        if not isinstance(features, dict):
-            raise ValueError('Codex features must be a table.')
-        if any(features.get(key) is False for key in ('hooks', 'codex_hooks')):
-            return 'Codex hooks are disabled in .codex/config.toml.'
     return None
 
 
@@ -442,9 +484,11 @@ def _observe_memory(repo, framework, platform, host, entry):
         entry.update(status='unknown', configured=None, reason=str(exc))
 
 
-def _inspect_selection(repo, framework, platform, row, inputs, *, codex_schema, independent):
+def _inspect_selection(repo, framework, platform, row, inputs, *, codex_schema, independent, adapter_root):
     original = deepcopy(row)
-    status, reason, change = _inspect(repo, framework, platform, row, inputs, codex_schema=codex_schema)
+    status, reason, change = _inspect(
+        repo, framework, platform, row, inputs, codex_schema=codex_schema, adapter_root=adapter_root,
+    )
     gaps = row.pop('separable_gaps', {})
     if not independent or not gaps:
         return status, reason, change
@@ -454,7 +498,9 @@ def _inspect_selection(repo, framework, platform, row, inputs, *, codex_schema, 
     # Build a new plan from scratch. The combined plan is never written.
     original.update(requested=remaining, missing=remaining.copy())
     prior = dict(inputs)
-    result = _inspect(repo, framework, platform, original, inputs, codex_schema=codex_schema)
+    result = _inspect(
+        repo, framework, platform, original, inputs, codex_schema=codex_schema, adapter_root=adapter_root,
+    )
     if (inputs != prior or original['host_version'] != row['host_version']
             or original['host_events'] != row['host_events']):
         raise ValueError('Platform inputs changed during independent planning.')
@@ -468,9 +514,15 @@ def _inspect_selection(repo, framework, platform, row, inputs, *, codex_schema, 
 
 
 def _inventory(repo, framework, targets, disabled, *, codex_schema, allow_plan, independent=False,
-               protected_paths=()):
+               protected_paths=(), adapter_root=None):
+    adapter_root = framework if adapter_root is None else adapter_root
     catalog = capability_catalog()
     rows, inputs, pending = {}, {}, {}
+    codex_disabled = codex_error = None
+    try:
+        codex_disabled = _codex_disabled(repo, inputs)
+    except _READ_ERRORS as exc:
+        codex_error = str(exc)
     for platform in sorted(catalog.keys() | targets.keys() | disabled.keys()):
         requested = sorted(set(targets.get(platform, ())))
         disabled_caps = sorted(set(disabled.get(platform, ())))
@@ -489,6 +541,10 @@ def _inventory(repo, framework, targets, disabled, *, codex_schema, allow_plan, 
         }
         if platform not in catalog or (set(requested) | set(disabled_caps)) - set(infra.CAPS):
             row.update(status='blocked', reason='Unknown platform or capability in the target inventory.')
+        elif platform == 'codex' and codex_error:
+            row.update(status='blocked', reason=codex_error)
+        elif platform == 'codex' and codex_disabled:
+            row.update(status='disabled', reason=codex_disabled)
         elif disabled_selection and not selected:
             row.update(status='disabled', reason='A requested capability is explicitly disabled.')
         elif selected:
@@ -499,7 +555,8 @@ def _inventory(repo, framework, targets, disabled, *, codex_schema, allow_plan, 
             else:
                 try:
                     row['status'], row['reason'], change = _inspect_selection(
-                        repo, framework, platform, row, inputs, codex_schema=codex_schema, independent=independent,
+                        repo, framework, platform, row, inputs, codex_schema=codex_schema,
+                        independent=independent, adapter_root=adapter_root,
                     )
                 except _READ_ERRORS as exc:
                     row.update(status='blocked', reason=str(exc))
@@ -541,7 +598,8 @@ def _inventory(repo, framework, targets, disabled, *, codex_schema, allow_plan, 
     fingerprint = hashlib.sha256(json.dumps([rows, inputs], sort_keys=True).encode()).hexdigest()
     for platform, row in rows.items():
         if platform in catalog:
-            _observe(repo, framework, platform, row, catalog[platform])
+            options = dict(codex_disabled=codex_disabled, codex_error=codex_error) if platform == 'codex' else {}
+            _observe(repo, framework, platform, row, catalog[platform], **options)
             for cap, reason in row.get('deferred_targets', {}).items():
                 row['capabilities'][cap].update(reason=reason, eligible=False)
     return rows, inputs, pending, fingerprint
@@ -570,14 +628,17 @@ def reconcile(
     repo_root: Path, framework_root: Path, targets: dict[str, list[str]], *,
     apply: bool = False, disabled: dict[str, list[str]] | None = None, codex_schema: bool = False,
     allow_plan: bool = True, expected_fingerprint: str | None = None, independent: bool = False,
-    before_write=None, protected_paths=(), on_write_authorized=None,
+    before_write=None, protected_paths=(), on_write_authorized=None, adapter_root: Path | None = None,
 ) -> dict:
-    """Reconcile explicit targets, optionally using Codex's offline CLI schema export."""
+    """Plan against target adapters while keeping command paths bound to this worktree."""
     repo, framework = repo_root.resolve(), framework_root.resolve()
+    if apply and adapter_root is not None:
+        raise ValueError('Apply requires adapters in the installed framework checkout.')
     targets = {platform: list(caps) for platform, caps in targets.items()}
     disabled = {platform: list(caps) for platform, caps in (disabled or {}).items()}
     inventory_options = {'codex_schema': codex_schema, 'allow_plan': allow_plan,
-                         'independent': independent, 'protected_paths': protected_paths}
+                         'independent': independent, 'protected_paths': protected_paths,
+                         'adapter_root': adapter_root}
     rows, inputs, pending, fingerprint = _inventory(repo, framework, targets, disabled, **inventory_options)
     # A freshly inspected plan cannot supersede an already approved one.
     if apply and expected_fingerprint is not None and fingerprint != expected_fingerprint:
@@ -636,7 +697,9 @@ def reconcile(
                 rows[platform] = _readback_result(rows[platform], checked[platform])
     return {
         'complete': any(row['requested'] for row in rows.values()) and all(
-            row['status'] in {'configured', 'not_requested'} for row in rows.values()
+            row['status'] in {'configured', 'not_requested'}
+            or (platform == 'codex' and not row['requested'] and row['status'] in {'disabled', 'blocked'})
+            for platform, row in rows.items()
         ),
         'platforms': rows, 'planned_files': planned_files, 'changed_files': sorted(changed_files),
         'fingerprint': fingerprint,
