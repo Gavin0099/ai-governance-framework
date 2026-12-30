@@ -334,7 +334,8 @@ def _host_row(row: dict, observed: dict, host: dict, compatibility: dict, catalo
         "unsupported_events": unsupported,
         "unverified_events": {name: reason for name, reason in event_gaps.items() if reason.startswith("UNVERIFIED: ")},
         "host": {"status": host_state, "version": version, "source": source,
-                 "compatibility": _text(compatibility.get("status"))},
+                 "compatibility": _text(compatibility.get("status")),
+                 "entrypoints": host.get("entrypoints", [])},
         "installed": installed, "trusted_or_loaded": trust, "triggered": "UNKNOWN", "executed": "UNKNOWN",
         "delivered": "UNKNOWN", "effective": "UNKNOWN",
         "next_owner": next_owner, "next_action": next_action,
@@ -457,6 +458,13 @@ def format_report(report: dict) -> list[str]:
         configured_names = "、".join(row["observed_configured"]) or "待查"
         lines.append(f"{title} （{host}）　已配置 {configured_names}，信任或載入 {_STATUS_ZH[row['trusted_or_loaded']]}，"
                      f"實際生效 {_STATUS_ZH[row['effective']]}")
+        entrypoints = row["host"].get("entrypoints", [])
+        for entry in entrypoints:
+            if len(entrypoints) == 1 and entry["executed"]:
+                continue
+            state = "已執行版本探測" if entry["executed"] else "僅靜態發現"
+            version = entry["version"] or "版本未知"
+            lines.append(f"  宿主入口　{entry['id']} / {entry['source']} / {version}（{state}）")
         if row.get("native_load_risk"):
             lines.append("  載入風險　" + row["native_load_risk"])
         trust = row.get("hook_trust")

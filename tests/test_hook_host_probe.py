@@ -24,8 +24,11 @@ def test_codex_non_path_extension_prefers_highest_version_without_disclosing_pat
     result = probe.probe_host('codex')
     assert (result['source'], result['version'], result['events']) == (name, '0.180.0', None)
     assert result['entrypoints'] == [
-        {'source': name, 'source_kind': 'vscode_extension', 'version': '0.180.0'},
-    ] * 2
+        {'id': 'openai.chatgpt-0.12.0:1', 'source': name, 'source_kind': 'vscode_extension',
+         'version': '0.180.0', 'executed': True},
+        {'id': 'openai.chatgpt-0.9.0:2', 'source': name, 'source_kind': 'vscode_extension',
+         'version': '0.9.0', 'executed': False},
+    ]
 
 
 def test_binary_checks_standard_location_after_path_and_preserves_override(tmp_path, monkeypatch):
@@ -36,10 +39,11 @@ def test_binary_checks_standard_location_after_path_and_preserves_override(tmp_p
     monkeypatch.setattr(probe.shutil, 'which', lambda name: name if name == str(binary) else None)
     assert next(probe._binary_candidates('codex')) == (str(binary), 'known_dir')
     monkeypatch.setenv('CODEX_BINARY', 'explicit-missing')
-    monkeypatch.setattr(probe, '_run', lambda *args, **kwargs: 'codex 0.180.0')
+    monkeypatch.setattr(probe, '_run', lambda *args, **kwargs: pytest.fail('missing override must not fall back'))
     assert probe.probe_host('codex') == {
         'source': None, 'version': None, 'events': None,
-        'entrypoints': [{'source': binary.name, 'source_kind': 'known_dir', 'version': '0.180.0'}],
+        'entrypoints': [{'id': 'known_dir:1', 'source': binary.name, 'source_kind': 'known_dir',
+                         'version': None, 'executed': False}],
     }
 
 
@@ -47,7 +51,7 @@ def test_binary_checks_standard_location_after_path_and_preserves_override(tmp_p
     ('claude', 'anthropic.claude-code-{version}/resources/native-binary', '2.1.201', '2.1.55'),
     ('codex', 'openai.chatgpt-{version}/bin/host', '0.180.0', '0.171.0'),
 ])
-def test_path_and_vscode_extension_are_attributed_separately(
+def test_only_primary_path_binary_runs_with_secondary_path_and_extension(
         tmp_path, monkeypatch, platform, layout, cli_version, extension_version):
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     monkeypatch.delenv(platform.upper() + '_BINARY', raising=False)
@@ -55,22 +59,33 @@ def test_path_and_vscode_extension_are_attributed_separately(
     known_directory = 'npm' if os.name == 'nt' else '.local/bin'
     monkeypatch.setenv('APPDATA', str(tmp_path))
     cli = tmp_path / known_directory / name
+    secondary_cli = tmp_path / 'another-path-directory' / name
+    monkeypatch.setattr(probe.os, 'get_exec_path', lambda: [str(secondary_cli.parent)])
     extension = tmp_path / '.vscode/extensions' / layout.format(version=extension_version) / name
     extension.parent.mkdir(parents=True)
     extension.write_bytes(b'fixture')
     extension.chmod(0o755)
     # PATH and the standard directory find the same CLI, which appears once.
-    monkeypatch.setattr(probe.shutil, 'which', lambda candidate: str(cli) if candidate in (name, str(cli)) else None)
-    versions = {str(cli): cli_version, str(extension): extension_version}
-    monkeypatch.setattr(probe, '_run', lambda binary, *_args, **_kw: versions[binary])
+    binaries = {name: str(cli), str(cli): str(cli), str(secondary_cli): str(secondary_cli)}
+    monkeypatch.setattr(probe.shutil, 'which', binaries.get)
+    calls = []
+
+    def run(binary, *args, cwd):
+        calls.append((binary, args))
+        return cli_version
+
+    monkeypatch.setattr(probe, '_run', run)
 
     assert probe.probe_host(platform) == {
         'source': name, 'version': cli_version, 'events': None,
         'entrypoints': [
-            {'source': name, 'source_kind': 'path', 'version': cli_version},
-            {'source': name, 'source_kind': 'vscode_extension', 'version': extension_version},
+            {'id': 'path:1', 'source': name, 'source_kind': 'path', 'version': cli_version, 'executed': True},
+            {'id': 'path:2', 'source': name, 'source_kind': 'path', 'version': None, 'executed': False},
+            {'id': f'{extension.parents[2].name}:3', 'source': name, 'source_kind': 'vscode_extension',
+             'version': extension_version, 'executed': False},
         ],
     }
+    assert calls == [(str(cli), ('--version',))]
 
 
 @pytest.mark.parametrize(('version', 'expected'), [
@@ -102,7 +117,8 @@ def test_codex_preview_reports_only_names_in_its_local_schema(monkeypatch):
     monkeypatch.setattr(probe, '_run', run)
     assert probe.probe_host('codex', native_events=True) == {
         'source': 'codex', 'version': '0.171.0-alpha.13', 'events': {'PreToolUse', 'Interrupt'},
-        'entrypoints': [{'source': 'codex', 'source_kind': 'path', 'version': '0.171.0-alpha.13'}],
+        'entrypoints': [{'id': 'path:1', 'source': 'codex', 'source_kind': 'path',
+                         'version': '0.171.0-alpha.13', 'executed': True}],
     }
 
 
@@ -117,5 +133,6 @@ def test_a_schema_timeout_keeps_the_version_but_no_capability_claim(monkeypatch)
     monkeypatch.setattr(probe, '_run', run)
     assert probe.probe_host('codex', native_events=True) == {
         'source': 'codex', 'version': '0.171.0', 'events': None,
-        'entrypoints': [{'source': 'codex', 'source_kind': 'path', 'version': '0.171.0'}],
+        'entrypoints': [{'id': 'path:1', 'source': 'codex', 'source_kind': 'path',
+                         'version': '0.171.0', 'executed': True}],
     }

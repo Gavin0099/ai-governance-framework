@@ -117,20 +117,25 @@ def probe_host(platform, *, native_events=False):
             if resolved in seen:
                 continue
             seen.add(resolved)
-            entry = {"source": path.name, "source_kind": kind, "version": None}
+            qualifier = path.parents[2].name if kind == "vscode_extension" else kind
+            entry = {"id": f"{qualifier}:{len(seen)}", "source": path.name,
+                     "source_kind": kind, "version": None, "executed": False}
             result["entrypoints"].append(entry)
-            if index == 0:
-                result["source"] = entry["source"]
+            if index != 0:
+                if kind == "vscode_extension":
+                    match = _VERSION.search(qualifier)
+                    entry["version"] = match[0] if match else None
+                continue
+            result["source"] = entry["source"]
             try:
                 with tempfile.TemporaryDirectory(prefix="ag-hook-probe-") as sandbox:
+                    entry["executed"] = True
                     lines = _run(binary, "--version", cwd=sandbox).splitlines()
                     match = _VERSION.search(lines[0]) if lines else None
                     if match:
-                        entry["version"] = match[0]
-                        if index == 0:
-                            result["version"] = match[0]
-                            if platform == "codex" and native_events:
-                                result["events"] = _codex_events(binary, sandbox)
+                        entry["version"] = result["version"] = match[0]
+                        if platform == "codex" and native_events:
+                            result["events"] = _codex_events(binary, sandbox)
             except errors:
                 continue
     except errors:
