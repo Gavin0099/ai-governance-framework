@@ -539,6 +539,62 @@ def test_a_ready_layout_is_reported_without_a_caveat(adapter, tmp_path):
         "Configuration binding only; native execution is not verified.")
 
 
+@pytest.mark.parametrize("working_dir", [".", "subdir/nested", "outside"])
+def test_project_local_claude_commands_run_after_worktree_move(adapter, tmp_path, monkeypatch, working_dir):
+    consumer, framework = consumer_layout(tmp_path, relative="ai-governance-framework")
+    (consumer / ".git").mkdir()
+    (consumer / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    for script in (adapter.LIFECYCLE_SCRIPT, adapter.RECOVERY_SCRIPT):
+        target = framework / script
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "print(json.dumps([Path(__file__).resolve().as_posix(), *sys.argv[1:]]))\n",
+            encoding="utf-8",
+        )
+    assert adapter.install(consumer, framework)["status"] == "installed"
+    config = consumer / ".claude/settings.json"
+    installed = config.read_bytes()
+    for event in ("SessionStart", "SessionEnd", "PreToolUse", "PostToolBatch"):
+        [[hook]] = [group["hooks"] for group in json.loads(installed)["hooks"][event]]
+        assert consumer.as_posix() not in hook["command"]
+        assert "args" not in hook
+
+    moved = consumer.rename(tmp_path / "other worktree")
+    assert adapter.verify(moved, moved / framework.name)["installed"]
+    assert adapter.install(moved, moved / framework.name)["status"] == "already_installed"
+    assert (moved / ".claude/settings.json").read_bytes() == installed
+    if working_dir == "outside":
+        cwd = tmp_path / working_dir
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(moved))
+    else:
+        cwd = moved / working_dir
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    cwd.mkdir(parents=True, exist_ok=True)
+    shell = ["powershell.exe", "-NoProfile", "-Command"] if os.name == "nt" else ["/bin/sh", "-c"]
+    for event, groups in json.loads(installed)["hooks"].items():
+        command = groups[0]["hooks"][0]["command"]
+        result = subprocess.run([*shell, command], cwd=cwd, capture_output=True, timeout=15)
+        assert result.returncode == 0, result.stderr
+        script, *args, flag, root = json.loads(result.stdout)
+        assert flag == "--project-root"
+        assert Path(root) == moved
+        if event in adapter.RECOVERY_EVENTS:
+            assert script == (moved / framework.name / adapter.RECOVERY_SCRIPT).as_posix()
+            assert args == []
+        else:
+            assert script == (moved / framework.name / adapter.LIFECYCLE_SCRIPT).as_posix()
+            assert args == ["--event", {"SessionStart": "session_start", "SessionEnd": "session_end"}[event]]
+
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    outside = tmp_path / "outside"
+    outside.mkdir(exist_ok=True)
+    result = subprocess.run([*shell, command], cwd=outside, capture_output=True, timeout=15)
+    assert result.returncode == 1
+    assert b"NOT_PERSISTED" in result.stderr
+    assert not result.stdout
+
+
 def test_readiness_accepts_self_hosted_framework(tmp_path):
     from governance_tools import manage_agent_closeout as manage
 

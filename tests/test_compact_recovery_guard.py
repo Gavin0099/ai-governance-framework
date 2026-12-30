@@ -299,10 +299,6 @@ def guard_hooks(data, event):
             if "compact_recovery_guard.py" in json.dumps(h)]
 
 
-def argv(entry):
-    return [entry["command"], *entry["args"]] if "args" in entry else shlex.split(entry["command"])
-
-
 def test_install_adds_one_guard_per_event_and_keeps_user_hooks(adapter, repo):
     mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}
     (repo / ".claude").mkdir()
@@ -326,7 +322,8 @@ def test_the_installed_command_really_refuses_and_recovers(adapter, armed):
 
     def fire(event, payload):
         ((_, entry),) = guard_hooks(data, event)
-        command = argv(entry)
+        command = shlex.split(entry["command"])
+        assert "args" not in entry
         assert command[0] == "python"
         proc = subprocess.run([sys.executable, *command[1:]], cwd=armed, capture_output=True, timeout=60,
                               input=json.dumps({"hook_event_name": event, "session_id": SID, "cwd": str(armed),
@@ -338,6 +335,25 @@ def test_the_installed_command_really_refuses_and_recovers(adapter, armed):
     assert b"deny" in fire("PreToolUse", edit)
     fire("PostToolBatch", {"tool_calls": [read_call(armed / n) for n in FILES]})
     assert not fire("PreToolUse", edit).strip()
+
+
+def test_legacy_args_binding_is_stale_and_replaced(adapter, repo):
+    assert adapter.install(repo, ROOT)["status"] == "installed"
+    data = settings(repo)
+    for event in ("PreToolUse", "PostToolBatch"):
+        ((_, entry),) = guard_hooks(data, event)
+        entry["command"] = "python"
+        entry["args"] = ["-I", "-S", (ROOT / adapter.RECOVERY_SCRIPT).as_posix(),
+                         "--project-root", repo.resolve().as_posix()]
+    (repo / ".claude/settings.json").write_text(json.dumps(data), encoding="utf-8")
+
+    assert adapter.verify(repo, ROOT)["binding_state"] == "STALE_OR_WRONG_BINDING"
+    assert adapter.install(repo, ROOT)["status"] == "installed"
+    assert adapter.verify(repo, ROOT)["installed"]
+    for event in ("PreToolUse", "PostToolBatch"):
+        ((_, entry),) = guard_hooks(settings(repo), event)
+        assert "args" not in entry
+        assert shlex.split(entry["command"])[:3] == ["python", "-I", "-S"]
 
 
 def test_an_older_install_is_reported_and_upgraded_in_place(adapter, repo):

@@ -81,6 +81,10 @@ from governance_tools.codex_session_start_wiring import (  # noqa: E402
     assess_session_start_hooks,
     is_framework_session_start_hook,
 )
+from governance_tools.hook_infra_installer import (  # noqa: E402
+    portable_repo_hook_command,
+    portable_repo_hook_script,
+)
 
 
 # ── Capability tier constants ─────────────────────────────────────────────────
@@ -493,17 +497,27 @@ class ClaudeAdapter(AgentAdapter):
         }
 
     @classmethod
-    def _command(cls, project_root: Path, framework_root: Path, event: str) -> str:
-        script = (framework_root.resolve() / cls.LIFECYCLE_SCRIPT).as_posix()
-        return "python " + shlex.join(
-            [script, "--event", event, "--project-root", project_root.resolve().as_posix()])
+    def _command(cls, project_root: Path, framework_root: Path, event: str | None = None) -> str:
+        project = project_root.resolve()
+        script = cls.RECOVERY_SCRIPT if event is None else cls.LIFECYCLE_SCRIPT
+        framework = framework_root.resolve()
+        if framework.is_relative_to(project):
+            flags = ("-I", "-S") if event is None else ()
+            args = [] if event is None else ["--event", event]
+            return portable_repo_hook_command(
+                "python", framework.relative_to(project), script, [*args, "--project-root", "."],
+                flags=flags, env_hint="CLAUDE_PROJECT_DIR",
+            )
+        root = shlex.quote(project.as_posix())
+        entry = shlex.quote((framework / script).as_posix())
+        command = f"python -I -S {entry}" if event is None else f"python {entry} --event {shlex.quote(event)}"
+        return f"{command} --project-root {root}"
 
     @classmethod
     def _expected_hooks(cls, project_root: Path, framework_root: Path) -> dict[str, dict[str, Any]]:
         recovery = {
-            "type": "command", "command": "python", "timeout": 5,
-            "args": ["-I", "-S", (framework_root.resolve() / cls.RECOVERY_SCRIPT).as_posix(),
-                     "--project-root", project_root.resolve().as_posix()],
+            "type": "command", "timeout": 5,
+            "command": cls._command(project_root, framework_root),
         }
         return {
             "SessionStart": {"type": "command",
@@ -533,6 +547,8 @@ class ClaudeAdapter(AgentAdapter):
             return False
         if len(tokens) == 3 and tokens[1] == "-c":
             return tokens[2].startswith("# governance:claude-closeout-v1\n")
+        if portable_repo_hook_script(tokens) in (cls.LIFECYCLE_SCRIPT, cls.RECOVERY_SCRIPT):
+            return True
         index = 1
         while index < len(tokens) and tokens[index] in ("-I", "-S", "-B"):
             index += 1
@@ -565,7 +581,7 @@ class ClaudeAdapter(AgentAdapter):
                         want = expected.get(event)
                         current = (want is not None
                                    and hook.get("command") == want["command"]
-                                   and hook.get("args") == want.get("args")
+                                   and "args" not in hook
                                    and hook.get("timeout") == want.get("timeout")
                                    and (event not in self.RECOVERY_EVENTS or "onFailure" not in hook)
                                    and not hook.get("async", False)
@@ -1921,21 +1937,37 @@ class CodexCLIAdapter(AgentAdapter):
         inside it, the entry is resolved from the repository root at run time,
         so a committed .codex/hooks.json works on any machine or clone (#288).
         """
+        # Python uses exit 2 for a missing file, which Codex treats as a request
+        # to retry Stop. Check the file before invoking the entry, whose status
+        # must pass through unchanged.
+        blocked = ("Governance closeout blocked (NOT_PERSISTED): "
+                   "missing framework entrypoint session_closeout_entry.py.")
+
+        def posix_check(entry):
+            return f'if [ ! -f {entry} ]; then printf "%s\\n" {shlex.quote(blocked)} >&2; exit 1; fi && '
+
+        def windows_check(entry):
+            return (f"if (-not (Test-Path -LiteralPath {entry} -PathType Leaf)) "
+                    f"{{ Write-Error '{blocked}'; exit 1 }}; ")
+
         rel = portable_framework_path(project_root, framework_root) if project_root is not None else None
         if rel:
-            posix_entry = f"$repo_root/{rel}/governance_tools/session_closeout_entry.py"
+            posix_entry = f'"$repo_root/{rel}/governance_tools/session_closeout_entry.py"'
+            windows_entry = f'"$repo/{rel}/governance_tools/session_closeout_entry.py"'
             args = (
-                f'"{posix_entry}" --format json '
+                f'{posix_entry} --format json '
                 "--agent-id codex --trigger-mode native_hook"
             )
             posix_command = (
                 _POSIX_ROOT
+                + posix_check(posix_entry)
                 + f'if [ -x "$repo_root/.venv/bin/python" ]; then "$repo_root/.venv/bin/python" {args} '
                 f'--project-root "$repo_root"; else python3 {args} --project-root "$repo_root"; fi'
             )
             windows_script = (
                 _windows_python_prologue("Codex closeout")
-                + f'& $python "$repo/{rel}/governance_tools/session_closeout_entry.py" '
+                + windows_check(windows_entry)
+                + f'& $python {windows_entry} '
                 "--project-root $repo --format json "
                 "--agent-id codex --trigger-mode native_hook; exit $LASTEXITCODE"
             )
@@ -1947,16 +1979,18 @@ class CodexCLIAdapter(AgentAdapter):
                 "statusMessage": "Running governance session closeout...",
             }
         entrypoint = framework_root / "governance_tools" / "session_closeout_entry.py"
+        posix_entry = f'"{entrypoint.as_posix()}"'
         args = (
-            f'"{entrypoint.as_posix()}" --format json '
+            f'{posix_entry} --format json '
             "--agent-id codex --trigger-mode native_hook"
         )
         posix_command = (
             'repo_root="$(git rev-parse --show-toplevel)" && '
-            f'if [ -x "$repo_root/.venv/bin/python" ]; then "$repo_root/.venv/bin/python" {args} '
+            + posix_check(posix_entry)
+            + f'if [ -x "$repo_root/.venv/bin/python" ]; then "$repo_root/.venv/bin/python" {args} '
             f'--project-root "$repo_root"; else python3 {args} --project-root "$repo_root"; fi'
         )
-        windows_entrypoint = entrypoint.as_posix().replace("'", "''")
+        windows_entrypoint = "'" + entrypoint.as_posix().replace("'", "''") + "'"
         windows_script = (
             '$repo = git rev-parse --show-toplevel; '
             "$candidates = @((Join-Path $repo '.venv-ci\\Scripts\\python.exe'), "
@@ -1964,7 +1998,8 @@ class CodexCLIAdapter(AgentAdapter):
             '$python = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1; '
             "if (-not $python) { $python = (Get-Command python -ErrorAction SilentlyContinue).Source }; "
             "if (-not $python) { Write-Error 'No Python interpreter found for Codex closeout'; exit 1 }; "
-            f"& $python '{windows_entrypoint}' --project-root $repo --format json "
+            + windows_check(windows_entrypoint)
+            + f"& $python {windows_entrypoint} --project-root $repo --format json "
             '--agent-id codex --trigger-mode native_hook; exit $LASTEXITCODE'
         )
         # Transport the literal script through the outer native-hook shell.

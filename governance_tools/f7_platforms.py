@@ -244,6 +244,7 @@ def _inspect(repo, framework, platform, row, inputs, *, codex_schema, adapter_ro
             old_repo, old_framework = roots
             old_definition = infra._expected(
                 old_repo, platform, old_framework, _flags(observed), resolve_paths=False,
+                portable_antigravity=False,
             ).get(key)
             if not (_matches(platform, event, entry, handler, old_definition)
                     or _matches(platform, event, entry, handler, old_definition, legacy_python=True)):

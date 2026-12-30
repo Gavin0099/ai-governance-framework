@@ -136,15 +136,73 @@ def _stub_framework(root: Path, rel: str = "ai-governance-framework") -> None:
 
 def _run(hook: dict, cwd: Path) -> subprocess.CompletedProcess:
     if sys.platform == "win32":
-        return subprocess.run(hook["commandWindows"], cwd=cwd, shell=True, capture_output=True)
+        return subprocess.run(hook["commandWindows"], cwd=cwd, shell=True, capture_output=True, timeout=30)
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("bash not available")
-    return subprocess.run([bash, "-c", hook["command"]], cwd=cwd, capture_output=True)
+    return subprocess.run([bash, "-c", hook["command"]], cwd=cwd, capture_output=True, timeout=30)
 
 
 def _portable_hooks(root: Path, framework: Path) -> list[dict]:
     return [CodexCLIAdapter._hook_payload(framework, root), ss.portable_hook_payload(root, framework)]
+
+
+@pytest.mark.parametrize("portable", [True, False], ids=["worktree", "absolute"])
+@pytest.mark.parametrize("posix", [False, True], ids=["native", "git-bash"])
+@pytest.mark.parametrize("entry_exists", [False, True], ids=["missing", "gate-blocked"])
+def test_closeout_exit_distinguishes_missing_entry_from_gate_block(tmp_path, portable, posix, entry_exists):
+    if posix:
+        if sys.platform != "win32":
+            pytest.skip("the native case already exercises the POSIX command")
+        git = shutil.which("git")
+        bash = Path(git).resolve().parents[1] / "bin/bash.exe" if git else None
+        if bash is None or not bash.is_file():
+            pytest.skip("Git Bash is unavailable")
+    root, framework = _consumer(tmp_path)
+    # Record a gitlink without initializing it, then run the installed hook
+    # from the detached worktree where that framework entry does not exist.
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "base"], check=True)
+    head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+    subprocess.run(["git", "-C", str(root), "update-index", "--add", "--cacheinfo",
+                    f"160000,{head},{framework.name}"], check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "gitlink"], check=True)
+    adapter = CodexCLIAdapter()
+    binding_root = framework if portable else tmp_path / "external"
+    assert adapter.install(root, binding_root)["status"] == "installed"
+    worktree = tmp_path / "detached worktree"
+    subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "--detach", str(worktree)], check=True)
+    _hooks(worktree).parent.mkdir()
+    shutil.copyfile(_hooks(root), _hooks(worktree))
+    hook = json.loads(_hooks(worktree).read_bytes())["hooks"]["Stop"][0]["hooks"][0]
+    entry_root = worktree / framework.name if portable else binding_root
+    entry = entry_root / "governance_tools/session_closeout_entry.py"
+    assert not entry.exists()
+    if entry_exists:
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text("print('gate_blocked=true')\nraise SystemExit(2)\n", encoding="utf-8")
+
+    if posix:
+        # Select the hook's venv branch with a shim to avoid Windows Store's python3 alias.
+        python = worktree / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(b'#!/bin/sh\nexec python "$@"\n')
+        result = subprocess.run([str(bash), "-ec", hook["command"]], cwd=worktree,
+                                capture_output=True, timeout=30)
+    else:
+        result = _run(hook, worktree)
+
+    if entry_exists:
+        assert result.returncode == 2, result.stderr
+        assert result.stdout.strip() == b"gate_blocked=true"
+        assert b"NOT_PERSISTED" not in result.stderr
+    else:
+        assert result.returncode == 1, result.stderr  # exit 2 requests another Codex turn
+        assert b"NOT_PERSISTED" in result.stderr
+        assert b"session_closeout_entry.py" in result.stderr
+        assert not result.stdout.strip()
+    assert not (worktree / "artifacts").exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32" and shutil.which("powershell") is None,
