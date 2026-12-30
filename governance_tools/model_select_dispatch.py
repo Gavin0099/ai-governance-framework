@@ -47,6 +47,7 @@ if __package__ in (None, ""):
 from governance_tools.dispatch_support import mark_support_applied, read_dispatch_support, support_for_route
 from governance_tools.model_select_router import (
     ACCOUNT_MODES,
+    CODEX_SOL_MEDIUM_PROFILE,
     COPILOT_FUSION_PROFILES,
     DEFAULT_POLICY_PATH,
     PROFILE_REGISTRY,
@@ -2112,6 +2113,9 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     route = select_route(platform, tier, requested_profile=requested_profile,
                          strict_profile=strict_profile, available_profiles=available_profiles,
                          policy_path=policy_path, account_mode=account_mode, vscode_profiles=vscode_profiles)
+    explicit_strict_profile = requested_profile is not None and (
+        strict_profile or (platform == "codex" and requested_profile == CODEX_SOL_MEDIUM_PROFILE)
+    )
     attempts, escalations, same_tier_retries = [], 0, 0
     support_audit = None
     support_task_kind = None
@@ -2176,7 +2180,6 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                 _live_executor, codex_sessions_root=codex_sessions_root, copilot_state_root=copilot_state_root,
                 antigravity_conversations_root=antigravity_conversations_root, **executor_limits)
             execution_cwd = str(Path.cwd() if cwd is None else cwd)
-        explicit_strict_profile = strict_profile and requested_profile is not None
         attempt = _attempt(route, prompt, execution_cwd, deterministic_cmd, execute, acceptance_check,
                            require_model=fusion or scoped_read or explicit_strict_profile,
                            require_codex_effort=explicit_strict_profile and platform == "codex"
@@ -2233,7 +2236,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                                 f"format ({attempt['acceptance_reason']}). Do the same task again and follow "
                                 "that format exactly.")
             continue
-        if strict_profile and requested_profile is not None:
+        if explicit_strict_profile:
             return audit("HOLD", tier, reason, route, attempts, escalations, "strict_profile_escalation_blocked")
         if escalations >= max_escalations:
             return audit("FAILED", tier, reason, route, attempts, escalations)
