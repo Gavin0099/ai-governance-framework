@@ -11,6 +11,7 @@ stages:
 
 variables:
   PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  GIT_DEPTH: "0"
 
 # ─────────────────────────────────────────────────────────────
 # Job 1: PLAN.md 新鮮度檢查
@@ -52,7 +53,7 @@ plan-freshness:
 # ─────────────────────────────────────────────────────────────
 phase-gates:
   stage: governance
-  image: python:3.11-slim
+  image: python:3.11
   cache:
     paths:
       - .cache/pip
@@ -61,15 +62,15 @@ phase-gates:
   script:
     - bash scripts/verify_phase_gates.sh
     - python governance_tools/example_readiness.py --strict-runtime --format human
-    - python governance_tools/trust_signal_snapshot.py --project-root . --plan PLAN.md --release-version v1.0.0-alpha --contract examples/usb-hub-contract/contract.yaml --strict-runtime --write-bundle artifacts/trust-signals --publish-status-dir artifacts/trust-signals/published --format human
-    - python governance_tools/release_package_snapshot.py --version v1.0.0-alpha --write-bundle artifacts/release-package/v1.0.0-alpha --format human
-    - python governance_tools/release_package_publication_reader.py --file artifacts/release-package/v1.0.0-alpha/PUBLICATION_MANIFEST.json --format human
-    - python governance_tools/release_surface_overview.py --version v1.0.0-alpha --bundle-manifest artifacts/release-package/v1.0.0-alpha/MANIFEST.json --publication-manifest artifacts/release-package/v1.0.0-alpha/PUBLICATION_MANIFEST.json --format human --output artifacts/release-surface/release_surface_overview.txt
-    - python governance_tools/release_surface_overview.py --version v1.0.0-alpha --bundle-manifest artifacts/release-package/v1.0.0-alpha/MANIFEST.json --publication-manifest artifacts/release-package/v1.0.0-alpha/PUBLICATION_MANIFEST.json --format json --output artifacts/release-surface/release_surface_overview.json
-    - python governance_tools/release_surface_overview.py --version v1.0.0-alpha --bundle-manifest artifacts/release-package/v1.0.0-alpha/MANIFEST.json --publication-manifest artifacts/release-package/v1.0.0-alpha/PUBLICATION_MANIFEST.json --format markdown --output artifacts/release-surface/release_surface_overview.md
-    - python governance_tools/reviewer_handoff_snapshot.py --project-root . --plan PLAN.md --release-version v1.0.0-alpha --contract examples/usb-hub-contract/contract.yaml --release-bundle-manifest artifacts/release-package/v1.0.0-alpha/MANIFEST.json --release-publication-manifest artifacts/release-package/v1.0.0-alpha/PUBLICATION_MANIFEST.json --write-bundle artifacts/reviewer-handoff/v1.0.0-alpha --publish-status-dir artifacts/reviewer-handoff/published --publication-root artifacts/reviewer-handoff --format human
-    - python governance_tools/reviewer_handoff_reader.py --release-version v1.0.0-alpha --file artifacts/reviewer-handoff/v1.0.0-alpha/MANIFEST.json --format human
-    - python governance_tools/reviewer_handoff_publication_reader.py --release-version v1.0.0-alpha --file artifacts/reviewer-handoff/PUBLICATION_MANIFEST.json --format human
+    - python governance_tools/trust_signal_snapshot.py --project-root . --plan PLAN.md --release-version v1.3.0 --contract examples/usb-hub-contract/contract.yaml --strict-runtime --write-bundle artifacts/trust-signals --publish-status-dir artifacts/trust-signals/published --format human
+    - python governance_tools/release_package_snapshot.py --version v1.3.0 --write-bundle artifacts/release-package/v1.3.0 --format human
+    - python governance_tools/release_package_publication_reader.py --file artifacts/release-package/v1.3.0/PUBLICATION_MANIFEST.json --format human
+    - python governance_tools/release_surface_overview.py --version v1.3.0 --bundle-manifest artifacts/release-package/v1.3.0/MANIFEST.json --publication-manifest artifacts/release-package/v1.3.0/PUBLICATION_MANIFEST.json --format human --output artifacts/release-surface/release_surface_overview.txt
+    - python governance_tools/release_surface_overview.py --version v1.3.0 --bundle-manifest artifacts/release-package/v1.3.0/MANIFEST.json --publication-manifest artifacts/release-package/v1.3.0/PUBLICATION_MANIFEST.json --format json --output artifacts/release-surface/release_surface_overview.json
+    - python governance_tools/release_surface_overview.py --version v1.3.0 --bundle-manifest artifacts/release-package/v1.3.0/MANIFEST.json --publication-manifest artifacts/release-package/v1.3.0/PUBLICATION_MANIFEST.json --format markdown --output artifacts/release-surface/release_surface_overview.md
+    - python governance_tools/reviewer_handoff_snapshot.py --project-root . --plan PLAN.md --release-version v1.3.0 --contract examples/usb-hub-contract/contract.yaml --release-bundle-manifest artifacts/release-package/v1.3.0/MANIFEST.json --release-publication-manifest artifacts/release-package/v1.3.0/PUBLICATION_MANIFEST.json --write-bundle artifacts/reviewer-handoff/v1.3.0 --publish-status-dir artifacts/reviewer-handoff/published --publication-root artifacts/reviewer-handoff --format human
+    - python governance_tools/reviewer_handoff_reader.py --release-version v1.3.0 --file artifacts/reviewer-handoff/v1.3.0/MANIFEST.json --format human
+    - python governance_tools/reviewer_handoff_publication_reader.py --release-version v1.3.0 --file artifacts/reviewer-handoff/PUBLICATION_MANIFEST.json --format human
   artifacts:
     when: always
     paths:
@@ -130,7 +131,7 @@ memory-pressure:
 # ─────────────────────────────────────────────────────────────
 runtime-enforcement:
   stage: governance
-  image: python:3.11-slim
+  image: python:3.11
   cache:
     paths:
       - .cache/pip
