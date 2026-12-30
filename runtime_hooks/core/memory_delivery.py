@@ -158,6 +158,9 @@ def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> 
             _check_states(record)
             if record.get("consumer_root") != str(root):
                 raise _Reject("workspace_mismatch")
+            # An older release cannot override the current owner's HOLD.
+            if record_path == owner and record.get("state") == "HOLD":
+                raise _Reject("hold")
     readback = provider.build_readback(root, target, "resume")
     if readback["state"] != "checkpointed":
         raise _Reject(readback["state"])
