@@ -29,8 +29,9 @@ from runtime_hooks.core._canonical_closeout import (
 )
 
 NOW = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
-PRIOR = "session-a"
+PRIOR = "2026-11-29-01"
 CURRENT = "session-b"
+CHECKPOINT_SUMMARY = "Verified checkpoint summary."
 
 
 def _payload(root, source="startup", event="SessionStart", sid=CURRENT):
@@ -120,7 +121,7 @@ def checkpoint(repo):
     _source_envelope(repo)
     candidate = _write(repo / lc.CANDIDATES_DIR / PRIOR / "001.json", {
         "session_id": PRIOR, "task_intent": "Save prior progress",
-        "work_summary": "Verified checkpoint summary.", "artifacts_referenced": [],
+        "work_summary": CHECKPOINT_SUMMARY, "artifacts_referenced": [],
     })
     identity = {"relative_path": candidate.relative_to(repo).as_posix(),
                 "sha256": hashlib.sha256(candidate.read_bytes()).hexdigest()}
@@ -199,8 +200,79 @@ def test_cross_session_canonical_delivery_preserves_new_identity(
 def test_cross_session_checkpoint_delivery(repo, monkeypatch, checkpoint, delivery_clock, opt_in):
     path, candidate = checkpoint
     before = {p: p.read_bytes() for p in (path, candidate)}
-    _assert_delivery(_invoke(repo, monkeypatch, *opt_in), "r2_checkpoint",
-                     hashlib.sha256(before[candidate]).hexdigest())
+    digest = hashlib.sha256(before[candidate]).hexdigest()
+    assert CHECKPOINT_SUMMARY in lc.build_readback(repo, PRIOR, "resume")["summary"]
+    invocation = _invoke(repo, monkeypatch, *opt_in)
+    audit = _assert_delivery(invocation, "r2_checkpoint", digest)
+    context = json.loads(invocation[1])["hookSpecificOutput"]["additionalContext"]
+    assert CHECKPOINT_SUMMARY not in context
+    assert CHECKPOINT_SUMMARY not in invocation[2]
+    assert context.count(digest) == 1
+    pointer = path.relative_to(repo).as_posix()
+    assert context.count(pointer) == 1
+    assert json.loads((repo / pointer).read_bytes())["candidate"]["sha256"] == digest
+    assert audit["memory_delivery"]["self_cost"]["payload_chars"] == len(
+        context[context.index("[WORKING_STATE_DATA]"):])
+    assert {p: p.read_bytes() for p in before} == before
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("wrong_tree", "workspace_mismatch"),
+    ("stale_candidate", "stale_source"),
+    ("missing_owner", "checkpoint_mismatch"),
+    ("missing_hash", "checkpoint_mismatch"),
+    ("changed_hash", "checkpoint_mismatch"),
+    ("revoked_authority", "insufficient_authority"),
+    ("hold", "hold"),
+    ("budget", "payload_budget_exceeded"),
+])
+def test_rejected_checkpoint_never_leaks_through_legacy(
+    repo, monkeypatch, checkpoint, delivery_clock, case, reason,
+):
+    path, candidate = checkpoint
+    owner_path = repo / lc.OWNER_RECORD
+    owner = json.loads(owner_path.read_bytes())
+    flags = ["--enable-memory-delivery"]
+    if case in {"wrong_tree", "hold"}:
+        # The legacy reader can recover the same SHA from a released generation.
+        _write(repo / lc.RELEASES_DIR / "1.json", {**owner, "state": "RELEASED"})
+        if case == "wrong_tree":
+            owner["consumer_root"] = str(repo.parent)
+        else:
+            owner.update(generation=2, state="HOLD", hold_reason="closeout_pending")
+        _write(owner_path, owner)
+    elif case == "stale_candidate":
+        old = (NOW - timedelta(days=31)).timestamp()
+        os.utime(candidate, (old, old))
+    elif case == "missing_owner":
+        owner_path.unlink()
+    elif case == "missing_hash":
+        del owner["candidate_identity"]["sha256"]
+        _write(owner_path, owner)
+    elif case == "changed_hash":
+        owner["candidate_identity"]["sha256"] = "0" * 64
+        _write(owner_path, owner)
+    elif case == "revoked_authority":
+        _write(owner_path, {**owner, "resolution_state": "insufficient_authority"})
+    else:
+        flags += ["--memory-delivery-max-chars", "1"]
+
+    if case in {"wrong_tree", "stale_candidate", "revoked_authority", "hold", "budget"}:
+        assert CHECKPOINT_SUMMARY in lc.build_readback(repo, PRIOR, "resume")["summary"]
+    before = {p: p.read_bytes() for p in (path, candidate)}
+    code, stdout, stderr = _invoke(repo, monkeypatch, *flags)
+    assert code == 0
+    audit = json.loads(stderr)
+    assert (audit["binding"], audit["identity_status"]) == ("root_bound", "created")
+    assert audit["memory_delivery"]["inject"] is False
+    assert audit["memory_delivery"]["reason"] == reason
+    context = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "[WORKING_STATE_DATA]" not in context
+    assert CHECKPOINT_SUMMARY not in context and CHECKPOINT_SUMMARY not in stderr
+    assert candidate.relative_to(repo).as_posix() not in context
+    if case == "hold":
+        assert "still owns the shared closeout (state=HOLD)" in context
+        assert json.loads(owner_path.read_bytes()) == owner
     assert {p: p.read_bytes() for p in before} == before
 
 
