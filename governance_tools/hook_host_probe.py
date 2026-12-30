@@ -40,15 +40,20 @@ def release_support(version, minimum):
     return "PRERELEASE_UNVERIFIED" if prerelease else "SUPPORTED"
 
 
-def _binary(platform):
+def _binary_candidates(platform):
     name = EXECUTABLES[platform]
     override = os.environ.get(platform.upper() + "_BINARY")
     if override:
-        return shutil.which(override)
+        # A missing explicit override still prevents fallback for the primary.
+        yield shutil.which(override), "env"
     names = (name + ".exe", name + ".cmd", name + ".bat", name) if os.name == "nt" else (name,)
     for executable in names:
         if binary := shutil.which(executable):
-            return binary
+            yield binary, "path"
+    for directory in os.get_exec_path():
+        for executable in names:
+            if binary := shutil.which(str(Path(directory).absolute() / executable)):
+                yield binary, "path"
 
     if os.name == "nt":
         appdata = os.environ.get("APPDATA")
@@ -60,12 +65,12 @@ def _binary(platform):
     for directory in directories:
         for executable in names:
             if binary := shutil.which(str(directory / executable)):
-                return binary
+                yield binary, "known_dir"
 
     layouts = {"claude": ("anthropic.claude-code-*", "resources/native-binary"),
                "codex": ("openai.chatgpt-*", "bin/*")}
     if platform not in layouts:
-        return None
+        return
     extension, layout = layouts[platform]
     directory = Path.home() / ".vscode/extensions"
     candidates = []
@@ -75,7 +80,8 @@ def _binary(platform):
             version = parse_version(path.parents[2].name)
             if version and path.is_file() and os.access(path, os.X_OK):
                 candidates.append((version[0], version[1] is None, str(path)))
-    return max(candidates)[2] if candidates else None
+    for _, _, binary in sorted(candidates, reverse=True):
+        yield binary, "vscode_extension"
 
 
 def _run(binary, *arguments, cwd):
@@ -96,20 +102,38 @@ def _codex_events(binary, cwd):
 
 
 def probe_host(platform, *, native_events=False):
-    result = {"version": None, "events": None, "source": None}
+    result = {"version": None, "events": None, "source": None, "entrypoints": []}
+    errors = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, RuntimeError)
+    seen = set()
     try:
-        binary = _binary(platform)
-        if not binary:
-            return result
-        result["source"] = Path(binary).name
-        with tempfile.TemporaryDirectory(prefix="ag-hook-probe-") as sandbox:
-            output = _run(binary, "--version", cwd=sandbox)
-            match = _VERSION.search(output.splitlines()[0]) if output.splitlines() else None
-            if match:
-                result["version"] = match[0]
-            if platform == "codex" and native_events and match:
-                result["events"] = _codex_events(binary, sandbox)
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        for index, (binary, kind) in enumerate(_binary_candidates(platform)):
+            if not binary:
+                continue
+            path = Path(binary)
+            try:
+                resolved = path.resolve()
+            except (OSError, RuntimeError, ValueError):
+                resolved = path.absolute()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            entry = {"source": path.name, "source_kind": kind, "version": None}
+            result["entrypoints"].append(entry)
+            if index == 0:
+                result["source"] = entry["source"]
+            try:
+                with tempfile.TemporaryDirectory(prefix="ag-hook-probe-") as sandbox:
+                    lines = _run(binary, "--version", cwd=sandbox).splitlines()
+                    match = _VERSION.search(lines[0]) if lines else None
+                    if match:
+                        entry["version"] = match[0]
+                        if index == 0:
+                            result["version"] = match[0]
+                            if platform == "codex" and native_events:
+                                result["events"] = _codex_events(binary, sandbox)
+            except errors:
+                continue
+    except errors:
         pass
     return result
 

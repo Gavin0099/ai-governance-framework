@@ -19,6 +19,7 @@ SETTINGS = '.claude/settings.json'
 OFFICIAL = 'https://github.com/Gavin0099/ai-governance-framework.git'
 TOOL_ROOT = Path(adoption.__file__).resolve().parent.parent
 CLAUDE_SCOPE = ['--authorize', 'claude:tool_hooks']
+INFRA = adoption.infra
 
 
 def git(root, *args):
@@ -39,9 +40,10 @@ def linked(tmp_path, monkeypatch):
     source = tmp_path / 'framework'
     source.mkdir()
     git(source, 'init', '-q')
-    adapter = source / adoption.infra.TOOL
-    adapter.parent.mkdir(parents=True)
-    adapter.write_text('# fixture handler\n', encoding='utf-8')
+    for script in (INFRA.TOOL, INFRA.CODEX_OBSERVER, *INFRA.CORE.values()):
+        adapter = source / script
+        adapter.parent.mkdir(parents=True, exist_ok=True)
+        adapter.write_text('# fixture handler\n', encoding='utf-8')
     git(source, 'add', '.')
     git(source, 'commit', '-qm', 'fixture framework')
     pin = git(source, 'rev-parse', 'HEAD')
@@ -51,7 +53,8 @@ def linked(tmp_path, monkeypatch):
     (repo / '.gitmodules').write_text(
         f'[submodule "{FRAMEWORK}"]\npath = {FRAMEWORK}\nurl = {OFFICIAL}\n', encoding='utf-8',
     )
-    (repo / '.gitignore').write_text(f'/{SETTINGS}\n', encoding='utf-8')
+    locations = (INFRA.LOCATIONS[p] for p in ('claude', 'codex', 'antigravity', 'vscode'))
+    (repo / '.gitignore').write_text(''.join(f'/{location}\n' for location in locations), encoding='utf-8')
     git(repo, 'add', '.gitmodules', '.gitignore')
     git(repo, 'update-index', '--add', '--cacheinfo', f'160000,{pin},{FRAMEWORK}')
     git(repo, 'commit', '-qm', 'fixture product')
@@ -73,7 +76,11 @@ def linked(tmp_path, monkeypatch):
         return real_git(root, *args)
 
     monkeypatch.setattr(adoption, '_git', trusted_tool_revision)
-    monkeypatch.setattr(adoption.infra, 'probe_host', lambda *_a, **_kw: {'version': '2.1.335', 'events': None})
+    versions = {'claude': '2.1.335', 'codex': '0.180.0', 'antigravity': '1.5.4', 'vscode': '1.143.0'}
+    monkeypatch.setattr(INFRA, 'probe_host', lambda platform, **_: {
+        'version': versions.get(platform),
+        'events': {'PreToolUse', 'PostToolUse', 'PostModelRequest'} if platform == 'codex' else None,
+    })
     monkeypatch.setattr(report.hook_host_probe, 'probe_hosts', lambda **_kw: {})
     monkeypatch.setattr(report.adoption_doctor, 'diagnose_hooks', lambda *_a, **_kw: {})
     return repo, tree, pin
@@ -225,6 +232,91 @@ def test_linked_repaired_move_requires_a_fresh_preview_and_can_reconcile(linked,
     assert code == 1 and applied['local_recovery']['status'] == 'configured'
     assert applied['identity']['root'] == str(moved)
     assert (moved / SETTINGS).is_file() and not tree.exists()
+
+
+@pytest.mark.parametrize('platform,capability,event,hook_key', [
+    ('codex', 'codex_post_model_request', 'PostModelRequest', 'hooks'),
+    ('antigravity', 'antigravity_core', 'SessionStart', INFRA.ANTIGRAVITY_HOOK_NAME),
+    ('vscode', 'tool_hooks', 'PreToolUse', 'hooks'),
+])
+def test_linked_move_rebinds_only_managed_handlers(linked, capsys, platform, capability, event, hook_key):
+    repo, tree, pin = linked
+    location = INFRA.LOCATIONS[platform]
+    scope = ['--authorize', f'{platform}:{capability}', '--codex-schema']
+    _, initial = invoke(capsys, tree, pin, *scope, '--apply')
+    assert initial['changed'] == [location]
+    settings = tree / location
+    data = json.loads(settings.read_text(encoding='utf-8'))
+    custom = {'type': 'command', 'command': 'echo keep'}
+    custom_entry = {'matcher': 'custom', 'hooks': [custom]} if platform == 'codex' else custom
+    data[hook_key][event].insert(0, custom_entry)
+    stale = json.dumps(data, ensure_ascii=False).replace('python3 ', 'python ')
+    settings.write_text(stale, encoding='utf-8')
+
+    moved = tree.with_name('new folder')
+    tree.rename(moved)
+    git(repo, 'worktree', 'repair', str(moved))
+    settings = moved / location
+    stale_bytes = settings.read_bytes()
+    _, preview = invoke(capsys, moved, pin, *scope)
+    assert preview['preview']['planned_files'] == [location] and not preview['write_targets']
+    assert settings.read_bytes() == stale_bytes
+    _, result = invoke(capsys, moved, pin, *scope, '--apply')
+    assert result['changed'] == [location] and result['local_recovery']['status'] == 'configured'
+    fresh = settings.read_text(encoding='utf-8')
+    assert (moved / FRAMEWORK).as_posix() in fresh
+    if platform != 'vscode':
+        assert '--project-root' in fresh
+    assert tree.as_posix() not in fresh and repo.as_posix() not in fresh
+    assert json.loads(fresh)[hook_key][event][0] == custom_entry
+    assert not (repo / location).exists()
+    _, repeat = invoke(capsys, moved, pin, *scope, '--apply')
+    assert repeat['local_recovery']['status'] == 'already_configured'
+    assert repeat['changed'] == [] and not repeat['write_targets']
+    assert settings.read_text(encoding='utf-8') == fresh
+
+
+@pytest.mark.parametrize('conflict', ['framework', 'project-root', 'handler', 'tracked', 'not-ignored', 'pin'])
+def test_linked_rebind_rejects_wrong_scope_or_customized_managed_handler(linked, capsys, conflict):
+    repo, tree, pin = linked
+    location = INFRA.LOCATIONS['codex']
+    scope = ['--authorize', 'codex:codex_post_model_request', '--codex-schema']
+    _, initial = invoke(capsys, tree, pin, *scope, '--apply')
+    assert initial['changed'] == [location]
+    moved = tree.with_name('new folder')
+    tree.rename(moved)
+    git(repo, 'worktree', 'repair', str(moved))
+    settings = moved / location
+    if conflict in ('framework', 'project-root', 'handler'):
+        data = json.loads(settings.read_text(encoding='utf-8'))
+        handler = data['hooks']['PostModelRequest'][0]['hooks'][0]
+        if conflict == 'framework':
+            handler['command'] = handler['command'].replace(FRAMEWORK, 'wrong/framework')
+        elif conflict == 'project-root':
+            command, _, _ = handler['command'].rpartition(' --project-root ')
+            handler['command'] = f'{command} --project-root "{moved.as_posix()}"'
+        else:
+            handler['timeout'] += 1
+        settings.write_text(json.dumps(data), encoding='utf-8')
+    elif conflict == 'tracked':
+        git(moved, 'add', '-f', location)
+        git(moved, 'commit', '-qm', 'tracked hook')
+    elif conflict == 'not-ignored':
+        (moved / '.gitignore').write_text('', encoding='utf-8')
+    elif conflict == 'pin':
+        git(moved / FRAMEWORK, 'commit', '--allow-empty', '-qm', 'wrong revision')
+
+    before = settings.read_bytes()
+    code, result = invoke(capsys, moved, pin, *scope, '--apply')
+    assert code == 1 and not result['write_targets'] and 'backup' not in result
+    if conflict == 'pin':
+        assert 'committed framework pin' in result['error']
+    else:
+        row = result['preview']['platforms']['codex']
+        assert row['status'] == 'blocked'
+        expected = 'protects tracked or non-local' if conflict in ('tracked', 'not-ignored') else 'installer-owned'
+        assert expected in row['reason']
+    assert settings.read_bytes() == before
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Antigravity Windows shell path restriction')

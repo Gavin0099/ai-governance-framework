@@ -146,11 +146,8 @@ def _install_options(enabled):
 
 def _other_copilot_events(repo, path, platform, inputs):
     alternate = 'vscode' if platform == 'copilot' else 'copilot'
-    candidates = set(path.parent.glob('*.json')) | {infra._path(repo, alternate)}
     events = set()
-    for other in sorted(candidates - {path}):
-        if other.name.startswith('.'):
-            continue
+    for other in infra._other_copilot_configs(path, alternate):
         data = _config(repo, other.relative_to(repo).as_posix(), alternate, inputs)
         events.update(event.casefold() for _, event, _, _ in infra._entries(data, alternate))
     return events
@@ -234,13 +231,24 @@ def _inspect(repo, framework, platform, row, inputs, *, codex_schema, adapter_ro
                 deferred[cap] = row['event_gaps'][cap]
 
     found = {}
+    previous_root = None
     for name, event, entry, handler in infra._entries(data, platform):
         key = infra._config_key(event, handler)
         if (platform == 'antigravity' and name != infra.ANTIGRAVITY_HOOK_NAME) or key in found:
             return 'blocked', f'A managed-looking hook is duplicated or in an unexpected source: {event}.', None
         if not (_matches(platform, event, entry, handler, old_expected.get(key))
                 or _matches(platform, event, entry, handler, old_expected.get(key), legacy_python=True)):
-            return 'blocked', f'Existing hook differs from the installer-owned definition: {event}.', None
+            roots = infra._stale_binding(repo, framework, platform, handler) if key in wanted else None
+            if roots is None or (previous_root is not None and roots[0] != previous_root):
+                return 'blocked', f'Existing hook differs from the installer-owned definition: {event}.', None
+            old_repo, old_framework = roots
+            old_definition = infra._expected(
+                old_repo, platform, old_framework, _flags(observed), resolve_paths=False,
+            ).get(key)
+            if not (_matches(platform, event, entry, handler, old_definition)
+                    or _matches(platform, event, entry, handler, old_definition, legacy_python=True)):
+                return 'blocked', f'Existing hook differs from the installer-owned definition: {event}.', None
+            previous_root = old_repo
         found[key] = (event, entry, handler)
     row['observed_events'] = sorted(found)
     for dependency in requires - requested:

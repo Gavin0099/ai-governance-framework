@@ -559,6 +559,42 @@ def test_vscode_harness_modes_and_overlap(roots):
     assert result['harness_mode'] == 'dual_overlap_warning' and 'pretooluse' in result['duplicate_harness_warning']
 
 
+@pytest.mark.parametrize('platform,harness,foreign_platform', [
+    ('copilot', None, 'vscode'),
+    ('vscode', 'copilot', 'vscode'),
+    ('vscode', 'local', 'copilot'),
+])
+def test_third_hook_file_blocks_direct_install_and_verify(roots, platform, harness, foreign_platform):
+    repo, framework = roots
+    target = repo / h.LOCATIONS['vscode' if harness == 'local' else 'copilot']
+    target.parent.mkdir(parents=True)
+    foreign_caps = dict.fromkeys(h.CAPS, False)
+    foreign_caps['tool_hooks'] = True
+    foreign = h._expected(repo, foreign_platform, framework, foreign_caps)
+    foreign['preToolUse' if foreign_platform == 'copilot' else 'PreToolUse'] = [
+        next(iter(foreign.values())), {'type': 'command', 'command': 'echo keep'},
+    ]
+    payload = json.dumps({'hooks': {event: value if isinstance(value, list) else [value]
+                                    for event, value in foreign.items()}}).encode()
+    hidden = target.with_name('.other.json')
+    hidden.write_bytes(payload)
+    options = {'vscode_harness': harness, 'enable_tool_hooks': True}
+    assert h.install(repo, platform, framework, **options)['status'] == 'installed'
+    original = target.read_bytes()
+    third = target.with_name('other.json')
+    third.write_bytes(payload)
+    result = h.install(repo, platform, framework, **options)
+    assert result['status'] == 'blocked'
+    assert 'pretooluse' in result['message'].casefold() and 'posttooluse' in result['message'].casefold()
+    verified = h.verify(repo, platform, framework, vscode_harness=harness)
+    assert verified['state'] == 'STALE_OR_DUPLICATE' and not verified['installed']
+    assert {event.casefold() for event in verified['overlapping_events']} == {'pretooluse', 'posttooluse'}
+    assert target.read_bytes() == original and third.read_bytes() == payload and hidden.read_bytes() == payload
+    target.unlink()
+    assert h.install(repo, platform, framework, **options)['status'] == 'blocked'
+    assert not target.exists()
+
+
 def test_claude_compatible_events_only(roots, installed_hosts):
     repo, framework = roots
     flags = dict(enable_tool_hooks=True, enable_lifecycle_ext=True,
