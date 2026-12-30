@@ -169,7 +169,7 @@ def _has_batch(data, local):
     return any('PostToolBatch' in config.get('hooks', {}) for config in (data, local))
 
 
-def _inspect(repo, framework, platform, row, inputs, *, codex_schema):
+def _inspect(repo, framework, platform, row, inputs, *, codex_schema, adapter_root):
     path = infra._path(repo, platform)
     data = _config(repo, row['location'], platform, inputs)
     requested = set(row['requested'])
@@ -257,7 +257,7 @@ def _inspect(repo, framework, platform, row, inputs, *, codex_schema):
 
     for event, definition in wanted.items():
         scripts = [script for script in infra.SCRIPTS if script in json.dumps(definition).replace('\\\\', '/')]
-        missing = [script for script in scripts if not (framework / script).is_file()]
+        missing = [script for script in scripts if not (adapter_root / script).is_file()]
         if missing:
             row['event_gaps'][event] = 'Missing adapter scripts: ' + ', '.join(missing)
     if combined & {'claude_worktree_cleanup'} and not infra._has_claude_worktree_remover(data):
@@ -476,9 +476,11 @@ def _observe_memory(repo, framework, platform, host, entry):
         entry.update(status='unknown', configured=None, reason=str(exc))
 
 
-def _inspect_selection(repo, framework, platform, row, inputs, *, codex_schema, independent):
+def _inspect_selection(repo, framework, platform, row, inputs, *, codex_schema, independent, adapter_root):
     original = deepcopy(row)
-    status, reason, change = _inspect(repo, framework, platform, row, inputs, codex_schema=codex_schema)
+    status, reason, change = _inspect(
+        repo, framework, platform, row, inputs, codex_schema=codex_schema, adapter_root=adapter_root,
+    )
     gaps = row.pop('separable_gaps', {})
     if not independent or not gaps:
         return status, reason, change
@@ -488,7 +490,9 @@ def _inspect_selection(repo, framework, platform, row, inputs, *, codex_schema, 
     # Build a new plan from scratch. The combined plan is never written.
     original.update(requested=remaining, missing=remaining.copy())
     prior = dict(inputs)
-    result = _inspect(repo, framework, platform, original, inputs, codex_schema=codex_schema)
+    result = _inspect(
+        repo, framework, platform, original, inputs, codex_schema=codex_schema, adapter_root=adapter_root,
+    )
     if (inputs != prior or original['host_version'] != row['host_version']
             or original['host_events'] != row['host_events']):
         raise ValueError('Platform inputs changed during independent planning.')
@@ -502,7 +506,8 @@ def _inspect_selection(repo, framework, platform, row, inputs, *, codex_schema, 
 
 
 def _inventory(repo, framework, targets, disabled, *, codex_schema, allow_plan, independent=False,
-               protected_paths=()):
+               protected_paths=(), adapter_root=None):
+    adapter_root = framework if adapter_root is None else adapter_root
     catalog = capability_catalog()
     rows, inputs, pending = {}, {}, {}
     codex_disabled = codex_error = None
@@ -542,7 +547,8 @@ def _inventory(repo, framework, targets, disabled, *, codex_schema, allow_plan, 
             else:
                 try:
                     row['status'], row['reason'], change = _inspect_selection(
-                        repo, framework, platform, row, inputs, codex_schema=codex_schema, independent=independent,
+                        repo, framework, platform, row, inputs, codex_schema=codex_schema,
+                        independent=independent, adapter_root=adapter_root,
                     )
                 except _READ_ERRORS as exc:
                     row.update(status='blocked', reason=str(exc))
@@ -614,14 +620,17 @@ def reconcile(
     repo_root: Path, framework_root: Path, targets: dict[str, list[str]], *,
     apply: bool = False, disabled: dict[str, list[str]] | None = None, codex_schema: bool = False,
     allow_plan: bool = True, expected_fingerprint: str | None = None, independent: bool = False,
-    before_write=None, protected_paths=(), on_write_authorized=None,
+    before_write=None, protected_paths=(), on_write_authorized=None, adapter_root: Path | None = None,
 ) -> dict:
-    """Reconcile explicit targets, optionally using Codex's offline CLI schema export."""
+    """Plan against target adapters while keeping command paths bound to this worktree."""
     repo, framework = repo_root.resolve(), framework_root.resolve()
+    if apply and adapter_root is not None:
+        raise ValueError('Apply requires adapters in the installed framework checkout.')
     targets = {platform: list(caps) for platform, caps in targets.items()}
     disabled = {platform: list(caps) for platform, caps in (disabled or {}).items()}
     inventory_options = {'codex_schema': codex_schema, 'allow_plan': allow_plan,
-                         'independent': independent, 'protected_paths': protected_paths}
+                         'independent': independent, 'protected_paths': protected_paths,
+                         'adapter_root': adapter_root}
     rows, inputs, pending, fingerprint = _inventory(repo, framework, targets, disabled, **inventory_options)
     # A freshly inspected plan cannot supersede an already approved one.
     if apply and expected_fingerprint is not None and fingerprint != expected_fingerprint:

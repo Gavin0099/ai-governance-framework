@@ -548,7 +548,12 @@ def _execute(args, out):
         options["allow_plan"] = False
     if getattr(args, "codex_schema", False):
         options["codex_schema"] = True
-    preview = reconcile(repo, framework, targets, **options)
+    preview_options = options
+    if path and not linked and not args.status and identity["revision"] != selected:
+        # The selected updater already has the target adapters. Bind commands
+        # to the consumer path, then verify there after the base fast-forward.
+        preview_options = {**options, "adapter_root": tool}
+    preview = reconcile(repo, framework, targets, **preview_options)
     out["preview"] = preview
     out["configuration"] = preview
     if args.status:
@@ -582,20 +587,32 @@ def _execute(args, out):
     out["base_reused"] = base_current
     if args.apply and not targets:
         out["authorization_note"] = "No optional runtime capabilities authorized; base surfaces only."
-    plan = f7.run_f7_full_update(**kwargs)
-    out["f7"] = asdict(plan)
+    resume_submodule = bool(path and base_current)
+    plan = None
+    if resume_submodule:
+        # A new base preflight would treat the checkpoint's own unstaged
+        # gitlink and instruction changes as foreign work.
+        out["framework_status"] = state.get("framework_status", f7.NOT_VERIFIED)
+        out["f7_summary"] = f7._governance_maturity_stage(repo, framework)
+    else:
+        plan = f7.run_f7_full_update(**kwargs)
+        out["f7"] = asdict(plan)
+    base_blocked = plan is not None and (not plan.ok or plan.f7_final_status == f7.BLOCKED)
     out["conflicts"] = hook_conflicts(repo, framework)
+    if args.apply and path and not base_blocked and plan is not None:
+        if plan.details.get("submodule_backend", {}).get("target_head") != selected:
+            raise ValueError("Target changed during preview")
+    if path and not base_blocked and not resume_submodule and not _pinned_revision(repo, path, identity["revision"]):
+        raise ValueError("The framework checkout must match the committed gitlink or a verified F-7 checkpoint")
     if not args.apply:
-        out["status"] = "preview" if plan.ok and plan.f7_final_status != f7.BLOCKED else "blocked"
+        out["status"] = "blocked" if base_blocked else "preview"
         return
     if not path and args.target_ref:
         raise ValueError("External contract updates require the approved framework checkout")
     if out["conflicts"]:
         raise ValueError("; ".join(out["conflicts"]))
-    if not plan.ok or plan.f7_final_status == f7.BLOCKED:
+    if base_blocked:
         raise ValueError("; ".join(plan.errors) or "F-7 preflight blocked")
-    if path and plan.details.get("submodule_backend", {}).get("target_head") != selected:
-        raise ValueError("Target changed during preview")
     if f7._has_staged_changes(repo):
         raise ValueError("Existing staged work is protected")
     if not base_current:
@@ -607,8 +624,10 @@ def _execute(args, out):
             raise ValueError(f"Preserve existing managed changes before applying: {dirty}")
     with _exclusive(state_file.parent):
         recheck_grants()
+        if resume_submodule and _select(repo, framework, path, args)[0] != selected:
+            raise ValueError("Target changed during preview")
         _check_base(repo, framework, paths, hook_dir, identity, snapshot, path, args, sources)
-        if preview["fingerprint"] != reconcile(repo, framework, targets, **options)["fingerprint"]:
+        if preview["fingerprint"] != reconcile(repo, framework, targets, **preview_options)["fingerprint"]:
             raise ValueError("Platform inputs changed after preview")
         if _read(state_file) != state:
             raise ValueError("A different F-7 run finished during preview")
