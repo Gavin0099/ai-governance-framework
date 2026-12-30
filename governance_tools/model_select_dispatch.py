@@ -1900,7 +1900,8 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
     return result
 
 
-def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptance_check, *, require_model=False, scoped_read=False):
+def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptance_check, *,
+             require_model=False, require_codex_effort=False, scoped_read=False):
     attempt = {"route": dict(route)}
     try:
         result = executor(dict(route), task_description, cwd=cwd, deterministic_cmd=deterministic_cmd)
@@ -1935,6 +1936,14 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
         model, usage = None, dict.fromkeys(_USAGE_ALIASES)
         if route["platform"] == "vscode" and route["tier"] != "T0":
             attempt["dispatch_uncertain"] = True
+    if (require_codex_effort and not attempt.get("telemetry_error")
+            and _model_matches("codex", route["effective_profile"], model)):
+        evidence = attempt.get("model_evidence")
+        observed = evidence.get("observed_efforts") if isinstance(evidence, Mapping) else None
+        expected = [route["effective_effort"].strip().casefold()]
+        if observed != expected:
+            reason = "codex_effort_missing" if not observed else "codex_effort_mismatch"
+            attempt["telemetry_error"] = f"ValueError: {reason}"
     attempt.update(rc=rc, stdout=stdout, stderr=stderr, effective_model=model, usage=usage,
                    model_verified=not attempt.get("telemetry_error") and _model_matches(route["platform"], route["effective_profile"], model))
     accepted, reason = rc == 0, None if rc == 0 else f"executor_exit: {rc}"
@@ -2164,8 +2173,11 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                 _live_executor, codex_sessions_root=codex_sessions_root, copilot_state_root=copilot_state_root,
                 antigravity_conversations_root=antigravity_conversations_root, **executor_limits)
             execution_cwd = str(Path.cwd() if cwd is None else cwd)
+        explicit_strict_profile = strict_profile and requested_profile is not None
         attempt = _attempt(route, prompt, execution_cwd, deterministic_cmd, execute, acceptance_check,
-                           require_model=fusion or scoped_read or (strict_profile and requested_profile is not None),
+                           require_model=fusion or scoped_read or explicit_strict_profile,
+                           require_codex_effort=explicit_strict_profile and platform == "codex"
+                           and route.get("effective_effort") is not None,
                            scoped_read=scoped_read)
         if support_decision is not None:
             mark_support_applied(support_decision, prompt, attempt, len(attempts), acceptance_check is not None)

@@ -290,7 +290,10 @@ def test_dispatch_nonzero_exit_without_signal_holds_unclassified_without_running
 @pytest.mark.parametrize("rc", [0, 7])
 @pytest.mark.parametrize("limit", [0, 2])
 def test_dispatch_strict_requested_profile_holds_after_failure(policy, platform, profile, model, rc, limit):
-    executor = scripted(observation(model, rc=rc))
+    result = observation(model, rc=rc)
+    if platform == "codex":
+        result["model_evidence"] = {"observed_efforts": ["low"]}
+    executor = scripted(result)
     acceptance = Mock(return_value=(False, "rejected"))
     with patch.object(dispatch, "escalate_route", wraps=dispatch.escalate_route) as escalate:
         result = dispatch.dispatch_task("summary", platform=platform, policy_path=policy,
@@ -890,6 +893,29 @@ def test_codex_checks_native_turn_effort(policy, tmp_path, efforts, expected_sta
         assert not audit["model_verified"]
     else:
         assert audit["model_verified"]
+
+
+@pytest.mark.parametrize(("effort", "hold"), [
+    ("medium", None), ("xhigh", "codex_effort_mismatch"), (None, "codex_effort_missing"),
+])
+def test_strict_codex_requires_observed_medium_effort(policy, tmp_path, effort, hold):
+    sessions = tmp_path / "sessions"
+    context = {"model": "gpt-6.1-terra"}
+    if effort is not None:
+        context["effort"] = effort
+    write_jsonl(sessions / "rollout-2026-thread-1.jsonl", [
+        {"type": "turn_context", "payload": context},
+    ])
+    acceptance = Mock(return_value=(True, None))
+    audit = live_codex(policy, sessions, task_kind="implement", requested_profile="gpt-6.1-terra",
+                       strict_profile=True, acceptance_check=acceptance)
+
+    assert audit["final_effort"] == "medium"
+    assert audit["status"] == ("COMPLETED" if hold is None else "HOLD")
+    assert audit["hold_reason"] == hold
+    assert audit["model_verified"] is (hold is None)
+    assert acceptance.call_count == int(hold is None)
+    assert audit["same_tier_retry_count"] == 0
 
 
 def test_known_codex_effort_mismatch_stops_transient_retry(policy, tmp_path):

@@ -84,7 +84,9 @@ def test_existing_dispatcher_executes_local_head_checks_and_advances_dependencie
         assert audit["preflight"]["attempts"][0]["usage"]["input_tokens"] == 0
 
 
-@pytest.mark.parametrize("case", ["no_authority", "wrong_head", "wrong_effort", "verified", "different_answer", "no_tool", "tool_failure", "host_failure"])
+@pytest.mark.parametrize("case", ["no_authority", "wrong_head", "wrong_effort", "observed_mismatch",
+                                  "missing_effort", "verified", "different_answer", "no_tool",
+                                  "tool_failure", "host_failure"])
 def test_native_model_lookup_requires_authority_and_acceptance(worktree, monkeypatch, case):
     repo, head = worktree
     native = _route("lookup", "read_git_head", native=True)
@@ -103,7 +105,9 @@ def test_native_model_lookup_requires_authority_and_acceptance(worktree, monkeyp
                 "type": "command_execution", "command": "git rev-parse --verify HEAD",
                 "exit_code": int(case == "tool_failure"), "aggregated_output": head,
             }})
-        return {"rc": 0, "stdout": "\n".join(map(json.dumps, records)), "effective_model": "gpt-6-luna"}
+        observed = {"observed_mismatch": ["xhigh"], "missing_effort": []}.get(case, ["low"])
+        return {"rc": 0, "stdout": "\n".join(map(json.dumps, records)), "effective_model": "gpt-6-luna",
+                "model_evidence": {"observed_efforts": observed}}
 
     monkeypatch.setattr(model_select_dispatch, "_live_executor", native_sandbox)
     def sandbox_command(repo_root, git):
@@ -128,7 +132,13 @@ def test_native_model_lookup_requires_authority_and_acceptance(worktree, monkeyp
         assert routes == {"lookup": "COMPLETED", "next": "COMPLETED"}
     else:
         assert routes == {"lookup": "HOLD", "next": "BLOCKED"}
-    assert len(launches) == int(case in {"verified", "different_answer", "no_tool", "tool_failure"})
+    assert len(launches) == int(case in {"verified", "different_answer", "no_tool", "tool_failure",
+                                         "observed_mismatch", "missing_effort"})
+    if case in {"observed_mismatch", "missing_effort"}:
+        attempt = result["advance"]["attempts"][0]
+        receipt = json.loads((repo / attempt["evidence_ref"]).read_text(encoding="utf-8"))
+        expected_hold = "codex_effort_missing" if case == "missing_effort" else "codex_effort_mismatch"
+        assert receipt["dispatch"]["hold_reason"] == expected_hold
     if case == "host_failure":
         attempt = result["advance"]["attempts"][0]
         receipt = json.loads((repo / attempt["evidence_ref"]).read_text(encoding="utf-8"))
@@ -187,7 +197,8 @@ def test_head_change_after_preflight_before_model_read_holds(worktree, monkeypat
              "command": "git rev-parse --verify HEAD", "exit_code": 0, "aggregated_output": new_head}},
             {"type": "item.completed", "item": {"type": "agent_message", "text": new_head}},
         ]
-        return {"rc": 0, "stdout": "\n".join(map(json.dumps, records)), "effective_model": "gpt-6-luna"}
+        return {"rc": 0, "stdout": "\n".join(map(json.dumps, records)), "effective_model": "gpt-6-luna",
+                "model_evidence": {"observed_efforts": ["low"]}}
 
     monkeypatch.setattr(model_select_dispatch, "_live_executor", native_sandbox)
     monkeypatch.setattr(orchestrator_dispatch, "_codex_sandbox_command",
