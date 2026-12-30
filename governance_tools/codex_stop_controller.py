@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import subprocess
-from time import time
+from time import monotonic, time
 from pathlib import Path
 from typing import Callable
 
@@ -25,6 +25,28 @@ class ActiveCheck:
     digest: str
     head: str
     admission: O300
+
+
+@dataclass(frozen=True)
+class VerifiedCompletion:
+    """Canonical transition from a trusted launcher, never a raw hook payload.
+
+    The launcher verifies the receipt or terminal observation against its source
+    and binds it to this repo, invocation, task and approved Packet (if any).
+    Use the canonical receipt or observation identity across notifications.
+    """
+
+    task_id: str
+    repo: Path
+    session: str
+    packet_sha256: str | None
+    evidence_ref: str
+    previous: str
+    current: str
+
+
+_TASK_COMPLETE = {"COMPLETED", "REVIEW_ACCEPTED"}
+_CONTINUATION_EVENTS = _TASK_COMPLETE | {"HOLD", "CI_SUCCESS", "CI_FAILURE", "CI_CANCELLED"}
 
 
 @dataclass(frozen=True)
@@ -66,7 +88,7 @@ class Delivery:
         admitted = self.admission.admit(task, self.packet)
         return admitted.get("allowed") is True and admitted.get("decision") == "finish"
 
-    def run(self, repo, guard):
+    def run(self, repo, guard, *, mission_context=None, require_mission_grant=False):
         from governance_tools.orchestrator_delivery import advance_delivery
 
         return advance_delivery(
@@ -74,6 +96,8 @@ class Delivery:
             approved_packet_sha256=self.digest, approved_paths=(self.path,),
             approved_profiles=(self.profile,), test_files=(self.test,), allow_repair=True,
             dispatch_guard=guard, before_model=self.before_model, o300=self.admission,
+            **({"mission_context": mission_context} if mission_context is not None else {}),
+            **({"require_mission_grant": True} if require_mission_grant else {}),
         )
 
 
@@ -115,7 +139,7 @@ class StopController:
     repo: Path
     session: str
     request: Path
-    inventory: dict[str, ActiveCheck | Delivery]
+    inventory: dict[str, ActiveCheck | Delivery | None]
     permitted: Callable[[], bool]
 
     limit: int = 1
@@ -129,7 +153,7 @@ class StopController:
     def next_check(self, completed=()):
         if not self.session or not self.allowed() or _git_root(self.repo) != self.repo:
             return None
-        paths = {task: check.packet for task, check in self.inventory.items()}
+        paths = {task: check.packet if check is not None else None for task, check in self.inventory.items()}
         for task, state, _ in status.inspect_inventory(paths):
             if state != "READY" or task in completed:
                 continue
@@ -144,6 +168,129 @@ class StopController:
             except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
                 continue
         return None
+
+    def _mission_ticket(self, task, outcome, evidence_ref=None):
+        transition = ["COMPLETED"] if outcome in _TASK_COMPLETE else [outcome, evidence_ref]
+        key = sha256(json.dumps([self.session, task, *transition]).encode()).hexdigest()
+        return self.request.with_suffix(f".completion-{key}")
+
+    def continue_mission(self, event: VerifiedCompletion, *, mission_context):
+        """Consume one verified transition, with no prompt or polling.
+
+        Keep the existing invocation exclusion through admission and carrier
+        return. A consumed event stays consumed if the controller is interrupted.
+        """
+        no_change = {"status": "no_change", "wakeups": 0}
+        hold = {"status": "HOLD", "wakeups": 0}
+        if (not isinstance(event, VerifiedCompletion) or event.task_id not in self.inventory
+                or event.session != self.session or not self.session or event.repo != self.repo
+                or not event.evidence_ref.strip() or event.current not in _CONTINUATION_EVENTS):
+            return {**hold, "reason": "completion is outside this invocation"}
+        check = self.inventory[event.task_id]
+        if event.packet_sha256 != (check.digest if check is not None else None):
+            return {**hold, "reason": "completion differs from the approved Packet"}
+        ticket = self._mission_ticket(event.task_id, event.current, event.evidence_ref)
+        if event.previous == event.current or ticket.exists():
+            return no_change
+        if not callable(mission_context):
+            return {**hold, "reason": "trusted Mission Grant facts required"}
+        try:
+            if _git_root(self.repo) != self.repo:
+                return {**hold, "reason": "controller repository root mismatch"}
+            with ownership.execution_exclusion(self.repo) as lease:
+                if ticket.exists():
+                    return no_change
+                if not self._owns(lease) or not self.allowed():
+                    return {**hold, "reason": "controller ownership or admission unavailable"}
+                with ticket.open("x", encoding="utf-8") as stream:
+                    json.dump({"task_id": event.task_id, "outcome": event.current,
+                               "evidence_ref": event.evidence_ref, "packet_sha256": event.packet_sha256}, stream)
+                result = self._continue_ready(event.task_id, mission_context)
+                carrier = result.get("carrier", {})
+                with ticket.with_suffix(ticket.suffix + ".result").open("x", encoding="utf-8") as stream:
+                    json.dump({key: value for key, value in result.items() if key != "carrier"} |
+                              {"attempts": carrier.get("advance", {}).get("attempts", [])}, stream)
+                return result
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            return {**hold, "wakeups": int(ticket.exists()), "reason": str(error)}
+
+    def _continue_ready(self, source_task, mission_context):
+        excluded = {source_task, *(task for task, _, _ in self._history())}
+        paths, documents, state_paths, holds = {}, {}, {}, {}
+        for task, check in self.inventory.items():
+            paths[task] = None
+            if self._mission_ticket(task, "COMPLETED").exists():
+                excluded.add(task)
+            if check is None:
+                continue
+            try:
+                path = check.packet
+                if (not path.is_relative_to(self.repo / "memory") or path.resolve(strict=True) != path
+                        or path.stat().st_nlink != 1):
+                    raise ValueError("Packet is outside controller memory or is aliased")
+                raw = path.read_bytes()
+                if sha256(raw).hexdigest() != check.digest:
+                    raise ValueError("Packet differs from approved bytes")
+                document = raw.decode("utf-8")
+                _, routing = status._packet(document)
+                state_path = path.parent.joinpath(*status._relative_parts(routing["run_state"]))
+                if (state_path == path or state_path.resolve(strict=True) != state_path
+                        or state_path.stat().st_nlink != 1):
+                    raise ValueError("redirected or linked Run State")
+                documents[task] = document
+                state_paths[task] = state_path
+                paths[task] = path
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                holds[task] = str(error)
+
+        inventory = list(status.inspect_inventory(paths))
+        for task, phase, _ in inventory:
+            if task in excluded or phase != "READY":
+                continue
+            check = self.inventory[task]
+            document = documents[task]
+            decided = monotonic()
+
+            def guard():
+                mode = status._mission_grant_mode(document)
+                return self.allowed() and mode is not None and mode[0] == "enabled"
+
+            if not guard() or check.admission is None:
+                holds[task] = "live Mission Grant and WIP admission required"
+                continue
+            if isinstance(check, Delivery) and not callable(check.before_model):
+                holds[task] = "delivery requires a per-launch model budget check"
+                continue
+            try:
+                state = status._json_block(status._section(state_paths[task], "routing observations"))
+                if state["main"]["thread_id"] != self.session:
+                    raise ValueError("Run State belongs to a different controller session")
+                if status.reconcile_report(check.packet)["reserved_count"]:
+                    raise ValueError("existing reservation requires reconciliation")
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                holds[task] = str(error)
+                continue
+            decision_to_dispatch_ms = (monotonic() - decided) * 1000
+            if isinstance(check, Delivery):
+                result = check.run(self.repo, guard, mission_context=mission_context, require_mission_grant=True)
+            else:
+                result = advance_codex(
+                    check.packet, repo_root=self.repo, expected_head=check.head,
+                    approved_packet_sha256=check.digest, o300=check.admission,
+                    dispatch_guard=guard, mission_context=mission_context,
+                    require_mission_grant=True,
+                )
+            advance = result.get("advance", {})
+            prior = {attempt["attempt_id"] for attempt in state.get("advance", {}).get("attempts", [])}
+            if not any(attempt["attempt_id"] not in prior for attempt in advance.get("attempts", [])):
+                holds[task] = (result.get("reason") or result.get("wip")
+                               or result.get("mission_grant") or advance.get("routes"))
+                continue
+            return {"status": "carrier_returned", "wakeups": 1, "task_id": task,
+                    "decision_to_dispatch_ms": decision_to_dispatch_ms, "inventory": inventory,
+                    "holds": holds, "carrier": result}
+        return {"status": "HOLD" if holds else "STOP", "wakeups": 1,
+                "inventory": inventory, "holds": holds}
 
     def handle_event(self, event):
         """Consume only the bound CLI stream. Interrupt and completion are terminal."""

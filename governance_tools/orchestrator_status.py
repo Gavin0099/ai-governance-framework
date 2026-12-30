@@ -1000,7 +1000,7 @@ def _mission_grant_report(document, packet, mission_context, eligible=None, *, s
 
 
 def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authority_binding: dict | None = None,
-            o300=None, mission_context=None):
+            o300=None, mission_context=None, require_mission_grant=False):
     """Advance an approved packet in the foreground, with two workers per Run State.
 
     The caller owns the trusted Run State directory and authority for every
@@ -1016,6 +1016,7 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     otherwise repository applicability is inferred from the bound worktree.
     ``mission_context()`` supplies fresh, trusted grant and existing budget
     facts (see mission_grant). With a readable default-old PLAN it affects shadow only.
+    Event-driven continuation requires enabled mode at every reservation cycle.
     """
     if authority_binding is not None:
         if not isinstance(authority_binding, dict):
@@ -1069,10 +1070,12 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                         "reason": "worktree does not match declared target repository",
                         "commit_authorized": False, "push_authorized": False})
     governed = declared_governed or (authority_binding is not None and "worktree" in authority_binding and _governed_worktree(worktree))
-    if o300 is not None or task_id.casefold().startswith("o300") or governed:
+    if o300 is not None or task_id.casefold().startswith("o300") or governed or require_mission_grant:
         if o300 is None:
             admission = {"global": UNKNOWN, "allowed": False, "reason":
-                         "missing WIP admission inventory for governed repository" if governed else "missing O300 inventory"}
+                         "missing WIP admission inventory" if require_mission_grant else
+                         "missing WIP admission inventory for governed repository" if governed else
+                         "missing O300 inventory"}
         else:
             admission = o300.admit(task_id, packet_path)
         if admission["allowed"] is not True:
@@ -1125,6 +1128,8 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                     status, reason = (preflight[key] if live_grant else
                                       _route_status(key, dependencies[key], attempts, observed, route, packet, selected))
                     profile = selected.get("profile")
+                    if status == "READY" and require_mission_grant and not live_grant:
+                        status, reason = "HOLD", "Mission grant must be enabled for continuation"
                     if status == "READY" and grant_report is not None and grant_report["mode"] != "old":
                         outcome = grant_outcomes.get(f"{key[0]}/{key[1]}", {})
                         if grant_report["mode"] == UNKNOWN or outcome.get("decision") != "START":
