@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -280,6 +281,7 @@ def test_wrong_command_or_partial_is_stale(roots, mutation):
 
 def test_in_repo_framework_paths(roots):
     repo, _ = roots
+    python = 'python' if os.name == 'nt' else 'python3'
     framework = repo / 'framework'
     for script in h.SCRIPTS:
         path = framework / script
@@ -290,20 +292,43 @@ def test_in_repo_framework_paths(roots):
         config = json.loads((repo / h.LOCATIONS[platform]).read_text(encoding='utf-8'))
         handler = config['hooks']['PreToolUse'][0]['hooks'][0] if platform == 'claude' else config['hooks']['preToolUse'][0]
         if platform == 'claude':
-            assert handler['command'].startswith('python "$CLAUDE_PROJECT_DIR"/framework/')
+            assert handler['command'].startswith(f'{python} "$CLAUDE_PROJECT_DIR"/framework/')
         else:
-            assert handler['bash'].startswith('python framework/')
+            assert handler['bash'].startswith(f'{python} framework/')
             assert handler['powershell'].startswith('python framework/')
         assert h.verify(repo, platform, framework)['installed']
 
 
 def test_cross_platform_quoting(roots):
     repo, framework = roots
+    python = 'python' if os.name == 'nt' else 'python3'
     assert h._ps_quote('c#') == "'c#'"
     assert h._ps_quote("space and ' quote") == "'space and '' quote'"
     for platform in ('claude', 'vscode', 'antigravity'):
         handler = h._command(repo, framework, platform, h.TOOL, [])
-        assert handler['command'] == 'python "' + (framework / h.TOOL).resolve().as_posix() + '"'
+        assert handler['command'] == f'{python} "' + (framework / h.TOOL).resolve().as_posix() + '"'
+
+
+@pytest.mark.parametrize(('os_name', 'python'), [('nt', 'python'), ('posix', 'python3')])
+def test_portable_hook_commands_use_shell_interpreters(tmp_path, monkeypatch, os_name, python):
+    monkeypatch.setattr(h, 'os', SimpleNamespace(name=os_name))
+    root = tmp_path.resolve()
+    framework = root / 'framework'
+    claude = h._command(root, framework, 'claude', h.TOOL, [])
+    copilot = h._command(root, framework, 'copilot', h.TOOL, [])
+    script = f'framework/{h.TOOL}'
+    assert claude['command'] == f'{python} "$CLAUDE_PROJECT_DIR"/{script}'
+    assert copilot['bash'] == f'{python} {script}'
+    assert copilot['powershell'] == f'python {script}'
+    assert h._invokes_script(claude, (h.TOOL,)) and h._invokes_script(copilot, (h.TOOL,))
+
+
+@pytest.mark.parametrize('field', ['command', 'bash', 'powershell'])
+@pytest.mark.parametrize('python', ['python', 'python3'])
+def test_python_hook_recognition_requires_the_exact_script(field, python):
+    assert h._invokes_script({field: f"{python} '{h.TOOL}'"}, (h.TOOL,))
+    assert not h._invokes_script({field: f"{python} '{h.TOOL}.backup'"}, (h.TOOL,))
+    assert not h._invokes_script({field: f"echo {python} '{h.TOOL}'"}, (h.TOOL,))
 
 
 def test_antigravity_disabled_empty_named_hook_is_stale(roots):
@@ -386,10 +411,11 @@ def test_codex_preserves_existing_hooks_and_commands(roots):
         'PreCompact': (h.LIFE, 'pre_compact', ''),
     }
     for event, (script, name, extra) in expected.items():
+        python = 'python' if os.name == 'nt' else 'python3'
         group = config['hooks'][event][-1]
         assert group == {'matcher': '*', 'hooks': [{
             'type': 'command',
-            'command': 'python "' + (framework / script).resolve().as_posix() + '" --platform codex --event ' + name + extra,
+            'command': f'{python} "' + (framework / script).resolve().as_posix() + '" --platform codex --event ' + name + extra,
             'timeout': 10,
         }]}
     verification = h.verify(repo, 'codex', framework)
@@ -531,6 +557,42 @@ def test_vscode_harness_modes_and_overlap(roots):
     result = h.verify(repo, 'vscode', framework)
     assert not result['installed']
     assert result['harness_mode'] == 'dual_overlap_warning' and 'pretooluse' in result['duplicate_harness_warning']
+
+
+@pytest.mark.parametrize('platform,harness,foreign_platform', [
+    ('copilot', None, 'vscode'),
+    ('vscode', 'copilot', 'vscode'),
+    ('vscode', 'local', 'copilot'),
+])
+def test_third_hook_file_blocks_direct_install_and_verify(roots, platform, harness, foreign_platform):
+    repo, framework = roots
+    target = repo / h.LOCATIONS['vscode' if harness == 'local' else 'copilot']
+    target.parent.mkdir(parents=True)
+    foreign_caps = dict.fromkeys(h.CAPS, False)
+    foreign_caps['tool_hooks'] = True
+    foreign = h._expected(repo, foreign_platform, framework, foreign_caps)
+    foreign['preToolUse' if foreign_platform == 'copilot' else 'PreToolUse'] = [
+        next(iter(foreign.values())), {'type': 'command', 'command': 'echo keep'},
+    ]
+    payload = json.dumps({'hooks': {event: value if isinstance(value, list) else [value]
+                                    for event, value in foreign.items()}}).encode()
+    hidden = target.with_name('.other.json')
+    hidden.write_bytes(payload)
+    options = {'vscode_harness': harness, 'enable_tool_hooks': True}
+    assert h.install(repo, platform, framework, **options)['status'] == 'installed'
+    original = target.read_bytes()
+    third = target.with_name('other.json')
+    third.write_bytes(payload)
+    result = h.install(repo, platform, framework, **options)
+    assert result['status'] == 'blocked'
+    assert 'pretooluse' in result['message'].casefold() and 'posttooluse' in result['message'].casefold()
+    verified = h.verify(repo, platform, framework, vscode_harness=harness)
+    assert verified['state'] == 'STALE_OR_DUPLICATE' and not verified['installed']
+    assert {event.casefold() for event in verified['overlapping_events']} == {'pretooluse', 'posttooluse'}
+    assert target.read_bytes() == original and third.read_bytes() == payload and hidden.read_bytes() == payload
+    target.unlink()
+    assert h.install(repo, platform, framework, **options)['status'] == 'blocked'
+    assert not target.exists()
 
 
 def test_claude_compatible_events_only(roots, installed_hosts):

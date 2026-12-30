@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -180,6 +181,29 @@ def _local_config_path(repo, platform):
     return path
 
 
+def _other_copilot_configs(path, alternate):
+    # Include the standard alternate even when absent so F-7 can track its signature.
+    candidates = set(path.parent.glob('*.json')) | {path.parent / Path(LOCATIONS[alternate]).name}
+    return sorted(other for other in candidates - {path} if not other.name.startswith('.'))
+
+
+def _copilot_overlap(path, platform, events):
+    alternate = 'vscode' if platform == 'copilot' else 'copilot'
+    foreign_events = set()
+    for other in _other_copilot_configs(path, alternate):
+        if other.resolve() != other:
+            raise ValueError('Another Copilot hook configuration path is redirected.')
+        try:
+            mode = other.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(mode):
+            raise ValueError('Another Copilot hook configuration must be a regular file.')
+        data = _load(other, alternate)
+        foreign_events.update(event.casefold() for _, event, _, _ in _entries(data, alternate))
+    return sorted(event for event in events if event.casefold() in foreign_events)
+
+
 def _grouped(platform, event):
     return platform in ('claude', 'codex') or (platform == 'antigravity' and event in ('PreToolUse', 'PostToolUse'))
 
@@ -229,7 +253,7 @@ def _invokes_script(handler, scripts):
         # References in user commands, arguments or backup filenames are retained.
         normalized = command.replace('\\', '/')
         if key == 'powershell':
-            match = re.match(r"^python (?:'((?:''|[^'\n])*)'|([^\s]+))(?=\s|$)", normalized)
+            match = re.match(r"^python3? (?:'((?:''|[^'\n])*)'|([^\s]+))(?=\s|$)", normalized)
             if not match:
                 continue
             segment = next(part for part in match.groups() if part is not None)
@@ -238,12 +262,37 @@ def _invokes_script(handler, scripts):
                 tokens = shlex.split(normalized)
             except ValueError:
                 continue
-            if len(tokens) < 2 or tokens[0] != 'python':
+            if len(tokens) < 2 or tokens[0] not in ('python', 'python3'):
                 continue
             segment = tokens[1]
         if any(segment == script or segment.endswith('/' + script) for script in scripts):
             return True
     return False
+
+
+def _stale_binding(repo, framework, platform, handler):
+    """Infer candidate old roots for exact template comparison, without loading old adapters."""
+    if platform not in ('codex', 'antigravity', 'vscode') or not framework.is_relative_to(repo):
+        return None
+    command = handler.get('command')
+    if not isinstance(command, str):
+        return None
+    try:
+        python, adapter, *_ = shlex.split(command)
+    except ValueError:
+        return None
+    path = Path(adapter)
+    if python not in ('python', 'python3') or not path.is_absolute() or '..' in path.parts:
+        return None
+    framework_rel = framework.relative_to(repo)
+    for script in SCRIPTS:
+        suffix = framework_rel / script
+        if len(path.parts) <= len(suffix.parts):
+            continue
+        old_repo = path.parents[len(suffix.parts) - 1]
+        if old_repo != repo and path.relative_to(old_repo) == suffix:
+            return old_repo, old_repo / framework_rel
+    return None
 
 
 def _remove(data, platform):
@@ -295,25 +344,26 @@ def _remove_from_hooks(hooks, platform):
 
 
 def _command(repo, framework, platform, script, args):
-    target = (Path(framework).resolve() / script)
+    target = framework / script
     try:
-        rel = target.relative_to(Path(repo).resolve()).as_posix()
+        rel = target.relative_to(repo).as_posix()
     except ValueError:
         rel = None
     path = target.as_posix()
     literal_args = [path, *args]
     shell_sensitive = any(re.search(r'[\x24`"\\]', arg) for arg in literal_args)
     windows = {}
+    python = 'python' if os.name == 'nt' else 'python3'
     if platform == 'claude' and rel is not None:
-        bash = 'python "$CLAUDE_PROJECT_DIR"/' + shlex.quote(rel)
+        bash = f'{python} "$CLAUDE_PROJECT_DIR"/' + shlex.quote(rel)
     elif platform == 'copilot':
-        bash = 'python ' + shlex.quote(rel if rel is not None else path)
+        bash = f'{python} ' + shlex.quote(rel if rel is not None else path)
     else:
         if platform == 'antigravity' and os.name == 'nt' and (
             shell_sensitive or any('%' in arg or '!' in arg for arg in literal_args)
         ):
             raise UnverifiedHookPath('Antigravity Windows hook shell is unverified for this literal path.')
-        bash = 'python ' + (shlex.quote(path) if shell_sensitive else _cmd_quote(path))
+        bash = f'{python} ' + (shlex.quote(path) if shell_sensitive else _cmd_quote(path))
         if shell_sensitive and platform == 'codex':
             from runtime_hooks.adapters.codex.session_start import encode_powershell
 
@@ -332,27 +382,30 @@ def _command(repo, framework, platform, script, args):
     return {'type': 'command', 'command': bash, **windows, 'timeout': 10}
 
 
-def codex_observer_handler(repo, framework, event):
-    root = Path(repo).resolve().as_posix()
+def codex_observer_handler(repo, framework, event, *, resolve_paths=True):
+    if resolve_paths:
+        repo, framework = Path(repo).resolve(), Path(framework).resolve()
     handler = _command(repo, framework, 'codex', CODEX_OBSERVER,
-                       ['--event', event, '--project-root', root])
+                       ['--event', event, '--project-root', repo.as_posix()])
     if event == 'SessionEnd':
         handler['timeout'] = 3
     return handler
 
 
 def _claude_cleanup_entries(repo, framework):
-    handler = _command(repo, framework, 'claude', CLAUDE_CLEANUP, [])
+    handler = _command(Path(repo).resolve(), Path(framework).resolve(), 'claude', CLAUDE_CLEANUP, [])
     return {
         CLAUDE_CLEANUP_EVENTS[0]: {'matcher': '*', 'hooks': [handler]},
         CLAUDE_CLEANUP_EVENTS[1]: {'matcher': 'ExitWorktree', 'hooks': [handler]},
     }
 
 
-def _expected(repo, platform, framework, caps):
+def _expected(repo, platform, framework, caps, *, resolve_paths=True):
+    if resolve_paths:
+        repo, framework = Path(repo).resolve(), Path(framework).resolve()
     events = []
     if caps['antigravity_core']:
-        events.extend((event, script, ['--project-root', Path(repo).resolve().as_posix()] if event == 'SessionStart' else []) for event, script in CORE.items())
+        events.extend((event, script, ['--project-root', repo.as_posix()] if event == 'SessionStart' else []) for event, script in CORE.items())
     if caps['tool_hooks']:
         for name, event in [('PreToolUse', 'pre_tool_use'), ('PostToolUse', 'post_tool_use')]:
             args = ['--platform', platform, '--event', event]
@@ -390,7 +443,7 @@ def _expected(repo, platform, framework, caps):
         if platform == 'copilot':
             name = name[0].lower() + name[1:]
         if script == CODEX_OBSERVER:
-            result[name] = {'hooks': [codex_observer_handler(repo, framework, name)]}
+            result[name] = {'hooks': [codex_observer_handler(repo, framework, name, resolve_paths=False)]}
             continue
         handler = _command(repo, framework, platform, script, args)
         if platform == 'codex' and name == 'Interrupt':
@@ -586,7 +639,8 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     if platform == 'codex':
         result['trust_note'] = CODEX_TRUST_NOTE
     try:
-        data = _load(_local_config_path(repo_root, platform), platform)
+        local_path = _local_config_path(repo_root, platform)
+        data = _load(local_path, platform)
     except (OSError, ValueError) as exc:
         result.update(state='UNREADABLE', error=str(exc))
         return result
@@ -632,6 +686,15 @@ def _verify(repo_root, platform, framework_root, host, *, vscode_copilot=False):
     result['unsupported_events'] = {event: reason for event, reason in blocked_config.items()
                                     if not reason.startswith(UNVERIFIED)}
     result['configured_events'] = sorted({event for _, event, _, _ in found})
+    if platform in ('copilot', 'vscode'):
+        try:
+            overlap = _copilot_overlap(local_path, platform, result['configured_events'])
+        except (OSError, ValueError, RuntimeError) as exc:
+            result.update(state='UNREADABLE', error=str(exc))
+            return result
+        if overlap:
+            result.update(state='STALE_OR_DUPLICATE', overlapping_events=overlap)
+            return result
     actual = found
     correct = len(actual) == len(expected)
     for name, event, group, handler in actual:
@@ -721,12 +784,9 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
                            message='An existing event has unverified host compatibility. Configuration was preserved.',
                            skipped_events=skipped, unverified_events=unverified)
         if platform in ('copilot', 'vscode'):
-            alternate = 'vscode' if platform == 'copilot' else 'copilot'
-            alternate_data = _load(_local_config_path(repo_root, alternate), alternate)
-            other_events = {event.casefold() for _, event, _, _ in _entries(alternate_data, alternate)}
-            overlap = sorted(event for event in expected if event.casefold() in other_events)
+            overlap = _copilot_overlap(path, platform, expected)
             if overlap:
-                return outcome(status='blocked', location=str(path), message='The alternate VS Code hook configuration already binds: ' + ', '.join(overlap))
+                return outcome(status='blocked', location=str(path), message='Another Copilot hook configuration already binds: ' + ', '.join(overlap))
         if platform == 'copilot' and 'version' in data and (type(data['version']) is not int or data['version'] != 1):
             return outcome(status='blocked', location=str(path), message='Unsupported existing Copilot hook configuration version.')
         if platform == 'claude' and data.get('disableAllHooks') is True:
@@ -748,7 +808,7 @@ def _install(repo_root, platform, framework_root, host, *, vscode_copilot=False,
             return outcome(status=unchanged_state, location=str(path), skipped_events=skipped,
                            unverified_events=unverified, **event_fields)
         _write(path, data)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         return outcome(status='blocked', location=str(path), message=str(exc))
     return outcome(status=written_state, location=str(path), skipped_events=skipped,
                    unverified_events=unverified, **event_fields)

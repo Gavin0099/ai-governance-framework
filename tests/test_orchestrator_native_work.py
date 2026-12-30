@@ -45,6 +45,7 @@ def worker(tmp_path, monkeypatch):
             if timeout:
                 raise subprocess.TimeoutExpired(command, deadline)
             observed_model = model if model is not None else command[command.index("-m") + 1]
+            observed_effort = command[command.index("-c") + 1].split("=", 1)[1]
             events = [
                 {"type": "thread.started", "thread_id": session},
                 {"type": "turn.started"},
@@ -55,7 +56,7 @@ def worker(tmp_path, monkeypatch):
             ]
             rollout = [
                 {"type": "session_meta", "payload": {"id": session}},
-                {"type": "turn_context", "payload": {"model": observed_model}},
+                {"type": "turn_context", "payload": {"model": observed_model, "effort": observed_effort}},
             ]
             if alter_rollout is None:
                 rollout.append({"type": "response_item", "payload": {

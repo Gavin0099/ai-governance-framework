@@ -104,6 +104,30 @@ A missing base checkpoint after an interrupted base write requires reconciliatio
 of the affected files. No whole-tree resets. A completed base with unchanged
 identity and fingerprints can resume only the remaining runtime work.
 
+### Handoff after a legacy update
+
+The legacy `--apply` interface, including revision `40e267e3`, can exit 0 with
+`f7_final_status=partially_updated`. Read that field before reporting the
+outcome. It describes an incomplete framework update and carries no runtime
+adoption grant.
+
+Use `--status` from the approved newer updater to inspect the installed
+revision, committed gitlink, and platform configurations. Review and reconcile
+any pending legacy changes through the usual product Git workflow before
+applying. Once the checkout, index and committed pin agree, preview
+`--adopt-all` at the same approved revision with current capability
+authorization. Apply that selection after review. The current updater checks
+the base and reconciles the remaining configuration. An aligned submodule
+needs no second pointer update. The legacy result does not substitute for
+current stage checks. Repeat the same authorized apply to verify that no
+additional managed changes are needed.
+
+On Python 3.9 or 3.10, an existing `.codex/config.toml` requires the optional
+`tomli` parser. Use Python 3.11+ for the standard-library parser. Without
+either parser the status report marks Codex blocked and continues inspecting
+the rest of the catalog. Codex writes require a successfully inspected
+configuration. A missing TOML file needs no parser.
+
 ### Local configuration recovery in a linked worktree
 
 The same product entry can preview and reconcile local platform settings in

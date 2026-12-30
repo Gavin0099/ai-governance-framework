@@ -40,7 +40,8 @@ def test_absolute_hook_path_is_literal_in_host_shells(platform, literal_paths):
     repo, framework = literal_paths
     handler = h._command(repo, framework, platform, h.TOOL, ['--event', 'pre_tool_use'])
     expected = [(framework / h.TOOL).as_posix(), '--event', 'pre_tool_use']
-    assert shlex.split(handler['command']) == ['python', *expected]
+    python = 'python' if os.name == 'nt' else 'python3'
+    assert shlex.split(handler['command']) == [python, *expected]
     if os.name == 'nt':
         if platform == 'codex':
             args = shlex.split(handler['commandWindows'], posix=False)

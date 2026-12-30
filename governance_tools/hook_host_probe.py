@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -39,26 +40,48 @@ def release_support(version, minimum):
     return "PRERELEASE_UNVERIFIED" if prerelease else "SUPPORTED"
 
 
-def _binary(platform):
+def _binary_candidates(platform):
     name = EXECUTABLES[platform]
     override = os.environ.get(platform.upper() + "_BINARY")
     if override:
-        return shutil.which(override)
+        # A missing explicit override still prevents fallback for the primary.
+        yield shutil.which(override), "env"
+    names = (name + ".exe", name + ".cmd", name + ".bat", name) if os.name == "nt" else (name,)
+    for executable in names:
+        if binary := shutil.which(executable):
+            yield binary, "path"
+    for directory in os.get_exec_path():
+        for executable in names:
+            if binary := shutil.which(str(Path(directory).absolute() / executable)):
+                yield binary, "path"
+
     if os.name == "nt":
-        for suffix in (".exe", ".cmd", ".bat"):
-            binary = shutil.which(name + suffix)
-            if binary:
-                return binary
-    binary = shutil.which(name)
-    if binary or platform != "claude":
-        return binary
-    # Claude Code may be installed only as a VS Code extension.
+        appdata = os.environ.get("APPDATA")
+        directories = [Path(appdata) / "npm"] if appdata and Path(appdata).is_absolute() else []
+    else:
+        directories = [Path.home() / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+        if platform == "vscode" and sys.platform == "darwin":
+            directories.append(Path("/Applications/Visual Studio Code.app/Contents/Resources/app/bin"))
+    for directory in directories:
+        for executable in names:
+            if binary := shutil.which(str(directory / executable)):
+                yield binary, "known_dir"
+
+    layouts = {"claude": ("anthropic.claude-code-*", "resources/native-binary"),
+               "codex": ("openai.chatgpt-*", "bin/*")}
+    if platform not in layouts:
+        return
+    extension, layout = layouts[platform]
     directory = Path.home() / ".vscode/extensions"
-    paths = [*directory.glob("anthropic.claude-code-*/resources/native-binary/claude.exe"),
-             *directory.glob("anthropic.claude-code-*/resources/native-binary/claude")]
-    candidates = [(parse_version(path.parents[2].name), path) for path in paths if path.is_file()]
-    candidates = [(version[0], str(path)) for version, path in candidates if version]
-    return max(candidates, default=((), None))[1]
+    candidates = []
+    extension_names = (name + ".exe", name) if os.name == "nt" else (name,)
+    for executable in extension_names:
+        for path in directory.glob(f"{extension}/{layout}/{executable}"):
+            version = parse_version(path.parents[2].name)
+            if version and path.is_file() and os.access(path, os.X_OK):
+                candidates.append((version[0], version[1] is None, str(path)))
+    for _, _, binary in sorted(candidates, reverse=True):
+        yield binary, "vscode_extension"
 
 
 def _run(binary, *arguments, cwd):
@@ -79,20 +102,43 @@ def _codex_events(binary, cwd):
 
 
 def probe_host(platform, *, native_events=False):
-    result = {"version": None, "events": None, "source": None}
+    result = {"version": None, "events": None, "source": None, "entrypoints": []}
+    errors = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, RuntimeError)
+    seen = set()
     try:
-        binary = _binary(platform)
-        if not binary:
-            return result
-        result["source"] = Path(binary).name
-        with tempfile.TemporaryDirectory(prefix="ag-hook-probe-") as sandbox:
-            output = _run(binary, "--version", cwd=sandbox)
-            match = _VERSION.search(output.splitlines()[0]) if output.splitlines() else None
-            if match:
-                result["version"] = match[0]
-            if platform == "codex" and native_events and match:
-                result["events"] = _codex_events(binary, sandbox)
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        for index, (binary, kind) in enumerate(_binary_candidates(platform)):
+            if not binary:
+                continue
+            path = Path(binary)
+            try:
+                resolved = path.resolve()
+            except (OSError, RuntimeError, ValueError):
+                resolved = path.absolute()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            qualifier = path.parents[2].name if kind == "vscode_extension" else kind
+            entry = {"id": f"{qualifier}:{len(seen)}", "source": path.name,
+                     "source_kind": kind, "version": None, "executed": False}
+            result["entrypoints"].append(entry)
+            if index != 0:
+                if kind == "vscode_extension":
+                    match = _VERSION.search(qualifier)
+                    entry["version"] = match[0] if match else None
+                continue
+            result["source"] = entry["source"]
+            try:
+                with tempfile.TemporaryDirectory(prefix="ag-hook-probe-") as sandbox:
+                    entry["executed"] = True
+                    lines = _run(binary, "--version", cwd=sandbox).splitlines()
+                    match = _VERSION.search(lines[0]) if lines else None
+                    if match:
+                        entry["version"] = result["version"] = match[0]
+                        if platform == "codex" and native_events:
+                            result["events"] = _codex_events(binary, sandbox)
+            except errors:
+                continue
+    except errors:
         pass
     return result
 
