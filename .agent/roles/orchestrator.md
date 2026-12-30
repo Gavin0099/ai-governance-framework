@@ -251,6 +251,15 @@ Read-only gate auto-advance does not authorize busy polling.
 - Stop after 3 polls for the same read-only gate and record `reviewer_pending`.
 - If no verdict is available, record `next_required_action = poll_reviewer` and `next_poll_after`, then stop.
 
+For background workers and CI, prefer passive completion notifications. A verified
+completion, terminal CI result, or newly recorded local HOLD triggers one check
+of the approved inventory. Continue independent READY work through the existing
+Grant and WIP gates. An unchanged or replayed event requires no wakeup.
+If the host lacks passive notifications, use T0 Quiet Watch with its bounded
+intervals and stop conditions. Do not loop on short-timeout `wait_agent` or
+reopen an unchanged gate. SHIP30 T12 recorded 104 `wait_agent` calls and
+16.37M cache-read tokens.
+
 Mutation gates must not be advanced without explicit human approval:
 
 - Do not commit automatically.

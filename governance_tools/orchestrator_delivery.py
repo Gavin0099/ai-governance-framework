@@ -1061,12 +1061,14 @@ def advance_delivery(
     approved_profiles: tuple[str, ...], test_files: tuple[str, ...], allow_repair: bool = False, o300=None,
     dispatch_guard=None, before_model=None, node: Path | None = None,
     implementation_dispatch_support: Mapping[str, dict] | None = None,
+    mission_context=None, require_mission_grant=False,
 ) -> dict:
     """Execute an approved packet using a controller-owned checkout and existing Run State.
 
     Optional briefing support is keyed by implementation stage. Inline support
     is read only after the exact packet bytes match the controller's approved
     digest. The caller can also supply support separately for older packets.
+    Only a trusted controller may supply fresh Mission Grant facts.
     """
     root, worktree = repo_root.resolve(strict=True), worktree.resolve(strict=True)
     packet = packet.absolute()
@@ -1152,7 +1154,8 @@ def advance_delivery(
             return False
         tier, model = route["tier"], profile["model"]
         if route["operation"] == "test_candidate":
-            return tier == "T0" and model == "deterministic"
+            return (tier == "T0" and model == "deterministic"
+                    and (not require_mission_grant or profile.get("effort") is None))
         if tier not in {"T2", "T3"} or model not in approved_profiles or not route.get("task"):
             return False
         selected = select_route("codex", tier, requested_profile=model, strict_profile=True,
@@ -1297,7 +1300,7 @@ def advance_delivery(
                 if before != bound_snapshot():
                     raise ValueError("test altered the candidate worktree")
                 failure = _product_failure(audit, test_files, node_binding, worktree) if audit["status"] != "COMPLETED" else None
-                if (audit["status"] != "COMPLETED"
+                if (not require_mission_grant and audit["status"] != "COMPLETED"
                         and not _dispatch_uncertain(audit)
                         and failure is None
                         and (node_binding is None or (record["test_scratch_removed"] and
@@ -1331,8 +1334,8 @@ def advance_delivery(
                 task = route["task"] + "\n" + done
                 common = {"cwd": worktree, "task_id": task_id, "task": task, "tier": route["tier"],
                           "profile": profile["model"], "excluded_sessions": tuple(sorted(excluded))}
-                if before_model is not None or dispatch_guard is not None:
-                    # Delivery owns retries when each launch needs a fresh debit or admission check.
+                if require_mission_grant or before_model is not None or dispatch_guard is not None:
+                    # Mission retries must come through a separately granted reservation.
                     common["allow_same_tier_retry"] = False
                 if operation == "implement_patch":
                     if route["stage"] in support_by_stage:
@@ -1386,7 +1389,7 @@ def advance_delivery(
                             else:
                                 attempts = outcome.get("audit", {}).get("attempts", [])
                                 last = attempts[-1] if attempts else {}
-                                if (outcome["status"] == "HOLD"
+                                if (not require_mission_grant and outcome["status"] == "HOLD"
                                         and isinstance(last.get("stderr"), str)
                                         and last["stderr"].startswith("native dispatch timed out")
                                         and last.get("process_tree_stopped") is True
@@ -1399,7 +1402,8 @@ def advance_delivery(
                                     result.pop("reason", None)
                                     continue
                                 break
-                        if (attempt or route["budget_remaining"] < 2 * profile["estimated_cost"]):
+                        if (require_mission_grant or attempt
+                                or route["budget_remaining"] < 2 * profile["estimated_cost"]):
                             result["reason"] = format_error
                             break
                         # Only a fixed class description reaches the implementer: raw git
@@ -1435,7 +1439,7 @@ def advance_delivery(
                     outcome = review_patch(**common, target=frozen["target"], patch=patch,
                                            evidence_refs=tuple(frozen["evidence_refs"]),
                                            evidence_text={frozen["evidence_refs"][0]: summary})
-                    if (outcome["status"] == "HOLD"
+                    if (not require_mission_grant and outcome["status"] == "HOLD"
                             and outcome["reason"] == "review result did not account for the exact supplied evidence"
                             and route["budget_remaining"] >= 2 * profile["estimated_cost"]):
                         record["review_evidence_retry"] = {"attempts": 2, "first_error": outcome["reason"]}
@@ -1519,11 +1523,14 @@ def advance_delivery(
                 if not authorize(task_id, model_route, result["profile"]):
                     profile = result["profile"]
                     missing_task = "; task text is missing" if route["operation"] != "test_candidate" and not route.get("task") else ""
-                    raise ValueError(
+                    reason = (
                         f"Stage {route['stage']}: dispatcher refused provider {route['provider']}, "
                         f"model {profile['model']}, requested effort {profile.get('effort')}"
                         f"{missing_task}; no worker was started"
                     )
+                    if require_mission_grant:
+                        return {"status": "HOLD", "reason": reason}
+                    raise ValueError(reason)
         authority = {"controller": str(root), "worktree": str(worktree), "head": expected_head,
                      "paths": sorted(scope), "profiles": sorted(set(approved_profiles)),
                      "test_files": list(test_files), "allow_repair": allow_repair,
@@ -1531,4 +1538,6 @@ def advance_delivery(
         if node_binding is not None:
             authority["node"] = node_binding
         return advance(packet, approved_packet_sha256=approved_packet_sha256,
-                       authorize=authorize, dispatch=dispatch, o300=o300, authority_binding=authority)
+                       authorize=authorize, dispatch=dispatch, o300=o300, authority_binding=authority,
+                       **({"mission_context": mission_context} if mission_context is not None else {}),
+                       **({"require_mission_grant": True} if require_mission_grant else {}))

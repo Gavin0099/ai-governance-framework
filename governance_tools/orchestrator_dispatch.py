@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -86,6 +87,7 @@ def _git_head_command(command: object) -> bool:
 def advance_codex(
     packet: Path, *, repo_root: Path, approved_packet_sha256: str,
     expected_head: str, approved_profiles: tuple[str, ...] = (), o300=None, dispatch_guard=None,
+    mission_context=None, require_mission_grant=False,
 ) -> dict:
     """Bind an approved packet to one worktree and a read-only route inventory.
 
@@ -93,6 +95,7 @@ def advance_codex(
     native model lookup with an external oracle. Other operations stay at the
     existing manual or separately authorized native entry points. A live
     dispatch guard scopes this invocation to deterministic checks.
+    Only a trusted controller may supply fresh Mission Grant facts.
     """
     repo = repo_root.resolve(strict=True)
     if not TARGET.fullmatch(expected_head):
@@ -149,7 +152,8 @@ def advance_codex(
         if route["write_paths"] or route["role"] == "reviewer" or route["provider"] != "openai":
             return False
         if tier == "T0":
-            if operation != "verify_git_head" or profile["model"] != "deterministic":
+            operations = {"verify_git_head", _MODEL_OPERATION} if require_mission_grant else {"verify_git_head"}
+            if operation not in operations or profile["model"] != "deterministic":
                 return False
         elif (dispatch_guard is not None or operation != _MODEL_OPERATION or tier != "T1"
               or profile["model"] not in approved_profiles):
@@ -196,6 +200,8 @@ def advance_codex(
             }, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
         outcome = {"status": status, "evidence_ref": ref.relative_to(repo).as_posix()}
+        if mission_context is not None:
+            outcome["receipt_sha256"] = hashlib.sha256(ref.read_bytes()).hexdigest()
         if status == "HOLD":
             outcome["reason"] = reason or audit["hold_reason"] or "native dispatch acceptance is unverified"
         return outcome
@@ -207,6 +213,8 @@ def advance_codex(
     return advance(
         packet, approved_packet_sha256=approved_packet_sha256, authorize=authorize, dispatch=dispatch, o300=o300,
         authority_binding={"worktree": str(repo), "head": expected_head, "profiles": sorted(set(approved_profiles))},
+        **({"mission_context": mission_context} if mission_context is not None else {}),
+        **({"require_mission_grant": True} if require_mission_grant else {}),
     )
 
 
