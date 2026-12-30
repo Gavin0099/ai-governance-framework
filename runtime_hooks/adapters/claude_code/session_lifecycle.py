@@ -525,6 +525,18 @@ def main(argv: list[str] | None = None) -> int:
                     and (args.enable_memory_delivery
                          or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"
                          or has_memory_delivery_opt_in(args.project_root, "claude"))):
+                # Compact delivery owns candidate context on this path. Legacy
+                # readback uses weaker checks and can neither supplement it nor
+                # act as a fallback, including in the diagnostic output.
+                readback = result["readback"]
+                if readback["summary"] is not None or readback["source"] is not None:
+                    readback = {"state": "compact_delivery", "session_id": None,
+                                "summary": None, "source": None}
+                    result["readback"] = readback
+                    additional_context = result["additional_context"] = _context(
+                        args.project_root.resolve(), result["session_id"], result["source"],
+                        result["binding"], readback,
+                    )
                 # Optional delivery must never precede or change mandatory identity binding.
                 try:
                     from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope
@@ -547,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
                     if inject:
                         additional_context = additional_context + "\n\n" + context
                 except Exception as exc:
-                    # Fail closed to the original read flow, without adding gate authority.
+                    # Keep the startup context without injecting candidate data.
                     result["memory_delivery"] = {
                         "inject": False, "reason": f"unexpected_error:{type(exc).__name__}",
                         "source": None, "self_cost": {},
