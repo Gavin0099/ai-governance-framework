@@ -103,6 +103,27 @@ def test_registry_has_structured_profiles_and_cannot_be_modified():
         PROFILE_REGISTRY["codex"]["T1"] = PROFILE_REGISTRY["codex"]["T3"]
 
 
+@pytest.mark.parametrize(("profile", "model", "effort"), [
+    ("sol-medium", "gpt-6.2-sol", "medium"),
+    (None, "gpt-6.1-terra", "medium"),
+    ("gpt-6.2-sol", "gpt-6.2-sol", "xhigh"),
+])
+def test_codex_t2_selects_sol_medium_only_by_explicit_alias(policy, profile, model, effort):
+    route = select_route("codex", "T2", requested_profile=profile, policy_path=policy)
+    assert (route["decision"], route["effective_profile"], route["effective_effort"]) == (
+        "SELECTED", model, effort)
+    assert route["fallback_used"] is False
+
+
+@pytest.mark.parametrize(("tier", "inventory"), [
+    ("T1", None), ("T3", None), ("T2", ["gpt-6.1-terra"]),
+])
+def test_codex_sol_medium_holds_outside_available_t2_route(policy, tier, inventory):
+    route = select_route("codex", tier, "sol-medium", available_profiles=inventory, policy_path=policy)
+    assert route["decision"] == "HOLD"
+    assert route["effective_profile"] is None
+
+
 def test_antigravity_t3_neon_alternative_and_strict_default(policy):
     hydrogen, neon = "gemini-4-hydrogen-xhigh", "gemini-4-neon-high"
     default = select_route("antigravity", "T3", policy_path=policy)

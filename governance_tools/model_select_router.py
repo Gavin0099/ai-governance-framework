@@ -24,6 +24,7 @@ TIERS = ("T0", "T1", "T2", "T3")
 ACCOUNT_MODES = ("full", "auto_only")
 _COPILOT_AUTO_PROFILES = ("auto:balance", "auto:intelligence")
 COPILOT_FUSION_PROFILES = ("fusion:standard", "fusion:high", "fusion:max")
+CODEX_SOL_MEDIUM_PROFILE = "sol-medium"
 _REQUIRED_SECTIONS = ("Task Routing Table", "Replacement and hold")
 
 
@@ -438,6 +439,14 @@ def _select(platform, tier, requested_profile, strict_profile, available_profile
     error = _policy_error(policy_path)
     if error:
         return hold(error)
+    # Owner-authorized LIVE12-R4 qualification. Keep it out of the default
+    # and fallback candidates, which are keyed by native model name.
+    if platform == "codex" and requested_profile == CODEX_SOL_MEDIUM_PROFILE:
+        model = "gpt-6.2-sol"
+        if tier != "T2" or escalation_from is not None or (available is not None and model not in available):
+            return hold(f"required_profile_unavailable: {requested_profile}")
+        return _result(platform, tier, requested_profile, policy_path, decision="SELECTED",
+                       effective_profile=model, effective_effort="medium", account_mode=account_mode)
     # Fusion is a platform strategy. It has no implicit tier, relative strength
     # or authorization to replace a fixed model (even on a flexible request).
     if platform == "copilot" and is_fusion_request(requested_profile):
@@ -499,6 +508,8 @@ def select_route(platform: str, tier: str, requested_profile: str | None = None,
     Copilot ``auto_only`` accounts cannot request explicit models; flexible
     requests may fall back only to authorized Auto profiles. VS Code model
     tiers require explicit platform profiles. T0 remains local.
+    Codex ``sol-medium`` is an explicit T2 qualification profile. Its native
+    inventory name is ``gpt-6.2-sol`` and it never uses fallback.
     """
     return _select(platform, tier, requested_profile, strict_profile, available_profiles,
                    escalation_from, policy_path, account_mode=account_mode, vscode_profiles=vscode_profiles)

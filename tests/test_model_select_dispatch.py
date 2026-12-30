@@ -918,6 +918,47 @@ def test_strict_codex_requires_observed_medium_effort(policy, tmp_path, effort, 
     assert audit["same_tier_retry_count"] == 0
 
 
+@pytest.mark.parametrize(("profile", "strict", "selected_effort", "observed_effort", "hold"), [
+    ("sol-medium", True, "medium", "medium", None),
+    ("sol-medium", True, "medium", "xhigh", "codex_effort_mismatch"),
+    ("sol-medium", True, "medium", None, "codex_effort_missing"),
+    ("sol-medium", False, "medium", None, "codex_effort_missing"),
+    ("gpt-6.2-sol", True, "xhigh", "medium", "codex_effort_mismatch"),
+])
+def test_codex_sol_dispatch_requires_selected_effort(
+    policy, tmp_path, profile, strict, selected_effort, observed_effort, hold,
+):
+    model = "gpt-6.2-sol"
+    sessions = tmp_path / "sessions"
+    context = {"model": model}
+    if observed_effort is not None:
+        context["effort"] = observed_effort
+    write_jsonl(sessions / "rollout-2026-thread-1.jsonl", [
+        {"type": "turn_context", "payload": context},
+    ])
+    acceptance = Mock(return_value=(True, None))
+    with patch.object(dispatch, "_run_native_command", return_value=subprocess.CompletedProcess(
+        [], 0, codex_stdout(model=model), "",
+    )) as run:
+        audit = dispatch.dispatch_task(
+            "implementation", platform="codex", task_kind="implement", policy_path=policy,
+            codex_sessions_root=sessions, requested_profile=profile, strict_profile=strict,
+            acceptance_check=acceptance,
+        )
+
+    assert (audit["final_profile"], audit["final_effort"]) == (model, selected_effort)
+    assert audit["status"] == ("COMPLETED" if hold is None else "HOLD")
+    assert audit["hold_reason"] == hold
+    assert audit["model_verified"] is (hold is None)
+    assert acceptance.call_count == int(hold is None)
+    assert audit["escalation_count"] == audit["same_tier_retry_count"] == 0
+    assert audit["attempts"][0]["model_evidence"]["observed_efforts"] == (
+        [] if observed_effort is None else [observed_effort]
+    )
+    assert run.call_count == 1
+    assert run.call_args.args[0][2:6] == ["-m", model, "-c", f"model_reasoning_effort={selected_effort}"]
+
+
 def test_known_codex_effort_mismatch_stops_transient_retry(policy, tmp_path):
     sessions = tmp_path / "sessions"
     write_jsonl(sessions / "rollout-2026-thread-1.jsonl", [
