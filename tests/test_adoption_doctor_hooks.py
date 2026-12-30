@@ -668,14 +668,15 @@ def test_probed_codex_extended_events_keep_config_trust_and_observation_separate
     assert report["platforms"]["codex"]["extended_hooks"]["PostCompact"]["installed"] == "FAIL"
 
 
-def test_extended_installed_requires_actual_adapter_path_and_event_arguments(tmp_path):
+@pytest.mark.parametrize("python", ["python", "python3"])
+def test_extended_installed_requires_actual_adapter_path_and_event_arguments(tmp_path, python):
     framework = tmp_path / "framework"
     tool = framework / "runtime_hooks/adapters/shared_tool_hook.py"
     tool.parent.mkdir(parents=True)
     tool.touch()
     path = tmp_path / ".claude/settings.json"
     path.parent.mkdir()
-    command = f'python "{tool.as_posix()}" --platform claude --event pre_tool_use'
+    command = f'{python} "{tool.as_posix()}" --platform claude --event pre_tool_use'
     handler = {"type": "command", "command": command}
     path.write_text(json.dumps({"hooks": {
         "PreToolUse": [{"hooks": [handler]}],

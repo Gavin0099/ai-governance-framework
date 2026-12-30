@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from governance_tools.copilot_instructions_projection import (
 from governance_tools.hook_install_validator import (
     COPILOT_BLOCK_BEGIN,
     COPILOT_BLOCK_END,
+    _cli_hook_matches_template,
     format_human,
     format_json,
     validate_hook_install,
@@ -28,6 +30,15 @@ from governance_tools.external_tree_inventory_guard import (
 
 
 FIXTURE_ROOT = Path("tests/_tmp_hook_install_validator")
+
+
+def test_copilot_bash_hook_accepts_only_the_portable_equivalent(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    expected = {"type": "command", "command": "python shared.py --event start", "timeoutSec": 30}
+    assert _cli_hook_matches_template({**expected, "bash": "python3 shared.py --event start"}, expected)
+    assert _cli_hook_matches_template(expected, expected)
+    assert not _cli_hook_matches_template({**expected, "bash": "/usr/bin/python3 shared.py --event start"}, expected)
+    assert not _cli_hook_matches_template({**expected, "bash": "python3 shared.py --event stop"}, expected)
 
 _CANONICAL_SYSTEM_PROMPT = f"""# SYSTEM_PROMPT.md
 

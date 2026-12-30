@@ -1528,6 +1528,9 @@ def main(argv: Sequence[str] | None = None, *, runtime_authority=None) -> int:
             file=sys.stderr, flush=True,
         ),
     )
+    if args.apply and result.f7_final_status == PARTIALLY_UPDATED:
+        print("Legacy F-7 apply reported a partial update. Inspect with --status and "
+              "use --adopt-all with current authorization for full adoption.", file=sys.stderr)
     if args.format == "json":
         print(json.dumps(asdict(result), ensure_ascii=False, indent=2))
     else:

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -35,6 +37,43 @@ def _config(repo, platform, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, sort_keys=True), encoding='utf-8')
     return path
+
+
+@pytest.mark.parametrize(('contents', 'preview_status', 'applied_status'), [
+    ('[features]\nhooks = true\n', 'missing', 'configured'),
+    ('[features]\nhooks = false\n', 'disabled', 'disabled'),
+    ('[features]\ncodex_hooks = false\n', 'disabled', 'disabled'),
+    ('[features]\nhooks = "false"\n', 'blocked', 'blocked'),
+    ('[features\nhooks = true\n', 'blocked', 'blocked'),
+])
+def test_codex_toml_feature_flags_control_preview_and_apply(repo, contents, preview_status, applied_status):
+    if platform_targets._tomllib is None:
+        pytest.skip('Requires either tomllib or tomli')
+    path = repo / '.codex/config.toml'
+    path.parent.mkdir()
+    path.write_text(contents, encoding='utf-8')
+    targets = {'codex': ['tool_hooks']}
+    preview = platform_targets.reconcile(repo, FRAMEWORK, targets, codex_schema=True)
+    result = platform_targets.reconcile(repo, FRAMEWORK, targets, codex_schema=True, apply=True)
+    assert preview['platforms']['codex']['status'] == preview_status
+    assert result['platforms']['codex']['status'] == applied_status
+    assert result['complete'] is (applied_status == 'configured')
+    assert (path.parent / 'hooks.json').exists() is result['complete']
+    assert path.read_text(encoding='utf-8') == contents
+
+
+def test_adoption_upgrades_exact_legacy_python_hooks_on_posix(repo, monkeypatch):
+    targets = {'claude': ['tool_hooks']}
+    monkeypatch.setattr(installer, 'os', SimpleNamespace(**{**vars(os), 'name': 'nt'}))
+    first = platform_targets.reconcile(repo, FRAMEWORK, targets, apply=True)
+    assert first['complete']
+    path = repo / '.claude/settings.json'
+    assert 'python ' in path.read_text(encoding='utf-8')
+    monkeypatch.setattr(installer, 'os', SimpleNamespace(**{**vars(os), 'name': 'posix'}))
+    upgraded = platform_targets.reconcile(repo, FRAMEWORK, targets, apply=True)
+    assert upgraded['complete'] and upgraded['changed_files'] == ['.claude/settings.json']
+    assert 'python3 ' in path.read_text(encoding='utf-8')
+    assert platform_targets.reconcile(repo, FRAMEWORK, targets, apply=True)['changed_files'] == []
 
 
 @pytest.mark.parametrize('existing', [False, True], ids=['empty-repo', 'unmanaged-settings'])

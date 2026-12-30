@@ -69,6 +69,26 @@ def test_catalog_and_status_preserve_configuration_and_runtime_boundaries(local_
     assert "實際生效 待查" in "\n".join(reporting.format_report(report))
 
 
+def test_coinstalled_vscode_entrypoints_survive_json_and_human_report(local_check, monkeypatch):
+    repo, framework, _ = local_check
+    entrypoints = [
+        {"id": "openai.chatgpt-26.1218.102019:1", "source": "codex.exe", "source_kind": "vscode_extension",
+         "version": "1.2.3", "executed": True},
+        {"id": "openai.chatgpt-26.1218.51550:2", "source": "codex.exe", "source_kind": "vscode_extension",
+         "version": "26.1218.51550", "executed": False},
+    ]
+    monkeypatch.setattr(reporting.hook_host_probe, "probe_hosts", lambda **_: {
+        "codex": {"source": "codex.exe", "version": "1.2.3", "entrypoints": entrypoints},
+    })
+
+    report = reporting.build_report(repo, framework, {})
+    serialized = json.loads(json.dumps(report))
+    assert serialized["platforms"]["codex"]["host"]["entrypoints"] == entrypoints
+    human = "\n".join(reporting.format_report(report))
+    assert "openai.chatgpt-26.1218.102019:1 / codex.exe / 1.2.3（已執行版本探測）" in human
+    assert "openai.chatgpt-26.1218.51550:2 / codex.exe / 26.1218.51550（僅靜態發現）" in human
+
+
 def test_zero_targets_and_unclassified_platform_are_visible(local_check):
     repo, framework, _ = local_check
     report = reporting.build_report(repo, framework, {"complete": True, "platforms": {"other_host": {}}})
