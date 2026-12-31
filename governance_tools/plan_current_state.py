@@ -931,11 +931,6 @@ def build_state(path, packets=(), *, now=None, runner=None, maintenance_details=
         mode, limit, basis = maintenance_mode(path)
     except (OSError, ValueError) as exc:
         mode, limit, basis = UNKNOWN, UNKNOWN, str(exc)
-    maintenance = passive_maintenance.shadow(
-        {f"{FRAMEWORK.casefold()}#{number}": row for number, row in observations.items()},
-        runner or t0._runner, mode, limit, basis)
-    # This presentation-only view has no complete Controller inventory.
-    maintenance["exempt_prs"] = []
     for row in evaluate_many(dict.fromkeys(packets))["packets"]:
         if "error" in row:
             problems.append("Task Packet / Run State invalid")
@@ -963,15 +958,20 @@ def build_state(path, packets=(), *, now=None, runner=None, maintenance_details=
     }
     # Full evidence is opt-in in every mode. Admission keeps its own complete
     # shadow independently of this presentation-only view.
-    maintenance_count = sum(row["classification"] == "maintenance" for row in maintenance["prs"].values())
+    if mode == "off" and not maintenance_details:
+        return state
+    maintenance = passive_maintenance.shadow(
+        {f"{FRAMEWORK.casefold()}#{number}": row for number, row in observations.items()},
+        runner or t0._runner, mode, limit, basis)
+    # This presentation-only view has no complete Controller inventory.
+    maintenance["exempt_prs"] = []
     if maintenance_details:
         state["maintenance"] = maintenance
-    elif maintenance_count or mode != "off":
-        # Keep the default summary within its shared budget: a bare count is
-        # off, '+' is on, '?' is an invalid/duplicate declaration. Full mode
-        # names, reasons and PR evidence remain in --maintenance-details.
-        suffix = {"off": "", "on": "+", UNKNOWN: "?"}[mode]
-        state["wip"]["maint"] = f"{maintenance_count}{suffix}" if suffix else maintenance_count
+    else:
+        maintenance_count = sum(row["classification"] == "maintenance" for row in maintenance["prs"].values())
+        # '+' is on and '?' is an invalid/duplicate declaration.
+        suffix = "+" if mode == "on" else "?"
+        state["wip"]["maint"] = f"{maintenance_count}{suffix}"
     return state
 
 
@@ -1041,9 +1041,8 @@ def _wip_summary(observation):
 
 def format_human(state, *, compact=False):
     lines = ["Current State"]
-    maintenance_visible = "maint" in state.get("wip", {}) or "maintenance" in state
     for key, value in state.items():
-        if maintenance_visible and key == "source" and isinstance(value, dict):
+        if key == "source" and isinstance(value, dict):
             digest = value.get("sha256")
             if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
                 # The full fingerprint remains in the state/JSON evidence.
