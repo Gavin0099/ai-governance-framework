@@ -1,7 +1,9 @@
-from datetime import datetime, timezone
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -12,7 +14,6 @@ from governance_tools.orchestrator_status import handoff_inventory, main
 
 START = "2026-12-30T00:00:00Z"
 FINISH = "2026-12-30T00:01:00Z"
-NOW = datetime(2026, 12, 30, 0, 19, 15, tzinfo=timezone.utc)
 
 
 def git(repo, *args):
@@ -73,7 +74,8 @@ class Run:
     def receipt(self, attempt, *, legacy=False, **fields):
         filename = self.packet.with_name(f"dispatch-{attempt['attempt_id']}.json")
         data = {key: attempt[key] for key in ("stage", "role", "attempt_id")}
-        data.update(task_id=self.task, **({"worktree": str(self.worktree), "expected_head": self.head, "dispatch": None}
+        data.update(task_id=self.task, **({"worktree": str(self.worktree), "expected_head": self.head, "dispatch": None,
+                                           "preflight": {"status": "COMPLETED"}}
                     if legacy else {"status": "COMPLETED", "operation": next(
                         row["operation"] for row in self.routes if row["stage"] == attempt["stage"])}))
         data.update(fields)
@@ -85,7 +87,7 @@ class Run:
         return filename
 
     def read(self):
-        return next(handoff_inventory({self.task: str(self.packet)}, now=NOW))
+        return next(handoff_inventory({self.task: str(self.packet)}))
 
 
 def commit(repo, message):
@@ -118,7 +120,6 @@ def test_handoff_reports_absent_and_published_receipts_without_writing(checkout,
     second = run.attempt(1, "RESERVED")
     row = run.read()
     assert row["state"] == "reserved with receipt absent"
-    assert row["matches_packet"] == {"worktree": False, "branch": False, "head_at_base": True}
     assert row["branch"] == "worker" and Path(row["worktree"]) == worker
     assert row["base_commit"] == row["head"] == run.head and row["roles"] == ["worker"]
     assert row["mission"] == {"mission_id": "trial", "slice_id": "slice", "grant_sha256": "a" * 64}
@@ -141,8 +142,7 @@ def test_handoff_reports_absent_and_published_receipts_without_writing(checkout,
     assert row["liveness"] == "UNKNOWN" and row["do_not_repeat"] == "recorded attempts"
     assert row["next_action"] == "reconcile existing reservations"
     assert row["attempts"][0]["reserved_at"] == START and row["attempts"][0]["finished_at"] == "UNKNOWN"
-    assert row["time_without_a_recorded_start_seconds"] == "UNKNOWN"
-    cmd = [sys.executable, "-m", "governance_tools.orchestrator_status", *args]
+    cmd = [sys.executable, "-B", "-m", "governance_tools.orchestrator_status", *args]
     assert json.loads(subprocess.check_output(cmd, text=True)) == report
     assert "finished, result not yet recorded" in subprocess.check_output([*cmd, "--text"], text=True)
     assert snapshot(repo, worker) == before
@@ -168,18 +168,17 @@ def test_handoff_keeps_unstarted_and_held_units_visible_when_one_is_unknown(chec
     assert "owner chose to pause" in lines[3]
 
 
-def test_handoff_reports_settlement_gap_until_new_reservation(checkout):
+def test_handoff_preserves_settlement_timestamps_and_new_reservations(checkout):
     repo, _ = checkout
     run = Run(repo, "gap", [route("done"), route("later", parent="done")])
     attempt = run.attempt(0, "COMPLETED")
     run.receipt(attempt, legacy=True)
     row = run.read()
     assert row["state"] == "settled" and row["attempts"][0]["finished_at"] == FINISH
-    assert row["time_without_a_recorded_start_seconds"] == 1095
     run.attempt(1, "RESERVED", reserved_at=FINISH)
     row = run.read()
     assert row["attempts"][1]["dependents_blocked"] == []
-    assert row["time_without_a_recorded_start_seconds"] == "UNKNOWN"
+    assert row["state"] == "reserved with receipt absent"
 
 
 @pytest.mark.parametrize(("change", "reason"), [
@@ -252,7 +251,6 @@ def test_handoff_preserves_reservations_when_git_changes(checkout, capsys, chang
         assert "recorded worktree is missing" in row["git_reason"]
     else:
         assert row["worktree_exists"] and row["git_drift"] is True
-        assert row["matches_packet"]["branch"] is False
         assert row["branch"] == ("renamed" if change == "rename" else "older")
         assert row["head_descends_from_base"] is (change == "rename")
         assert row["head"] == original_head
@@ -263,12 +261,7 @@ def test_handoff_preserves_reservations_when_git_changes(checkout, capsys, chang
     assert "do not repeat: recorded attempts or start a route from this Packet" in line
 
 
-@pytest.mark.parametrize(("verdict", "committed", "expected"), [
-    ("ACCEPT", False, "accepted by a non-author review"),
-    ("ACCEPT", True, "accepted by a non-author review"),
-    ("CHANGES_REQUESTED", False, "needs repair"),
-])
-def test_handoff_binds_review_to_patch_and_keeps_checkpoint_unknown(checkout, capsys, verdict, committed, expected):
+def reviewed_run(checkout, verdict="ACCEPT", *, checks=None, synthetic=False, task=None, other_test=False):
     repo, worker = checkout
     test = route("test", "test_candidate")
     review = route("review", "review_candidate", role="reviewer", parent="test")
@@ -276,11 +269,16 @@ def test_handoff_binds_review_to_patch_and_keeps_checkpoint_unknown(checkout, ca
     correction = route("correction", "implement_patch", parent="review")
     correction["depends_on"] = [correction["depends_on"][0] | {"role": "reviewer"}]
     correction["repair_for"] = correction["depends_on"][0]
-    run = Run(repo, f"review-{verdict}", [test, review, correction], worker)
+    routes = [test, review, correction]
+    if other_test:
+        routes.append(route("other-test", "test_candidate"))
+    run = Run(repo, task or f"review-{verdict}", routes, worker)
     (worker / "tracked").write_text("reviewed candidate\n", encoding="utf-8")
     patch = hashlib.sha256(git(worker, "diff", "--binary").encode("utf-8")).hexdigest()
     test_attempt = run.attempt(0, "COMPLETED")
-    run.receipt(test_attempt, candidate_sha256=patch)
+    success = {"status": "COMPLETED", "executed": True,
+               "attempts": [{"accepted": True, "rc": 0, "stdout": "1 passed in 0.01s"}]}
+    run.receipt(test_attempt, candidate_sha256=patch, checks=success if checks is None else checks)
     refs = [test_attempt["evidence_ref"]]
     test_attempt["review_candidate"] = {"target": patch, "evidence_refs": refs}
     item = run.attempt(1, "COMPLETED", review_decision="ACCEPT_FOR_COMMIT" if verdict == "ACCEPT" else verdict)
@@ -288,11 +286,24 @@ def test_handoff_binds_review_to_patch_and_keeps_checkpoint_unknown(checkout, ca
     run.receipt(item, status=item["status"], native={"session_id": "other", "review": result})
     event = {"dispatch_id": item["attempt_id"], "parent_id": "controller-session", "observed_at": FINISH}
     run.state["dispatches"] = [{**event, "role": "reviewer", "stage": "review", "thread_id": "other",
-                               "started_at": START, "fresh_context": True, "target": patch,
+                               "started_at": START, "fresh_context": True, "target": patch, "synthetic": synthetic,
                                "ack": {**event, "thread_id": "other", "evidence_ref": "native acknowledgement"},
                                "result": {**event, **result, "source_thread_id": "other",
                                           "evidence_ref": item["evidence_ref"] + "#/native/review"}}]
+    if other_test:
+        run.receipt(run.attempt(3, "COMPLETED"), candidate_sha256=patch, checks=success)
     run.save()
+    return run, patch, refs
+
+
+@pytest.mark.parametrize(("verdict", "committed", "expected"), [
+    ("ACCEPT", False, "accepted by a non-author review"),
+    ("ACCEPT", True, "accepted by a non-author review"),
+    ("CHANGES_REQUESTED", False, "needs repair"),
+])
+def test_handoff_binds_review_to_patch_and_keeps_checkpoint_unknown(checkout, capsys, verdict, committed, expected):
+    repo, worker = checkout
+    run, patch, refs = reviewed_run(checkout, verdict)
     before_commit = run.read()
     assert before_commit["state"] == expected
     head = commit(worker, "accepted candidate") if committed else run.head
@@ -316,3 +327,118 @@ def test_handoff_binds_review_to_patch_and_keeps_checkpoint_unknown(checkout, ca
     run.state["dispatches"][0]["fresh_context"] = False
     run.save()
     assert run.read()["state"] == "UNKNOWN"
+
+
+def test_handoff_acceptance_requires_real_review_and_passing_frozen_test(checkout):
+    rejected_test, _, _ = reviewed_run(checkout, checks={"status": "FAILED", "executed": False}, other_test=True)
+    bad_test = rejected_test.read()
+    synthetic_review, _, _ = reviewed_run(checkout, synthetic=True, task="synthetic-review")
+    bad_review = synthetic_review.read()
+    assert [(row["state"], clue in row["reason"]) for row, clue in
+            [(bad_test, "passed, executed test"), (bad_review, "synthetic")]] == [
+                ("UNKNOWN", True), ("UNKNOWN", True)]
+
+
+def test_handoff_names_merge_prerequisite(checkout, capsys):
+    repo, _ = checkout
+    run = Run(repo, "dependent", [route("check")])
+    pr = "owner/repo#123"
+    run.packet.write_text(run.packet.read_text(encoding="utf-8").replace(
+        "\n## routing", f"- depends_on_merged: {pr}\n\n## routing"), encoding="utf-8")
+    row = run.read()
+    main(["--handoff", "--text", "--unit", f"{run.task}={run.packet}"])
+    assert row.get("depends_on_merged") == pr
+    assert row["next_action"] == f"confirm merge of {pr}" and row["next_action"] in capsys.readouterr().out
+
+
+def test_handoff_held_legacy_preflight_cannot_unlock_route(checkout):
+    repo, _ = checkout
+    run = Run(repo, "legacy-hold", [route("first"), route("later", parent="first")])
+    run.receipt(run.attempt(0, "COMPLETED"), legacy=True, preflight={"status": "HOLD"})
+    row = run.read()
+    assert row["state"] == "UNKNOWN" and "preflight" in row["reason"]
+    assert row["next_action"] == "resolve missing or conflicting evidence"
+
+
+def test_handoff_renamed_receipt_keeps_other_attempts_readable(checkout):
+    repo, _ = checkout
+    run = Run(repo, "original", [route("first"), route("second")])
+    first = run.attempt(0, "COMPLETED")
+    receipt = run.receipt(first)
+    run.receipt(run.attempt(1, "RESERVED"))
+    moved = run.packet.parent.rename(run.packet.parent.with_name("renamed"))
+    run.packet = moved / run.packet.name
+    row = run.read()
+    conflict, pending = row["attempts"]
+    assert row["state"] == "UNKNOWN" and pending.get("receipt", {}).get("state") == "present"
+    reason = conflict["receipt"]["reason"]
+    assert "reference" in reason and first["evidence_ref"] in reason
+    assert (moved / receipt.name).relative_to(repo).as_posix() in reason
+
+
+def test_handoff_git_uses_no_fetch_or_optional_locks(checkout, monkeypatch):
+    repo, worker = checkout
+    run = Run(repo, "git-drift", [route("check")], worker)
+    run.attempt(0, "RESERVED")
+    (worker / "tracked").write_text("new HEAD\n", encoding="utf-8")
+    commit(worker, "new HEAD")
+    commands = []
+    original = subprocess.run
+
+    def record(command, *args, **kwargs):
+        commands.append((command, kwargs.get("env", {})))
+        return original(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", record)
+    row = run.read()
+    assert row["head_descends_from_base"] is True and row["git_drift"] is True
+    assert any("merge-base" in command for command, _ in commands)
+    assert all(env.get("GIT_NO_LAZY_FETCH") == "1" and (
+        "--no-optional-locks" in command or env.get("GIT_OPTIONAL_LOCKS") == "0") for command, env in commands)
+
+
+def test_handoff_duplicate_keys_and_unencodable_text_keep_later_rows(checkout, monkeypatch):
+    repo, _ = checkout
+    duplicate = Run(repo, "duplicate", [route("check")])
+    duplicate.attempt(0, "RESERVED")
+    document = duplicate.state_file.read_text(encoding="utf-8").replace('"attempts": [', '"attempts": [], "attempts": [')
+    duplicate.state_file.write_text(document, encoding="utf-8")
+    unusual = Run(repo, "unusual", [route("check")])
+    unusual.attempt(0, "HOLD", reason="paused \ud800")
+    ready = Run(repo, "ready", [route("check")])
+    args = ["--handoff", "--text"]
+    for run in (duplicate, unusual, ready):
+        args.extend(("--unit", f"{run.task}={run.packet}"))
+    with io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict", write_through=True) as stream:
+        monkeypatch.setattr(sys, "stdout", stream)
+        assert main(args) == 2
+        lines = stream.buffer.getvalue().decode("utf-8").splitlines()
+    assert "recorded: UNKNOWN" in lines[1] and "duplicate" in lines[1]
+    assert r"paused \ud800" in lines[2]
+    assert lines[3].startswith("ready | recorded: not started")
+
+
+def test_handoff_runbook_command_skips_cold_bytecode_cache(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    section = (root / "docs/agent-run-and-quiet-watch.md").read_text(encoding="utf-8").split(
+        "## 4. Read a controller handover", 1)[1]
+    command = shlex.split(next(line for line in section.splitlines() if line.startswith("python ")))
+    cache = tmp_path / "bytecode"
+    env = os.environ.copy()
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    env["PYTHONPYCACHEPREFIX"] = str(cache)
+    result = subprocess.run([sys.executable, *command[1:command.index("--unit")], "--unit", "local"],
+                            cwd=root, env=env, capture_output=True, text=True)
+    assert result.returncode == 2 and '"task_id": "local"' in result.stdout
+    assert not list(cache.rglob("*.pyc"))
+
+
+def test_handoff_missing_field_identifies_record_and_attempt(checkout):
+    repo, _ = checkout
+    run = Run(repo, "missing", [route("check")])
+    attempt = run.attempt(0, "RESERVED")
+    del attempt["reserved_at"]
+    run.save()
+    row = run.read()
+    assert row["state"] == "UNKNOWN"
+    assert all(part in row["reason"] for part in ("Run State", attempt["attempt_id"], "reserved_at"))

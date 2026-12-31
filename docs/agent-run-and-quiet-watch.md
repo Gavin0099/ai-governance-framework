@@ -791,8 +791,11 @@ Exit 2 means at least one task has missing or conflicting records. Other rows
 remain usable, and incomplete rows retain any attempts the view could read.
 
 ```bash
-python -m governance_tools.orchestrator_status --handoff --unit build=memory/build/packet.md --unit local-check --text
+python -B -m governance_tools.orchestrator_status --handoff --unit build=memory/build/packet.md --unit local-check --text
 ```
+
+Use `-B` to prevent Python from caching Framework modules on disk. The view
+reads Git without lazy fetching or optional locks.
 
 The view grants no authority. The Packet, Run State and receipts establish
 the recorded outcome. The Git fields show whether the execution worktree
@@ -808,9 +811,7 @@ settlement is still unrecorded. Keep the reservation and use
 [reconciliation](#reconcile-a-held-reservation) before recovery, including
 when Git has drifted. Liveness and any absent finish timestamp are `UNKNOWN`.
 
-“Time without a recorded start” measures the time since the task's last
-settlement when the same Run State has no subsequent reservation or
-unresolved attempt. The JSON keeps the recorded patch candidate apart from
-the accepted Git checkpoint, which stays `UNKNOWN` without independent Git
-acceptance evidence. Check current WIP and the applicable grant before a new
-start.
+Review acceptance requires a passing, executed test from the attempt the
+review froze. The accepted Git checkpoint stays `UNKNOWN` without independent
+Git acceptance evidence. Confirm any named PR merge prerequisite and check
+current WIP and the applicable grant before a new start.
