@@ -2,6 +2,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 
@@ -25,13 +26,13 @@ def test_literal_transport_and_posix_invocation(tmp_path):
     assert "exit $LASTEXITCODE" in script
     assert hook["timeout"] == 30
     entry = (tmp_path / "governance_tools/session_closeout_entry.py").as_posix()
-    args = f'"{entry}" --format json --agent-id codex --trigger-mode native_hook'
+    quoted_entry = shlex.quote(entry)
+    args = f'{quoted_entry} --format json --agent-id codex --trigger-mode native_hook'
     assert hook["command"].startswith('repo_root="$(git rev-parse --show-toplevel)" && ')
-    assert f'if [ ! -f "{entry}" ]; then' in hook["command"]
-    assert hook["command"].endswith(
-        f'if [ -x "$repo_root/.venv/bin/python" ]; then "$repo_root/.venv/bin/python" {args} '
-        f'--project-root "$repo_root"; else python3 {args} --project-root "$repo_root"; fi'
-    )
+    assert "NOT_PERSISTED" in hook["command"]
+    assert "def load_entry(entry):" in hook["command"]
+    assert 'if [ -x "$repo_root/.venv/bin/python" ]; then "$repo_root/.venv/bin/python" -c ' in hook["command"]
+    assert hook["command"].endswith(f'{args} --project-root "$repo_root"; fi')
 
 
 def test_old_windows_command_is_replaced_once(tmp_path):
@@ -73,7 +74,7 @@ def assert_requested_framework_binding(payload, framework_root, project_root=Non
         assert (hook["command"], hook["commandWindows"]) == (expected["command"], expected["commandWindows"])
         return hook
     entry = (framework_root / "governance_tools/session_closeout_entry.py").as_posix()
-    assert f'"{entry}"' in hook["command"]
+    assert shlex.quote(entry) in hook["command"]
     windows_script = base64.b64decode(hook["commandWindows"].split()[-1]).decode("utf-16-le")
     assert f"& $python '{entry}' --project-root $repo" in windows_script
     return hook
