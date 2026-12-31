@@ -208,13 +208,22 @@ def test_draft_output_is_exact_and_preserves_existing_files(tmp_path):
     assert path.read_bytes() == payload
 
 
-@pytest.mark.parametrize("target", ["pLaN.Md", "memory/codex-mission.revoked", "MeMoRy/nested/draft.md"])
+@pytest.mark.parametrize("target", ["pLaN.Md", "memory", "memory/codex-mission.revoked", "MeMoRy/nested/draft.md"])
 def test_draft_refuses_control_paths_in_another_checkout(git_root, target):
     path = git_root / target
     path.parent.mkdir(parents=True, exist_ok=True)
     result = draft(output=path)
     assert result.returncode != 0 and b"control path" in result.stderr
     assert not path.exists()
+
+
+@pytest.mark.parametrize("target", ["docs/PLAN.md", "docs/memory/draft.md", "drafts/memory"])
+def test_draft_accepts_same_names_below_the_worktree_root(git_root, target):
+    path = git_root / target
+    path.parent.mkdir(parents=True)
+    result = draft(output=path)
+    assert result.returncode == 0, result.stderr
+    mission_grant.parse_grant(path.read_bytes())
 
 
 def test_draft_refuses_control_path_through_directory_link(git_root, tmp_path_factory):

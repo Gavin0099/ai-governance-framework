@@ -459,18 +459,19 @@ def _csv(value):
 
 
 def _draft_output_path(output):
-    def name(path):
-        value = path.name.casefold()
+    def name(part):
+        value = part.casefold()
         return value.partition(":")[0].rstrip(" .") if sys.platform == "win32" else value
 
-    parent = output.parent.resolve(strict=True)
-    destination = parent / output.name
+    destination = output.parent.resolve(strict=True) / output.name
     for path in (output.absolute(), destination, destination.resolve()):
-        if name(path) == "plan.md" or any(
-            name(directory) == "memory" and any((ancestor / ".git").exists() for ancestor in directory.parents)
-            for directory in path.parents
-        ):
-            raise ValueError(f"--output must not target a control path: {output}")
+        for root in path.parents:
+            if not (root / ".git").exists():
+                continue
+            parts = path.relative_to(root).parts
+            # Only the worktree root's PLAN.md and memory/ (itself included) control dispatch.
+            if name(parts[0]) == "memory" or (len(parts) == 1 and name(parts[0]) == "plan.md"):
+                raise ValueError(f"--output must not target a control path: {output}")
     return destination
 
 
