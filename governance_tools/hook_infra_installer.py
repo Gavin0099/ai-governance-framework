@@ -36,6 +36,39 @@ CAPS = ('antigravity_core', 'tool_hooks', 'destructive_guard', 'lifecycle_ext', 
 NOTE = 'Configuration only; live native execution is verified separately.'
 CODEX_TRUST_NOTE = 'Codex requires explicit /hooks trust approval before repository hooks execute.'
 ANTIGRAVITY_HOOK_NAME = 'ai-governance-hook-infra'
+
+# Keep filesystem paths out of the shell program. The framework subpath and
+# argument data arrive as one hex-encoded argument, while the fixed adapter
+# name stays visible to the installer for binding and script availability checks.
+_PORTABLE_HOOK_PROGRAM = (
+    'import json, os, subprocess, sys; from pathlib import Path; '
+    'framework, flags, args, env_hint = json.loads(bytes.fromhex(sys.argv[2])); '
+    'hint = os.environ.get(env_hint) if env_hint else None; cwd = Path.cwd(); '
+    'candidates = (Path(hint).resolve(),) if hint else (cwd, *cwd.parents); '
+    "is_repo = lambda p: (p / '.git' / 'HEAD').is_file() or "
+    "((p / '.git').is_file() and 'gitdir:' in (p / '.git').read_text(encoding='utf-8', errors='ignore')); "
+    'root = next((p for p in candidates if is_repo(p)), None); '
+    'entry = root / framework / sys.argv[1] if root is not None else None; '
+    "sys.exit('Governance hook blocked (NOT_PERSISTED): repository root or framework entrypoint not found: ' "
+    '+ sys.argv[1]) if entry is None or not entry.is_file() else None; '
+    "args = [str(root) if i and arg == '.' and args[i - 1] == '--project-root' else arg "
+    'for i, arg in enumerate(args)]; '
+    'sys.exit(subprocess.call([sys.executable, *flags, str(entry), *args], cwd=root))'
+)
+_PORTABLE_HOOK_PREFIX = ['-I', '-S', '-c', _PORTABLE_HOOK_PROGRAM]
+
+
+def portable_repo_hook_command(python, framework_rel, script, args, *, flags=(), env_hint=''):
+    data = json.dumps([framework_rel.as_posix(), flags, args, env_hint]).encode('ascii').hex()
+    return f'{python} -I -S -c "{_PORTABLE_HOOK_PROGRAM}" {script} {data}'
+
+
+def portable_repo_hook_script(tokens):
+    if len(tokens) == 7 and tokens[0] in ('python', 'python3') and tokens[1:5] == _PORTABLE_HOOK_PREFIX:
+        return tokens[5]
+    return ''
+
+
 # Event introduction is bound to the vendor changelogs, not a platform-wide floor.
 # https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md
 # https://github.com/github/copilot-cli/blob/main/changelog.md
@@ -264,7 +297,7 @@ def _invokes_script(handler, scripts):
                 continue
             if len(tokens) < 2 or tokens[0] not in ('python', 'python3'):
                 continue
-            segment = tokens[1]
+            segment = portable_repo_hook_script(tokens) or tokens[1]
         if any(segment == script or segment.endswith('/' + script) for script in scripts):
             return True
     return False
@@ -290,7 +323,7 @@ def _stale_binding(repo, framework, platform, handler):
         if len(path.parts) <= len(suffix.parts):
             continue
         old_repo = path.parents[len(suffix.parts) - 1]
-        if old_repo != repo and path.relative_to(old_repo) == suffix:
+        if (platform == 'antigravity' or old_repo != repo) and path.relative_to(old_repo) == suffix:
             return old_repo, old_repo / framework_rel
     return None
 
@@ -343,17 +376,20 @@ def _remove_from_hooks(hooks, platform):
     return removed
 
 
-def _command(repo, framework, platform, script, args):
+def _command(repo, framework, platform, script, args, *, portable_antigravity=True):
     target = framework / script
     try:
         rel = target.relative_to(repo).as_posix()
     except ValueError:
         rel = None
+    python = 'python' if os.name == 'nt' else 'python3'
+    if platform == 'antigravity' and portable_antigravity and rel is not None:
+        command = portable_repo_hook_command(python, framework.relative_to(repo), script, args)
+        return {'type': 'command', 'command': command, 'timeout': 10}
     path = target.as_posix()
     literal_args = [path, *args]
     shell_sensitive = any(re.search(r'[\x24`"\\]', arg) for arg in literal_args)
     windows = {}
-    python = 'python' if os.name == 'nt' else 'python3'
     if platform == 'claude' and rel is not None:
         bash = f'{python} "$CLAUDE_PROJECT_DIR"/' + shlex.quote(rel)
     elif platform == 'copilot':
@@ -400,12 +436,14 @@ def _claude_cleanup_entries(repo, framework):
     }
 
 
-def _expected(repo, platform, framework, caps, *, resolve_paths=True):
+def _expected(repo, platform, framework, caps, *, resolve_paths=True, portable_antigravity=True):
     if resolve_paths:
         repo, framework = Path(repo).resolve(), Path(framework).resolve()
     events = []
     if caps['antigravity_core']:
-        events.extend((event, script, ['--project-root', repo.as_posix()] if event == 'SessionStart' else []) for event, script in CORE.items())
+        project_arg = '.' if portable_antigravity and framework.is_relative_to(repo) else repo.as_posix()
+        events.extend((event, script, ['--project-root', project_arg] if event == 'SessionStart' else [])
+                      for event, script in CORE.items())
     if caps['tool_hooks']:
         for name, event in [('PreToolUse', 'pre_tool_use'), ('PostToolUse', 'post_tool_use')]:
             args = ['--platform', platform, '--event', event]
@@ -445,7 +483,7 @@ def _expected(repo, platform, framework, caps, *, resolve_paths=True):
         if script == CODEX_OBSERVER:
             result[name] = {'hooks': [codex_observer_handler(repo, framework, name, resolve_paths=False)]}
             continue
-        handler = _command(repo, framework, platform, script, args)
+        handler = _command(repo, framework, platform, script, args, portable_antigravity=portable_antigravity)
         if platform == 'codex' and name == 'Interrupt':
             handler['timeout'] = 3
         matcher = '.*' if platform == 'antigravity' else '*'

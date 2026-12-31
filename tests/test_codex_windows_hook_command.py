@@ -15,7 +15,7 @@ from runtime_hooks.adapters.codex.session_start import (
 )
 
 
-def test_literal_transport_and_posix_unchanged(tmp_path):
+def test_literal_transport_and_posix_invocation(tmp_path):
     hook = CodexCLIAdapter._hook_payload(tmp_path)
     command = hook["commandWindows"]
     assert "$" not in command
@@ -26,8 +26,9 @@ def test_literal_transport_and_posix_unchanged(tmp_path):
     assert hook["timeout"] == 30
     entry = (tmp_path / "governance_tools/session_closeout_entry.py").as_posix()
     args = f'"{entry}" --format json --agent-id codex --trigger-mode native_hook'
-    assert hook["command"] == (
-        'repo_root="$(git rev-parse --show-toplevel)" && '
+    assert hook["command"].startswith('repo_root="$(git rev-parse --show-toplevel)" && ')
+    assert f'if [ ! -f "{entry}" ]; then' in hook["command"]
+    assert hook["command"].endswith(
         f'if [ -x "$repo_root/.venv/bin/python" ]; then "$repo_root/.venv/bin/python" {args} '
         f'--project-root "$repo_root"; else python3 {args} --project-root "$repo_root"; fi'
     )

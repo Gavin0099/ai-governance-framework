@@ -201,6 +201,32 @@ def test_each_platform_uses_its_own_event_shape(repo, platform, caps, events):
     assert result['platforms'][platform]['configured'] == caps
 
 
+@pytest.mark.parametrize('moved', [False, True])
+def test_antigravity_reconciles_existing_absolute_project_hooks(repo, moved):
+    framework = repo / 'ai-governance-framework'
+    for script in installer.CORE.values():
+        adapter = framework / script
+        adapter.parent.mkdir(parents=True, exist_ok=True)
+        adapter.write_text('', encoding='utf-8')
+    python = 'python' if os.name == 'nt' else 'python3'
+    hooks = {}
+    for event, script in installer.CORE.items():
+        command = f'{python} {installer._cmd_quote((framework / script).as_posix())}'
+        if event == 'SessionStart':
+            command += f' --project-root {installer._cmd_quote(repo.as_posix())}'
+        hooks[event] = [{'type': 'command', 'command': command, 'timeout': 10}]
+    _config(repo, 'antigravity', {installer.ANTIGRAVITY_HOOK_NAME: hooks})
+    if moved:
+        repo = repo.rename(repo.with_name('other worktree'))
+        framework = repo / framework.name
+
+    result = platform_targets.reconcile(repo, framework, {'antigravity': ['antigravity_core']}, apply=True)
+
+    assert result['complete'], result
+    assert result['changed_files'] == ['.agents/hooks.json']
+    assert installer.verify(repo, 'antigravity', framework)['installed']
+
+
 def test_copilot_and_local_vscode_overlap_blocks_both(repo):
     targets = {'vscode': ['tool_hooks'], 'copilot': ['tool_hooks']}
     result = platform_targets.reconcile(repo, FRAMEWORK, targets, apply=True)

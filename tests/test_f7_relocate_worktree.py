@@ -259,14 +259,27 @@ def test_linked_move_rebinds_only_managed_handlers(linked, capsys, platform, cap
     settings = moved / location
     stale_bytes = settings.read_bytes()
     _, preview = invoke(capsys, moved, pin, *scope)
-    assert preview['preview']['planned_files'] == [location] and not preview['write_targets']
-    assert settings.read_bytes() == stale_bytes
-    _, result = invoke(capsys, moved, pin, *scope, '--apply')
-    assert result['changed'] == [location] and result['local_recovery']['status'] == 'configured'
-    fresh = settings.read_text(encoding='utf-8')
-    assert (moved / FRAMEWORK).as_posix() in fresh
-    if platform != 'vscode':
-        assert '--project-root' in fresh
+    if platform == 'antigravity' and not preview['preview']['planned_files']:
+        assert not preview['write_targets']
+        assert settings.read_bytes() == stale_bytes
+        _, result = invoke(capsys, moved, pin, *scope, '--apply')
+        assert result['changed'] == [] and result['local_recovery']['status'] == 'already_configured'
+        fresh = settings.read_text(encoding='utf-8')
+        assert moved.as_posix() not in fresh
+        assert INFRA.verify(moved, 'antigravity', moved / FRAMEWORK)['installed']
+    else:
+        assert preview['preview']['planned_files'] == [location] and not preview['write_targets']
+        assert settings.read_bytes() == stale_bytes
+        _, result = invoke(capsys, moved, pin, *scope, '--apply')
+        assert result['changed'] == [location] and result['local_recovery']['status'] == 'configured'
+        fresh = settings.read_text(encoding='utf-8')
+        if platform == 'antigravity':
+            assert moved.as_posix() not in fresh
+            assert INFRA.verify(moved, 'antigravity', moved / FRAMEWORK)['installed']
+        else:
+            assert (moved / FRAMEWORK).as_posix() in fresh
+            if platform != 'vscode':
+                assert '--project-root' in fresh
     assert tree.as_posix() not in fresh and repo.as_posix() not in fresh
     assert json.loads(fresh)[hook_key][event][0] == custom_entry
     assert not (repo / location).exists()
@@ -330,7 +343,8 @@ def test_catalog_classification_does_not_depend_on_executing_checkout_path(tmp_p
 @pytest.mark.parametrize('request_agy', [False, True], ids=['observation', 'request'])
 def test_ambiguous_antigravity_shell_path_preserves_independent_claude_install(tmp_path, monkeypatch, request_agy):
     repo = tmp_path / 'product$root'
-    framework = repo / 'framework'
+    repo.mkdir()
+    framework = tmp_path / 'framework$root'
     adapter = framework / adoption.infra.TOOL
     adapter.parent.mkdir(parents=True)
     adapter.write_text('# fixture handler\n', encoding='utf-8')
