@@ -100,9 +100,9 @@ identity, head, base and totals did not change. The next observation repeats
 classification; a previous exemption is not an authorization or reservation.
 CI failure or any need for code repair returns the work to ordinary WIP.
 
-The presentation-only Current State view omits maintenance details by default
-when disabled, even if a qualifying PR exists, preserving the human 700 / JSON
-850 character budgets. Use `--format json --maintenance-details` for the full
+When passive maintenance is off, the default Current State view skips per-PR
+maintenance queries and omits `wip.maint`. The human 700 / JSON 850 character
+budgets still apply. Use `--format json --maintenance-details` for the full
 observation dictionary. The Controller's admission evidence retains the full
 shadow independently; the short view never infers global capacity.
 

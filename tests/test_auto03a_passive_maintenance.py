@@ -722,22 +722,36 @@ def test_rereview_all_summary_modes_stay_compact(fd7_plan, tmp_path, monkeypatch
 
     monkeypatch.setattr(current, "datetime", FixedDateTime)
     monkeypatch.chdir(path.parent)
-    monkeypatch.setattr(current.t0, "_runner", T0())
+    fake = T0()
+    monkeypatch.setattr(current.t0, "_runner", fake)
+    marker = {"on": "1+", "UNKNOWN": "1?"}.get(mode)
     for fmt, budget in (("human", 700), ("json", 850)):
+        fake.calls.clear()
         current.main(["--format", fmt])
         compact = capsys.readouterr().out
+        assert fake.calls[0][1:3] == ["pr", "list"]
+        assert len(fake.calls) == (1 if mode == "off" else 11)
         assert len(compact) <= budget
-        marker = {"off": 1, "on": "1+", "UNKNOWN": "1?"}[mode]
         if fmt == "human":
-            assert f"maint={marker}" in compact
+            if marker is None:
+                assert "maint=" not in compact
+            else:
+                assert f"maint={marker}" in compact
             assert "Maintenance:" not in compact
         assert "verified Dependabot" not in compact and "shadow_exempt_prs" not in compact
         if fmt == "json":
             state = json.loads(compact)
-            assert state["wip"]["maint"] == marker and "maintenance" not in state
+            if marker is None:
+                assert "maint" not in state["wip"]
+            else:
+                assert state["wip"]["maint"] == marker
+            assert "maintenance" not in state
             assert len(state["source"]["sha256"]) == 64
+    fake.calls.clear()
     current.main(["--format", "json", "--maintenance-details"])
     detailed = json.loads(capsys.readouterr().out)
+    assert fake.calls[0][1:3] == ["pr", "list"]
+    assert len(fake.calls) == 11
     assert detailed["maintenance"]["mode"] == mode
     assert detailed["maintenance"]["prs"][f"{REPO}#547"]["classification"] == "maintenance"
     assert detailed["maintenance"]["exempt_prs"] == []
