@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -107,6 +108,7 @@ def test_production_cli_verifies_completion_and_dispatches_once(worktree, monkey
                       for task, check in (("one", first), ("two", second))},
         "mission_facts": grant_facts if case != "missing" else {},
         "grant": grant_payload.decode() if case != "missing" else None,
+        "wip_inventory": {"complete_at": datetime.now(timezone.utc).isoformat()},
     }), encoding="utf-8")
     args = ["--repo", str(repo), "--launcher-context", str(manifest),
             "--context-sha256", sha256(manifest.read_bytes()).hexdigest(), "--completed-task", "one"]
@@ -173,6 +175,198 @@ def test_module_entrypoint_refuses_missing_trusted_context(worktree):
     assert receipt["action"] == "hold" and receipt["stop_reason"]
     assert receipt["ticket_id"] is None and receipt["dispatched_task_id"] is None
     assert not list(repo.rglob("dispatch-*.json"))
+
+
+def _run_real_inventory_cli(manifest, case):
+    """Run in a fresh interpreter with a fixture PLAN and the real admission code."""
+    repo = Path.cwd()
+    data = json.loads(manifest.read_bytes())
+    observing_candidate = False
+
+    def empty_pr_listing(argv, *, timeout):
+        assert argv[:3] == ["gh", "pr", "list"] and timeout > 0
+        if observing_candidate and case in {"dispatch_expiry", "dispatch_deadline"}:
+            complete_at = datetime.fromisoformat(data["wip_inventory"]["complete_at"])
+            elapsed = 301 if case == "dispatch_expiry" else 300
+            controller.time = lambda: complete_at.timestamp() + elapsed
+        return "[]"
+
+    current.t0._runner = empty_pr_listing
+    first = data["inventory"]["one"]
+    initial = controller.advance_codex(
+        repo / first["packet"], repo_root=repo, expected_head=data["head"],
+        approved_packet_sha256=first["sha256"],
+        o300=current.O300(start="one", qualified_by=first["qualified_by"],
+                          complete_at=datetime.now(timezone.utc).isoformat()),
+        mission_context=lambda: {**data["mission_facts"], "grant_bytes": data["grant"].encode()},
+        require_mission_grant=True,
+    )
+    attempt, = initial["advance"]["attempts"]
+    assert attempt["status"] == "COMPLETED"
+    digest = sha256(manifest.read_bytes()).hexdigest()
+    if case == "revoked":
+        (repo / "memory" / "codex-mission.revoked").touch()
+    elif case == "grant_disabled":
+        plan = repo / "PLAN.md"
+        plan.write_text(plan.read_text(encoding="utf-8").replace("Mission grant：啟用", "Mission grant：停用"),
+                        encoding="utf-8")
+    elif case == "tampered_inventory":
+        data["wip_inventory"]["units"].remove("active-c")
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+    completed_task = "one"
+    if case == "reused_inventory":
+        first_completion = controller._run_launcher(repo, manifest, digest, completed_task)
+        assert first_completion["action"] == "dispatched"
+        assert first_completion["dispatched_task_id"] == "two"
+        assert controller._run_launcher(repo, manifest, digest, completed_task)["action"] == "no_change"
+        # Re-approve the same inventory with different JSON key order.
+        data["wip_inventory"] = dict(reversed(tuple(data["wip_inventory"].items())))
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        digest = sha256(manifest.read_bytes()).hexdigest()
+        completed_task = "two"
+    if case == "dispatch_expiry_after_claim":
+        complete_at = datetime.fromisoformat(data["wip_inventory"]["complete_at"]).timestamp()
+        controller.time = lambda: complete_at + 30
+        admit = controller._WipDispatchAdmission.admit
+
+        def admit_and_advance_clock(admission, task, packet):
+            result = admit(admission, task, packet)
+            assert result["allowed"] is True
+            # Claim before the real carrier reaches its pre-reservation guard.
+            assert admission.allow_dispatch() is True
+            assert admission.claimed and admission.marker.is_file()
+            controller.time = lambda: complete_at + 301
+            return result
+
+        controller._WipDispatchAdmission.admit = admit_and_advance_clock
+    observing_candidate = True
+    return controller.main([
+        "--repo", str(repo), "--launcher-context", str(manifest),
+        "--context-sha256", digest, "--completed-task", completed_task,
+    ])
+
+
+@pytest.mark.parametrize("case", [
+    "fresh", "missing", "stale", "future", "missing_complete_at", "malformed",
+    "wrong_type", "wrong_row", "invalid_timestamp", "reserved_field", "full", "revoked", "grant_disabled",
+    "tampered_inventory", "dispatch_expiry", "dispatch_expiry_after_claim", "dispatch_deadline",
+    "reused_inventory", "null",
+    "reserved_start", "reserved_qualified_by",
+])
+def test_cli_wip_inventory_uses_real_o300(tmp_path, fd7_plan, case):
+    repo = tmp_path.resolve()
+    root = Path(__file__).resolve().parents[1]
+    _git(repo, "init")
+    _git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "--allow-empty", "-m", "Fixture")
+    _git(repo, "remote", "add", "origin", "https://github.com/owner/repo.git")
+    head = _git(repo, "rev-parse", "HEAD")
+    # These modules resolve the authoritative PLAN relative to their own files.
+    # Load unchanged copies so the child interpreter uses the fixture's real PLAN.
+    (repo / "governance_tools").mkdir()
+    for name in ("plan_current_state.py", "orchestrator_status.py"):
+        shutil.copyfile(root / "governance_tools" / name, repo / "governance_tools" / name)
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    plan = fd7_plan.read_text(encoding="utf-8")
+    plan = plan.replace("> **最後更新**: 2026-12-18", f"> **最後更新**: {day}", 1)
+    plan = plan.replace("- 計數範圍：", f"- Mission grant：啟用；依據 {day} Owner 裁決。\n"
+                        f"- 雙佇列：啟用；依據 {day} Owner 裁決。\n- 計數範圍：", 1)
+    (repo / "PLAN.md").write_text(plan, encoding="utf-8")
+
+    spec = specification()
+    spec.update(issued_at=(now - timedelta(days=1)).isoformat(), expires_at=(now + timedelta(days=1)).isoformat())
+    spec["models"].append({"model": "deterministic", "capabilities": ["read"]})
+    payload = encode(spec)
+    mission_facts = facts(payload)
+    mission_facts.pop("grant_bytes")
+    mission_facts["estimated_usage"] = {"head/tester": {"tokens": 0}}
+    tasks = ("one", "two", "three") if case == "reused_inventory" else ("one", "two")
+    checks = {task: active_check(repo, head, task, payload) for task in tasks}
+    candidate_state = checks["two"].packet.with_name("state.md")
+    initial_state = candidate_state.read_bytes()
+    data = {"repo": str(repo), "head": head, "session": "controller", "grant": payload.decode(),
+            "mission_facts": mission_facts,
+            "inventory": {task: {"packet": check.packet.relative_to(repo).as_posix(),
+                                 "sha256": check.digest, "qualified_by": "fixture approval"}
+                          for task, check in checks.items()}}
+    wip = {"complete_at": (now - timedelta(seconds=30)).isoformat(),
+           "units": ["existing", "active-a", "active-b", "active-c"],
+           "consumers": [], "links": [], "ready": [], "waiting": [],
+           "parked": [["existing", "fixture:owner", "waiting for owner", (now + timedelta(days=1)).isoformat()]]}
+    if case == "stale":
+        wip["complete_at"] = (now - timedelta(minutes=6)).isoformat()
+    elif case == "future":
+        wip["complete_at"] = (now + timedelta(minutes=1)).isoformat()
+    elif case == "missing_complete_at":
+        del wip["complete_at"]
+    elif case == "wrong_type":
+        wip["units"] = "existing"
+    elif case == "wrong_row":
+        wip["ready"] = [["owner/repo#1", False, "fixture:review"]]
+    elif case == "invalid_timestamp":
+        wip["complete_at"] = day
+    elif case == "reserved_field":
+        wip["finish"] = "two"
+    elif case in {"reserved_start", "reserved_qualified_by"}:
+        wip[case.removeprefix("reserved_")] = "two"
+    elif case == "full":
+        wip["units"].append("active-d")
+    if case != "missing":
+        data["wip_inventory"] = {"malformed": [], "null": None}.get(case, wip)
+    manifest = repo / "memory" / "launcher.json"
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "import sys; from pathlib import Path; sys.path.insert(1, sys.argv[1]); "
+         "from tests.test_codex_stop_controller_mission import _run_real_inventory_cli; "
+         "raise SystemExit(_run_real_inventory_cli(Path(sys.argv[2]), sys.argv[3]))",
+         str(root), str(manifest), case],
+        cwd=repo, capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert not result.stderr, result.stderr
+    receipt = json.loads(result.stdout)
+    assert set(receipt) == {"action", "dispatched_task_id", "stop_reason", "ticket_id"}
+    dispatches = list(checks["two"].packet.parent.glob("dispatch-*.json"))
+    if case in {"fresh", "dispatch_deadline"}:
+        assert result.returncode == 0 and receipt["action"] == "dispatched"
+        assert receipt["dispatched_task_id"] == "two" and receipt["ticket_id"]
+        dispatch, = dispatches
+        receipt_data = json.loads(dispatch.read_bytes())
+        assert receipt_data["task_id"] == "two"
+        assert receipt_data["preflight"]["status"] == "COMPLETED"
+    elif case == "reused_inventory":
+        assert result.returncode == 2 and receipt["action"] == "hold"
+        assert receipt["dispatched_task_id"] is None
+        assert "fresh WIP inventory required after prior dispatch" in receipt["stop_reason"]
+        assert len(dispatches) == 1
+        assert not list(checks["three"].packet.parent.glob("dispatch-*.json"))
+    else:
+        assert result.returncode == 2 and receipt["action"] == "hold"
+        assert receipt["dispatched_task_id"] is None and receipt["stop_reason"]
+        assert dispatches == []
+        if case in {"missing", "stale", "future", "missing_complete_at", "invalid_timestamp", "full"}:
+            decision, = manifest.parent.glob("*.result")
+            wip_result = json.loads(decision.read_bytes())["holds"]["two"]
+            assert wip_result["decision"] == "no confirmed capacity"
+            assert wip_result["global"] == (4 if case == "full" else "UNKNOWN")
+        elif case == "revoked":
+            assert "revoked" in receipt["stop_reason"]
+        elif case == "tampered_inventory":
+            assert "approved digest" in receipt["stop_reason"]
+        elif case == "dispatch_expiry":
+            assert "wip_inventory.complete_at" in receipt["stop_reason"]
+            assert not list(manifest.parent.glob("codex-mission.wip-*.used"))
+        elif case == "dispatch_expiry_after_claim":
+            assert "wip_inventory.complete_at" in receipt["stop_reason"]
+            marker, = manifest.parent.glob("codex-mission.wip-*.used")
+            assert marker.is_file()
+            assert candidate_state.read_bytes() == initial_state
+        elif case == "grant_disabled":
+            decision, = manifest.parent.glob("*.result")
+            assert json.loads(decision.read_bytes())["holds"]["two"] == "live Mission Grant and WIP admission required"
+        else:
+            assert "wip_inventory" in receipt["stop_reason"]
 
 
 def test_verified_receipt_advances_next_packet_once(worktree, monkeypatch):
