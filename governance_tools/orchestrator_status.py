@@ -1357,7 +1357,9 @@ def _handoff_receipt(receipt, item, route, row, sessions, pairs):
     if legacy:
         preflight = (data.get("preflight") or {}).get("status")
         host = (data.get("codex_sandbox_preflight") or {}).get("status")
-        if preflight in {"FAILED", "HOLD"} or (route["tier"] == "T1" and host in {"FAILED", "HOLD"}):
+        if (preflight in {"FAILED", "HOLD"} or (route["tier"] == "T1" and host in {"FAILED", "HOLD"})
+                or (preflight == "COMPLETED" and route["tier"] == "T1" and item["status"] == "HOLD"
+                    and all(data.get(key, False) is None for key in ("codex_sandbox_preflight", "dispatch")))):
             outcome = "HOLD"
         elif preflight == "COMPLETED" and route["tier"] == "T0":
             outcome = "COMPLETED"

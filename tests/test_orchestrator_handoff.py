@@ -476,6 +476,55 @@ def test_handoff_t1_receipt_without_dispatch_blocks_dependents(checkout, monkeyp
     assert row["attempts"][0]["receipt"]["outcome"] == "UNKNOWN"
 
 
+@pytest.mark.parametrize("case", ["hold", "completed", "missing_dispatch"])
+def test_handoff_t1_host_probe_exception(checkout, monkeypatch, case):
+    from governance_tools import orchestrator_dispatch
+
+    repo, _ = checkout
+    lookup = route("lookup", "read_git_head")
+    lookup["tier"] = "T1"
+    lookup["candidates"][0].update(tier="T1", model="gpt-6-luna", effort="low")
+    run = Run(repo, "host-probe", [lookup, route("later", "implement_patch", parent="lookup")])
+
+    def host_probe_command(*_):
+        if case != "completed":
+            raise OSError("host probe unavailable")
+        return ["host-probe"]
+
+    def dispatch_task(*args, **kwargs):
+        assert kwargs["task_kind"] == "git_sha" or case == "completed"
+        return {"status": "COMPLETED"}
+
+    monkeypatch.setattr(orchestrator_dispatch, "_codex_sandbox_command", host_probe_command)
+    monkeypatch.setattr(orchestrator_dispatch, "dispatch_task", dispatch_task)
+    result = orchestrator_dispatch.advance_codex(
+        run.packet, repo_root=repo, expected_head=run.head, approved_profiles=("gpt-6-luna",),
+        approved_packet_sha256=hashlib.sha256(run.packet.read_bytes()).hexdigest(),
+    )
+    attempt, = result["advance"]["attempts"]
+    receipt = repo / attempt["evidence_ref"]
+    data = json.loads(receipt.read_bytes())
+    assert data["preflight"]["status"] == "COMPLETED"
+    if case == "completed":
+        assert attempt["status"] == "COMPLETED"
+        data.update(codex_sandbox_preflight=None, dispatch=None)
+    else:
+        assert attempt["status"] == "HOLD"
+        assert data["codex_sandbox_preflight"] is data["dispatch"] is None
+        if case == "missing_dispatch":
+            del data["dispatch"]
+    if case != "hold":
+        receipt.write_text(json.dumps(data), encoding="utf-8")
+
+    row = run.read()
+    if case == "hold":
+        assert (row["state"], row["next_action"]) == ("held", "resolve recorded hold")
+        assert row["attempts"][0]["receipt"]["outcome"] == "HOLD"
+    else:
+        assert (row["state"], row["next_action"]) == ("UNKNOWN", "resolve missing or conflicting evidence")
+        assert row["attempts"][0]["receipt"]["outcome"] == "UNKNOWN"
+
+
 def written_delivery(checkout):
     from datetime import datetime, timezone
 
