@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Require completed Claude Code recovery reads after compaction."""
 
+import json
 import os
 import sys
 
@@ -78,7 +79,6 @@ def required_files(root, worktree):
 
 
 def write_state(path, paths):
-    import json
     from pathlib import Path
     from tempfile import NamedTemporaryFile
 
@@ -200,7 +200,6 @@ def lock_state(stream):
 
 
 def pending_files(path, root, fallback, names_in_order):
-    import json
     from pathlib import Path
 
     if path.resolve() != path:
@@ -228,31 +227,27 @@ def pending_files(path, root, fallback, names_in_order):
     return pending, existing
 
 
+def _deny_pre_tool_use(reason):
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }}))
+
+
 def main():
     if len(sys.argv) != 3 or sys.argv[1] != "--project-root":
         return
-    try:
-        raw = sys.stdin.buffer.read()
-        with os.scandir(os.path.join(sys.argv[2], STATE_DIR)) as entries:
-            if not any(entry.name.endswith(".json") and entry.is_file(follow_symlinks=False)
-                       for entry in entries):
-                return
-    except OSError:
-        return
 
-    import json
     from pathlib import Path
 
     try:
-        payload = json.loads(raw)
+        payload = json.loads(sys.stdin.buffer.read())
         if not isinstance(payload, dict) or payload.get("agent_id"):
             return
         root = Path(sys.argv[2])
         path = state_path(root, payload.get("session_id"))
-        if path is None:
-            return
-        path.lstat()
-        if path.resolve() != path or not is_claude_transcript(payload.get("transcript_path")):
+        if path is None or not is_claude_transcript(payload.get("transcript_path")):
             return
     except (OSError, ValueError, RuntimeError):
         return
@@ -261,6 +256,16 @@ def main():
     fallback = framework_prompt()
     names_in_order = (FILES[0], fallback.as_posix(), *FILES[1:])
     if event in ("PostToolBatch", "PostToolUse"):
+        try:
+            with os.scandir(path.parent) as entries:
+                if not any(entry.name.endswith(".json") and entry.is_file(follow_symlinks=False)
+                           for entry in entries):
+                    return
+            path.lstat()
+            if path.resolve() != path:
+                return
+        except (OSError, ValueError, RuntimeError):
+            return
         calls = payload.get("tool_calls") if event == "PostToolBatch" else single_read(payload)
         if event == "PostToolUse" and not calls:
             return
@@ -285,19 +290,25 @@ def main():
                 tool == "Bash" and git_lookup(payload.get("tool_input")))):
             return
         lock = path.with_suffix(".lock")
-        if lock.resolve() != lock:
+        try:
+            if lock.resolve() != lock:
+                _deny_pre_tool_use("Compact recovery lock path is redirected. Restore the lock path, then retry.")
+                return
+            try:
+                # lstat also detects a dangling recovery state symlink.
+                path.lstat()
+            except FileNotFoundError:
+                return
+            with lock.open("a+b", buffering=0) as stream:
+                lock_state(stream)
+                _, existing = pending_files(path, root, fallback, names_in_order)
+        except (OSError, ValueError, RuntimeError):
+            _deny_pre_tool_use("Cannot verify compact recovery state. Check the recovery lock and state, then retry.")
             return
-        with lock.open("a+b", buffering=0) as stream:
-            lock_state(stream)
-            _, existing = pending_files(path, root, fallback, names_in_order)
         if not existing:
             return
         names = ", ".join(name for name in names_in_order if name in existing)
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": f"Read {names}, then retry. If Read returns no text, use offset and limit.",
-        }}))
+        _deny_pre_tool_use(f"Read {names}, then retry. If Read returns no text, use offset and limit.")
 
 
 if __name__ == "__main__":

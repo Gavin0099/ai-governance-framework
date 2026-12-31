@@ -12,11 +12,14 @@ import shlex
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from governance_tools.manage_agent_closeout import ClaudeAdapter
+from runtime_hooks.adapters.claude_code import compact_recovery_guard
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTERS = ROOT / "runtime_hooks/adapters/claude_code"
@@ -111,6 +114,8 @@ def test_post_tool_use_releases_only_completed_recovery_reads(armed):
     for name in FILES:
         assert name in refusal(armed, "Edit")
         assert name in refusal(armed, "Bash", execute)
+    state = compact_recovery_guard.state_path(armed, SID)
+    assert state.with_suffix(".lock").is_file()
     assert refusal(armed, "Read", {"file_path": str(armed / prompt)}) is None
     guard(armed, post_read_payload(armed, prompt, "# SYSTEM_PROMPT\nintro\n"))
     assert prompt in refusal(armed, "Edit")
@@ -128,8 +133,64 @@ def test_post_tool_use_releases_only_completed_recovery_reads(armed):
     reason = refusal(armed, "Bash", execute)
     assert plan not in reason and active_task in reason
     guard(armed, post_read_payload(armed, active_task))
+    assert not state.exists()
+    assert state.with_suffix(".lock").is_file()
     assert refusal(armed, "Edit") is None
     assert refusal(armed, "Bash", execute) is None
+
+
+def test_pre_tool_use_denies_when_recovery_lock_times_out(armed):
+    lock = compact_recovery_guard.state_path(armed, SID).with_suffix(".lock")
+    with lock.open("a+b", buffering=0) as stream:
+        compact_recovery_guard.lock_state(stream)
+        assert "lock" in refusal(armed, "Edit").lower()
+        assert refusal(armed, "Read") is None
+    assert "PLAN.md" in refusal(armed, "Edit")
+
+
+def run_pre_tool_use(root, monkeypatch, capsys):
+    payload = {"hook_event_name": "PreToolUse", "session_id": SID,
+               "transcript_path": CLAUDE_LOG, "tool_name": "Edit"}
+    monkeypatch.setattr(sys, "argv", [str(GUARD), "--project-root", str(root)])
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=BytesIO(json.dumps(payload).encode())))
+    assert compact_recovery_guard.main() is None
+    return json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+
+
+@pytest.mark.parametrize("is_armed", [True, False])
+def test_pre_tool_use_denies_redirected_recovery_lock(repo, monkeypatch, capsys, is_armed):
+    if is_armed:
+        start(repo)
+    lock = compact_recovery_guard.state_path(repo, SID).with_suffix(".lock")
+    resolve = Path.resolve
+
+    def resolve_lock(path, *args, **kwargs):
+        if path == lock:
+            return lock.with_name("redirected.lock")
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_lock)
+    decision = run_pre_tool_use(repo, monkeypatch, capsys)
+    assert decision["hookEventName"] == "PreToolUse"
+    assert decision["permissionDecision"] == "deny"
+    assert "redirected" in decision["permissionDecisionReason"].lower()
+
+
+@pytest.mark.parametrize("error", [OSError, ValueError, RuntimeError, TimeoutError])
+def test_pre_tool_use_denies_when_recovery_lock_cannot_open(armed, monkeypatch, capsys, error):
+    lock = compact_recovery_guard.state_path(armed, SID).with_suffix(".lock")
+    open_path = Path.open
+
+    def refuse_lock_open(path, *args, **kwargs):
+        if path == lock:
+            raise error("lock unavailable")
+        return open_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", refuse_lock_open)
+    decision = run_pre_tool_use(armed, monkeypatch, capsys)
+    assert decision["hookEventName"] == "PreToolUse"
+    assert decision["permissionDecision"] == "deny"
+    assert "lock" in decision["permissionDecisionReason"].lower()
 
 
 def test_overlapping_post_tool_use_hooks_keep_all_completed_reads(armed):
