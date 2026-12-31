@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Require completed Claude Code recovery reads after compaction."""
 
+import json
 import os
 import sys
 
@@ -78,7 +79,6 @@ def required_files(root, worktree):
 
 
 def write_state(path, paths):
-    import json
     from pathlib import Path
     from tempfile import NamedTemporaryFile
 
@@ -154,52 +154,67 @@ def observed_reads(calls, pending):
                 yield name
 
 
-def main():
-    if len(sys.argv) != 3 or sys.argv[1] != "--project-root":
-        return
-    try:
-        raw = sys.stdin.buffer.read()
-        with os.scandir(os.path.join(sys.argv[2], STATE_DIR)) as entries:
-            if not any(entry.name.endswith(".json") and entry.is_file(follow_symlinks=False)
-                       for entry in entries):
-                return
-    except OSError:
-        return
+def single_read(payload):
+    """Normalize the native PostToolUse Read output for the shared checks."""
+    if payload.get("tool_name") != "Read":
+        return []
+    response = payload.get("tool_response")
+    if not isinstance(response, dict) or response.get("type") != "text":
+        return []
+    file = response.get("file")
+    tool_input = payload.get("tool_input")
+    requested = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+    if not isinstance(file, dict) or not isinstance(requested, str):
+        return []
+    returned, content, start = file.get("filePath"), file.get("content"), file.get("startLine")
+    if (not isinstance(returned, str) or not returned or not isinstance(content, str) or not content
+            or type(start) is not int or start < 1):
+        return []
+    if (path_key(returned) != path_key(requested)
+            and path_key(os.path.realpath(returned)) != path_key(os.path.realpath(requested))):
+        return []
+    text = "\n".join(f"{number}\t{line}" for number, line in enumerate(content.splitlines(), start))
+    return [{**payload, "tool_response": text}]
 
-    import json
+
+def lock_state(stream):
+    import errno
+    from time import monotonic, sleep
+
+    deadline = monotonic() + 1
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN) or monotonic() >= deadline:
+                raise
+            sleep(0.01)
+
+
+def pending_files(path, root, fallback, names_in_order):
     from pathlib import Path
 
+    if path.resolve() != path:
+        raise ValueError("Recovery state path is redirected")
     try:
-        payload = json.loads(raw)
-        if not isinstance(payload, dict) or payload.get("agent_id"):
-            return
-        path = state_path(Path(sys.argv[2]), payload.get("session_id"))
-        if path is None:
-            return
-        path.lstat()
-        if path.resolve() != path or not is_claude_transcript(payload.get("transcript_path")):
-            return
-    except (OSError, ValueError, RuntimeError):
-        return
-
-    try:
-        fallback = framework_prompt()
-        names_in_order = (FILES[0], fallback.as_posix(), *FILES[1:])
         pending = json.loads(path.read_text(encoding="utf-8"))
         if (not isinstance(pending, dict) or not pending
                 or any(name not in names_in_order or not isinstance(choices, list) or not choices
                        or any(not isinstance(choice, str) for choice in choices)
                        for name, choices in pending.items())):
             raise ValueError("Invalid recovery state")
+    except FileNotFoundError:
+        return {}, {}
     except (OSError, ValueError, RuntimeError):
-        root = Path(sys.argv[2])
         pending = required_files(root, root)
-        if not pending:
-            return
-
-    event = payload.get("hook_event_name")
-    if event not in ("PreToolUse", "PostToolBatch"):
-        return
 
     existing = {}
     for name, choices in pending.items():
@@ -209,26 +224,91 @@ def main():
             existing[name] = paths
         elif name == FILES[0] and eligible(fallback, name):
             existing[fallback.as_posix()] = [str(fallback)]
+    return pending, existing
 
-    if event == "PostToolBatch":
-        seen = set(observed_reads(payload.get("tool_calls"), existing))
-        remaining = {name: choices for name, choices in existing.items() if name not in seen}
-        if remaining != pending:
-            try:
-                write_state(path, remaining)
-            except (OSError, ValueError, RuntimeError):
-                print("Could not update compact recovery state.", file=sys.stderr)
-    elif existing:
+
+def _deny_pre_tool_use(reason):
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }}))
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] != "--project-root":
+        return
+
+    from pathlib import Path
+
+    try:
+        payload = json.loads(sys.stdin.buffer.read())
+        if not isinstance(payload, dict) or payload.get("agent_id"):
+            return
+        root = Path(sys.argv[2])
+        path = state_path(root, payload.get("session_id"))
+        if path is None or not is_claude_transcript(payload.get("transcript_path")):
+            return
+    except (OSError, ValueError, RuntimeError):
+        return
+
+    event = payload.get("hook_event_name")
+    fallback = framework_prompt()
+    names_in_order = (FILES[0], fallback.as_posix(), *FILES[1:])
+    if event in ("PostToolBatch", "PostToolUse"):
+        try:
+            with os.scandir(path.parent) as entries:
+                if not any(entry.name.endswith(".json") and entry.is_file(follow_symlinks=False)
+                           for entry in entries):
+                    return
+            path.lstat()
+            if path.resolve() != path:
+                return
+        except (OSError, ValueError, RuntimeError):
+            return
+        calls = payload.get("tool_calls") if event == "PostToolBatch" else single_read(payload)
+        if event == "PostToolUse" and not calls:
+            return
+        # Single-read hooks can overlap. Re-read pending state under a stable
+        # sidecar lock because the JSON file itself is replaced on each update.
+        lock = path.with_suffix(".lock")
+        try:
+            if lock.resolve() != lock:
+                raise ValueError("Recovery lock path is redirected")
+            with lock.open("a+b", buffering=0) as stream:
+                lock_state(stream)
+                pending, existing = pending_files(path, root, fallback, names_in_order)
+                seen = set(observed_reads(calls, existing))
+                remaining = {name: choices for name, choices in existing.items() if name not in seen}
+                if remaining != pending:
+                    write_state(path, remaining)
+        except (OSError, ValueError, RuntimeError):
+            print("Could not update compact recovery state.", file=sys.stderr)
+    elif event == "PreToolUse":
         tool = payload.get("tool_name")
         if isinstance(tool, str) and (tool in LOOKUPS or (
                 tool == "Bash" and git_lookup(payload.get("tool_input")))):
             return
+        lock = path.with_suffix(".lock")
+        try:
+            if lock.resolve() != lock:
+                _deny_pre_tool_use("Compact recovery lock path is redirected. Restore the lock path, then retry.")
+                return
+            try:
+                # lstat also detects a dangling recovery state symlink.
+                path.lstat()
+            except FileNotFoundError:
+                return
+            with lock.open("a+b", buffering=0) as stream:
+                lock_state(stream)
+                _, existing = pending_files(path, root, fallback, names_in_order)
+        except (OSError, ValueError, RuntimeError):
+            _deny_pre_tool_use("Cannot verify compact recovery state. Check the recovery lock and state, then retry.")
+            return
+        if not existing:
+            return
         names = ", ".join(name for name in names_in_order if name in existing)
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": f"Read {names}, then retry. If Read returns no text, use offset and limit.",
-        }}))
+        _deny_pre_tool_use(f"Read {names}, then retry. If Read returns no text, use offset and limit.")
 
 
 if __name__ == "__main__":
