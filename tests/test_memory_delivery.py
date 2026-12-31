@@ -257,6 +257,85 @@ def test_r2_verified_checkpoint_delivers_bound_candidate_bytes(repo: Path) -> No
     assert json.loads(data["active_summary"]) == f"Checkpoint recorded at {NOW.isoformat()}."
 
 
+def _empty_checkpoint(root: Path, sid: str = "new-empty") -> Path:
+    _envelope(root, sid, "claude")
+    return _json(root / f"artifacts/runtime/session-checkpoints/{sid}.json", {
+        "schema_version": "1.0", "session_id": sid, "provider": "claude", "consumer_root": str(root),
+        "exited_at": NOW.isoformat(), "candidate": None, "candidate_rejected": None,
+    })
+
+
+def _completion_marker(root: Path, source: Path, **fields) -> Path:
+    return _json(root / f"artifacts/runtime/closeout-completions/{source.stem}.json", {
+        "session_id": source.stem, "required_artifacts": [source.relative_to(root).as_posix()], **fields,
+    })
+
+
+@pytest.mark.parametrize("prior", ["canonical_closeout", "r2_checkpoint"])
+def test_empty_latest_checkpoint_falls_back_to_verified_source(repo: Path, prior: str) -> None:
+    older = (NOW - timedelta(minutes=5)).isoformat()
+    if prior == "canonical_closeout":
+        source = _canonical(repo)
+        _replace(source, closed_at=older)
+        _completion_marker(repo, source, canonical_closeout_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    else:
+        checkpoint, source, _ = _checkpoint(repo)
+        _replace(checkpoint, exited_at=older)
+    empty = _empty_checkpoint(repo)
+    data = _data(_run(repo))
+    assert data["source"] == prior
+    assert data["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    _rejected(_run(repo, session_id=empty.stem), "exited_without_summary")
+
+
+@pytest.mark.parametrize("failure,reason", [("tampered", "checkpoint_mismatch"),
+                                            ("wrong_repo", "workspace_mismatch")])
+def test_unsafe_newest_checkpoint_cannot_fall_back_to_canonical(repo: Path, failure: str, reason: str) -> None:
+    _replace(_canonical(repo, sid="older"), closed_at=(NOW - timedelta(minutes=5)).isoformat())
+    checkpoint, candidate, _ = _checkpoint(repo)
+    if failure == "tampered":
+        _replace(candidate, work_summary="Injected bytes")
+    else:
+        _replace(checkpoint, consumer_root=str(repo.parent), candidate=None)
+    _rejected(_run(repo), reason)
+
+
+def test_empty_latest_checkpoint_chooses_newer_canonical_over_older_checkpoint(repo: Path) -> None:
+    checkpoint, _, _ = _checkpoint(repo)
+    _replace(checkpoint, exited_at=(NOW - timedelta(minutes=20)).isoformat())
+    source = _canonical(repo, sid="closed")
+    _replace(source, closed_at=(NOW - timedelta(minutes=10)).isoformat())
+    _completion_marker(repo, source, canonical_closeout_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    _empty_checkpoint(repo)
+    assert _data(_run(repo))["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("marker,reason", [
+    ("absent", "unverified_closeout"),
+    ("missing_hash", "unverified_closeout"),
+    ("empty_hash", "canonical_closeout_mismatch"),
+])
+def test_empty_checkpoint_requires_independent_canonical_digest(repo: Path, marker: str, reason: str) -> None:
+    source = _canonical(repo)
+    _replace(source, closed_at=(NOW - timedelta(minutes=10)).isoformat())
+    if marker == "missing_hash":
+        _completion_marker(repo, source)
+    elif marker == "empty_hash":
+        _completion_marker(repo, source, canonical_closeout_sha256="")
+    _empty_checkpoint(repo)
+    _rejected(_run(repo), reason)
+
+
+def test_empty_checkpoint_does_not_hide_tampered_canonical_bytes(repo: Path) -> None:
+    source = _canonical(repo)
+    _replace(source, closed_at=(NOW - timedelta(minutes=10)).isoformat())
+    _completion_marker(repo, source, canonical_closeout_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    _empty_checkpoint(repo)
+    assert _data(_run(repo))["source"] == "canonical_closeout"
+    _replace(source, work_summary="Changed after canonical completion")
+    _rejected(_run(repo), "canonical_closeout_mismatch")
+
+
 def test_checkpoint_release_generation_is_reused(repo: Path) -> None:
     _, _, owner = _checkpoint(repo)
     record = json.loads(owner.read_text(encoding="utf-8"))

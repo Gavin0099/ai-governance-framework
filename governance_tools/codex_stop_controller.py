@@ -5,7 +5,9 @@ per-invocation directory. Never take approvals from hook payloads, prompts or
 packet contents. Install as the sole Stop handler for this invocation; keep
 canonical closeout at the separate confirmed session-end boundary.
 """
+import argparse
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import subprocess
@@ -13,10 +15,11 @@ from time import monotonic, time
 from pathlib import Path
 from typing import Callable
 
-from governance_tools import orchestrator_status as status, shared_closeout_ownership as ownership
+from governance_tools import mission_grant, orchestrator_status as status, shared_closeout_ownership as ownership
 from governance_tools.composed_hook import _git_environment
 from governance_tools.orchestrator_dispatch import advance_codex, _git_root
-from governance_tools.plan_current_state import O300
+from governance_tools.plan_current_state import O300, _publication_entry
+from runtime_hooks.core._canonical_closeout import is_valid_session_id
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,57 @@ class VerifiedCompletion:
 
 _TASK_COMPLETE = {"COMPLETED", "REVIEW_ACCEPTED"}
 _CONTINUATION_EVENTS = _TASK_COMPLETE | {"HOLD", "CI_SUCCESS", "CI_FAILURE", "CI_CANCELLED"}
+_WIP_REUSED = "fresh WIP inventory required after prior dispatch admission"
+
+
+def _wip_marker_exists(marker: Path) -> bool:
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+@dataclass
+class _WipDispatchAdmission:
+    observation: O300
+    marker: Path
+    admitted: bool = False
+    claimed: bool = False
+    reason: str | None = None
+
+    def admit(self, task, packet):
+        result = self.observation.admit(task, packet)
+        self.admitted = result["allowed"] is True
+        return result
+
+    def allow_dispatch(self):
+        # The carrier also calls its guard during the initial HEAD preflight.
+        # Claim only after O300 admits the candidate, before its first reservation.
+        if not self.admitted:
+            return True
+        try:
+            complete_at = datetime.fromisoformat(self.observation.complete_at)
+            now = datetime.fromtimestamp(time(), timezone.utc)
+            if not timedelta(0) <= now - complete_at <= timedelta(minutes=5):
+                raise ValueError("complete_at outside freshness window")
+        except (TypeError, ValueError, OverflowError):
+            self.reason = "wip_inventory.complete_at must be within the last 5 minutes at dispatch admission"
+            return False
+        if self.claimed:
+            return True
+        try:
+            # Exclusive creation treats any existing entry as consumed, even
+            # across sessions. Keep the claim if execution is interrupted.
+            self.marker.touch(exist_ok=False)
+        except FileExistsError:
+            self.reason = _WIP_REUSED
+            return False
+        except OSError as error:
+            self.reason = f"cannot record WIP dispatch admission: {error}"
+            return False
+        self.claimed = True
+        return True
 
 
 @dataclass(frozen=True)
@@ -174,7 +228,7 @@ class StopController:
         key = sha256(json.dumps([self.session, task, *transition]).encode()).hexdigest()
         return self.request.with_suffix(f".completion-{key}")
 
-    def continue_mission(self, event: VerifiedCompletion, *, mission_context):
+    def continue_mission(self, event: VerifiedCompletion, *, mission_context, wip_marker=None):
         """Consume one verified transition, with no prompt or polling.
 
         Keep the existing invocation exclusion through admission and carrier
@@ -202,10 +256,12 @@ class StopController:
                     return no_change
                 if not self._owns(lease) or not self.allowed():
                     return {**hold, "reason": "controller ownership or admission unavailable"}
+                if wip_marker is not None and _wip_marker_exists(wip_marker):
+                    return {**hold, "reason": _WIP_REUSED}
                 with ticket.open("x", encoding="utf-8") as stream:
                     json.dump({"task_id": event.task_id, "outcome": event.current,
                                "evidence_ref": event.evidence_ref, "packet_sha256": event.packet_sha256}, stream)
-                result = self._continue_ready(event.task_id, mission_context)
+                result = self._continue_ready(event.task_id, mission_context, wip_marker)
                 carrier = result.get("carrier", {})
                 with ticket.with_suffix(ticket.suffix + ".result").open("x", encoding="utf-8") as stream:
                     json.dump({key: value for key, value in result.items() if key != "carrier"} |
@@ -214,7 +270,7 @@ class StopController:
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             return {**hold, "wakeups": int(ticket.exists()), "reason": str(error)}
 
-    def _continue_ready(self, source_task, mission_context):
+    def _continue_ready(self, source_task, mission_context, wip_marker):
         excluded = {source_task, *(task for task, _, _ in self._history())}
         paths, documents, state_paths, holds = {}, {}, {}, {}
         for task, check in self.inventory.items():
@@ -250,10 +306,12 @@ class StopController:
             check = self.inventory[task]
             document = documents[task]
             decided = monotonic()
+            wip = None
 
             def guard():
                 mode = status._mission_grant_mode(document)
-                return self.allowed() and mode is not None and mode[0] == "enabled"
+                return (self.allowed() and mode is not None and mode[0] == "enabled"
+                        and (wip is None or wip.allow_dispatch()))
 
             if not guard() or check.admission is None:
                 holds[task] = "live Mission Grant and WIP admission required"
@@ -274,9 +332,11 @@ class StopController:
             if isinstance(check, Delivery):
                 result = check.run(self.repo, guard, mission_context=mission_context, require_mission_grant=True)
             else:
+                if wip_marker is not None:
+                    wip = _WipDispatchAdmission(check.admission, wip_marker)
                 result = advance_codex(
                     check.packet, repo_root=self.repo, expected_head=check.head,
-                    approved_packet_sha256=check.digest, o300=check.admission,
+                    approved_packet_sha256=check.digest, o300=wip if wip is not None else check.admission,
                     dispatch_guard=guard, mission_context=mission_context,
                     require_mission_grant=True,
                 )
@@ -285,6 +345,9 @@ class StopController:
             if not any(attempt["attempt_id"] not in prior for attempt in advance.get("attempts", [])):
                 holds[task] = (result.get("reason") or result.get("wip")
                                or result.get("mission_grant") or advance.get("routes"))
+                if wip is not None and (wip.reason is not None or wip.claimed):
+                    return {"status": "HOLD", "wakeups": 1, "inventory": inventory, "holds": holds,
+                            "reason": wip.reason or "WIP inventory consumed during dispatch admission"}
                 continue
             return {"status": "carrier_returned", "wakeups": 1, "task_id": task,
                     "decision_to_dispatch_ms": decision_to_dispatch_ms, "inventory": inventory,
@@ -476,3 +539,182 @@ class StopController:
                 lease, session_id=self.session, agent_id="codex", trigger_mode="wrapper",
                 ledger_write_allowed=False,
             )
+
+
+def _launcher_file(path: Path, memory: Path) -> bytes:
+    if (not path.is_relative_to(memory) or path.resolve(strict=True) != path
+            or not path.is_file() or path.stat().st_nlink != 1):
+        raise ValueError("launcher input is outside worktree memory or is aliased")
+    return path.read_bytes()
+
+
+def _wip_inventory(value: object) -> dict:
+    """Decode only O300 observation fields from the digest-pinned context."""
+    scalars = {"complete_at", "next_merge"}
+    lists = {"units", "consumers"}
+    rows = {"links": 3, "ready": 3, "waiting": 3, "parked": 4}
+    if not isinstance(value, dict) or value.keys() - (scalars | lists | rows.keys()):
+        raise ValueError("wip_inventory must be an object containing only O300 observation fields")
+
+    def nonempty(text):
+        return isinstance(text, str) and bool(text.strip())
+
+    inventory = {}
+    for field, entry in value.items():
+        if field in scalars and nonempty(entry):
+            inventory[field] = entry
+        elif field in lists and isinstance(entry, list) and all(map(nonempty, entry)):
+            inventory[field] = tuple(entry)
+        elif field in rows and isinstance(entry, list) and all(
+            isinstance(row, list) and len(row) == rows[field] and all(map(nonempty, row)) for row in entry
+        ):
+            if field in {"ready", "waiting"}:
+                for row in entry:
+                    _publication_entry(*row, field)
+            inventory[field] = tuple(tuple(row) for row in entry)
+        else:
+            raise ValueError(f"invalid wip_inventory.{field}")
+    if "next_merge" in inventory and inventory["next_merge"].casefold() not in {
+        row[0].casefold() for row in inventory.get("ready", ())
+    }:
+        raise ValueError("wip_inventory.next_merge must identify a declared Ready PR")
+    return inventory
+
+
+def _read_completed_check(stop: StopController, task: str) -> VerifiedCompletion:
+    memory = stop.repo / "memory"
+    check = stop.inventory[task]
+    raw = _launcher_file(check.packet, memory)
+    if sha256(raw).hexdigest() != check.digest:
+        raise ValueError("completion Packet differs from approved bytes")
+    identity, packet = status._packet(raw.decode("utf-8"))
+    state_path = check.packet.parent.joinpath(*status._relative_parts(packet["run_state"]))
+    if identity != task or state_path == check.packet:
+        raise ValueError("completion task or Run State identity mismatch")
+    dependencies = status._dependencies(packet["routes"])
+    binding = {"worktree": str(stop.repo), "head": check.head, "profiles": []}
+    _, _, state, _, attempts = status._advance_state(state_path, task, packet, check.digest, dependencies, binding)
+    if state["main"]["thread_id"] != stop.session or not attempts or attempts.keys() != dependencies.keys():
+        raise ValueError("completion lacks a settled Run State for this session")
+    for route, attempt in attempts.items():
+        path = check.packet.parent / f"dispatch-{attempt['attempt_id']}.json"
+        evidence_ref = path.relative_to(stop.repo).as_posix()
+        if attempt["status"] != "COMPLETED" or attempt["evidence_ref"] != evidence_ref:
+            raise ValueError("completion lacks a successful dispatch receipt")
+        receipt = _launcher_file(path, memory)
+        if sha256(receipt).hexdigest() != attempt.get("receipt_sha256"):
+            raise ValueError("completion receipt differs from Run State")
+        data = json.loads(receipt)
+        if (data["task_id"] != task or (data["stage"], data["role"]) != route
+                or data["attempt_id"] != attempt["attempt_id"] or data["worktree"] != str(stop.repo)
+                or data["expected_head"] != check.head or data["requested_profile"] != "deterministic"
+                or data["preflight"]["status"] != "COMPLETED"):
+            raise ValueError("completion receipt is outside this invocation")
+    return VerifiedCompletion(task, stop.repo, stop.session, check.digest, evidence_ref, "RUNNING", "COMPLETED")
+
+
+def _run_launcher(repo: Path, context_path: Path, digest: str, completed_task: str) -> dict:
+    if _git_root(repo) != repo:
+        raise ValueError("--repo must name the Git worktree root")
+    memory = repo / "memory"
+    revocation_marker = memory / "codex-mission.revoked"
+
+    def read_context():
+        raw = _launcher_file(context_path, memory)
+        if sha256(raw).hexdigest() != digest:
+            raise ValueError("trusted launcher context changed or differs from its approved digest")
+        # Presence alone revokes dispatch, including an empty marker or a dangling link.
+        try:
+            revocation_marker.lstat()
+        except FileNotFoundError:
+            if memory.resolve(strict=True) != memory or not memory.is_dir():
+                raise ValueError("cannot verify the repository revocation marker")
+        else:
+            raise ValueError("Codex Mission revoked by repository marker")
+        return json.loads(raw)
+
+    context = read_context()
+    session, head = context["session"], context["head"]
+    if context["repo"] != str(repo) or not is_valid_session_id(session) or not status.TARGET.fullmatch(head):
+        raise ValueError("launcher context lacks a matching worktree, session and full HEAD")
+    grant = context.get("grant")
+    if not isinstance(grant, str):
+        raise ValueError("Mission Grant bytes unavailable")
+    grant_bytes = grant.encode("utf-8")
+    spec = mission_grant.parse_grant(grant_bytes)
+    issued_at = mission_grant._time(spec["issued_at"]).timestamp()
+    expires_at = mission_grant._time(spec["expires_at"]).timestamp()
+    if not issued_at <= time() < expires_at:
+        raise ValueError("Mission Grant expired or not yet issued")
+    wip = _wip_inventory(context.get("wip_inventory", {}))
+    wip_digest = sha256(json.dumps(wip, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    wip_marker = memory / f"codex-mission.wip-{wip_digest}.used"
+    inventory = {}
+    for task, approved in context["inventory"].items():
+        packet = repo.joinpath(*status._relative_parts(approved["packet"]))
+        raw = _launcher_file(packet, memory)
+        identity, _ = status._packet(raw.decode("utf-8"))
+        if identity != task or sha256(raw).hexdigest() != approved["sha256"]:
+            raise ValueError("inventory Packet differs from approved identity or bytes")
+        inventory[task] = ActiveCheck(packet, approved["sha256"], head,
+                                      O300(start=task, qualified_by=approved["qualified_by"], **wip))
+
+    def mission_context():
+        return {**read_context()["mission_facts"], "grant_bytes": grant_bytes}
+
+    def permitted():
+        try:
+            read_context()
+            return _read_completed_check(stop, completed_task) == event
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+
+    session_key = sha256(session.encode()).hexdigest()
+    stop = StopController(repo, session, memory / f"codex-mission-{session_key}", inventory, permitted,
+                          expires_at=expires_at)
+    event = _read_completed_check(stop, completed_task)
+    ticket = stop._mission_ticket(event.task_id, event.current, event.evidence_ref)
+    result = stop.continue_mission(event, mission_context=mission_context, wip_marker=wip_marker)
+    action = {"carrier_returned": "dispatched", "HOLD": "hold", "STOP": "stop",
+              "no_change": "no_change"}[result["status"]]
+    reason = {"hold": "no READY task passed live Mission Grant and WIP admission",
+              "stop": "no READY task remains", "no_change": "completion already consumed"}.get(action)
+    return {"action": action, "dispatched_task_id": result.get("task_id"),
+            "stop_reason": result.get("reason", reason), "ticket_id": ticket.suffix if ticket.exists() else None}
+
+
+class _ReceiptArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise argparse.ArgumentError(None, message)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _ReceiptArgumentParser(
+        description="Continue one verified Codex task completion using a trusted launcher context (deterministic checks only).",
+        epilog="The launcher must supply fresh, independently approved facts. Context JSON fields: repo, session, head, "
+               "inventory (task IDs mapped to packet, sha256, qualified_by), grant (exact UTF-8 grant text), "
+               "and mission_facts (the Controller facts passed to Mission Grant evaluation). "
+               "For WIP admission include wip_inventory: an O300 observation object with a fresh "
+               "complete_at timestamp and optional units, consumers, links, ready, waiting, parked, next_merge. "
+               "Keep the context under worktree memory and pass its approved digest independently. "
+               "Replacing or removing the context revokes that invocation. A worktree marker "
+               "at memory/codex-mission.revoked pauses dispatch for this command. "
+               "This command never accepts hook payloads.",
+    )
+    parser.add_argument("--repo", required=True, type=Path)
+    parser.add_argument("--launcher-context", required=True, type=Path)
+    parser.add_argument("--context-sha256", required=True)
+    parser.add_argument("--completed-task", required=True)
+    try:
+        args = parser.parse_args(argv)
+        receipt = _run_launcher(args.repo.resolve(strict=True), args.launcher_context.absolute(),
+                                args.context_sha256, args.completed_task)
+    except (argparse.ArgumentError, OSError, ValueError, KeyError, TypeError, AttributeError,
+            RuntimeError, subprocess.SubprocessError) as error:
+        receipt = {"action": "hold", "dispatched_task_id": None, "stop_reason": str(error), "ticket_id": None}
+    print(json.dumps(receipt))
+    return 2 if receipt["action"] == "hold" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
