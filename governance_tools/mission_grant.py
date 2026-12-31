@@ -5,13 +5,19 @@ conditions and lifecycle facts. A digest in a worker packet is not approval.
 """
 from __future__ import annotations
 
-from datetime import datetime
+import argparse
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
 from math import isfinite
+from pathlib import Path
 import re
+import stat
+import subprocess
+import sys
+import unicodedata
 
 
 OPERATIONS = frozenset({
@@ -53,6 +59,10 @@ def _unique_json(pairs):
             raise ValueError(f"duplicate grant key: {key}")
         result[key] = value
     return result
+
+
+def _reject_json_constant(value):
+    raise ValueError(f"invalid JSON constant: {value}")
 
 
 def _document_section(document, heading):
@@ -124,7 +134,7 @@ def parse_grant(payload):
     if section is None:
         raise ValueError("missing ## mission grant")
     block = _json_block_match(section)[1]
-    grant = json.loads(block, object_pairs_hook=_unique_json)
+    grant = json.loads(block, object_pairs_hook=_unique_json, parse_constant=_reject_json_constant)
     if not isinstance(grant, dict):
         raise ValueError("grant must be an object")
     if not re.fullmatch(IDENTIFIER, grant.get("mission_id", "")) or not _text(grant.get("owner_statement")):
@@ -345,3 +355,226 @@ def evaluate_grant(grant_bytes, packet_missions, *, now, approved_grant_sha256=N
     except (ValueError, KeyError, TypeError, AttributeError, UnicodeError, OverflowError, RecursionError) as error:
         result.update(decision="MISSION_HOLD", reason=str(error), slices=[])
     return result
+
+
+
+_MAX_DRAFT_MINUTES = 720
+_REVOCATION_MARKER = Path("memory/codex-mission.revoked")
+
+
+def _readiness(repo):
+    from governance_tools.plan_current_state import mission_grant_mode
+    from runtime_hooks.core._bound_session_start import git_toplevel
+
+    blockers = []
+    report = {
+        "plan_mission_grant_mode": "UNKNOWN",
+        "plan_mode_basis": "",
+        "revoked_marker_present": None,
+        "ready_for_bounded_execution": False,
+        "blockers": blockers,
+        "readiness_scope": "Local PLAN and revocation prerequisites only. The Controller still requires independent "
+                           "Owner approval, bound Packets, and current budget, lifecycle and admission facts.",
+    }
+    try:
+        repo = repo.resolve(strict=True)
+        if git_toplevel(str(repo)) != repo:
+            raise ValueError("Git top-level directory does not match --repo")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        basis = f"Use the canonical Git worktree root for --repo: {error}"
+        blockers.append(basis)
+        report["plan_mode_basis"] = basis
+        return report
+
+    try:
+        plan = repo / "PLAN.md"
+        if not stat.S_ISREG(plan.lstat().st_mode):
+            raise ValueError("PLAN.md must be a regular non-symlink file")
+        resolved_plan = plan.resolve(strict=True)
+        if repo not in resolved_plan.parents:
+            raise ValueError("PLAN.md must resolve inside the Git worktree root")
+        mode, basis = mission_grant_mode(resolved_plan)
+    except (OSError, ValueError, RuntimeError) as error:
+        mode, basis = "UNKNOWN", str(error)
+        blockers.append(f"Restore a readable, unambiguous PLAN.md: {basis}")
+    if mode == "old":
+        blockers.append("Obtain explicit Owner enablement for the isolated execution PLAN.md; keep main default-old.")
+
+    marker = repo / _REVOCATION_MARKER
+    revoked = None
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        # Match the Stop controller: absence in missing or redirected memory is unknown.
+        memory = marker.parent
+        try:
+            if memory.resolve(strict=True) == memory and memory.is_dir():
+                revoked = False
+        except (OSError, RuntimeError):
+            pass
+        if revoked is None:
+            blockers.append("Use the execution worktree's existing local memory/ directory to verify revocation.")
+    except OSError as error:
+        blockers.append(f"Restore access to {_REVOCATION_MARKER.as_posix()} to verify revocation: {error}")
+    else:
+        revoked = True
+        blockers.append(f"Mission revoked by {_REVOCATION_MARKER.as_posix()}; obtain an Owner revocation decision.")
+
+    report.update(plan_mission_grant_mode=mode, plan_mode_basis=basis,
+                  revoked_marker_present=revoked, ready_for_bounded_execution=not blockers)
+    return report
+
+
+def _csv(value):
+    items = [item.strip() for item in value.split(",")]
+    if not all(items) or len(items) != len(set(items)):
+        raise argparse.ArgumentTypeError("supply a non-empty comma-separated list of unique values")
+    return items
+
+
+def _draft(args):
+    if not 1 <= args.duration_minutes <= _MAX_DRAFT_MINUTES:
+        raise ValueError(f"--duration-minutes must be in 1..{_MAX_DRAFT_MINUTES}")
+    if args.max_rework < 0 or args.token_budget < 0:
+        raise ValueError("--max-rework and --token-budget must be non-negative")
+    now = datetime.now(timezone.utc)
+    budget = {"unit": "tokens", "limit": args.token_budget, "unknown": "hold"}
+    operations = ["read_git_head", "implement_patch", "test_candidate", "review_candidate"]
+    if args.max_rework:
+        operations += ["repair", "retry"]
+    grant = {
+        "mission_id": args.mission_id,
+        "owner_statement": args.owner_statement or f"pending-owner-confirmation:{args.mission_id}",
+        "not_auto_approved": True,
+        "issued_at": now.isoformat(),
+        "expires_at": (now + timedelta(minutes=args.duration_minutes)).isoformat(),
+        "tools": args.tools,
+        "models": [{"model": args.model, "capabilities": args.capabilities}],
+        "fallback": {"models": [], "tools": []},
+        "mission_budget": budget,
+        "lifecycle": {
+            "stop": ["Stop at expiry, budget exhaustion, or when no eligible slice remains."],
+            "revocation": ["Stop when revoked or revocation status is unknown."],
+            "resume": ["Refresh Owner approval, dependencies, usage and lifecycle facts before starting."],
+            "local_hold": ["Hold each slice whose conditions cannot be verified."],
+        },
+        "slices": [
+            {
+                "slice_id": slice_id,
+                "priority": priority,
+                "repository": args.repo,
+                "dependencies": [],
+                "allowed_paths": args.allowed_paths,
+                "allowed_operations": operations,
+                "forbidden_operations": ["commit", "push_own_branch", "create_pr", "move_to_ready"],
+                "conditions": {
+                    "implementation": ["Follow the bound Packet within the allowed paths."],
+                    "test": ["Run the scoped checks specified by the bound Packet."],
+                    "independent_review": ["Obtain independent review of the exact candidate."],
+                    "acceptance": ["Meet the bound Packet's acceptance criteria."],
+                },
+                "repairs": {"allowed": args.max_rework > 0, "max_retries": args.max_rework},
+                "permissions": {"commit": False, "push_own_branch": False, "create_pr": False},
+                "budget": budget,
+            }
+            for priority, slice_id in enumerate(args.slices, start=1)
+        ],
+    }
+    payload = ("## mission grant\n\n```json\n" + json.dumps(grant, ensure_ascii=False, indent=2) + "\n```\n").encode("utf-8")
+    parse_grant(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    if args.output is None:
+        sys.stdout.buffer.write(payload)
+    else:
+        with args.output.open("xb") as output:
+            output.write(payload)
+
+    lines = (
+        "Owner confirmation requested (not_auto_approved=true)",
+        f"Mission {args.mission_id} in {args.repo} | slices: {', '.join(args.slices)}",
+        f"Paths: {', '.join(args.allowed_paths)} | max rework per slice: {args.max_rework}",
+        f"Operations: {', '.join(operations)} | model: {args.model} ({', '.join(args.capabilities)})",
+        f"Tools: {', '.join(args.tools)} | shared and per-slice cap: {args.token_budget} tokens | no fallback",
+        f"Expires: {grant['expires_at']} | Owner source reference: {grant['owner_statement']}",
+        f"Confirm once, after reviewing the exact document: I approve mission_id={args.mission_id} "
+        f"grant_sha256={digest}.",
+        "The Controller must obtain that confirmation independently. If isolated PLAN enablement is required, "
+        "include that explicit decision in the same response.",
+    )
+    # Escape ASCII and Unicode control/format/line-separator characters before printing.
+    def _escape_control(text):
+        return "".join(
+            f"\\u{ord(ch):04x}" if unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} else ch
+            for ch in text
+        )
+
+    for line in lines:
+        print(_escape_control(line), file=sys.stderr)
+
+
+def _verify(args):
+    payload = args.grant.read_bytes()
+    digest = hashlib.sha256(payload).hexdigest()
+    expected = args.expected_sha256
+    if expected is not None and (not re.fullmatch(r"[0-9a-fA-F]{64}", expected) or expected.lower() != digest):
+        raise ValueError(f"expected SHA-256 is invalid or mismatched (actual grant_sha256={digest})")
+    grant = parse_grant(payload)
+    if not _time(grant["issued_at"]) <= datetime.now(timezone.utc) < _time(grant["expires_at"]):
+        raise ValueError("grant expired or not yet issued")
+    readiness = _readiness(args.repo)
+    if readiness["blockers"]:
+        raise ValueError(" ".join(readiness["blockers"]))
+    print(f"Candidate verified: mission_id={grant['mission_id']} grant_sha256={digest}\n"
+          f"{'Expected digest matched.' if expected is not None else 'No expected digest supplied.'} "
+          "Execution requires independent Owner approval and live Controller admission.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Inspect Mission Grant prerequisites and prepare or verify candidate bytes.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    status = commands.add_parser("status", help="Report local PLAN and revocation prerequisites")
+    status.add_argument("--repo", type=Path, required=True, help="Execution worktree root")
+    status.add_argument("--format", choices=("text", "json"), default="text")
+
+    draft = commands.add_parser("draft", help="Draft the canonical UTF-8 document and print confirmation to stderr")
+    draft.add_argument("--mission-id", required=True)
+    draft.add_argument("--repo", required=True, help="Target owner/repo")
+    draft.add_argument("--slices", type=_csv, required=True)
+    draft.add_argument("--duration-minutes", type=int, required=True)
+    draft.add_argument("--allowed-paths", type=_csv, required=True, help="Repo-relative paths; use / suffix for directories")
+    draft.add_argument("--max-rework", type=int, default=2)
+    draft.add_argument("--output", type=Path, help="New file for exact bytes; defaults to stdout")
+    draft.add_argument("--owner-statement", help="Reference for the Controller to resolve to independent Owner approval")
+    draft.add_argument("--token-budget", type=int, default=0, help="Shared and per-slice token cap (default: 0, holds execution)")
+    draft.add_argument("--model", default="pending-owner-model", help="Exact Controller model name")
+    draft.add_argument("--capabilities", type=_csv, default=["code"])
+    draft.add_argument("--tools", type=_csv, default=["git", "python"])
+
+    verify = commands.add_parser("verify", help="Verify a canonical grant file and local prerequisites; does not authorize dispatch")
+    verify.add_argument("--grant", type=Path, required=True)
+    verify.add_argument("--expected-sha256")
+    verify.add_argument("--repo", type=Path, help="Execution worktree root (default: current directory)")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "status":
+            report = _readiness(args.repo)
+            if args.format == "json":
+                print(json.dumps(report, indent=2))
+            else:
+                for field, value in report.items():
+                    print(f"{field}: {value}")
+        elif args.command == "draft":
+            _draft(args)
+        else:
+            if args.repo is None:
+                args.repo = Path.cwd()
+            _verify(args)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RuntimeError) as error:
+        print(f"Mission Grant {args.command} failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
