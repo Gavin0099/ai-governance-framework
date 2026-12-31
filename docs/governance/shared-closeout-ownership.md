@@ -136,8 +136,8 @@ rechecks any required Codex test proof. The recovered receipt uses the existing
 schema and identifies the recovery command as its entrypoint. Its
 `hook_outcome` records `ok: false`, `gate_blocked: false`, and
 `hook_outcome_unproven_after_interruption`: no receipt recorded whether the hook
-returned. Exit code `0` reflects the sealed gate pass; only the release record
-proves the release. The outer hook remains unproven in evaluation and
+returned. Exit code `0` reflects the sealed gate pass. A release is proven by an
+owner in state `RELEASED` together with its matching release record. The outer hook remains unproven in evaluation and
 native-hook evidence reports.
 The memory eligibility reason is
 `unknown_after_interruption`. Recovery reuses an exact release record and leaves
