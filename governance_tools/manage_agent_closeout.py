@@ -454,7 +454,8 @@ class ClaudeAdapter(AgentAdapter):
     Claude Code (claude.ai/code, VS Code extension, CLI).
 
     Integration surface: .claude/settings.json or ~/.claude/settings.json
-    Hook events: SessionStart, SessionEnd, PreToolUse and PostToolBatch.
+    Hook events: SessionStart, SessionEnd, PreToolUse and, where supported,
+    PostToolBatch.
 
     Claude Code's Stop fires every time Claude finishes a response, not at
     session end, so governance no longer closes out on Stop (a legacy
@@ -467,6 +468,7 @@ class ClaudeAdapter(AgentAdapter):
     LIFECYCLE_SCRIPT = "runtime_hooks/adapters/claude_code/session_lifecycle.py"
     RECOVERY_SCRIPT = "runtime_hooks/adapters/claude_code/compact_recovery_guard.py"
     RECOVERY_EVENTS = ("PreToolUse", "PostToolBatch")
+    BATCH_EVENT = "PostToolBatch"
     SESSION_END_TIMEOUT = 5
     MANAGED_EVENTS = ("SessionStart", "SessionEnd", *RECOVERY_EVENTS, "Stop")
 
@@ -514,7 +516,8 @@ class ClaudeAdapter(AgentAdapter):
         return f"{command} --project-root {root}"
 
     @classmethod
-    def _expected_hooks(cls, project_root: Path, framework_root: Path) -> dict[str, dict[str, Any]]:
+    def _expected_hooks(cls, project_root: Path, framework_root: Path, *,
+                        batch_supported: bool = True) -> dict[str, dict[str, Any]]:
         recovery = {
             "type": "command", "timeout": 5,
             "command": cls._command(project_root, framework_root),
@@ -526,8 +529,25 @@ class ClaudeAdapter(AgentAdapter):
             "SessionEnd": {"type": "command",
                            "command": cls._command(project_root, framework_root, "session_end"),
                            "timeout": cls.SESSION_END_TIMEOUT},
-            **{event: recovery for event in cls.RECOVERY_EVENTS},
+            **{event: recovery for event in cls.RECOVERY_EVENTS
+               if batch_supported or event != cls.BATCH_EVENT},
         }
+
+    @classmethod
+    def _batch_limitation(cls) -> str:
+        from governance_tools.hook_host_probe import parse_version, probe_host
+
+        host = probe_host("claude")
+        version = host.get("version")
+        parsed = parse_version(version)
+        events = host.get("events")
+        # 2.1.55 rejects the entire settings file when this key is present.
+        # Keep the existing layout for offline installs and other versions
+        # unless a host probe can positively identify an unsupported event.
+        if (parsed and parsed[0] == (2, 1, 55)) or (events is not None and cls.BATCH_EVENT not in events):
+            return (f" PostToolBatch unavailable on Claude Code {version or '(version unknown)'}. "
+                    "PreToolUse alone cannot confirm compact recovery rereads.")
+        return ""
 
     @classmethod
     def _is_governance_hook(cls, hook: Any) -> bool:
@@ -559,9 +579,11 @@ class ClaudeAdapter(AgentAdapter):
                 or target.endswith("/" + cls.LIFECYCLE_SCRIPT)
                 or target.endswith("/" + cls.RECOVERY_SCRIPT))
 
-    def _binding_state(self, project_root: Path, framework_root: Path) -> tuple[str, str | None]:
-        expected = self._expected_hooks(project_root, framework_root)
+    def _binding_state(self, project_root: Path, framework_root: Path, *,
+                       batch_supported: bool) -> tuple[str, str | None]:
+        expected = self._expected_hooks(project_root, framework_root, batch_supported=batch_supported)
         found: dict[str, list[tuple[bool, str]]] = {event: [] for event in self.MANAGED_EVENTS}
+        unsupported_batch_loc: str | None = None
         for path in (project_root / ".claude/settings.json",
                      project_root / ".claude/settings.local.json",
                      Path.home() / ".claude/settings.json"):
@@ -571,6 +593,8 @@ class ClaudeAdapter(AgentAdapter):
                 raise _ClaudeSettingsReadError(path, exc) from exc
             if not isinstance(hooks, dict):
                 continue
+            if not batch_supported and self.BATCH_EVENT in hooks and unsupported_batch_loc is None:
+                unsupported_batch_loc = str(path)
             for event in self.MANAGED_EVENTS:
                 for group in hooks.get(event, []) if isinstance(hooks.get(event), list) else []:
                     if not isinstance(group, dict):
@@ -588,6 +612,8 @@ class ClaudeAdapter(AgentAdapter):
                                    and not hook.get("asyncRewake", False)
                                    and not hook.get("if") and not group.get("matcher"))
                         found[event].append((current, str(path)))
+        if unsupported_batch_loc is not None:
+            return "STALE_OR_WRONG_BINDING", unsupported_batch_loc
         complete = (not found["Stop"] and all(
             len(found[event]) == 1 and found[event][0][0] for event in expected))
         if complete:
@@ -598,7 +624,8 @@ class ClaudeAdapter(AgentAdapter):
         return "NOT_INSTALLED", None
 
     def _find_installed(self, project_root: Path, framework_root: Path) -> tuple[bool, str | None]:
-        state, location = self._binding_state(project_root, framework_root)
+        state, location = self._binding_state(project_root, framework_root,
+                                              batch_supported=not self._batch_limitation())
         return state == "CORRECTLY_INSTALLED", location
 
     @classmethod
@@ -655,17 +682,21 @@ class ClaudeAdapter(AgentAdapter):
         from governance_tools.hook_installer import install_claude_instructions
         from governance_tools.hook_install_validator import is_self_hosted_framework
 
+        limitation = self._batch_limitation()
         settings_path = project_root / ".claude/settings.json"
         path = settings_path
         try:
             data = self._read_settings_for_install(settings_path)
             for path in (project_root / ".claude/settings.local.json",
                          Path.home() / ".claude/settings.json"):
-                _read_settings_json(path)
+                hooks = _read_settings_json(path).get("hooks", {})
+                if limitation and isinstance(hooks, dict) and self.BATCH_EVENT in hooks:
+                    return {"status": "blocked", "location": str(path),
+                            "message": "Remove the unsupported PostToolBatch key from these settings." + limitation}
         except (OSError, ValueError, RecursionError) as exc:
             return {"status": "blocked", "location": str(path),
                     "message": f"Unable to safely read Claude settings; not modified: {exc}"}
-        state, loc = self._binding_state(project_root, framework_root)
+        state, loc = self._binding_state(project_root, framework_root, batch_supported=not limitation)
         if state != "CORRECTLY_INSTALLED":
             for path in (project_root / ".claude/settings.local.json",
                          Path.home() / ".claude/settings.json"):
@@ -677,6 +708,20 @@ class ClaudeAdapter(AgentAdapter):
                                                           for h in group.get("hooks", [])):
                             return {"status": "blocked", "location": str(path),
                                     "message": "Conflicting Governance hook outside scoped settings.json; not modified."}
+        hooks = data.setdefault("hooks", {})
+        had_gov_batch = (
+            isinstance(hooks.get(self.BATCH_EVENT), list)
+            and any(
+                isinstance(g, dict) and any(self._is_governance_hook(h) for h in g.get("hooks", []))
+                for g in hooks[self.BATCH_EVENT]
+            )
+        )
+        removed = state != "CORRECTLY_INSTALLED" and self._remove_governance_hooks(hooks)
+        if limitation and self.BATCH_EVENT in hooks:
+            if hooks[self.BATCH_EVENT] or not had_gov_batch:
+                return {"status": "blocked", "location": str(settings_path),
+                        "message": "Custom PostToolBatch configuration needs manual removal." + limitation}
+            del hooks[self.BATCH_EVENT]
         if preflight:
             return {"status": "ready"}
         framework = framework_root.resolve()
@@ -695,21 +740,21 @@ class ClaudeAdapter(AgentAdapter):
             return {"status": "already_installed", "location": loc,
                     "closeout_readiness": readiness,
                     "message": "Governance lifecycle and compact recovery hooks match the requested binding."
-                               + guidance + _readiness_note(readiness)}
-        hooks = data.setdefault("hooks", {})
-        removed = self._remove_governance_hooks(hooks)
-        for event, hook in self._expected_hooks(project_root, framework_root).items():
+                               + limitation + guidance + _readiness_note(readiness)}
+        for event, hook in self._expected_hooks(project_root, framework_root,
+                                                 batch_supported=not limitation).items():
             hooks.setdefault(event, []).append({"hooks": [hook]})
         _write_json(settings_path, data)
         return {"status": "installed", "previous_binding_state": state,
                 "location": str(settings_path), "closeout_readiness": readiness,
                 "message": ("Governance lifecycle and compact recovery hooks installed"
                             + ("; previous governance hooks (incl. any Stop closeout) replaced." if removed else ".")
-                            + guidance + _readiness_note(readiness))}
+                            + limitation + guidance + _readiness_note(readiness))}
 
     def verify(self, project_root: Path, framework_root: Path) -> dict[str, Any]:
+        limitation = self._batch_limitation()
         try:
-            state, loc = self._binding_state(project_root, framework_root)
+            state, loc = self._binding_state(project_root, framework_root, batch_supported=not limitation)
         except _ClaudeSettingsReadError as exc:
             return {"installed": False, "manual_only": False, "status": "blocked",
                     "binding_state": "STALE_OR_WRONG_BINDING", "location": str(exc.path),
@@ -721,7 +766,7 @@ class ClaudeAdapter(AgentAdapter):
                 # No pending-hook note: Claude's SessionEnd hook only writes a
                 # resumable checkpoint; it never runs the formal closeout (#287).
                 "note": "Configuration binding only; native execution is not verified."
-                        + _readiness_note(readiness)}
+                        + limitation + _readiness_note(readiness)}
 
     def uninstall(self, project_root: Path) -> dict[str, Any]:
         settings_path = project_root / ".claude" / "settings.json"
