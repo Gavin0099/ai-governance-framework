@@ -3,6 +3,8 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -75,6 +77,102 @@ def active_check(repo, head, task, payload, *, effort=None, session="controller"
 def launch(repo, inventory, session="controller"):
     return controller.StopController(repo, session, repo / "memory" / "private-ticket",
                                      inventory, lambda: True)
+
+
+@pytest.mark.parametrize("case", [
+    "active", "expired", "missing", "tampered_receipt", "repo_revoked", "revocation_unreadable",
+])
+def test_production_cli_verifies_completion_and_dispatches_once(worktree, monkeypatch, capsys, case):
+    repo, head = worktree
+    payload, context, _ = mission(monkeypatch, repo)
+    first = active_check(repo, head, "one", payload)
+    initial = controller.advance_codex(
+        first.packet, repo_root=repo, expected_head=head, approved_packet_sha256=first.digest,
+        o300=first.admission, mission_context=context, require_mission_grant=True,
+        dispatch_guard=lambda: True,
+    )
+    attempt, = initial["advance"]["attempts"]
+    assert attempt["status"] == "COMPLETED"
+    if case == "tampered_receipt":
+        (repo / attempt["evidence_ref"]).write_text("{}", encoding="utf-8")
+    grant_payload = payload.replace(b"2099-01-01", b"2026-12-02") if case == "expired" else payload
+    second = active_check(repo, head, "two", grant_payload)
+    grant_facts = {**context(), "approved_grant_sha256": sha256(grant_payload).hexdigest()}
+    grant_facts.pop("grant_bytes")
+    manifest = repo / "memory" / "launcher.json"
+    manifest.write_text(json.dumps({
+        "repo": str(repo), "session": "controller", "head": head,
+        "inventory": {task: {"packet": check.packet.relative_to(repo).as_posix(),
+                             "sha256": check.digest, "qualified_by": "fixture approval"}
+                      for task, check in (("one", first), ("two", second))},
+        "mission_facts": grant_facts if case != "missing" else {},
+        "grant": grant_payload.decode() if case != "missing" else None,
+    }), encoding="utf-8")
+    args = ["--repo", str(repo), "--launcher-context", str(manifest),
+            "--context-sha256", sha256(manifest.read_bytes()).hexdigest(), "--completed-task", "one"]
+    marker = repo / "memory" / "codex-mission.revoked"
+    if case == "repo_revoked":
+        marker.touch()
+    elif case == "revocation_unreadable":
+        original_lstat = Path.lstat
+
+        def deny_marker(path):
+            if path == marker:
+                raise PermissionError("revocation marker access denied")
+            return original_lstat(path)
+
+        monkeypatch.setattr(Path, "lstat", deny_marker)
+    if case in {"repo_revoked", "revocation_unreadable"}:
+        assert grant_facts["revoked"] is False
+    code = controller.main(args)
+    receipt = json.loads(capsys.readouterr().out)
+    assert set(receipt) == {"action", "dispatched_task_id", "stop_reason", "ticket_id"}
+    if case != "active":
+        assert code == 2 and receipt["action"] == "hold"
+        assert receipt["dispatched_task_id"] is None and receipt["ticket_id"] is None
+        assert {
+            "expired": "expired", "missing": "unavailable", "tampered_receipt": "differs",
+            "repo_revoked": "revoked", "revocation_unreadable": "revocation marker access denied",
+        }[case] in receipt["stop_reason"]
+        assert not list(second.packet.parent.glob("dispatch-*.json"))
+        return
+    assert code == 0 and receipt["action"] == "dispatched"
+    assert receipt["dispatched_task_id"] == "two" and receipt["stop_reason"] is None
+    assert receipt["ticket_id"]
+    assert controller.main(args) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "action": "no_change", "dispatched_task_id": None,
+        "stop_reason": "completion already consumed", "ticket_id": receipt["ticket_id"],
+    }
+    assert len(list(second.packet.parent.glob("dispatch-*.json"))) == 1
+
+
+@pytest.mark.parametrize("args,reason", [([], "required"), (["--repo"], "expected one argument")])
+def test_module_entrypoint_returns_hold_for_invalid_arguments(args, reason):
+    result = subprocess.run(
+        [sys.executable, "-m", "governance_tools.codex_stop_controller", *args],
+        capture_output=True, text=True, encoding="utf-8", timeout=20,
+    )
+    assert result.returncode == 2
+    receipt = json.loads(result.stdout)
+    assert receipt == {
+        "action": "hold", "dispatched_task_id": None, "stop_reason": receipt["stop_reason"], "ticket_id": None,
+    }
+    assert reason in receipt["stop_reason"]
+
+
+def test_module_entrypoint_refuses_missing_trusted_context(worktree):
+    repo, _ = worktree
+    result = subprocess.run([
+        sys.executable, "-m", "governance_tools.codex_stop_controller", "--repo", str(repo),
+        "--launcher-context", str(repo / "memory/absent.json"), "--context-sha256", "0" * 64,
+        "--completed-task", "one",
+    ], capture_output=True, text=True, encoding="utf-8", timeout=20)
+    receipt = json.loads(result.stdout)
+    assert result.returncode == 2
+    assert receipt["action"] == "hold" and receipt["stop_reason"]
+    assert receipt["ticket_id"] is None and receipt["dispatched_task_id"] is None
+    assert not list(repo.rglob("dispatch-*.json"))
 
 
 def test_verified_receipt_advances_next_packet_once(worktree, monkeypatch):

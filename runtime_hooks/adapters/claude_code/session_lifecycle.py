@@ -426,7 +426,7 @@ def _context(root: Path, sid: str, source: str, binding: str, readback: dict[str
     return "\n".join(lines)
 
 
-def session_start(payload: dict, project_root: Path) -> dict[str, Any]:
+def session_start(payload: dict, project_root: Path, *, use_shared_discovery: bool = False) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "SessionStart":
         raise ValueError("Expected a SessionStart payload")
     source = payload.get("source")
@@ -461,7 +461,12 @@ def session_start(payload: dict, project_root: Path) -> dict[str, Any]:
         )
         identity_status = started["status"]
         binding = "root_bound" if _bound_claude_envelope(root, sid) is not None else "legacy"
-    readback = build_readback(root, sid, source)
+    if use_shared_discovery and source == "startup":
+        # The opt-in startup path discovers prior sessions through the shared,
+        # provider-neutral verifier. Legacy readback owns same-session recovery.
+        readback = {"state": "no_previous_session", "session_id": None, "summary": None, "source": None}
+    else:
+        readback = build_readback(root, sid, source)
     return {"session_id": sid, "source": source, "binding": binding, "identity_status": identity_status,
             "readback": readback, "additional_context": _context(root, sid, source, binding, readback)}
 
@@ -518,16 +523,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
         if args.event == "session_start":
-            result = session_start(payload, args.project_root)
+            delivery_enabled = (args.enable_memory_delivery
+                                or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"
+                                or has_memory_delivery_opt_in(args.project_root, "claude"))
+            result = session_start(payload, args.project_root, use_shared_discovery=delivery_enabled)
             additional_context = result["additional_context"]
             if (result.get("binding") != "UNKNOWN"
                     and result.get("identity_status") != "not_established"
-                    and (args.enable_memory_delivery
-                         or os.environ.get("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY") == "1"
-                         or has_memory_delivery_opt_in(args.project_root, "claude"))):
-                # Compact delivery owns candidate context on this path. Legacy
-                # readback uses weaker checks and can neither supplement it nor
-                # act as a fallback, including in the diagnostic output.
+                    and delivery_enabled):
+                # Compact delivery owns candidate content on this path.
                 readback = result["readback"]
                 if readback["summary"] is not None or readback["source"] is not None:
                     readback = {"state": "compact_delivery", "session_id": None,
@@ -558,6 +562,16 @@ def main(argv: list[str] | None = None) -> int:
                     }
                     if inject:
                         additional_context = additional_context + "\n\n" + context
+                    elif result["source"] == "startup":
+                        # Retain the legacy exit diagnostic when it carries no
+                        # candidate content or source path.
+                        root = args.project_root.resolve()
+                        diagnostic = build_readback(root, result["session_id"], "startup")
+                        if diagnostic["summary"] is None and diagnostic["source"] is None:
+                            result["readback"] = diagnostic
+                            additional_context = result["additional_context"] = _context(
+                                root, result["session_id"], "startup", result["binding"], diagnostic,
+                            )
                 except Exception as exc:
                     # Keep the startup context without injecting candidate data.
                     result["memory_delivery"] = {

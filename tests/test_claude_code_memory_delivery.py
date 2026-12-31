@@ -216,6 +216,32 @@ def test_cross_session_checkpoint_delivery(repo, monkeypatch, checkpoint, delive
     assert {p: p.read_bytes() for p in before} == before
 
 
+@pytest.mark.parametrize("provider", ["codex", "github-copilot-vscode", "github-copilot", "antigravity"])
+def test_startup_discovers_cross_provider_canonical_after_empty_claude_exit(
+    repo, monkeypatch, canonical, delivery_clock, provider,
+):
+    envelope = repo / lc.SESSIONS_DIR / PRIOR / "session-envelope.json"
+    envelope.unlink()
+    _source_envelope(repo, provider)
+    exited = "empty-claude-source"
+    write_session_envelope(exited, repo, provider="claude", bound_consumer_root=repo,
+                           started_at=(NOW - timedelta(minutes=10)).isoformat())
+    _write(repo / lc.CHECKPOINTS_DIR / f"{exited}.json", {
+        "schema_version": "1.0", "session_id": exited, "provider": "claude", "consumer_root": str(repo),
+        "exited_at": NOW.isoformat(), "candidate": None, "candidate_rejected": None,
+    })
+    data = json.loads(canonical.read_bytes())
+    _write(canonical, {**data, "closed_at": (NOW - timedelta(minutes=5)).isoformat()})
+    digest = hashlib.sha256(canonical.read_bytes()).hexdigest()
+    _write(repo / "artifacts/runtime/closeout-completions" / f"{PRIOR}.json", {
+        "session_id": PRIOR, "canonical_closeout_sha256": digest,
+    })
+    invocation = _invoke(repo, monkeypatch, "--enable-memory-delivery")
+    _assert_delivery(invocation, "canonical_closeout", digest)
+    assert canonical.relative_to(repo).as_posix() in invocation[1]
+    assert read_session_envelope(CURRENT, repo)["provider"] == "claude"
+
+
 @pytest.mark.parametrize("case,reason", [
     ("wrong_tree", "workspace_mismatch"),
     ("stale_candidate", "stale_source"),

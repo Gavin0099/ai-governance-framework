@@ -5,6 +5,7 @@ per-invocation directory. Never take approvals from hook payloads, prompts or
 packet contents. Install as the sole Stop handler for this invocation; keep
 canonical closeout at the separate confirmed session-end boundary.
 """
+import argparse
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -13,10 +14,11 @@ from time import monotonic, time
 from pathlib import Path
 from typing import Callable
 
-from governance_tools import orchestrator_status as status, shared_closeout_ownership as ownership
+from governance_tools import mission_grant, orchestrator_status as status, shared_closeout_ownership as ownership
 from governance_tools.composed_hook import _git_environment
 from governance_tools.orchestrator_dispatch import advance_codex, _git_root
 from governance_tools.plan_current_state import O300
+from runtime_hooks.core._canonical_closeout import is_valid_session_id
 
 
 @dataclass(frozen=True)
@@ -476,3 +478,144 @@ class StopController:
                 lease, session_id=self.session, agent_id="codex", trigger_mode="wrapper",
                 ledger_write_allowed=False,
             )
+
+
+def _launcher_file(path: Path, memory: Path) -> bytes:
+    if (not path.is_relative_to(memory) or path.resolve(strict=True) != path
+            or not path.is_file() or path.stat().st_nlink != 1):
+        raise ValueError("launcher input is outside worktree memory or is aliased")
+    return path.read_bytes()
+
+
+def _read_completed_check(stop: StopController, task: str) -> VerifiedCompletion:
+    memory = stop.repo / "memory"
+    check = stop.inventory[task]
+    raw = _launcher_file(check.packet, memory)
+    if sha256(raw).hexdigest() != check.digest:
+        raise ValueError("completion Packet differs from approved bytes")
+    identity, packet = status._packet(raw.decode("utf-8"))
+    state_path = check.packet.parent.joinpath(*status._relative_parts(packet["run_state"]))
+    if identity != task or state_path == check.packet:
+        raise ValueError("completion task or Run State identity mismatch")
+    dependencies = status._dependencies(packet["routes"])
+    binding = {"worktree": str(stop.repo), "head": check.head, "profiles": []}
+    _, _, state, _, attempts = status._advance_state(state_path, task, packet, check.digest, dependencies, binding)
+    if state["main"]["thread_id"] != stop.session or not attempts or attempts.keys() != dependencies.keys():
+        raise ValueError("completion lacks a settled Run State for this session")
+    for route, attempt in attempts.items():
+        path = check.packet.parent / f"dispatch-{attempt['attempt_id']}.json"
+        evidence_ref = path.relative_to(stop.repo).as_posix()
+        if attempt["status"] != "COMPLETED" or attempt["evidence_ref"] != evidence_ref:
+            raise ValueError("completion lacks a successful dispatch receipt")
+        receipt = _launcher_file(path, memory)
+        if sha256(receipt).hexdigest() != attempt.get("receipt_sha256"):
+            raise ValueError("completion receipt differs from Run State")
+        data = json.loads(receipt)
+        if (data["task_id"] != task or (data["stage"], data["role"]) != route
+                or data["attempt_id"] != attempt["attempt_id"] or data["worktree"] != str(stop.repo)
+                or data["expected_head"] != check.head or data["requested_profile"] != "deterministic"
+                or data["preflight"]["status"] != "COMPLETED"):
+            raise ValueError("completion receipt is outside this invocation")
+    return VerifiedCompletion(task, stop.repo, stop.session, check.digest, evidence_ref, "RUNNING", "COMPLETED")
+
+
+def _run_launcher(repo: Path, context_path: Path, digest: str, completed_task: str) -> dict:
+    if _git_root(repo) != repo:
+        raise ValueError("--repo must name the Git worktree root")
+    memory = repo / "memory"
+    revocation_marker = memory / "codex-mission.revoked"
+
+    def read_context():
+        raw = _launcher_file(context_path, memory)
+        if sha256(raw).hexdigest() != digest:
+            raise ValueError("trusted launcher context changed or differs from its approved digest")
+        # Presence alone revokes dispatch, including an empty marker or a dangling link.
+        try:
+            revocation_marker.lstat()
+        except FileNotFoundError:
+            if memory.resolve(strict=True) != memory or not memory.is_dir():
+                raise ValueError("cannot verify the repository revocation marker")
+        else:
+            raise ValueError("Codex Mission revoked by repository marker")
+        return json.loads(raw)
+
+    context = read_context()
+    session, head = context["session"], context["head"]
+    if context["repo"] != str(repo) or not is_valid_session_id(session) or not status.TARGET.fullmatch(head):
+        raise ValueError("launcher context lacks a matching worktree, session and full HEAD")
+    grant = context.get("grant")
+    if not isinstance(grant, str):
+        raise ValueError("Mission Grant bytes unavailable")
+    grant_bytes = grant.encode("utf-8")
+    spec = mission_grant.parse_grant(grant_bytes)
+    issued_at = mission_grant._time(spec["issued_at"]).timestamp()
+    expires_at = mission_grant._time(spec["expires_at"]).timestamp()
+    if not issued_at <= time() < expires_at:
+        raise ValueError("Mission Grant expired or not yet issued")
+    inventory = {}
+    for task, approved in context["inventory"].items():
+        packet = repo.joinpath(*status._relative_parts(approved["packet"]))
+        raw = _launcher_file(packet, memory)
+        identity, _ = status._packet(raw.decode("utf-8"))
+        if identity != task or sha256(raw).hexdigest() != approved["sha256"]:
+            raise ValueError("inventory Packet differs from approved identity or bytes")
+        inventory[task] = ActiveCheck(packet, approved["sha256"], head,
+                                      O300(start=task, qualified_by=approved["qualified_by"]))
+
+    def mission_context():
+        return {**read_context()["mission_facts"], "grant_bytes": grant_bytes}
+
+    def permitted():
+        try:
+            read_context()
+            return _read_completed_check(stop, completed_task) == event
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+
+    session_key = sha256(session.encode()).hexdigest()
+    stop = StopController(repo, session, memory / f"codex-mission-{session_key}", inventory, permitted,
+                          expires_at=expires_at)
+    event = _read_completed_check(stop, completed_task)
+    ticket = stop._mission_ticket(event.task_id, event.current, event.evidence_ref)
+    result = stop.continue_mission(event, mission_context=mission_context)
+    action = {"carrier_returned": "dispatched", "HOLD": "hold", "STOP": "stop",
+              "no_change": "no_change"}[result["status"]]
+    reason = {"hold": "no READY task passed live Mission Grant and WIP admission",
+              "stop": "no READY task remains", "no_change": "completion already consumed"}.get(action)
+    return {"action": action, "dispatched_task_id": result.get("task_id"),
+            "stop_reason": result.get("reason", reason), "ticket_id": ticket.suffix if ticket.exists() else None}
+
+
+class _ReceiptArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise argparse.ArgumentError(None, message)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _ReceiptArgumentParser(
+        description="Continue one verified Codex task completion using a trusted launcher context (deterministic checks only).",
+        epilog="The launcher must supply fresh, independently approved facts. Context JSON fields: repo, session, head, "
+               "inventory (task IDs mapped to packet, sha256, qualified_by), grant (exact UTF-8 grant text), "
+               "and mission_facts (the Controller facts passed to Mission Grant evaluation). "
+               "Keep the context under worktree memory and pass its approved digest independently. "
+               "Replacing or removing the context revokes that invocation. A worktree marker "
+               "at memory/codex-mission.revoked pauses dispatch for this command. "
+               "This command never accepts hook payloads.",
+    )
+    parser.add_argument("--repo", required=True, type=Path)
+    parser.add_argument("--launcher-context", required=True, type=Path)
+    parser.add_argument("--context-sha256", required=True)
+    parser.add_argument("--completed-task", required=True)
+    try:
+        args = parser.parse_args(argv)
+        receipt = _run_launcher(args.repo.resolve(strict=True), args.launcher_context.absolute(),
+                                args.context_sha256, args.completed_task)
+    except (argparse.ArgumentError, OSError, ValueError, KeyError, TypeError, AttributeError,
+            RuntimeError, subprocess.SubprocessError) as error:
+        receipt = {"action": "hold", "dispatched_task_id": None, "stop_reason": str(error), "ticket_id": None}
+    print(json.dumps(receipt))
+    return 2 if receipt["action"] == "hold" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
