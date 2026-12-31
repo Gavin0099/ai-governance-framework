@@ -1,9 +1,10 @@
 """Opt-in, read-only SessionStart working-state delivery (no gate authority).
 
 Precedence is R2 checkpoint, canonical closeout, then an explicitly supplied
-R0/R1 lineage and authority observation. An invalid present source stops delivery;
-it never licenses an older source. ``session_id`` optionally selects the *source*
-session, not the new SessionStart identity. No identity is created here.
+R0/R1 lineage and authority observation. A verified exit without a summary can
+be skipped during discovery. Ambiguous, untrusted or mismatched sources still
+stop delivery. ``session_id`` optionally selects the *source* session, not the
+new SessionStart identity. No identity is created here.
 
 The active-task argument contains the record/summary/authority arguments of
 ``select_current_active_task``; raw Markdown is never an authority source. Trust
@@ -33,7 +34,9 @@ from runtime_hooks.adapters.gemini import session_lifecycle as gemini
 from runtime_hooks.core import _canonical_closeout_context as closeout_context
 from runtime_hooks.core._bound_session_start import git_toplevel
 from runtime_hooks.core._canonical_closeout import (
+    _InvalidCloseoutCompletionMarker,
     _parse_aware_utc,
+    _read_valid_closeout_completion,
     is_valid_session_id,
     read_session_envelope,
 )
@@ -121,12 +124,10 @@ def _bound_envelope(root: Path, sid: object) -> dict:
     return envelope
 
 
-def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> dict | None:
+def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> tuple[dict | None, bool]:
     paths = _json_paths(root, root / claude.CHECKPOINTS_DIR)
     if sid is not None:
         paths = [path for path in paths if path.stem == sid]
-    if not paths:
-        return None
     records = [(path, *_read_json(path)) for path in paths]
     for path, data, _raw in records:
         provider_name = data.get("provider")
@@ -136,10 +137,19 @@ def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> 
         if _parse_aware_utc(str(data.get("exited_at", ""))) is None:
             raise _Reject("invalid_timestamp")
     records.sort(key=lambda item: _parse_aware_utc(item[1]["exited_at"]), reverse=True)
-    if (len(records) > 1 and _parse_aware_utc(records[0][1]["exited_at"])
-            == _parse_aware_utc(records[1][1]["exited_at"])):
-        raise _Reject("inconsistent")
-    path, checkpoint, _raw = records[0]
+    for index, (path, checkpoint, _raw) in enumerate(records):
+        if (index + 1 < len(records) and _parse_aware_utc(checkpoint["exited_at"])
+                == _parse_aware_utc(records[index + 1][1]["exited_at"])):
+            raise _Reject("inconsistent")
+        source = _verify_checkpoint(root, path, checkpoint, now, age)
+        if source is not None:
+            return source, index != 0
+        if sid is not None:
+            raise _Reject("exited_without_summary")
+    return None, bool(records)
+
+
+def _verify_checkpoint(root: Path, path: Path, checkpoint: dict, now: datetime, age: int) -> dict | None:
     _check_states(checkpoint)
     target = path.stem
     envelope = _bound_envelope(root, target)
@@ -147,11 +157,15 @@ def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> 
         raise _Reject("unverified_session_binding")
     provider = _CHECKPOINT_PROVIDERS[checkpoint["provider"]]
     _fresh(path, now, age, checkpoint["exited_at"])
-    _json_paths(root, root / provider.CANDIDATES_DIR / target)
+    exited_at = _parse_aware_utc(checkpoint["exited_at"])
+    if exited_at < _parse_aware_utc(envelope["started_at"]):
+        raise _Reject("session_mismatch")
+    candidates = _json_paths(root, root / provider.CANDIDATES_DIR / target)
     releases = _json_paths(root, root / provider.RELEASES_DIR)
     owner = root / provider.OWNER_RECORD
     _check_path(root, owner)
     # R2 may use the current owner or a previous immutable release generation.
+    candidate_recorded = False
     for record_path in ([owner] if owner.exists() else []) + releases:
         record, _ = _read_json(record_path)
         if record.get("session_id") == target:
@@ -161,6 +175,11 @@ def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> 
             # An older release cannot override the current owner's HOLD.
             if record_path == owner and record.get("state") == "HOLD":
                 raise _Reject("hold")
+            candidate_recorded |= record.get("candidate_identity") is not None
+    if (checkpoint.get("schema_version") == "1.0" and "candidate" in checkpoint
+            and checkpoint["candidate"] is None and checkpoint.get("candidate_rejected") is None
+            and not candidates and not candidate_recorded):
+        return None
     readback = provider.build_readback(root, target, "resume")
     if readback["state"] != "checkpointed":
         raise _Reject(readback["state"])
@@ -179,18 +198,17 @@ def _checkpoint_source(root: Path, sid: str | None, now: datetime, age: int) -> 
     _check_states(candidate)
     if candidate.get("session_id", target) != target:
         raise _Reject("session_mismatch")
-    exited_at = _parse_aware_utc(checkpoint["exited_at"])
-    if exited_at < _parse_aware_utc(envelope["started_at"]):
-        raise _Reject("session_mismatch")
     references = _references(candidate)
     return {"source": "r2_checkpoint", "source_sha256": identity["sha256"],
+            "recorded_at": exited_at,
             "state": "checkpointed", "summary": f"Checkpoint recorded at {exited_at.isoformat()}.",
             "citation": path if _OPAQUE_SESSION.fullmatch(target) else None,
             "paths": [path.relative_to(root).as_posix(), identity["relative_path"], *references],
             "artifact_refs": references, "pressure": "NOT_ASSESSED"}
 
 
-def _canonical_source(root: Path, sid: str | None, now: datetime, age: int) -> dict | None:
+def _canonical_source(root: Path, sid: str | None, now: datetime, age: int, *,
+                      require_completion_digest: bool) -> dict | None:
     paths = _json_paths(root, root / "artifacts/runtime/closeouts")
     if not paths:
         return None
@@ -216,6 +234,22 @@ def _canonical_source(root: Path, sid: str | None, now: datetime, age: int) -> d
     if target != path.stem or (sid is not None and target != sid):
         raise _Reject("session_mismatch")
     envelope = _bound_envelope(root, target)
+    digest = hashlib.sha256(raw).hexdigest()
+    marker_path = root / "artifacts/runtime/closeout-completions" / f"{target}.json"
+    _check_path(root, marker_path)
+    if marker_path.exists():
+        try:
+            marker = _read_valid_closeout_completion(
+                target, root, marker_path, require_digest=require_completion_digest,
+            )
+        except _InvalidCloseoutCompletionMarker as exc:
+            raise _Reject("unverified_closeout") from exc
+        if marker is None and require_completion_digest:
+            raise _Reject("unverified_closeout")
+        if marker is None or ("canonical_closeout_sha256" in marker and marker["canonical_closeout_sha256"] != digest):
+            raise _Reject("canonical_closeout_mismatch")
+    elif require_completion_digest:
+        raise _Reject("unverified_closeout")
     _fresh(path, now, age, data["closed_at"])
     closed_at = _parse_aware_utc(data["closed_at"])
     if closed_at < _parse_aware_utc(envelope["started_at"]):
@@ -224,7 +258,8 @@ def _canonical_source(root: Path, sid: str | None, now: datetime, age: int) -> d
     if not isinstance(evidence, dict):
         raise _Reject("invalid_source")
     references = _references(evidence)
-    return {"source": "canonical_closeout", "source_sha256": hashlib.sha256(raw).hexdigest(),
+    return {"source": "canonical_closeout", "source_sha256": digest,
+            "recorded_at": closed_at,
             "state": "valid", "summary": f"Session closed at {closed_at.isoformat()}.",
             "pressure": "NOT_ASSESSED", "citation": path if _OPAQUE_SESSION.fullmatch(target) else None,
             "paths": [path.relative_to(root).as_posix(), *references], "artifact_refs": references}
@@ -408,9 +443,17 @@ def build_memory_delivery(
 
         approved_paths = _task_paths(task_paths) if task_paths is not None else None
         bound_root = ReadPath(root)
-        source = (_checkpoint_source(bound_root, session_id, current_time, max_age_days)
-                  or _canonical_source(bound_root, session_id, current_time, max_age_days)
-                  or _active_source(bound_root, active_task, session_id, current_time, max_age_days, reads))
+        source, skipped = _checkpoint_source(bound_root, session_id, current_time, max_age_days)
+        if source is None or skipped:
+            canonical = _canonical_source(
+                bound_root, session_id, current_time, max_age_days, require_completion_digest=skipped,
+            )
+            if canonical is not None and (source is None or canonical["recorded_at"] > source["recorded_at"]):
+                source = canonical
+        if source is None:
+            if skipped:
+                raise _Reject("exited_without_summary")
+            source = _active_source(bound_root, active_task, session_id, current_time, max_age_days, reads)
         payload = _project(bound_root, source, max_chars, approved_paths)
         reason = "verified"
     except _Reject as exc:
