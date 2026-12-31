@@ -781,3 +781,28 @@ result does not establish merge eligibility.
 Exit 0 requires the bound run to report both `completed` and `success`. Exit 1
 means the run completed with another conclusion. Exit 2 means the observation
 failed or the time limit expired. In those cases keep the log for diagnosis.
+
+## 4. Read a controller handover
+
+From the Framework root, supply the approved task inventory, including IDs
+that lack a Packet. JSON is the default. Add `--text` for a summary of up to
+25 lines. Exit 2 can include usable rows alongside `UNKNOWN` rows.
+
+```bash
+python -m governance_tools.orchestrator_status --handoff --unit build=memory/build/packet.md --unit local-check --text
+```
+
+The view grants no authority. It shows the Packet and Run State bindings,
+current Git identity, receipts, and evidence needed before a possible next
+action. A Delivery can name a linked execution worktree different from the
+Packet's controller checkout. A receipt beside a reservation means an adapter
+result is available and its settlement is still unrecorded. Preserve the
+attempt and use [reconciliation](#reconcile-a-held-reservation) before any
+recovery. Liveness and any absent finish timestamp are `UNKNOWN`.
+
+“Time without a recorded start” measures the time since the task's last
+settlement when the same Run State has no subsequent reservation or
+unresolved attempt. The JSON keeps the recorded patch candidate apart from
+the accepted Git checkpoint, which stays `UNKNOWN` without independent Git
+acceptance evidence. Check current WIP and the applicable grant before a new
+start.
