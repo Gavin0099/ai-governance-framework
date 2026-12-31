@@ -1173,3 +1173,12 @@ mechanism checks another, with the green result read as evidence for the prose.
 - Fix commit: 15323daeb3457bac71f0036ec7de5b6c1fcd2f8a
 - Test evidence: Local Windows runs: 8 of 19 new cases failed on f9dc73d7; all 19 pass at the fix, with 85 other delivery and 110 Node cases. No receipt was kept.
 - Daily record: memory/2026-12-28.md (memory_record, commit 15323dae)
+
+## CANDIDATE / UNREVIEWED: A Stop hook killed after its completion marker blocked every later session (2026-12-31)
+- Root cause: Closeout published the completion marker first and the receipt later. A process killed between the two left R2 ownership on HOLD, and no command could finish it because the receipt proof never existed.
+- Fix: A protected direct closeout seals the recovery evidence before the marker and stores its digest in the marker. `recover-interruption` then releases that exact reservation once. Sealing is best effort; a normal closeout is unchanged when it fails.
+- Gotcha: Several partial reviews passed a version that did not repair the original incident. Reproduce the incident by killing a real process first, then review the whole change. Two existing tests injected a failure into `Path.replace`; after the code moved to `os.replace` the injection never fired. Rerun the older tests after the last edit and check that the fault really happens.
+- Limits: Exits before the marker, handoff closeouts and markers without sealed evidence stay on HOLD, including the older incident. Recovery is a manual command. Not run: a native 30 second Stop timeout, macOS, Linux, power loss.
+- Fix commit: 4580460c49dbf3ffc161f95ec1db165c3770b28b
+- Test evidence: Local Windows runs at 8b86e73b: 2,252 closeout tests passed, including process exits at seven points. No receipt was kept.
+- Daily record: memory/2026-12-31.md (memory_record, commit 4580460c)
