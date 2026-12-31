@@ -10,11 +10,13 @@ import difflib
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
 
 from governance_tools import passive_maintenance as maintenance, plan_current_state as current
+from runtime_hooks.adapters.codex.session_start import PLAN_MAX_CHARS
 from tests.test_auto01b_admission_scope import scope_plan
 from tests.test_plan_current_state import plan
 from tests.test_auto01b_ready_shadow import CHECK, HEAD, REPO, ready, rollup
@@ -787,9 +789,46 @@ def frozen_summary_plan(path, monkeypatch, declaration=""):
     return path
 
 
+def test_disabled_summary_with_four_candidates_fits_startup(fd7_plan, monkeypatch, capsys):
+    path = frozen_summary_plan(fd7_plan, monkeypatch)
+    text, count = re.subn(
+        r"(?m)^(\| (?:北極星|優先序|模式|下一步|權限) \| )[^\n]+",
+        lambda match: match[1] + "x" * 77 + " |",
+        path.read_text(encoding="utf-8"),
+    )
+    assert count == 5
+    path.write_text(text, encoding="utf-8")
+    fake = T0(4)
+    for row in fake.rows:
+        row["statusCheckRollup"] = [
+            dict(CHECK, conclusion="ACTION_REQUIRED"),
+            {"__typename": "StatusContext", "state": "EXPECTED"},
+        ]
+    monkeypatch.setattr(current.t0, "_runner", fake)
+
+    current.main([])
+    snapshot = capsys.readouterr().out.strip()
+    assert snapshot.startswith("Current State\n")
+    assert snapshot.count("CI=ACTION_REQUIRED:1,EXPECTED:1") == 4
+    assert len(fake.calls) == 1 and fake.calls[0][1:3] == ["pr", "list"]
+    assert len(snapshot) <= PLAN_MAX_CHARS
+
+
+def test_disabled_summary_with_two_candidates_fits_human_budget(fd7_plan, monkeypatch, capsys):
+    frozen_summary_plan(fd7_plan, monkeypatch)
+    fake = T0(2)
+    monkeypatch.setattr(current.t0, "_runner", fake)
+
+    current.main([])
+    output = capsys.readouterr().out
+    assert output.count("CI=SUCCESS:1") == 2
+    assert len(fake.calls) == 1 and fake.calls[0][1:3] == ["pr", "list"]
+    assert len(output) <= 700
+
+
 @pytest.mark.parametrize("count", range(5))
 @pytest.mark.parametrize("fmt", ["human", "json"])
-def test_f4_disabled_without_candidates_matches_fd7e6d01(
+def test_f4_disabled_without_candidates_matches_fd7e6d01_except_human_digest(
         fd7_plan, monkeypatch, capsys, fd7_summary, count, fmt):
     path = frozen_summary_plan(fd7_plan, monkeypatch)
     original = path.read_bytes()
@@ -799,8 +838,11 @@ def test_f4_disabled_without_candidates_matches_fd7e6d01(
     monkeypatch.setattr(current.t0, "_runner", fake)
     current.main(["--format", fmt])
     actual = capsys.readouterr().out.encode("utf-8")
+    digest = hashlib.sha256(original).hexdigest()
+    if fmt == "human":
+        digest = digest[:12] + "…"
     expected = fd7_summary["disabled_outputs"][count][fmt].replace(
-        "<PLAN_SHA256>", hashlib.sha256(original).hexdigest()).encode("utf-8")
+        "<PLAN_SHA256>", digest).encode("utf-8")
     assert actual == expected
     assert path.read_bytes() == original
 

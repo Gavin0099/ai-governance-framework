@@ -1041,9 +1041,8 @@ def _wip_summary(observation):
 
 def format_human(state, *, compact=False):
     lines = ["Current State"]
-    maintenance_visible = "maint" in state.get("wip", {}) or "maintenance" in state
     for key, value in state.items():
-        if maintenance_visible and key == "source" and isinstance(value, dict):
+        if key == "source" and isinstance(value, dict):
             digest = value.get("sha256")
             if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
                 # The full fingerprint remains in the state/JSON evidence.
