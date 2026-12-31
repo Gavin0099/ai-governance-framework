@@ -127,14 +127,21 @@ def _budget(value):
         raise ValueError("budget requires unit, non-negative limit and unknown=hold")
 
 
-def parse_grant(payload):
+def _load_grant(payload, *, parse_constant=None):
     from governance_tools.orchestrator_status import _json_block_match
     document = payload.decode("utf-8")
     section = _document_section(document, "mission grant")
     if section is None:
         raise ValueError("missing ## mission grant")
     block = _json_block_match(section)[1]
-    grant = json.loads(block, object_pairs_hook=_unique_json, parse_constant=_reject_json_constant)
+    return json.loads(block, object_pairs_hook=_unique_json, parse_constant=parse_constant)
+
+
+def parse_grant(payload):
+    return _validate_grant(_load_grant(payload))
+
+
+def _validate_grant(grant):
     if not isinstance(grant, dict):
         raise ValueError("grant must be an object")
     if not re.fullmatch(IDENTIFIER, grant.get("mission_id", "")) or not _text(grant.get("owner_statement")):
@@ -360,6 +367,22 @@ def evaluate_grant(grant_bytes, packet_missions, *, now, approved_grant_sha256=N
 
 _MAX_DRAFT_MINUTES = 720
 _REVOCATION_MARKER = Path("memory/codex-mission.revoked")
+_PENDING_OWNER = "pending-owner-confirmation:"
+
+
+def _escape_output(text, stream):
+    escaped = "".join(
+        ("\\u%04x" if ord(ch) <= 0xFFFF else "\\U%08x") % ord(ch)
+        if unicodedata.category(ch) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else ch
+        for ch in text
+    )
+    encoding = stream.encoding or "ascii"
+    return escaped.encode(encoding, errors="backslashreplace").decode(encoding)
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(_escape_output(message, sys.stderr))
 
 
 def _readiness(repo):
@@ -368,12 +391,14 @@ def _readiness(repo):
 
     blockers = []
     report = {
+        "plan_path": None,
         "plan_mission_grant_mode": "UNKNOWN",
         "plan_mode_basis": "",
         "revoked_marker_present": None,
         "ready_for_bounded_execution": False,
         "blockers": blockers,
-        "readiness_scope": "Local PLAN and revocation prerequisites only. The Controller still requires independent "
+        "readiness_scope": "Local PLAN and revocation prerequisites only, when dispatch runs from the same checkout. "
+                           "The Controller still requires independent "
                            "Owner approval, bound Packets, and current budget, lifecycle and admission facts.",
     }
     try:
@@ -393,6 +418,7 @@ def _readiness(repo):
         resolved_plan = plan.resolve(strict=True)
         if repo not in resolved_plan.parents:
             raise ValueError("PLAN.md must resolve inside the Git worktree root")
+        report["plan_path"] = str(resolved_plan)
         mode, basis = mission_grant_mode(resolved_plan)
     except (OSError, ValueError, RuntimeError) as error:
         mode, basis = "UNKNOWN", str(error)
@@ -432,6 +458,22 @@ def _csv(value):
     return items
 
 
+def _draft_output_path(output):
+    def name(path):
+        value = path.name.casefold()
+        return value.partition(":")[0].rstrip(" .") if sys.platform == "win32" else value
+
+    parent = output.parent.resolve(strict=True)
+    destination = parent / output.name
+    for path in (output.absolute(), destination, destination.resolve()):
+        if name(path) == "plan.md" or any(
+            name(directory) == "memory" and any((ancestor / ".git").exists() for ancestor in directory.parents)
+            for directory in path.parents
+        ):
+            raise ValueError(f"--output must not target a control path: {output}")
+    return destination
+
+
 def _draft(args):
     if not 1 <= args.duration_minutes <= _MAX_DRAFT_MINUTES:
         raise ValueError(f"--duration-minutes must be in 1..{_MAX_DRAFT_MINUTES}")
@@ -444,7 +486,7 @@ def _draft(args):
         operations += ["repair", "retry"]
     grant = {
         "mission_id": args.mission_id,
-        "owner_statement": args.owner_statement or f"pending-owner-confirmation:{args.mission_id}",
+        "owner_statement": args.owner_statement or f"{_PENDING_OWNER}{args.mission_id}",
         "not_auto_approved": True,
         "issued_at": now.isoformat(),
         "expires_at": (now + timedelta(minutes=args.duration_minutes)).isoformat(),
@@ -486,7 +528,7 @@ def _draft(args):
     if args.output is None:
         sys.stdout.buffer.write(payload)
     else:
-        with args.output.open("xb") as output:
+        with _draft_output_path(args.output).open("xb") as output:
             output.write(payload)
 
     lines = (
@@ -501,15 +543,8 @@ def _draft(args):
         "The Controller must obtain that confirmation independently. If isolated PLAN enablement is required, "
         "include that explicit decision in the same response.",
     )
-    # Escape ASCII and Unicode control/format/line-separator characters before printing.
-    def _escape_control(text):
-        return "".join(
-            f"\\u{ord(ch):04x}" if unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} else ch
-            for ch in text
-        )
-
     for line in lines:
-        print(_escape_control(line), file=sys.stderr)
+        print(_escape_output(line, sys.stderr), file=sys.stderr)
 
 
 def _verify(args):
@@ -518,19 +553,27 @@ def _verify(args):
     expected = args.expected_sha256
     if expected is not None and (not re.fullmatch(r"[0-9a-fA-F]{64}", expected) or expected.lower() != digest):
         raise ValueError(f"expected SHA-256 is invalid or mismatched (actual grant_sha256={digest})")
-    grant = parse_grant(payload)
+    grant = _load_grant(payload, parse_constant=_reject_json_constant)
+    if isinstance(grant, dict):
+        owner = grant.get("owner_statement")
+        if owner is None or isinstance(owner, str) and (not owner.strip() or owner.strip().startswith(_PENDING_OWNER)):
+            raise ValueError("Owner approval is pending")
+    _validate_grant(grant)
     if not _time(grant["issued_at"]) <= datetime.now(timezone.utc) < _time(grant["expires_at"]):
         raise ValueError("grant expired or not yet issued")
     readiness = _readiness(args.repo)
     if readiness["blockers"]:
         raise ValueError(" ".join(readiness["blockers"]))
-    print(f"Candidate verified: mission_id={grant['mission_id']} grant_sha256={digest}\n"
-          f"{'Expected digest matched.' if expected is not None else 'No expected digest supplied.'} "
-          "Execution requires independent Owner approval and live Controller admission.")
+    print(_escape_output(
+        f"Checked grant format, time window and local prerequisites for mission_id={grant['mission_id']} "
+        f"grant_sha256={digest}", sys.stdout,
+    ))
+    print("Expected digest matched." if expected is not None else "No expected digest supplied.")
+    print("Owner approval: NOT CHECKED")
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Inspect Mission Grant prerequisites and prepare or verify candidate bytes.")
+    parser = _ArgumentParser(description="Inspect Mission Grant prerequisites and prepare or verify candidate bytes.")
     commands = parser.add_subparsers(dest="command", required=True)
     status = commands.add_parser("status", help="Report local PLAN and revocation prerequisites")
     status.add_argument("--repo", type=Path, required=True, help="Execution worktree root")
@@ -560,10 +603,11 @@ def main(argv=None):
         if args.command == "status":
             report = _readiness(args.repo)
             if args.format == "json":
-                print(json.dumps(report, indent=2))
+                for line in json.dumps(report, indent=2).split("\n"):
+                    print(_escape_output(line, sys.stdout))
             else:
                 for field, value in report.items():
-                    print(f"{field}: {value}")
+                    print(_escape_output(f"{field}: {value}", sys.stdout))
         elif args.command == "draft":
             _draft(args)
         else:
@@ -571,7 +615,7 @@ def main(argv=None):
                 args.repo = Path.cwd()
             _verify(args)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RuntimeError) as error:
-        print(f"Mission Grant {args.command} failed: {error}", file=sys.stderr)
+        print(_escape_output(f"Mission Grant {args.command} failed: {error}", sys.stderr), file=sys.stderr)
         return 1
     return 0
 
