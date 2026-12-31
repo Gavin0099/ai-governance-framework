@@ -443,8 +443,7 @@ def build_session_start_context(
     # ── Canonical closeout context injection (Slice 5) ────────────────────────
     # Reads the most recent canonical closeout artifact to provide continuity
     # context from the previous session. Gracefully degrades on any failure.
-    # Only canonical closeouts are read — candidates and session-index are never
-    # consulted here. See docs/closeout-schema.md — Downstream Consumer Rules.
+    # Context requires an independently bound canonical closeout.
     closeout_context = load_closeout_context(project_root)
 
     # Payload audit hook — zero overhead when disabled (env var not set)
