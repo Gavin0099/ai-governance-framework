@@ -1,10 +1,12 @@
 """Provider-neutral creation of a consumer-root-bound session identity; never runs closeout."""
 from __future__ import annotations
 
+import os
 import re
 import stat
 import subprocess
 from pathlib import Path
+from typing import BinaryIO
 
 from runtime_hooks.core._git_environment import isolated_git_environment
 from runtime_hooks.core._canonical_closeout import (
@@ -18,6 +20,74 @@ _SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _RESERVED_DEVICE = re.compile(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", re.IGNORECASE)
 MEMORY_DELIVERY_OPT_IN = b"enabled\n"
 MEMORY_DELIVERY_PLATFORMS = ("codex", "claude", "copilot", "vscode", "antigravity")
+PROFILE_PATH = Path(".governance/profile.json")
+MAX_PROJECTION_CHARS = 600
+
+
+def _plain_path_stat(path: Path, predicate) -> os.stat_result | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if (not predicate(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError(f"Expected a plain local path: {path}")
+    return info
+
+
+def profile_directory_stat(root: Path, expected: os.stat_result | None = None) -> os.stat_result | None:
+    """Check the selector's parent under the canonical worktree root."""
+    directory = root / PROFILE_PATH.parent
+    info = _plain_path_stat(directory, stat.S_ISDIR)
+    if expected is not None and (info is None or not os.path.samestat(info, expected)):
+        raise ValueError("Profile directory changed during access")
+    if info is not None and directory.resolve(strict=True) != directory:
+        raise ValueError("Profile directory is redirected")
+    return info
+
+
+def _open_checked_file(path: Path, expected: os.stat_result) -> BinaryIO:
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, expected):
+            raise ValueError(f"File changed during access: {path}")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_profile_config(
+    root: Path, limit: int, *, directory: os.stat_result | None = None,
+) -> bytes | None:
+    if directory is None:
+        root = root.resolve(strict=True)
+    parent = profile_directory_stat(root, directory)
+    if parent is None:
+        return None
+    path = root / PROFILE_PATH
+    info = _plain_path_stat(path, stat.S_ISREG)
+    profile_directory_stat(root, parent)
+    if info is None:
+        return None
+    with _open_checked_file(path, info) as stream:
+        profile_directory_stat(root, parent)
+        return stream.read(limit)
+
+
+def compact_projection_limit(root: Path) -> int | None:
+    """Return the Compact limit or None for Full, propagating invalid-selector errors."""
+    # Legacy installations may ship only the root-bound identity helper.
+    try:
+        from governance_tools.governance_profile import load_profile
+    except ImportError as exc:
+        if read_profile_config(root, 0) is None:
+            return None
+        raise ValueError("Profile configuration exists without a supported profile reader") from exc
+    return load_profile(root).max_projection_chars
 
 
 def git_toplevel(value: str) -> Path:
@@ -68,20 +138,22 @@ def memory_delivery_opt_in_path(project_root: Path, platform: str) -> Path:
 
 
 def read_memory_delivery_opt_in(path: Path) -> bool:
-    try:
-        if not stat.S_ISREG(path.lstat().st_mode):
-            raise ValueError("Memory delivery opt-in must be a plain local file")
-        with path.open("rb") as stream:
-            if stream.read(len(MEMORY_DELIVERY_OPT_IN) + 1) != MEMORY_DELIVERY_OPT_IN:
-                raise ValueError("Unrecognized memory delivery opt-in file; preserve it for manual resolution")
-    except FileNotFoundError:
+    info = _plain_path_stat(path, stat.S_ISREG)
+    if info is None:
         return False
+    with _open_checked_file(path, info) as stream:
+        if stream.read(len(MEMORY_DELIVERY_OPT_IN) + 1) != MEMORY_DELIVERY_OPT_IN:
+            raise ValueError("Unrecognized memory delivery opt-in file; preserve it for manual resolution")
     return True
 
 
 def has_memory_delivery_opt_in(project_root: Path, platform: str) -> bool:
     """Optional context stays off when local configuration cannot be proven."""
     try:
+        if compact_projection_limit(project_root) is not None:
+            return platform in (*MEMORY_DELIVERY_PLATFORMS, "gemini")
+        if platform == "gemini":
+            return False  # Gemini has no legacy Git metadata marker.
         return read_memory_delivery_opt_in(memory_delivery_opt_in_path(project_root, platform))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return False
