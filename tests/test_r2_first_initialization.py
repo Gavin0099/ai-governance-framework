@@ -5,6 +5,7 @@ recorded no candidate has nothing to reconcile. Every other unexplained
 closeout-side state must still refuse, and nothing may be written on refusal.
 """
 import json
+import shutil
 
 import pytest
 
@@ -212,5 +213,11 @@ def test_closed_other_session_with_extra_files_still_does_not_block(repo, monkey
         release.unlink()
     (repo / own.AREA / "releases").rmdir()
     start_session(repo, "session-A")
+    # Recovery evidence proves that R2 ownership existed, so losing the owner
+    # record beside it is not the older shape and stays refused.
+    checkpoints = repo / own.AREA / "receipt-checkpoints"
+    assert list(checkpoints.iterdir())
+    refused(repo, "AMBIGUOUS_LEGACY_STATE")
+    shutil.rmtree(checkpoints)
     acquire(repo)
     assert extra.read_text(encoding="utf-8") == "{}"
