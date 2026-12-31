@@ -100,7 +100,12 @@ def _source(root, kind="canonical"):
             existing_artifacts=frozenset({"evidence.txt"}), runtime_signals={},
         )
         assert record["closeout_status"] == "valid"
-        return _json(root / f"artifacts/runtime/closeouts/{SOURCE_SID}.json", record)
+        path = _json(root / f"artifacts/runtime/closeouts/{SOURCE_SID}.json", record)
+        canonical.write_closeout_completion_marker(
+            SOURCE_SID, root, [path], canonical_closeout_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            session_binding_verified=True,
+        )
+        return path
     candidate = _json(root / f"artifacts/runtime/closeout_candidates/{SOURCE_SID}/001.json", {
         "session_id": SOURCE_SID, "task_intent": "Inspect state",
         "work_summary": "Checkpoint recorded", "artifacts_referenced": [],

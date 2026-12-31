@@ -5,6 +5,7 @@ Tests for runtime_hooks/core/_canonical_closeout_context.py
 import hashlib
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from runtime_hooks.core._canonical_closeout_context import load_closeout_context
+from runtime_hooks.core._canonical_closeout import write_closeout_completion_marker, write_session_envelope
 
 _FIXTURE_ROOT = Path(__file__).parent / "_tmp_canonical_closeout_context"
 
@@ -30,7 +32,8 @@ def _reset_fixture(name: str) -> Path:
     return path
 
 
-def _write_closeout(repo_root, session_id, status, closed_at="2026-04-08T00:00:00+00:00", **extra):
+def _write_closeout(repo_root, session_id, status, closed_at="2026-04-08T00:00:00+00:00", *,
+                    completed=True, **extra):
     d = repo_root / "artifacts" / "runtime" / "closeouts"
     d.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -45,7 +48,18 @@ def _write_closeout(repo_root, session_id, status, closed_at="2026-04-08T00:00:0
         },
         "open_risks": extra.get("open_risks", []),
     }
-    (d / f"{session_id}.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    path = d / f"{session_id}.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    if completed and status == "valid":
+        if not (repo_root / ".git").exists():
+            subprocess.run(["git", "-C", str(repo_root), "init", "--quiet"], check=True)
+        write_session_envelope(session_id, repo_root, provider="codex", bound_consumer_root=repo_root,
+                               started_at="2026-04-06T00:00:00+00:00")
+        write_closeout_completion_marker(
+            session_id, repo_root, [path], canonical_closeout_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            session_binding_verified=True,
+        )
+    return path
 
 
 _NO_CONTEXT = {
@@ -191,39 +205,16 @@ class TestValidCloseout:
         assert load_closeout_context(repo)["diagnostic"] is None
 
 
-class TestContentInsufficientCloseout:
-    def test_content_insufficient_gives_warning_only(self):
-        repo = _reset_fixture("content_insufficient_warning")
-        _write_closeout(repo, "s-001", "content_insufficient")
-        result = load_closeout_context(repo)
-        assert result["inject"] is True
-        assert result["injection_level"] == "warning_only"
-
-    def test_content_insufficient_has_diagnostic(self):
-        repo = _reset_fixture("content_insufficient_diagnostic")
-        _write_closeout(repo, "s-001", "content_insufficient")
-        assert load_closeout_context(repo)["diagnostic"] is not None
-
-
-class TestMinimalStatusCloseout:
-    @pytest.mark.parametrize("status", ["missing", "schema_invalid", "inconsistent"])
-    def test_gives_none_injection_level(self, status):
-        repo = _reset_fixture(f"minimal_{status}")
-        _write_closeout(repo, "s-001", status)
-        result = load_closeout_context(repo)
-        assert result["inject"] is True
-        assert result["injection_level"] == "none"
-
-    @pytest.mark.parametrize("status", ["missing", "schema_invalid", "inconsistent"])
-    def test_has_diagnostic_with_status(self, status):
-        repo = _reset_fixture(f"minimal_diag_{status}")
-        _write_closeout(repo, "s-001", status)
-        assert status in load_closeout_context(repo)["diagnostic"]
+@pytest.mark.parametrize("status", ["content_insufficient", "missing", "schema_invalid", "inconsistent"])
+def test_unqualified_closeout_does_not_supply_context_or_diagnostics(status):
+    repo = _reset_fixture(f"unqualified_{status}")
+    _write_closeout(repo, "s-001", status)
+    assert load_closeout_context(repo) == _NO_CONTEXT
 
 
 class TestLatestSelection:
-    def test_selects_most_recent_by_closed_at(self):
-        repo = _reset_fixture("latest_by_closed_at")
+    def test_selects_most_recent_completion(self):
+        repo = _reset_fixture("latest_completion")
         _write_closeout(repo, "old-session", "valid", closed_at="2026-04-07T00:00:00+00:00", task_intent="older task")
         _write_closeout(repo, "new-session", "valid", closed_at="2026-04-08T12:00:00+00:00", task_intent="newer task")
         result = load_closeout_context(repo)
@@ -255,6 +246,15 @@ class TestLatestSelection:
 
 
 class TestTrustBoundary:
+    @pytest.mark.parametrize("completed", [False, True])
+    def test_unverified_latest_full_context_is_suppressed(self, completed):
+        repo = _reset_fixture("unverified_latest")
+        _write_closeout(repo, "older", "valid", closed_at="2026-04-07T00:00:00+00:00",
+                        work_summary="Verified prior work")
+        path = _write_closeout(repo, "latest", "valid", completed=completed, work_summary="Original")
+        path.write_bytes(path.read_bytes().replace(b"Original", b"Changed"))
+        assert load_closeout_context(repo) == _NO_CONTEXT
+
     def test_does_not_read_candidates_dir(self):
         repo = _reset_fixture("trust_candidates")
         cand_dir = repo / "artifacts" / "runtime" / "closeout_candidates" / "s-001"

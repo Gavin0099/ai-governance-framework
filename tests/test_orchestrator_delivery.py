@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,12 @@ import pytest
 from governance_tools import orchestrator_delivery as delivery
 from governance_tools.orchestrator_packet import materialize_packet
 from runtime_hooks.core._bound_session_start import MEMORY_DELIVERY_OPT_IN, memory_delivery_opt_in_path
-from runtime_hooks.core._canonical_closeout import build_canonical_closeout, write_canonical_closeout, write_session_envelope
+from runtime_hooks.core._canonical_closeout import (
+    build_canonical_closeout,
+    write_canonical_closeout,
+    write_closeout_completion_marker,
+    write_session_envelope,
+)
 
 
 def git(root, *args):
@@ -157,7 +163,12 @@ def test_bounded_product_flow_with_real_git_and_t0_oracle(product, monkeypatch, 
             existing_artifacts=frozenset({"counter.txt"}), runtime_signals={},
         )
         assert closeout["closeout_status"] == "valid"
-        write_canonical_closeout(closeout, root)
+        canonical_path = write_canonical_closeout(closeout, root)
+        write_closeout_completion_marker(
+            session, root, [canonical_path],
+            canonical_closeout_sha256=hashlib.sha256(canonical_path.read_bytes()).hexdigest(),
+            session_binding_verified=True,
+        )
 
     def response(role):
         launched.append(role)
