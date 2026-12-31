@@ -442,3 +442,121 @@ def test_handoff_missing_field_identifies_record_and_attempt(checkout):
     row = run.read()
     assert row["state"] == "UNKNOWN"
     assert all(part in row["reason"] for part in ("Run State", attempt["attempt_id"], "reserved_at"))
+
+
+@pytest.mark.parametrize("omit_dispatch", [False, True])
+def test_handoff_t1_receipt_without_dispatch_blocks_dependents(checkout, monkeypatch, omit_dispatch):
+    from governance_tools import orchestrator_dispatch
+
+    repo, _ = checkout
+    lookup = route("lookup", "read_git_head")
+    lookup["tier"] = "T1"
+    lookup["candidates"][0].update(tier="T1", model="gpt-6-luna", effort="low")
+    run = Run(repo, "missing-dispatch", [lookup, route("later", "implement_patch", parent="lookup")])
+    monkeypatch.setattr(orchestrator_dispatch, "_codex_sandbox_command", lambda *_: ["host-probe"])
+    monkeypatch.setattr(orchestrator_dispatch, "dispatch_task", lambda *args, **kwargs: {"status": "COMPLETED"})
+    result = orchestrator_dispatch.advance_codex(
+        run.packet, repo_root=repo, expected_head=run.head, approved_profiles=("gpt-6-luna",),
+        approved_packet_sha256=hashlib.sha256(run.packet.read_bytes()).hexdigest(),
+    )
+    attempt, = result["advance"]["attempts"]
+    receipt = repo / attempt["evidence_ref"]
+    original = run.read()
+    assert original["state"] == "settled" and original["next_action"] == "consider next route"
+    data = json.loads(receipt.read_bytes())
+    assert data["dispatch"]["status"] == "COMPLETED" and "receipt_sha256" not in attempt
+    if omit_dispatch:
+        del data["dispatch"]
+    else:
+        data["dispatch"] = None
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+
+    row = run.read()
+    assert (row["state"], row["next_action"]) == ("UNKNOWN", "resolve missing or conflicting evidence")
+    assert row["attempts"][0]["receipt"]["outcome"] == "UNKNOWN"
+
+
+def written_delivery(checkout):
+    from datetime import datetime, timezone
+
+    from governance_tools.orchestrator_delivery import _native_observation, _write_receipt
+    from governance_tools.orchestrator_status import _json_block, _section, advance
+
+    repo, worker = checkout
+    run = Run(repo, "delivery", [route("first"), route("middle", parent="first"), route("last", parent="middle")], worker)
+
+    def dispatch(task, declared, profile, attempt_id):
+        path = run.packet.with_name(f"dispatch-{attempt_id}.json")
+        ref = path.relative_to(repo).as_posix()
+        session = f"worker-{attempt_id}"
+        native = {"session_id": session, "transport": {"thread_started": {"thread_id": session},
+                   "turn_completed": {"type": "turn.completed"}},
+                  "audit": {"model_verified": True, "final_profile": profile["model"],
+                            "final_effort": profile.get("effort")}}
+        observation = _native_observation(
+            run.state, declared, profile, attempt_id, native, ref, datetime.now(timezone.utc).isoformat(),
+        )
+        digest = _write_receipt(path, {
+            "task_id": task, "stage": declared["stage"], "role": declared["role"], "attempt_id": attempt_id,
+            "operation": declared["operation"], "status": "COMPLETED", "worktree": str(worker),
+            "base_commit": run.head, "native": native,
+        })
+        return {"status": "COMPLETED", "evidence_ref": ref, "receipt_sha256": digest, "observation": observation}
+
+    advance(run.packet, approved_packet_sha256=hashlib.sha256(run.packet.read_bytes()).hexdigest(),
+            authority_binding={"controller": str(repo), "worktree": str(worker), "head": run.head},
+            authorize=lambda *_: True, dispatch=dispatch)
+    run.state = _json_block(_section(run.state_file, "routing observations"))
+    assert all(item["receipt"]["state"] == "present" for item in run.read()["attempts"])
+    return run
+
+
+@pytest.mark.parametrize(("damage", "receipt_state", "clue"), [
+    ("field", "UNKNOWN", "reserved_at"), ("observation", "UNKNOWN", "synthetic"),
+    ("observation_time", "UNKNOWN", "Invalid isoformat"), ("file", "absent", "receipt is missing"),
+    ("receipt", "UNKNOWN", "receipt bytes differ"),
+])
+def test_handoff_isolates_damage_to_one_attempt(checkout, damage, receipt_state, clue):
+    run = written_delivery(checkout)
+    _, attempt, _ = run.state["advance"]["attempts"]
+    receipt = run.repo / attempt["evidence_ref"]
+    if damage == "field":
+        del attempt["reserved_at"]
+        run.save()
+    elif damage in {"observation", "observation_time"}:
+        observation = run.state["dispatches"][1]
+        if damage == "observation":
+            observation["synthetic"] = True
+        else:
+            observation["started_at"] = "invalid"
+        run.save()
+    elif damage == "file":
+        receipt.unlink()
+    else:
+        data = json.loads(receipt.read_bytes())
+        data["status"] = "FAILED"
+        receipt.write_text(json.dumps(data), encoding="utf-8")
+
+    row = run.read()
+    assert row["state"] == "UNKNOWN"
+    first, damaged, last = row["attempts"]
+    assert first["receipt"]["state"] == last["receipt"]["state"] == "present"
+    assert damaged["receipt"]["path"] == receipt.name and damaged["receipt"]["state"] == receipt_state
+    assert clue in damaged["receipt"]["reason"]
+
+
+def test_handoff_drift_names_current_controller_and_worker(checkout, capsys):
+    repo, _ = checkout
+    run = written_delivery(checkout)
+    assert run.read()["git_drift"] is False
+    controller_head = git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                          "commit-tree", "HEAD^{tree}", "-p", run.head, "-m", "controller moved")
+    git(repo, "switch", "-c", "controller-moved", controller_head)
+
+    row = run.read()
+    assert row["git_drift"] is True
+    assert (row["branch"], row["head"]) == ("worker", run.head)
+    assert (row["controller_branch"], row["controller_head"]) == ("controller-moved", controller_head)
+    assert main(["--handoff", "--text", "--unit", f"{run.task}={run.packet}"]) == 0
+    line = capsys.readouterr().out
+    assert f"worker @ {run.head}" in line and f"controller-moved @ {controller_head}" in line
