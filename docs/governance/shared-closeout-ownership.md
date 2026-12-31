@@ -33,13 +33,16 @@ Under the same lease:
 4. Protected main calls `begin_closeout` before its first shared-text read.
    This reserves a timestamp-sortable exact receipt identity and publishes
    `HOLD / closeout_pending`. The same OS lease spans the entire pipeline.
-5. Receipt publication is atomic, schema-validated and read back. Finalization
+5. Before a protected direct closeout publishes its completion marker, it
+   attempts to seal a recovery checkpoint for the reserved receipt. Receipt publication
+   is atomic, schema-validated and read back. Finalization
    verifies completion, exact reserved receipt, payload hashes and full receipt
    SHA256; publishes an immutable release record, then `RELEASED` owner with
    read-back. Only then may another session acquire ownership.
 
 Storage is under `artifacts/runtime/shared-closeout/`: `execution.lock`,
-`owner.json`, `releases/<generation>.json`. Candidate paths are session-scoped
+`owner.json`, `receipt-checkpoints/<reserved-id>.json`, and
+`releases/<generation>.json`. Candidate paths are session-scoped
 under `artifacts/runtime/closeout_candidates/`; text remains the shared
 `artifacts/session-closeout.txt`. Path redirection and escaping are rejected.
 
@@ -101,6 +104,51 @@ never scans for a latest receipt, reruns closeout, regenerates summaries, or res
 completion. An already-published exact release record is reused unchanged; a
 conflicting record rejects. Exact already-RELEASED reconciliation is idempotent.
 Missing/partial/malformed receipt or mismatched ownership remains fail-closed.
+
+### Interrupted direct closeout
+
+For a protected direct closeout with a published completion marker, use the
+exact reservation from the current owner:
+
+```text
+python -m governance_tools.shared_closeout_ownership recover-interruption --consumer-root <root> --session-id <id> --generation <generation> --receipt-identity <reserved-id>
+```
+
+The immutable checkpoint is written before the completion marker. On success,
+the marker includes `receipt_checkpoint_sha256` in the same atomic write as the
+canonical closeout digest. The checkpoint binds the worktree, session,
+generation, candidate, shared text, reserved receipt, session envelope,
+session-specific completion artifacts and any verified daily record. Other
+sessions may overwrite `artifacts/governance/runtime_phase_summary.json`.
+The file must still exist, and its bytes are outside the seal.
+A process exit before marker publication leaves an unconsumed HOLD.
+
+The pre-marker gate evaluation serves the checkpoint only. If evaluating or
+sealing it raises an ordinary exception, closeout logs one diagnostic line to
+stderr and publishes the marker without the checkpoint digest. Normal closeout
+evaluates policy and gate after the core returns, including when sealing succeeds.
+
+Under the execution lock, `recover-interruption` checks the sealed checkpoint
+against the reservation. For an existing normal receipt, it uses the original
+receipt proof rules and checks identity against the checkpoint. For a missing
+receipt, it requires a sealed gate pass, verifies the sealed evidence, and
+rechecks any required Codex test proof. The recovered receipt uses the existing
+schema and identifies the recovery command as its entrypoint. Its
+`hook_outcome` records `ok: false`, `gate_blocked: false`, and
+`hook_outcome_unproven_after_interruption`: no receipt recorded whether the hook
+returned. Exit code `0` reflects the sealed gate pass; only the release record
+proves the release. The outer hook remains unproven in evaluation and
+native-hook evidence reports.
+The memory eligibility reason is
+`unknown_after_interruption`. Recovery reuses an exact release record and leaves
+closeout and memory untouched. Repeating it on the same released generation
+rechecks the applicable evidence and returns `ALREADY_RELEASED`.
+
+An interrupted reservation with no sealed checkpoint remains on HOLD under this command.
+`reconcile-release` still accepts a valid already-published receipt under the
+original release rules, including an eligible receipt with a blocked gate.
+
+### Handoff after binding
 
 After binding, recovery requires a valid reserved receipt or a
 consistent receipt-material checkpoint on disk. When the completion marker

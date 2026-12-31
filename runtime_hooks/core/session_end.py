@@ -908,6 +908,7 @@ def run_session_end(
     enforce_session_binding: bool = False,
     *,
     check_digest_replay: bool = False,
+    before_completion=None,
 ) -> dict[str, Any]:
     # session_id becomes a path component below (closeouts/{id}.json, ...), so an
     # unsafe or empty id must stop here: the old "session_id is required" error
@@ -1078,6 +1079,18 @@ def run_session_end(
     daily_memory_record_identity: str | None = None
     daily_memory_writer = MEMORY_WRITER_ID
     daily_memory_write_error: str | None = None
+
+    def daily_outcome() -> dict[str, Any]:
+        return {
+            "daily_memory_path": str(daily_memory_path) if daily_memory_path else None,
+            "daily_memory_write_expected": daily_memory_write_expected,
+            "daily_memory_write_attempted": daily_memory_write_attempted,
+            "daily_memory_write_status": daily_memory_write_status,
+            "daily_memory_record_identity": daily_memory_record_identity,
+            "daily_memory_writer": daily_memory_writer,
+            "daily_memory_write_error": daily_memory_write_error,
+        }
+
     policy = classify_promotion_policy(contract, check_result=checks)
     decision = policy["decision"]
     if enforce_session_binding and not binding_valid:
@@ -1405,11 +1418,17 @@ def run_session_end(
         # "valid" is the existing canonical qualification, not a new gate.
         # R2 release remains independent of the hook's test-result gate.
         if binding_valid and canonical_closeout["closeout_status"] == "valid":
+            completion_options = {}
+            if before_completion is not None:
+                completion_options["before_publish"] = lambda marker: before_completion(
+                    marker, daily_outcome(),
+                )
             write_closeout_completion_marker(
                 session_id,
                 project_root,
                 required_completion_artifacts,
                 canonical_closeout_sha256=canonical_closeout_sha256,
+                **completion_options,
             )
     except CloseoutContentMismatchError as exc:
         # Preserve the conflicting bytes and all attempt artifacts for diagnosis.
@@ -1457,13 +1476,7 @@ def run_session_end(
         "trace_artifact": str(trace_path),
         "runtime_phase_summary_artifact": str(runtime_phase_summary_path),
         "phase_classification": session_end_phase_classification,
-        "daily_memory_path": str(daily_memory_path) if daily_memory_path else None,
-        "daily_memory_write_expected": daily_memory_write_expected,
-        "daily_memory_write_attempted": daily_memory_write_attempted,
-        "daily_memory_write_status": daily_memory_write_status,
-        "daily_memory_record_identity": daily_memory_record_identity,
-        "daily_memory_writer": daily_memory_writer,
-        "daily_memory_write_error": daily_memory_write_error,
+        **daily_outcome(),
         "canonical_closeout_artifact": str(closeout_path) if closeout_path else None,
         "claim_enforcement_check_artifact": str(claim_enforcement_check_path) if claim_enforcement_check_path else None,
         "ledger_write_status": {

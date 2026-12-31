@@ -409,6 +409,7 @@ def run(
     closeout_mode: str | None = None,
     r2_lease: ownership.Lease | None = None,
     r2_binding: dict[str, Any] | None = None,
+    before_completion=None,
 ) -> dict[str, Any]:
     """
     Execute the closeout pipeline for the given project root.
@@ -437,6 +438,8 @@ def run(
         ownership._require(r2_lease is not None and r2_binding is not None,
                            "RELEASE_PROOF_INVALID", "protected recovery requires a reserved R2 binding")
         recovery_options.update(closeout_mode=closeout_mode, r2_lease=r2_lease, r2_binding=r2_binding)
+    if before_completion is not None:
+        recovery_options["before_completion"] = before_completion
     return run_session_end_hook(
         project_root=project_root,
         transcript_path=transcript_path,
@@ -551,6 +554,63 @@ def _capture_hook_outcome(result: dict[str, Any], session_id: str) -> dict[str, 
             or not isinstance(errors, list) or any(not isinstance(e, str) for e in errors)):
         return None
     return {"ok": result["ok"], "gate_blocked": gate["blocked"], "errors": list(errors)}
+
+
+def _daily_receipt_fields(project_root: Path, result: dict[str, Any]) -> dict[str, Any]:
+    status = str(result.get("daily_memory_write_status") or "skipped")
+    path = str(result.get("daily_memory_path") or "")
+    identity = str(result.get("daily_memory_record_identity") or "")
+    writer = str(result.get("daily_memory_writer") or MEMORY_WRITER_ID)
+    error = str(result.get("daily_memory_write_error") or "")
+    verified, reason = _verify_memory_write_claim(
+        project_root, write_status=status, daily_memory_path=path,
+        record_identity=identity, writer=writer, write_error=error,
+    )
+    return dict(
+        memory_write_performed=status == "written",
+        daily_memory_write_attempted=bool(result.get("daily_memory_write_attempted", False)),
+        daily_memory_write_status=status,
+        daily_memory_state_status=str(result.get("daily_memory_state_status") or "not_required"),
+        daily_memory_path=path,
+        daily_memory_record_identity=identity,
+        daily_memory_writer=writer,
+        daily_memory_write_error=error,
+        memory_write_claim_verified=verified,
+        memory_write_claim_verification_reason=reason,
+    )
+
+
+def _seal_direct_completion(lease, reserved, marker, gate, daily_outcome, *,
+                            agent_id, trigger_mode, closeout_mode):
+    root = ownership._lease(lease)
+    sid = reserved["session_id"]
+    receipt = {
+        "schema_version": CLOSEOUT_RECEIPT_SCHEMA_VERSION,
+        "timestamp": _utc_now_iso(),
+        "session_id": sid,
+        "agent_id": agent_id,
+        "trigger_mode": trigger_mode,
+        "entrypoint": ownership._RECOVERY_ENTRYPOINT,
+        "exit_code": int(closeout_mode is not None and gate.blocked),
+        "linked_head_commit": _resolve_head_commit(root),
+        "closeout_artifact_path": str(root / ownership.TEXT),
+        "checksum_of_cleaned_path": reserved["text_digest"],
+        "r2_binding": ownership.receipt_binding(reserved),
+        "hook_outcome": {
+            "ok": False,
+            "gate_blocked": gate.blocked,
+            "errors": ["hook_outcome_unproven_after_interruption", *gate.errors],
+        },
+        "memory_eligibility_evaluated": False,
+        "memory_write_required": False,
+        "memory_eligibility_reason": "unknown_after_interruption",
+        **_daily_receipt_fields(root, daily_outcome),
+        "runtime_detection_status": "unknown",
+        "sample_origin": _SAMPLE_ORIGIN_BY_TRIGGER.get(trigger_mode, "unknown"),
+    }
+    if closeout_mode is not None:
+        receipt.update(closeout_mode=closeout_mode, sample_origin="unknown")
+    return ownership.seal_interruption_checkpoint(lease, reserved, marker, receipt)
 
 
 def _is_submodule_consumer(project_root: Path, framework_root: Path) -> bool:
@@ -746,6 +806,11 @@ def _run_protected_closeout_with_lease(
         hook_options = dict(
             closeout_mode=closeout_mode, r2_lease=lease, r2_binding=ownership.receipt_binding(reserved),
         )
+    if lease.verified_handoff is None:
+        hook_options["before_completion"] = lambda marker, gate, daily: _seal_direct_completion(
+            lease, reserved, marker, gate, daily,
+            agent_id=agent_id, trigger_mode=trigger_mode, closeout_mode=closeout_mode,
+        )
     result = run(
         project_root,
         transcript_path=transcript_path,
@@ -779,26 +844,6 @@ def _run_protected_closeout_with_lease(
     if not isinstance(closeout_artifact_path, str):
         closeout_artifact_path = None
     eligibility_evaluated, memory_write_required, memory_eligibility_reason = _evaluate_memory_eligibility(result)
-    daily_memory_write_attempted = bool(
-        result.get("daily_memory_write_attempted", False)
-    )
-    daily_memory_write_status = str(
-        result.get("daily_memory_write_status") or "skipped"
-    )
-    daily_memory_state_status = str(
-        result.get("daily_memory_state_status") or "not_required"
-    )
-    daily_memory_path = str(result.get("daily_memory_path") or "")
-    daily_memory_record_identity = str(
-        result.get("daily_memory_record_identity") or ""
-    )
-    daily_memory_writer = str(
-        result.get("daily_memory_writer") or MEMORY_WRITER_ID
-    )
-    daily_memory_write_error = str(
-        result.get("daily_memory_write_error") or ""
-    )
-    memory_write_performed = daily_memory_write_status == "written"
 
     # ── Stale-duplicate guard ─────────────────────────────────────────────
     # This post-pipeline guard only adjusts receipt eligibility when the
@@ -824,16 +869,7 @@ def _run_protected_closeout_with_lease(
             "(see AGENTS.md: MANDATORY CLOSEOUT OBLIGATION).",
             file=sys.stderr,
         )
-    # E1: verify memory write claim against daily memory file.
     _sid = str(result.get("session_id", ""))
-    _claim_verified, _claim_reason = _verify_memory_write_claim(
-        project_root,
-        write_status=daily_memory_write_status,
-        daily_memory_path=daily_memory_path,
-        record_identity=daily_memory_record_identity,
-        writer=daily_memory_writer,
-        write_error=daily_memory_write_error,
-    )
 
     # E2: extract memory authority guard surface from hook result.
     _ma = result.get("memory_authority") or {}
@@ -855,17 +891,8 @@ def _run_protected_closeout_with_lease(
         session_id=_sid,
         memory_eligibility_evaluated=eligibility_evaluated,
         memory_write_required=memory_write_required,
-        memory_write_performed=memory_write_performed,
         memory_eligibility_reason=memory_eligibility_reason,
-        daily_memory_write_attempted=daily_memory_write_attempted,
-        daily_memory_write_status=daily_memory_write_status,
-        daily_memory_state_status=daily_memory_state_status,
-        daily_memory_path=daily_memory_path,
-        daily_memory_record_identity=daily_memory_record_identity,
-        daily_memory_writer=daily_memory_writer,
-        daily_memory_write_error=daily_memory_write_error,
-        memory_write_claim_verified=_claim_verified,
-        memory_write_claim_verification_reason=_claim_reason,
+        **_daily_receipt_fields(project_root, result),
         memory_authority_guard_ran=bool(_ma.get("memory_authority_guard_ran", False)),
         memory_authority_scope=str(_ma.get("memory_authority_scope", "")),
         memory_authority_warning_codes=_ma.get("memory_authority_warning_codes") or [],

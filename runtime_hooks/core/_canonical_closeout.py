@@ -20,10 +20,12 @@ Same inputs → same canonical output. Enables replay, audit re-run, dry-run tes
 from __future__ import annotations
 
 import hashlib
+import contextlib
 import json
 import re
 import stat
 import subprocess
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -688,6 +690,7 @@ def write_closeout_completion_marker(
     required_artifacts: list[Path],
     *,
     canonical_closeout_sha256: str | None = None,
+    before_publish=None,
 ) -> Path:
     """Atomically mark a session consumed after all required artifacts exist."""
     validate_session_id(session_id)
@@ -726,6 +729,13 @@ def write_closeout_completion_marker(
     }
     if canonical_closeout_sha256 is not None:
         payload["canonical_closeout_sha256"] = canonical_closeout_sha256
+    if before_publish is not None:
+        try:
+            payload["receipt_checkpoint_sha256"] = before_publish(payload)
+        except Exception as exc:
+            # Sealing is optional, so a broken stderr must not fail the closeout either.
+            with contextlib.suppress(Exception):
+                print(f"[closeout] could not seal receipt checkpoint ({type(exc).__name__})", file=sys.stderr)
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
