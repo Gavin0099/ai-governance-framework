@@ -366,6 +366,68 @@ def test_f7_apply_that_leaves_agents_unchanged_leaves_no_backup(
     assert not any("kept a backup at" in warning for warning in second.warnings), second.warnings
 
 
+@pytest.mark.parametrize("target_report", ["valid", "import_error", "missing_reasons", "invalid_reasons"])
+def test_f7_assesses_codex_with_post_checkout_modules(tmp_path, monkeypatch, target_report):
+    import governance_tools
+    from governance_tools import hook_infra_installer
+
+    repo, checkout, _, _, _ = _make_f7_target_fixture(tmp_path, monkeypatch)
+    original_agents = _commit_consumer_agents(repo)
+    _write(repo / ".codex/hooks.json", '{"hooks": {}}\n')
+    _git(repo, "add", ".codex/hooks.json")
+    _git(repo, "commit", "-m", "declare Codex hooks")
+
+    remote = tmp_path / "framework-remote"
+    _write(remote / "governance_tools/hook_infra_installer.py", "added_at_target = 'target wiring'\n")
+    manager = "from governance_tools.hook_infra_installer import added_at_target\n"
+    if target_report == "import_error":
+        manager += "raise ImportError('target assessment failed')\n"
+    _write(remote / "governance_tools/manage_agent_closeout.py", manager)
+    reports = {
+        "valid": "'status': 'installed_correctly', 'stop_wiring': 'consistent', 'reasons': [added_at_target]",
+        "missing_reasons": "'status': 'not_verified', 'stop_wiring': 'not_verified'",
+        "invalid_reasons": "'status': 'not_verified', 'reasons': None",
+    }
+    _write(
+        remote / "governance_tools/codex_session_start_wiring.py",
+        "from governance_tools.manage_agent_closeout import added_at_target\n"
+        "def assess_codex_session_start(repo_root, framework_root):\n"
+        f"    return {{'report_only': True, {reports.get(target_report, reports['valid'])}}}\n",
+    )
+    _git(remote, "add", ".")
+    _git(remote, "commit", "-m", "add target-only hook installer symbol")
+    target = _git(remote, "rev-parse", "HEAD")
+    _git(checkout, "-c", "protocol.file.allow=always", "fetch", "origin", "main")
+    # F-7 already imported the old installer. A lazy import after checkout
+    # resolves the new manager on disk against that old installer in memory.
+    assert not hasattr(hook_infra_installer, "added_at_target")
+    monkeypatch.setattr(governance_tools, "__path__", [str(checkout / "governance_tools"), *governance_tools.__path__])
+    monkeypatch.delitem(sys.modules, "governance_tools.manage_agent_closeout", raising=False)
+    monkeypatch.setattr(f7_full_update, "_copilot_hook_post_install_errors", lambda *_: [])
+
+    result = run_f7_full_update(repo_root=repo, framework_root=checkout, apply=True, target_ref=target)
+
+    assert result.ok, result.errors
+    assert _git(checkout, "rev-parse", "HEAD") == target
+    stage = result.stages["codex_session_start"]
+    if target_report == "valid":
+        assert stage["stop_wiring"] == "consistent"
+        assert stage["reasons"] == ["target wiring"]
+    else:
+        assert stage["status"] == "not_verified"
+        if target_report == "missing_reasons":
+            assert "reasons" not in stage
+        else:
+            warning = {
+                "import_error": "target assessment failed",
+                "invalid_reasons": "invalid Codex wiring assessment reasons",
+            }[target_report]
+            assert any(warning in message for message in result.warnings), result.warnings
+    backup = Path(result.details["agents_pre_apply_backup"])
+    assert backup.read_bytes() == original_agents
+    assert list(repo.glob("AGENTS.md.bak.*")) == [backup]
+
+
 def test_f7_apply_refuses_before_any_write_when_agents_backup_fails(
     tmp_path: Path, monkeypatch
 ) -> None:
