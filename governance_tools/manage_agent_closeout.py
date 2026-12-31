@@ -1537,6 +1537,8 @@ class CodexCLIAdapter(AgentAdapter):
     neither a declaration nor configuration success proves native execution.
     """
 
+    _POSIX_CLOSEOUT_MARKER = "# governance:codex-closeout-v1\n"
+
     @property
     def agent_id(self) -> str:
         return "codex"
@@ -1638,7 +1640,9 @@ class CodexCLIAdapter(AgentAdapter):
                     if tokens[1:3] == ["-m", "governance_tools.session_closeout_entry"]:
                         return True
                     if tokens[1] == "-c" and len(tokens) > 2:
-                        if owned_command and tokens[2].startswith("# governance:claude-closeout-v1\n"):
+                        if owned_command and tokens[2].startswith((
+                            "# governance:claude-closeout-v1\n", cls._POSIX_CLOSEOUT_MARKER,
+                        )):
                             continue
                         try:
                             tree = ast.parse(tokens[2])
@@ -1908,6 +1912,11 @@ class CodexCLIAdapter(AgentAdapter):
                     continue
                 if windows_script and tokens[index - 2:index] == ["&", "$python"]:
                     return True
+                if (native_posix and index >= 4 and tokens[index - 4] in ("then", "else")
+                        and tokens[index - 3].rsplit("/", 1)[-1] in python_names
+                        and tokens[index - 2] == "-c"
+                        and tokens[index - 1].startswith(CodexCLIAdapter._POSIX_CLOSEOUT_MARKER)):
+                    return True
                 if (native_posix and tokens[index - 2] in ("then", "else")
                         and tokens[index - 1].replace("\\", "/").rsplit("/", 1)[-1] in python_names):
                     return True
@@ -1937,39 +1946,67 @@ class CodexCLIAdapter(AgentAdapter):
         inside it, the entry is resolved from the repository root at run time,
         so a committed .codex/hooks.json works on any machine or clone (#288).
         """
-        # Python uses exit 2 for a missing file, which Codex treats as a request
-        # to retry Stop. Check the file before invoking the entry, whose status
-        # must pass through unchanged.
+        # A Python startup failure can look like a successful Stop or a retry.
         blocked = ("Governance closeout blocked (NOT_PERSISTED): "
-                   "missing framework entrypoint session_closeout_entry.py.")
+                   "missing or unreadable framework entrypoint session_closeout_entry.py.")
 
-        def posix_check(entry):
-            return f'if [ ! -f {entry} ]; then printf "%s\\n" {shlex.quote(blocked)} >&2; exit 1; fi && '
+        def posix_run(entry):
+            # Read and execute the same bytes, leaving the entry's exit status intact.
+            loader = CodexCLIAdapter._POSIX_CLOSEOUT_MARKER + (
+                "import os, stat, sys\n"
+                "\n"
+                "def load_entry(entry):\n"
+                "    def open_nonblocking(path, flags):\n"
+                "        return os.open(path, flags | getattr(os, 'O_NONBLOCK', 0))\n"
+                "\n"
+                "    try:\n"
+                "        with open(entry, 'rb', opener=open_nonblocking) as stream:\n"
+                "            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):\n"
+                "                raise OSError('entrypoint is not a regular file')\n"
+                "            return stream.read()\n"
+                "    except OSError:\n"
+                f"        print({blocked!r}, file=sys.stderr)\n"
+                "        sys.exit(1)\n"
+                "\n"
+                "sys.argv = sys.argv[1:]\n"
+                "__file__ = sys.argv[0]\n"
+                "if not getattr(sys.flags, 'safe_path', False):\n"
+                "    sys.path[0] = os.path.dirname(os.path.realpath(__file__))\n"
+                "exec(compile(load_entry(__file__), __file__, 'exec'))\n"
+            )
+            args = (
+                f'-c {shlex.quote(loader)} {entry} --format json '
+                '--agent-id codex --trigger-mode native_hook --project-root "$repo_root"'
+            )
+            return (
+                f'if [ -x "$repo_root/.venv/bin/python" ]; then "$repo_root/.venv/bin/python" {args}; '
+                f'else python3 {args}; fi'
+            )
 
-        def windows_check(entry):
-            return (f"if (-not (Test-Path -LiteralPath {entry} -PathType Leaf)) "
-                    f"{{ Write-Error '{blocked}'; exit 1 }}; ")
+        def windows_run(entry):
+            # OpenRead denies writers while Python runs. Reading the stream
+            # also detects a mandatory byte-range lock on an openable file.
+            return (
+                "$stream = $null; try { "
+                f"$stream = [System.IO.File]::OpenRead({entry}); "
+                "$stream.CopyTo([System.IO.Stream]::Null) "
+                "} catch { "
+                "if ($null -ne $stream) { $stream.Dispose() }; "
+                f"[Console]::Error.WriteLine('{blocked}'); exit 1 "
+                "}; try { "
+                f"& $python {entry} --project-root $repo --format json "
+                "--agent-id codex --trigger-mode native_hook; exit $LASTEXITCODE "
+                "} finally { $stream.Dispose() }"
+            )
 
         rel = portable_framework_path(project_root, framework_root) if project_root is not None else None
         if rel:
             posix_entry = f'"$repo_root/{rel}/governance_tools/session_closeout_entry.py"'
             windows_entry = f'"$repo/{rel}/governance_tools/session_closeout_entry.py"'
-            args = (
-                f'{posix_entry} --format json '
-                "--agent-id codex --trigger-mode native_hook"
-            )
-            posix_command = (
-                _POSIX_ROOT
-                + posix_check(posix_entry)
-                + f'if [ -x "$repo_root/.venv/bin/python" ]; then "$repo_root/.venv/bin/python" {args} '
-                f'--project-root "$repo_root"; else python3 {args} --project-root "$repo_root"; fi'
-            )
+            posix_command = _POSIX_ROOT + posix_run(posix_entry)
             windows_script = (
                 _windows_python_prologue("Codex closeout")
-                + windows_check(windows_entry)
-                + f'& $python {windows_entry} '
-                "--project-root $repo --format json "
-                "--agent-id codex --trigger-mode native_hook; exit $LASTEXITCODE"
+                + windows_run(windows_entry)
             )
             return {
                 "type": "command",
@@ -1979,16 +2016,9 @@ class CodexCLIAdapter(AgentAdapter):
                 "statusMessage": "Running governance session closeout...",
             }
         entrypoint = framework_root / "governance_tools" / "session_closeout_entry.py"
-        posix_entry = f'"{entrypoint.as_posix()}"'
-        args = (
-            f'{posix_entry} --format json '
-            "--agent-id codex --trigger-mode native_hook"
-        )
         posix_command = (
             'repo_root="$(git rev-parse --show-toplevel)" && '
-            + posix_check(posix_entry)
-            + f'if [ -x "$repo_root/.venv/bin/python" ]; then "$repo_root/.venv/bin/python" {args} '
-            f'--project-root "$repo_root"; else python3 {args} --project-root "$repo_root"; fi'
+            + posix_run(shlex.quote(entrypoint.as_posix()))
         )
         windows_entrypoint = "'" + entrypoint.as_posix().replace("'", "''") + "'"
         windows_script = (
@@ -1998,9 +2028,7 @@ class CodexCLIAdapter(AgentAdapter):
             '$python = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1; '
             "if (-not $python) { $python = (Get-Command python -ErrorAction SilentlyContinue).Source }; "
             "if (-not $python) { Write-Error 'No Python interpreter found for Codex closeout'; exit 1 }; "
-            + windows_check(windows_entrypoint)
-            + f"& $python {windows_entrypoint} --project-root $repo --format json "
-            '--agent-id codex --trigger-mode native_hook; exit $LASTEXITCODE'
+            + windows_run(windows_entrypoint)
         )
         # Transport the literal script through the outer native-hook shell.
         # Quoted -Command lets outer PowerShell expand our variables too early.

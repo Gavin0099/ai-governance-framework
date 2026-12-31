@@ -661,6 +661,10 @@ def test_session_end_does_not_promote_stateless_session(local_project_root):
     assert result["ok"] is True
     assert result["decision"] == "DO_NOT_PROMOTE"
     assert result["snapshot"] is None
+    verdict = json.loads(Path(result["verdict_artifact"]).read_text(encoding="utf-8"))
+    curated = json.loads(Path(result["curated_artifact"]).read_text(encoding="utf-8"))
+    assert verdict["verdict"]["decision"] == "DO_NOT_PROMOTE"
+    assert curated["promotion_hint"] == verdict["verdict"]["decision"]
     summary_payload = json.loads(Path(result["summary_artifact"]).read_text(encoding="utf-8"))
     assert summary_payload["memory_closeout"]["promotion_considered"] is False
     assert summary_payload["memory_closeout"]["reason"] == (
