@@ -11,7 +11,8 @@ Claim boundaries:
   everything else maps to "unknown". Detected-tier model values are never
   silently merged into verified groups.
 - counts.verified reflects exit 0 and absence of receipt blockers, including
-  a blocked recovery gate. It does not establish task correctness.
+  a blocked recovery gate. Interrupted hooks are unproven. Verification does
+  not establish task correctness.
 - maturity is capped at "provisional": the "established" rung additionally
   requires task diversity, which this tool cannot judge; promotion is a
   human decision recorded elsewhere.
@@ -32,6 +33,8 @@ from typing import Any, Optional
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from governance_tools.shared_closeout_ownership import _RECOVERY_ENTRYPOINT
 
 EVALUATION_SUMMARY_SCHEMA_VERSION = "1.0"
 TOOL_NAME = "governance_tools.evaluation_summary"
@@ -96,7 +99,7 @@ def _final_status(receipt: dict) -> str:
     ):
         # Older recovery receipts could claim exit 0 despite a blocked gate.
         return "blocked"
-    if receipt.get("exit_code") == 0:
+    if receipt.get("exit_code") == 0 and receipt.get("entrypoint") != _RECOVERY_ENTRYPOINT:
         return "verified"
     return "unproven"
 
@@ -220,7 +223,8 @@ def build_summary(repo_root: Path, days: int,
         "excluded": excluded,
         "notes": [
             "observability artifact only; not G4 evidence",
-            "counts.verified = clean closeout (exit 0, no blockers), "
+            "counts.verified = clean closeout (exit 0, no blockers, "
+            "not a recovered interruption), "
             "not proof of task correctness",
         ],
         "generator": {"tool": TOOL_NAME, "tool_version": TOOL_VERSION,

@@ -1040,16 +1040,18 @@ function Get-RepoNativeHookEvidence {
 	}
 
 	if (Test-Path $closeoutReceipts) {
-		$latestReceipt = Get-ChildItem -Path $closeoutReceipts -Filter '*.json' -File -ErrorAction SilentlyContinue |
-			Sort-Object LastWriteTimeUtc -Descending |
-			Select-Object -First 1
-		if ($latestReceipt) {
-			try {
-				$payload = Get-Content -Path $latestReceipt.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-				$evidenceList += (Build-Evidence -Type 'closeout_receipt' -ArtifactPath $latestReceipt.FullName -Payload $payload)
-			} catch {
-				# fail-closed: ignore malformed artifact
-			}
+		$receipts = Get-ChildItem -Path $closeoutReceipts -Filter '*.json' -File -ErrorAction SilentlyContinue |
+			Sort-Object LastWriteTimeUtc -Descending
+		foreach ($latestReceipt in $receipts) {
+			try {
+				$payload = Get-Content -Path $latestReceipt.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+				# A recovered receipt proves no hook run, so use the latest other receipt.
+				if ($payload.entrypoint -ceq 'governance_tools.shared_closeout_ownership.recover-interruption') { continue }
+				$evidenceList += (Build-Evidence -Type 'closeout_receipt' -ArtifactPath $latestReceipt.FullName -Payload $payload)
+			} catch {
+				# fail-closed: ignore malformed artifact
+			}
+			break
 		}
 	}
 

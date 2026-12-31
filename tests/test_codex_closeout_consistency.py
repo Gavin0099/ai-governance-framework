@@ -650,6 +650,9 @@ def test_publication_interruption_never_upgrades_hold(root, monkeypatch, stage):
     publish = own._publish
 
     def interrupt(lease, relative, value, **options):
+        if "/receipt-checkpoints/" in relative:
+            assert not (root / COMPLETION).exists()
+            return publish(lease, relative, value, **options)
         if relative == own.AREA + "/owner.json":
             if value["state"] == "HOLD" and value["receipt_sha256"] is not None:
                 point = "digest"

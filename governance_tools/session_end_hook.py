@@ -2229,6 +2229,7 @@ def run_session_end_hook(
     closeout_mode: str | None = None,
     r2_lease: ownership.Lease | None = None,
     r2_binding: dict[str, Any] | None = None,
+    before_completion=None,
 ) -> dict[str, Any]:
     closeout_path = project_root / CLOSEOUT_FILE
     closeout_trigger_mode = closeout_mode or "manual"
@@ -2402,6 +2403,19 @@ def run_session_end_hook(
         else ""
     )
 
+    def evaluate_test_gate():
+        policy = load_policy(project_root=project_root)
+        artifact_result = classify_artifact(project_root / _TEST_RESULT_ARTIFACT, policy)
+        return policy, artifact_result, evaluate_gate(artifact_result, policy)
+
+    def seal_completion(marker, core_result):
+        _, _, gate = evaluate_test_gate()
+        return before_completion(
+            marker, gate,
+            _derive_daily_memory_write_surface(core_result, closeout_status=closeout_status),
+        )
+
+    completion_options = {"before_completion": seal_completion} if before_completion is not None else {}
     result = run_session_end(
         project_root=project_root,
         session_id=session_id,
@@ -2420,6 +2434,7 @@ def run_session_end_hook(
         }.get(closeout_status),
         daily_memory_write_required=True if memory_tier == MEMORY_TIER_NONE else None,
         enforce_session_binding=True,
+        **completion_options,
     )
 
     # Gate evaluation — policy-driven, not hardcoded.
@@ -2433,10 +2448,7 @@ def run_session_end_hook(
         memory_tier = MEMORY_TIER_NONE
         fields = {}
 
-    policy = load_policy(project_root=project_root)
-    artifact_path = project_root / _TEST_RESULT_ARTIFACT
-    artifact_result = classify_artifact(artifact_path, policy)
-    gate = evaluate_gate(artifact_result, policy)
+    policy, artifact_result, gate = evaluate_test_gate()
 
     failure_disposition_data = artifact_result.failure_disposition
 

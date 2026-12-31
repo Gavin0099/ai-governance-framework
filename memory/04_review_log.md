@@ -6978,3 +6978,14 @@ boundary from which future accepted-design edits can be diffed.
 - Validation boundary: NOT CLAIMED: a kept receipt. Local Windows runs: 8 of 19 new cases failed before the fix; at the fix 19 new, 85 other delivery (1 skipped), 110 Node and 127 adjacent cases (1 skipped) passed. NOT CLAIMED: a real worker delivery with autocrlf=true, or a run on Linux
 - Next action: Owner decides whether this pull request may merge at its final head
 - PLAN reconciliation: `not_applicable`
+
+<!-- memory_record_projection:review-log:850f73c264dbd2602c91bd48254cb2d8239d5371fe1912a96ca6d71ca26e7901 -->
+### Canonical memory checkpoint — cli-20261231-194235
+
+- Writer: `governance_tools.memory_record`
+- Record identity: `850f73c264dbd2602c91bd48254cb2d8239d5371fe1912a96ca6d71ca26e7901`
+- Commit binding: `4580460c49dbf3ffc161f95ec1db165c3770b28b` (bound)
+- Record: A closeout interrupted after its completion marker can now be recovered with an explicit command (#327). Implemented by Codex gpt-6.2-sol with four small corrections by Claude Opus 5.6. Separate read-only Codex gpt-6.2-sol sessions reviewed the whole change four times: three rounds returned FIX, the fourth accepted 8b86e73b with no P0 or P1. Its one P2, a sentence about release proof in the contract, is corrected in f4709592, which was not reviewed again. PR #617 was merged as 8eb9f524 on the owner's order
+- Validation boundary: NOT CLAIMED: a kept receipt. Local Windows runs at 8b86e73b: 2,252 closeout tests passed in six groups. NOT CLAIMED: a native 30 second Stop timeout, macOS, Linux or power loss
+- Next action: Owner decides whether PR #618 may merge at its exact head, then #619, #620 and the recovery pull request in turn
+- PLAN reconciliation: `not_applicable`

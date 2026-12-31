@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import errno
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import threading
 from typing import Any
 import uuid
@@ -33,6 +34,8 @@ _RECEIPT_TIMESTAMP = "%Y%m%dT%H%M%S%fZ"
 _RECEIPT_ID = re.compile(r"[0-9]{8}T[0-9]{12}Z_r2_[0-9a-f]{32}\Z")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 _CANONICAL_CLOSEOUT_MISMATCH = "canonical_closeout_digest_mismatch"
+_RECOVERY_ENTRYPOINT = "governance_tools.shared_closeout_ownership.recover-interruption"
+_is_reserved_path = getattr(os.path, "isreserved", lambda part: Path(part).is_reserved())
 _LIVE: dict[int, "Lease"] = {}
 _FIELDS = {"schema_version", "consumer_root", "session_id", "generation",
            "candidate_identity", "text_digest", "state", "hold_reason",
@@ -423,9 +426,7 @@ _ATTESTATION_REQUIRED_PROVIDERS = frozenset({"claude", "gemini"})
 def _require_closeout_attested(lease, owner: dict) -> None:
     """Authorization is checked where every release path converges.
 
-    finalize_release has exactly three callers — the handoff's HOLD recovery,
-    session_closeout_entry's protected closeout, and reconcile_release — so one
-    check here covers all of them instead of a second mechanism per entry.
+    Both normal release and interruption recovery call this same check.
     Cooperative threat model: this records that the owner asked, it does not
     authenticate who ran the command.
     """
@@ -791,7 +792,7 @@ def _codex_test_inputs(lease: Lease, owner: dict, candidate: dict) -> _CodexTest
     return _CodexTestInputs(owner["session_id"], owner["generation"], head, _digest(report), _digest(latest))
 
 
-def _require_codex_test_proof(lease: Lease, o: dict, receipt: dict) -> None:
+def _require_codex_test_proof(lease: Lease, o: dict, receipt: dict, *, sealed_gate_passed: bool = False) -> None:
     """Require direct test proof for Codex claims at publication and recovery."""
     root, sid = _lease(lease), o["session_id"]
     trigger = receipt["trigger_mode"]
@@ -814,7 +815,8 @@ def _require_codex_test_proof(lease: Lease, o: dict, receipt: dict) -> None:
         return
     if not _codex_pytest_claim(root):
         return
-    _require(direct and provider == agent == "codex" and hook_passed,
+    _require(direct and provider == agent == "codex"
+             and (hook_passed or (sealed_gate_passed and bool(receipt.get("linked_head_commit")))),
              "RELEASE_PROOF_INVALID", "Codex hook or identity")
     prepared = _json(_path(root, o["candidate_identity"]["relative_path"]))
     if o["state"] != "RELEASED":
@@ -890,6 +892,8 @@ def _receipt_proof(lease: Lease, o: dict) -> str:
     path = _path(lease.root, _receipt_relative(o))
     data = _json(path)
     _receipt_schema(data)
+    _require(o["state"] == "RELEASED" or data.get("entrypoint") != _RECOVERY_ENTRYPOINT,
+             "RELEASE_PROOF_INVALID", "recover-interruption required for an unfinished recovery")
     _require(data.get("schema_version") == "1.5" and data.get("exit_code") == 0
              and data.get("session_id") == o["session_id"]
              and data.get("r2_binding") == receipt_binding(o)
@@ -905,6 +909,122 @@ def _receipt_proof(lease: Lease, o: dict) -> str:
 
 def _release_record(o: dict, sha: str) -> dict:
     return {**receipt_binding(o), "receipt_sha256": sha, "state": "RELEASED"}
+
+
+def _read_recovery_file(root: Path, relative: str) -> bytes:
+    rel = Path(relative)
+    _require(not rel.anchor and bool(rel.parts) and ".." not in rel.parts
+             and not any(":" in part or (os.name == "nt" and
+                         _is_reserved_path(part))
+                         for part in rel.parts),
+             "RECOVERY_SOURCE_INVALID", "unsafe evidence path")
+    path = root
+    for part in rel.parts:
+        path /= part
+        info = path.lstat()
+        _require(not stat.S_ISLNK(info.st_mode)
+                 and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                 "RECOVERY_SOURCE_INVALID", "redirected evidence path")
+    _require(stat.S_ISREG(info.st_mode), "RECOVERY_SOURCE_INVALID", "regular evidence file required")
+    return path.read_bytes()
+
+
+def _checkpoint_relative(owner: dict) -> str:
+    return f'{AREA}/receipt-checkpoints/{owner["receipt_identity"]}.json'
+
+
+def _interruption_artifacts(root: Path, owner: dict, marker: dict, receipt: dict) -> dict:
+    sid = owner["session_id"]
+    canonical = f"artifacts/runtime/closeouts/{sid}.json"
+    names = marker.get("required_artifacts")
+    _require(marker.get("session_id") == sid and isinstance(names, list)
+             and all(isinstance(name, str) for name in names)
+             and Path(canonical) in {Path(name) for name in names},
+             "RECOVERY_SOURCE_INVALID", "completion artifact inventory")
+    paths = [
+        *names, TEXT, owner["candidate_identity"]["relative_path"],
+        f"artifacts/runtime/sessions/{sid}/session-envelope.json",
+    ]
+    hashes = {Path(name).as_posix(): hashlib.sha256(_read_recovery_file(root, name)).hexdigest()
+              for name in paths}
+    # Other sessions may replace this worktree-wide file, but the next owner needs it to exist.
+    hashes.pop("artifacts/governance/runtime_phase_summary.json", None)
+    _require(hashes[canonical] == marker.get("canonical_closeout_sha256")
+             and hashes[TEXT] == owner["text_digest"]
+             and hashes[Path(owner["candidate_identity"]["relative_path"]).as_posix()]
+             == owner["candidate_identity"]["sha256"],
+             "RECOVERY_SOURCE_INVALID", "completion or prepared payload digest")
+    daily = None
+    if receipt["daily_memory_write_status"] in {"written", "already_present"}:
+        path = Path(receipt["daily_memory_path"]).relative_to(root)
+        _require(path.is_relative_to("memory"), "RECOVERY_SOURCE_INVALID", "daily memory path")
+        _read_recovery_file(root, path.as_posix())
+        # Bind the exact record so later legitimate appends do not invalidate it.
+        from governance_tools.closeout_handoff import _daily_claim_proof
+
+        daily = _daily_claim_proof(root, receipt)
+    return {"artifact_sha256": hashes, "daily_record": daily}
+
+
+def seal_interruption_checkpoint(lease: Lease, owner: dict, marker: dict, receipt: dict) -> str:
+    """Write the recovery input before the marker can atomically point to it."""
+    root = _lease(lease)
+    _require(_matching(lease, owner["session_id"]) == owner, "RELEASE_PROOF_INVALID")
+    _receipt_schema(receipt)
+    record = {
+        "completion": marker,
+        "receipt": receipt,
+        "artifacts": _interruption_artifacts(root, owner, marker, receipt),
+        "codex_test_inputs": asdict(lease.codex_test_inputs) if lease.codex_test_inputs else None,
+    }
+    relative = _checkpoint_relative(owner)
+    _publish(lease, relative, record)
+    return hashlib.sha256(_bytes(record)).hexdigest()
+
+
+def _recoverable_receipt(lease: Lease, owner: dict, published: bytes | None) -> dict:
+    root, sid = _lease(lease), owner["session_id"]
+    _require_unrequested(lease, sid)
+    marker_path = f"artifacts/runtime/closeout-completions/{sid}.json"
+    try:
+        marker = json.loads(_read_recovery_file(root, marker_path))
+    except FileNotFoundError as exc:
+        raise OwnershipError("RECOVERY_SOURCE_MISSING", "completion marker not published") from exc
+    _require(isinstance(marker, dict), "RECOVERY_SOURCE_INVALID", "completion marker")
+    digest = marker.pop("receipt_checkpoint_sha256", None)
+    _require(digest is not None, "RECOVERY_SOURCE_MISSING", "completion has no sealed checkpoint")
+    try:
+        raw = _read_recovery_file(root, _checkpoint_relative(owner))
+    except FileNotFoundError as exc:
+        raise OwnershipError("RECOVERY_SOURCE_MISSING", "sealed checkpoint unavailable") from exc
+    _require(hashlib.sha256(raw).hexdigest() == digest,
+             "RECOVERY_SOURCE_INVALID", "receipt checkpoint digest")
+    record = json.loads(raw)
+    _require(isinstance(record, dict) and set(record) == {"completion", "receipt", "artifacts", "codex_test_inputs"},
+             "RECOVERY_SOURCE_INVALID", "receipt checkpoint shape")
+    receipt = record["receipt"]
+    _receipt_schema(receipt)
+    _require(record["completion"] == marker
+             and receipt.get("r2_binding") == receipt_binding(owner)
+             and receipt["entrypoint"] == _RECOVERY_ENTRYPOINT
+             and receipt.get("session_id") == sid
+             and receipt["checksum_of_cleaned_path"] == owner["text_digest"]
+             and receipt["closeout_artifact_path"] == str(root / TEXT),
+             "RECOVERY_SOURCE_INVALID", "receipt checkpoint binding")
+    if record["codex_test_inputs"] is not None:
+        lease.codex_test_inputs = _CodexTestInputs(**record["codex_test_inputs"])
+    if published is not None and published != _bytes(receipt):
+        data = json.loads(published)
+        _require(isinstance(data, dict) and data.get("entrypoint") != _RECOVERY_ENTRYPOINT
+                 and all(data.get(key) == receipt.get(key) for key in
+                         ("agent_id", "trigger_mode", "closeout_mode")),
+                 "RECOVERY_SOURCE_INVALID", "published receipt conflicts with checkpoint identity")
+    else:
+        _require(receipt.get("hook_outcome", {}).get("gate_blocked") is False,
+                 "RECOVERY_GATE_NOT_PASSED", "sealed gate outcome does not pass")
+        _require(record["artifacts"] == _interruption_artifacts(root, owner, marker, receipt),
+                 "RECOVERY_SOURCE_INVALID", "sealed artifact bytes changed")
+    return receipt
 
 
 def _verify_release(lease: Lease, o: dict) -> None:
@@ -932,6 +1052,10 @@ def finalize_release(lease: Lease, receipt: Path) -> dict:
             o["hold_reason"] = _CANONICAL_CLOSEOUT_MISMATCH
             _publish(lease, AREA + "/owner.json", o, replace=True)
         raise
+    return _finish_release(lease, o, sha)
+
+
+def _finish_release(lease: Lease, o: dict, sha: str) -> dict:
     _publish(lease, f'{AREA}/releases/{o["generation"]}.json', _release_record(o, sha))
     o.update(state="RELEASED", hold_reason=None, receipt_sha256=sha)
     _publish(lease, AREA + "/owner.json", o, replace=True)
@@ -949,22 +1073,78 @@ def reconcile_release(consumer_root: Path, session_id: str, generation: int, rec
         return {"status": result["state"], "generation": generation}
 
 
+def recover_interruption(consumer_root: Path, session_id: str, generation: int, receipt_identity: str) -> dict:
+    with execution_exclusion(consumer_root, create=False) as lease:
+        o = _matching(lease, session_id, generation)
+        _require(o["receipt_identity"] is not None and o["receipt_identity"] == receipt_identity
+                 and (o["state"] == "RELEASED" or o["hold_reason"] in
+                      {"closeout_pending", _CANONICAL_CLOSEOUT_MISMATCH}),
+                 "RELEASE_PROOF_INVALID", "exact interrupted reservation required")
+        relative = _receipt_relative(o)
+        release = f"{AREA}/releases/{generation}.json"
+        if o["state"] == "RELEASED":
+            try:
+                published = _read_recovery_file(lease.root, relative)
+                _recoverable_receipt(lease, o, published)
+                _read_recovery_file(lease.root, release)
+                _verify_release(lease, o)
+            except (ValueError, OSError, RecursionError) as exc:
+                raise OwnershipError("RELEASED_PROOF_INVALID", str(exc)) from exc
+            return {"status": "ALREADY_RELEASED", "generation": generation}
+        try:
+            published = _read_recovery_file(lease.root, relative)
+        except FileNotFoundError:
+            published = None
+        recovered = _recoverable_receipt(lease, o, published)
+        _require_closeout_attested(lease, o)
+        exact = _bytes(recovered)
+        if published is None or published == exact:
+            # A missing receipt may have an earlier normal publication's reserved
+            # digest (Codex). This independently sealed recovery receipt supersedes
+            # that intent only when the normal receipt did not become visible.
+            _require_codex_test_proof(lease, o, recovered, sealed_gate_passed=True)
+            sha = hashlib.sha256(exact).hexdigest()
+        else:
+            _payloads(lease, o)
+            sha = _receipt_proof(lease, o)
+        try:
+            existing_release = _read_recovery_file(lease.root, release)
+        except FileNotFoundError:
+            pass
+        else:
+            _require(published is not None and existing_release == _bytes(_release_record(o, sha)),
+                     "RELEASE_PROOF_INVALID", "conflicting release record")
+        if published is None:
+            _publish(lease, relative, recovered)
+        _finish_release(lease, o, sha)
+        return {"status": "RELEASED", "generation": generation}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["reconcile-release"])
+    parser.add_argument("operation", choices=["reconcile-release", "recover-interruption"])
     parser.add_argument("--consumer-root", required=True, type=Path)
     parser.add_argument("--session-id", required=True)
     parser.add_argument("--generation", required=True, type=int)
     parser.add_argument("--receipt-identity", required=True)
     args = parser.parse_args()
+    recover = args.operation == "recover-interruption"
+    operation = recover_interruption if recover else reconcile_release
     try:
-        print(json.dumps(reconcile_release(args.consumer_root, args.session_id,
-                                           args.generation, args.receipt_identity)))
+        print(json.dumps(operation(args.consumer_root, args.session_id,
+                                   args.generation, args.receipt_identity)))
         return 0
     except (ValueError, OSError) as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}))
+        result = {"ok": False, "error": str(exc)}
+        if recover:
+            result["status"] = ("RELEASED_PROOF_INVALID" if isinstance(exc, OwnershipError)
+                                and exc.code == "RELEASED_PROOF_INVALID" else "HOLD")
+        print(json.dumps(result))
         return 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Proof readers import this module by its package name and share its leases.
+    from governance_tools.shared_closeout_ownership import main as package_main
+
+    raise SystemExit(package_main())

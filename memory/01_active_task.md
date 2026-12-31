@@ -116,4 +116,4 @@ remains outside the Gate 3 critical path and outside this slice.
   is claimed.
 - Cannot claim the workspace is clean; it remains `NOT CLEAN` by design here.
 
-- G4-W12: #603 (A01, one re-request for a wrong hunk count) is merged (f9dc73d7); this replaces the waiting state above. The line-ending mismatch between delivery preview and worktree is fixed at 15323dae, accepted by independent review, and waits for an owner merge decision. Gate 4 is not passed <!-- memory_record_projection:active-task-summary:c666b6c273136b307162c036d329ada8f915f61ef7d7b9eee795997e25bf7320 -->
+- R19: #617 is merged. Recovery of an interrupted closeout is accepted by independent review and waits for CI and an owner merge decision; #618, #619 and #620 also wait. The next slices are a verified-delivery continuation entry, a read-only handoff projection with worker start and exit evidence, and the PLAN summary timeout; they start when the WIP limit allows. Mission Grant is off, no real multi-task run was made, and historical HOLDs stay <!-- memory_record_projection:active-task-summary:850f73c264dbd2602c91bd48254cb2d8239d5371fe1912a96ca6d71ca26e7901 -->
