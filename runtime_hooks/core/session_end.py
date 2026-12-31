@@ -1410,6 +1410,7 @@ def run_session_end(
                 project_root,
                 required_completion_artifacts,
                 canonical_closeout_sha256=canonical_closeout_sha256,
+                session_binding_verified=bool(enforce_session_binding and binding_valid),
             )
     except CloseoutContentMismatchError as exc:
         # Preserve the conflicting bytes and all attempt artifacts for diagnosis.

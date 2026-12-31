@@ -251,7 +251,11 @@ def test_self_hosted_portable_install_and_identity_lifecycle(repo, monkeypatch):
         existing_artifacts=frozenset({"evidence.txt"}), runtime_signals={},
     )
     assert canonical["closeout_status"] == "valid"
-    write_canonical_closeout(canonical, repo)
+    path = write_canonical_closeout(canonical, repo)
+    write_closeout_completion_marker(
+        path.stem, repo, [path], canonical_closeout_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        session_binding_verified=True,
+    )
     monkeypatch.setenv("AI_GOVERNANCE_ENABLE_MEMORY_DELIVERY", "1")
     started = invoke(event(repo))
     assert started.returncode == 0, started.stderr
@@ -627,6 +631,10 @@ def test_main_real_canonical_delivery_and_budget_fallback(repo, monkeypatch, cap
     path = write_canonical_closeout(canonical, repo)
     os.utime(path, (now.timestamp(), now.timestamp()))
     before = path.read_bytes()
+    write_closeout_completion_marker(
+        path.stem, repo, [path], canonical_closeout_sha256=hashlib.sha256(before).hexdigest(),
+        session_binding_verified=True,
+    )
     original_build = memory_delivery.build_memory_delivery
 
     def fixed_clock_build(*args, **kwargs):
@@ -679,6 +687,10 @@ def prior_session_closeout(repo, monkeypatch):
     assert canonical["closeout_status"] == "valid"
     path = write_canonical_closeout(canonical, repo)
     os.utime(path, (now.timestamp(), now.timestamp()))
+    write_closeout_completion_marker(
+        path.stem, repo, [path], canonical_closeout_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        session_binding_verified=True,
+    )
     original_build = memory_delivery.build_memory_delivery
 
     def fixed_clock_build(*args, **kwargs):

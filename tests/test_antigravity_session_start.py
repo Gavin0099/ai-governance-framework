@@ -19,6 +19,7 @@ from runtime_hooks.core._canonical_closeout import (
     build_canonical_closeout,
     read_session_envelope,
     write_canonical_closeout,
+    write_closeout_completion_marker,
     write_session_envelope,
 )
 
@@ -235,6 +236,10 @@ def prior_closeout(repo, monkeypatch):
     assert canonical["closeout_status"] == "valid"
     path = write_canonical_closeout(canonical, repo)
     os.utime(path, (NOW.timestamp(), NOW.timestamp()))
+    write_closeout_completion_marker(
+        path.stem, repo, [path], canonical_closeout_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        session_binding_verified=True,
+    )
     original = memory_delivery.build_memory_delivery
 
     def fixed_clock(*args, **kwargs):

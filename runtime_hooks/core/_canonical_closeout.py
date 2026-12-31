@@ -682,12 +682,65 @@ class CloseoutContentMismatchError(ValueError):
     """The emitted canonical content cannot be accepted as qualified."""
 
 
+def _completion_session_binding(envelope: dict[str, Any]) -> dict[str, Any]:
+    return {key: envelope[key] for key in ("schema_version", "provider", "repo_binding")}
+
+
+class _UnverifiedCanonicalCloseout(ValueError):
+    pass
+
+
+def _read_canonical_marker(root: Path, path: Path) -> dict[str, Any] | None:
+    marker_path = root / "artifacts/runtime/closeout-completions" / path.name
+    if marker_path.resolve() != marker_path or path.resolve(strict=True) != path:
+        raise _UnverifiedCanonicalCloseout("workspace_mismatch")
+    if not marker_path.exists():
+        return None
+    try:
+        marker = _read_closeout_completion_payload(path.stem, marker_path)
+    except _InvalidCloseoutCompletionMarker as exc:
+        raise _UnverifiedCanonicalCloseout("unverified_closeout") from exc
+    if marker is None:
+        raise _UnverifiedCanonicalCloseout("unverified_closeout")
+    if ("canonical_closeout_sha256" not in marker
+            and _completion_artifact_paths(root, marker.get("required_artifacts")) is None):
+        raise _UnverifiedCanonicalCloseout("unverified_closeout")
+    return marker
+
+
+def _check_canonical_completion_content(
+    raw: bytes, closed_at: datetime, marker: dict[str, Any], completed_at: datetime,
+) -> None:
+    if (closed_at > completed_at
+            or hashlib.sha256(raw).hexdigest() != marker.get("canonical_closeout_sha256")):
+        raise _UnverifiedCanonicalCloseout("canonical_closeout_mismatch")
+
+
+def _verified_canonical_digest(
+    root: Path, path: Path, raw: bytes, envelope: dict[str, Any],
+    marker: dict[str, Any] | None, closed_at: datetime, completed_at: datetime,
+) -> str:
+    """Verify the delivery snapshot without changing closeout replay semantics."""
+    if marker is None:
+        raise _UnverifiedCanonicalCloseout("missing_completion_receipt")
+    digest = marker.get("canonical_closeout_sha256")
+    artifacts = marker.get("required_artifacts")
+    if (not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            or _completion_artifact_paths(root, artifacts) is None
+            or path.relative_to(root).as_posix() not in {item.replace("\\", "/") for item in artifacts}
+            or marker.get("session_binding") != _completion_session_binding(envelope)):
+        raise _UnverifiedCanonicalCloseout("unverified_closeout")
+    _check_canonical_completion_content(raw, closed_at, marker, completed_at)
+    return digest
+
+
 def write_closeout_completion_marker(
     session_id: str,
     project_root: Path,
     required_artifacts: list[Path],
     *,
     canonical_closeout_sha256: str | None = None,
+    session_binding_verified: bool = False,
 ) -> Path:
     """Atomically mark a session consumed after all required artifacts exist."""
     validate_session_id(session_id)
@@ -726,6 +779,10 @@ def write_closeout_completion_marker(
     }
     if canonical_closeout_sha256 is not None:
         payload["canonical_closeout_sha256"] = canonical_closeout_sha256
+        if session_binding_verified:
+            envelope = read_session_envelope(session_id, project_root)
+            if envelope is not None and envelope["schema_version"] == _ROOT_BOUND_ENVELOPE_SCHEMA_VERSION:
+                payload["session_binding"] = _completion_session_binding(envelope)
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
@@ -747,6 +804,18 @@ def _read_valid_closeout_completion(
     require_digest: bool = False,
 ) -> dict[str, Any] | None:
     """Read consumption evidence, independently of artifact health for digest markers."""
+    payload = _read_closeout_completion_payload(session_id, path)
+    if payload is None or "canonical_closeout_sha256" in payload:
+        return payload
+    artifacts = _completion_artifact_paths(project_root, payload.get("required_artifacts"))
+    if artifacts is None:
+        raise _InvalidCloseoutCompletionMarker
+    if not require_digest and _completion_artifacts_available(artifacts):
+        return payload
+    return None
+
+
+def _read_closeout_completion_payload(session_id: str, path: Path) -> dict[str, Any] | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as read_error:
@@ -761,14 +830,7 @@ def _read_valid_closeout_completion(
         raise _InvalidCloseoutCompletionMarker from exc
     if not isinstance(payload, dict) or payload.get("session_id") != session_id:
         raise _InvalidCloseoutCompletionMarker
-    if "canonical_closeout_sha256" in payload:
-        return payload
-    artifacts = _completion_artifact_paths(project_root, payload.get("required_artifacts"))
-    if artifacts is None:
-        raise _InvalidCloseoutCompletionMarker
-    if not require_digest and _completion_artifacts_available(artifacts):
-        return payload
-    return None
+    return payload
 
 
 def _completion_artifact_paths(project_root: Path, required_artifacts: Any) -> list[Path] | None:

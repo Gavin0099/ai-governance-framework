@@ -25,6 +25,7 @@ from runtime_hooks.core._canonical_closeout import (
     build_canonical_closeout,
     read_session_envelope,
     write_canonical_closeout,
+    write_closeout_completion_marker,
     write_session_envelope,
 )
 
@@ -100,12 +101,11 @@ def _source_envelope(root, provider="claude"):
                            started_at=(NOW - timedelta(hours=1)).isoformat())
 
 
-@pytest.fixture
-def canonical(repo):
-    _source_envelope(repo)
+def _canonical(repo, provider="claude", closed_at=NOW):
+    _source_envelope(repo, provider)
     (repo / "evidence.txt").write_text("Prior verified evidence.\n", encoding="utf-8")
     canonical = build_canonical_closeout(
-        session_id=PRIOR, closed_at=NOW.isoformat(),
+        session_id=PRIOR, closed_at=closed_at.isoformat(),
         candidate_payload={"task_intent": "Deliver prior state", "work_summary": "Prior work verified.",
                            "tools_used": [], "artifacts_referenced": ["evidence.txt"], "open_risks": []},
         existing_artifacts=frozenset({"evidence.txt"}), runtime_signals={},
@@ -113,7 +113,16 @@ def canonical(repo):
     assert canonical["closeout_status"] == "valid"
     path = write_canonical_closeout(canonical, repo)
     os.utime(path, (NOW.timestamp(), NOW.timestamp()))
+    write_closeout_completion_marker(
+        PRIOR, repo, [path], canonical_closeout_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        session_binding_verified=True,
+    )
     return path
+
+
+@pytest.fixture
+def canonical(repo):
+    return _canonical(repo)
 
 
 @pytest.fixture
@@ -217,12 +226,11 @@ def test_cross_session_checkpoint_delivery(repo, monkeypatch, checkpoint, delive
 
 
 @pytest.mark.parametrize("provider", ["codex", "github-copilot-vscode", "github-copilot", "antigravity"])
+@pytest.mark.parametrize("tampered", [False, True])
 def test_startup_discovers_cross_provider_canonical_after_empty_claude_exit(
-    repo, monkeypatch, canonical, delivery_clock, provider,
+    repo, monkeypatch, delivery_clock, provider, tampered,
 ):
-    envelope = repo / lc.SESSIONS_DIR / PRIOR / "session-envelope.json"
-    envelope.unlink()
-    _source_envelope(repo, provider)
+    canonical = _canonical(repo, provider, NOW - timedelta(minutes=5))
     exited = "empty-claude-source"
     write_session_envelope(exited, repo, provider="claude", bound_consumer_root=repo,
                            started_at=(NOW - timedelta(minutes=10)).isoformat())
@@ -230,15 +238,21 @@ def test_startup_discovers_cross_provider_canonical_after_empty_claude_exit(
         "schema_version": "1.0", "session_id": exited, "provider": "claude", "consumer_root": str(repo),
         "exited_at": NOW.isoformat(), "candidate": None, "candidate_rejected": None,
     })
-    data = json.loads(canonical.read_bytes())
-    _write(canonical, {**data, "closed_at": (NOW - timedelta(minutes=5)).isoformat()})
     digest = hashlib.sha256(canonical.read_bytes()).hexdigest()
-    _write(repo / "artifacts/runtime/closeout-completions" / f"{PRIOR}.json", {
-        "session_id": PRIOR, "canonical_closeout_sha256": digest,
-    })
+    if tampered:
+        _write(canonical, {**json.loads(canonical.read_bytes()), "work_summary": "Changed after completion"})
     invocation = _invoke(repo, monkeypatch, "--enable-memory-delivery")
-    _assert_delivery(invocation, "canonical_closeout", digest)
-    assert canonical.relative_to(repo).as_posix() in invocation[1]
+    if tampered:
+        code, stdout, stderr = invocation
+        assert code == 0
+        assert "[WORKING_STATE_DATA]" not in stdout
+        assert canonical.relative_to(repo).as_posix() not in stdout
+        metadata = json.loads(stderr)["memory_delivery"]
+        assert metadata["inject"] is False and metadata["reason"] == "canonical_closeout_mismatch"
+        assert metadata["self_cost"]["fallback_to_original_read"] is True
+    else:
+        _assert_delivery(invocation, "canonical_closeout", digest)
+        assert canonical.relative_to(repo).as_posix() in invocation[1]
     assert read_session_envelope(CURRENT, repo)["provider"] == "claude"
 
 
@@ -307,6 +321,10 @@ def test_rejected_checkpoint_never_leaks_through_legacy(
     ("workspace", "workspace_mismatch"), ("corrupt", "malformed_json"),
     ("invalid", "unverified_closeout"), ("conflicting", "inconsistent"),
     ("missing", "missing_source"),
+    ("missing_receipt", "missing_completion_receipt"),
+    ("empty_digest", "unverified_closeout"),
+    ("legacy_receipt", "unverified_closeout"),
+    ("tampered", "canonical_closeout_mismatch"),
 ])
 def test_rejected_source_preserves_original_flow(
     repo, monkeypatch, canonical, delivery_clock, opt_in, case, reason,
@@ -331,6 +349,19 @@ def test_rejected_source_preserves_original_flow(
         _write(canonical, data)
     elif case == "conflicting":
         _write(canonical.with_name("other-session.json"), {**data, "session_id": "other-session"})
+    elif case == "tampered":
+        _write(canonical, {**data, "work_summary": "Changed after completion"})
+    elif case in {"missing_receipt", "empty_digest", "legacy_receipt"}:
+        marker = repo / "artifacts/runtime/closeout-completions" / canonical.name
+        if case == "missing_receipt":
+            marker.unlink()
+        else:
+            marker_data = json.loads(marker.read_bytes())
+            if case == "empty_digest":
+                marker_data["canonical_closeout_sha256"] = ""
+            else:
+                del marker_data["canonical_closeout_sha256"]
+            _write(marker, marker_data)
     else:
         canonical.unlink()
     lc.session_start(_payload(repo), repo)
