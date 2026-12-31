@@ -234,6 +234,46 @@ def _copilot_hook_post_install_errors(repo_root: Path, framework_root: Path) -> 
     return errors
 
 
+def _assess_target_codex_session_start(repo_root: Path, framework_root: Path) -> dict[str, Any]:
+    # The checkout may have replaced modules this interpreter already imported.
+    # Ignore the caller's Python path and give the target its own import cache.
+    script = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "repo, framework = map(Path, sys.argv[1:])\n"
+        "sys.path.insert(0, str(framework))\n"
+        "from governance_tools.codex_session_start_wiring import assess_codex_session_start\n"
+        "print(json.dumps(assess_codex_session_start(repo, framework)))\n"
+    )
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-X", "utf8", "-c", script, str(repo_root), str(framework_root)],
+            cwd=framework_root,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=30,
+        )
+        if completed.returncode:
+            raise ValueError(completed.stderr.strip()[-500:] or f"exit {completed.returncode}")
+        report = json.loads(completed.stdout)
+        if not isinstance(report, dict) or report.get("report_only") is not True or "status" not in report:
+            raise ValueError("invalid Codex wiring assessment output")
+        reasons = report.get("reasons", [])
+        if not isinstance(reasons, list) or not all(isinstance(reason, str) for reason in reasons):
+            raise ValueError("invalid Codex wiring assessment reasons")
+        return report
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        return {
+            "report_only": True,
+            "status": NOT_VERIFIED,
+            "stop_wiring": NOT_VERIFIED,
+            "reasons": [f"target Codex wiring assessment failed ({type(exc).__name__}): {exc}"],
+            "claim_boundary": "configuration assessment unavailable",
+        }
+
+
 def _is_git_repo(repo: Path) -> bool:
     code, _stdout, _stderr = _git(repo, ["rev-parse", "--is-inside-work-tree"])
     return code == 0
@@ -1090,63 +1130,72 @@ def _run_f7_full_update(
                         "AGENTS.md backup failed before any writes"
                     ),
                 )
-        result = update_governance_submodule(
-            repo=repo_root,
-            submodule_path=submodule_path,
-            target_ref=target_ref,
-            fetch_remote=fetch_remote,
-            fetch_ref=fetch_ref,
-            dry_run=not apply,
-            **({"expected_target": expected_target} if expected_target else {}),
-            stage=False,
-            commit=False,
-        )
-        stages = dict(result.full_update_stage_report)
+        try:
+            result = update_governance_submodule(
+                repo=repo_root,
+                submodule_path=submodule_path,
+                target_ref=target_ref,
+                fetch_remote=fetch_remote,
+                fetch_ref=fetch_ref,
+                dry_run=not apply,
+                **({"expected_target": expected_target} if expected_target else {}),
+                stage=False,
+                commit=False,
+            )
+            stages = dict(result.full_update_stage_report)
 
-        # A submodule consumer used to stop at the pointer, lock and receipt.
-        # install_governance_hooks was only reachable from the external-contract
-        # backend, so the instruction surfaces every agent reads at session start
-        # were never deployed to this repo role — the consumer had to run the
-        # installer by hand, or go without. F-7 claims to refresh repo-local
-        # governance instructions; for half its consumers it did not.
-        surface_changed: list[str] = []
-        surface_backups: list[str] = []
-        surface_warnings: list[str] = []
-        updater_blocked = apply and not (result.ok and not result.errors)
-        if updater_blocked:
-            # Fail-closed has to mean closed. The updater refuses to touch a repo
-            # whose governance surfaces carry uncommitted changes it did not
-            # make; installing anyway writes precisely those surfaces, so the run
-            # reports `blocked` after having already changed files on disk.
-            stages["hook_validator_enforcement"] = BLOCKED
-        elif apply:
-            hook_result = _install_f7_hooks(
-                repo_root, repo_root / submodule_path, codex_lifecycle,
-                backed_up_by_caller=frozenset({"AGENTS.md"}) if agents_backup else frozenset(),
-            )
-            # Install success is not hook safety: the installer that ran may be
-            # older than the target, so the target's validator has the last word.
-            post_install_errors = (
-                _copilot_hook_post_install_errors(repo_root, repo_root / submodule_path)
-                if hook_result.ok
-                else []
-            )
-            stages["hook_validator_enforcement"] = (
-                BLOCKED
-                if not hook_result.ok or post_install_errors
-                else "updated"
-                if hook_result.changed_files
-                else "verified"
-            )
-            surface_changed.extend(hook_result.changed_files)
-            surface_backups.extend(hook_result.backups)
-            surface_warnings.extend(hook_result.warnings)
-            result.errors.extend(hook_result.errors)
-            result.errors.extend(post_install_errors)
+            # A submodule consumer used to stop at the pointer, lock and receipt.
+            # install_governance_hooks was only reachable from the external-contract
+            # backend, so the instruction surfaces every agent reads at session start
+            # were never deployed to this repo role — the consumer had to run the
+            # installer by hand, or go without. F-7 claims to refresh repo-local
+            # governance instructions; for half its consumers it did not.
+            surface_changed: list[str] = []
+            surface_backups: list[str] = []
+            surface_warnings: list[str] = []
+            updater_blocked = apply and not (result.ok and not result.errors)
+            if updater_blocked:
+                # Fail-closed has to mean closed. The updater refuses to touch a repo
+                # whose governance surfaces carry uncommitted changes it did not
+                # make; installing anyway writes precisely those surfaces, so the run
+                # reports `blocked` after having already changed files on disk.
+                stages["hook_validator_enforcement"] = BLOCKED
+            elif apply:
+                hook_result = _install_f7_hooks(
+                    repo_root, repo_root / submodule_path, codex_lifecycle,
+                    backed_up_by_caller=frozenset({"AGENTS.md"}) if agents_backup else frozenset(),
+                )
+                # Install success is not hook safety: the installer that ran may be
+                # older than the target, so the target's validator has the last word.
+                post_install_errors = (
+                    _copilot_hook_post_install_errors(repo_root, repo_root / submodule_path)
+                    if hook_result.ok
+                    else []
+                )
+                stages["hook_validator_enforcement"] = (
+                    BLOCKED
+                    if not hook_result.ok or post_install_errors
+                    else "updated"
+                    if hook_result.changed_files
+                    else "verified"
+                )
+                surface_changed.extend(hook_result.changed_files)
+                surface_backups.extend(hook_result.backups)
+                surface_warnings.extend(hook_result.warnings)
+                result.errors.extend(hook_result.errors)
+                result.errors.extend(post_install_errors)
+        finally:
+            agents_backup_kept, agents_backup_warnings = _settle_agents_backup(repo_root, agents_backup)
 
         stages["governance_maturity_summary"] = _governance_maturity_stage(repo_root, repo_root / submodule_path)
         # Report-only (#288), as on the external path: status and ok ignore it.
-        stages["codex_session_start"] = assess_codex_session_start(repo_root, repo_root / submodule_path)
+        if apply:
+            codex_report = _assess_target_codex_session_start(repo_root, repo_root / submodule_path)
+            stages["codex_session_start"] = codex_report
+            if codex_report["status"] == NOT_VERIFIED:
+                surface_warnings.extend(codex_report.get("reasons", []))
+        else:
+            stages["codex_session_start"] = assess_codex_session_start(repo_root, repo_root / submodule_path)
         stages["instruction_context_budget"], surface_warnings = _instruction_context_budget(repo_root, surface_warnings)
         final_status = _status_with_instruction_context_budget(
             _status_with_lock_consistency(
@@ -1190,8 +1239,6 @@ def _run_f7_full_update(
         changed_files.extend(protected_sync.get("changed_files") or [])
         if update_receipt.get("status") == "written":
             changed_files.append(str(update_receipt.get("path", RECEIPT_RELATIVE_PATH)))
-        # Last writer is done; keep the pre-apply copy only if AGENTS.md changed.
-        agents_backup_kept, agents_backup_warnings = _settle_agents_backup(repo_root, agents_backup)
         warnings = []
         if agents_backup_kept:
             warnings.append(

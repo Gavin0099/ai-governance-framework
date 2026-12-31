@@ -32,7 +32,7 @@ from memory_pipeline import active_task_supersession as r1
 from runtime_hooks.adapters.claude_code import session_lifecycle as claude
 from runtime_hooks.adapters.gemini import session_lifecycle as gemini
 from runtime_hooks.core import _canonical_closeout_context as closeout_context
-from runtime_hooks.core._bound_session_start import git_toplevel
+from runtime_hooks.core._bound_session_start import MAX_PROJECTION_CHARS, compact_projection_limit, git_toplevel
 from runtime_hooks.core._canonical_closeout import (
     _UnverifiedCanonicalCloseout,
     _parse_aware_utc,
@@ -367,7 +367,7 @@ def _project(root: Path, source: dict, max_chars: int, task_paths: set[str] | No
 
 def build_memory_delivery(
     project_root: Path, *, workspace_root: Path | None = None, session_id: str | None = None,
-    active_task: Mapping | None = None, max_chars: int = 600, max_age_days: int = 30,
+    active_task: Mapping | None = None, max_chars: int = MAX_PROJECTION_CHARS, max_age_days: int = 30,
     now: datetime | None = None, task_paths: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Resolve one bounded verified source; any failure uses original_read_flow.
@@ -395,6 +395,12 @@ def build_memory_delivery(
                 or not workspace.is_absolute() or workspace.resolve(strict=True) != workspace
                 or workspace != root or git_toplevel(str(root)) != root):
             raise _Reject("workspace_mismatch")
+        try:
+            limit = compact_projection_limit(root)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise _Reject("invalid_governance_profile") from exc
+        if limit is not None:
+            max_chars = min(max_chars, limit)
         if session_id is not None and not is_valid_session_id(session_id):
             raise _Reject("session_mismatch")
         current_time = now if now is not None else datetime.now(timezone.utc)

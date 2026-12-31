@@ -314,6 +314,10 @@ def curate_candidate_artifact(candidate_file: Path, output_path: Path | None = N
     if candidate_payload.get("runtime_contract", {}).get("oversight") in {"review-required", "human-approval"}:
         review_reasons.append("oversight requires review")
 
+    promotion_hint = "REVIEW_REQUIRED" if review_reasons else "PROMOTE_CANDIDATE"
+    if (candidate_payload.get("policy") or {}).get("decision") == "DO_NOT_PROMOTE":
+        promotion_hint = "DO_NOT_PROMOTE"
+
     result = {
         "session_id": candidate_payload.get("session_id"),
         "curation_status": "CURATED",
@@ -322,7 +326,7 @@ def curate_candidate_artifact(candidate_file: Path, output_path: Path | None = N
         "dropped_count": len(dropped),
         "items": kept,
         "dropped": dropped,
-        "promotion_hint": "REVIEW_REQUIRED" if review_reasons else "PROMOTE_CANDIDATE",
+        "promotion_hint": promotion_hint,
         "needs_review_reason": review_reasons,
     }
 

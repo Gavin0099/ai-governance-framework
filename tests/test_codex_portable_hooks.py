@@ -5,6 +5,7 @@ absolute form stays accepted for existing consumers."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -149,8 +150,9 @@ def _portable_hooks(root: Path, framework: Path) -> list[dict]:
 
 @pytest.mark.parametrize("portable", [True, False], ids=["worktree", "absolute"])
 @pytest.mark.parametrize("posix", [False, True], ids=["native", "git-bash"])
-@pytest.mark.parametrize("entry_exists", [False, True], ids=["missing", "gate-blocked"])
-def test_closeout_exit_distinguishes_missing_entry_from_gate_block(tmp_path, portable, posix, entry_exists):
+@pytest.mark.parametrize("entry_state", ["missing", "gate-blocked", "removed-before-python"])
+def test_closeout_exit_distinguishes_missing_entry_from_gate_block(tmp_path, portable, posix, entry_state):
+    removed = entry_state == "removed-before-python"
     if posix:
         if sys.platform != "win32":
             pytest.skip("the native case already exercises the POSIX command")
@@ -158,6 +160,12 @@ def test_closeout_exit_distinguishes_missing_entry_from_gate_block(tmp_path, por
         bash = Path(git).resolve().parents[1] / "bin/bash.exe" if git else None
         if bash is None or not bash.is_file():
             pytest.skip("Git Bash is unavailable")
+    elif removed:
+        if sys.platform == "win32":
+            pytest.skip("the entry removal fixture exercises the POSIX command")
+        bash = shutil.which("bash")
+        if bash is None:
+            pytest.skip("bash not available")
     root, framework = _consumer(tmp_path)
     # Record a gitlink without initializing it, then run the installed hook
     # from the detached worktree where that framework entry does not exist.
@@ -179,21 +187,26 @@ def test_closeout_exit_distinguishes_missing_entry_from_gate_block(tmp_path, por
     entry_root = worktree / framework.name if portable else binding_root
     entry = entry_root / "governance_tools/session_closeout_entry.py"
     assert not entry.exists()
-    if entry_exists:
+    if entry_state != "missing":
         entry.parent.mkdir(parents=True, exist_ok=True)
         entry.write_text("print('gate_blocked=true')\nraise SystemExit(2)\n", encoding="utf-8")
 
-    if posix:
-        # Select the hook's venv branch with a shim to avoid Windows Store's python3 alias.
+    if posix or removed:
+        # Select the venv branch and simulate entry removal at the interpreter boundary.
         python = worktree / ".venv/bin/python"
         python.parent.mkdir(parents=True)
-        python.write_bytes(b'#!/bin/sh\nexec python "$@"\n')
+        shim = '#!/bin/sh\nset -e\n'
+        if removed:
+            shim += """python -c 'import os; os.unlink(os.environ["TEST_CLOSEOUT_ENTRY"])'\n"""
+        python.write_bytes((shim + 'exec python "$@"\n').encode("utf-8"))
+        python.chmod(0o755)
         result = subprocess.run([str(bash), "-ec", hook["command"]], cwd=worktree,
+                                env={**os.environ, "TEST_CLOSEOUT_ENTRY": str(entry)},
                                 capture_output=True, timeout=30)
     else:
         result = _run(hook, worktree)
 
-    if entry_exists:
+    if entry_state == "gate-blocked":
         assert result.returncode == 2, result.stderr
         assert result.stdout.strip() == b"gate_blocked=true"
         assert b"NOT_PERSISTED" not in result.stderr
@@ -220,6 +233,30 @@ def test_portable_hooks_run_the_consumer_entry_from_a_subdirectory(tmp_path):
         assert result.returncode == 0, result.stderr
         args = (framework / ran).read_text(encoding="utf-8")
         assert Path(args.split("--project-root ", 1)[1].split(" --", 1)[0]).resolve() == root
+
+
+@pytest.mark.skipif(sys.platform != "win32" or shutil.which("powershell") is None,
+                    reason="requires Windows mandatory file locking and PowerShell")
+@pytest.mark.parametrize("portable", [True, False], ids=["portable", "absolute"])
+def test_codex_stop_reports_unreadable_entrypoint(tmp_path, portable):
+    import msvcrt
+
+    root, framework = _consumer(tmp_path)
+    _stub_framework(root)
+    adapter = CodexCLIAdapter()
+    assert adapter.install(root, framework)["status"] == "installed"
+    hook = adapter._hook_payload(framework, root if portable else None)
+    entry = framework / "governance_tools/session_closeout_entry.py"
+
+    with entry.open("r+b") as locked:
+        msvcrt.locking(locked.fileno(), msvcrt.LK_NBLCK, entry.stat().st_size)
+        assert entry.is_file()
+        result = _run(hook, root)
+
+    assert result.returncode == 1, result.stderr
+    assert b"NOT_PERSISTED" in result.stderr
+    assert b"session_closeout_entry.py" in result.stderr
+    assert not entry.with_name("ran.txt").exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32" and shutil.which("powershell") is None,

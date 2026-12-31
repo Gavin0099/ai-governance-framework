@@ -31,7 +31,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from runtime_hooks.core._bound_session_start import establish_bound_session, git_toplevel
+from runtime_hooks.core._bound_session_start import compact_projection_limit, establish_bound_session, git_toplevel
 from runtime_hooks.core._canonical_closeout import _parse_aware_utc, is_valid_session_id, read_session_envelope
 
 PROVIDER = "gemini"
@@ -420,11 +420,15 @@ def session_start(payload: dict, project_root: Path, *, enable_memory_delivery: 
         binding = "root_bound" if _bound_gemini_envelope(root, sid) is not None else "legacy"
         if binding == "root_bound" and isinstance(payload.get("cwd"), str):
             _record_session_origin_cwd(root, sid, payload["cwd"])
-    if enable_memory_delivery:
-        readback = {"state": "unverified_session_binding", "session_id": None,
-                    "summary": None, "source": None}
-        working_state = ""
-        if binding == "root_bound":
+    readback = {"state": "unverified_session_binding", "session_id": None,
+                "summary": None, "source": None}
+    working_state = ""
+    try:
+        compact = compact_projection_limit(root) is not None
+    except (OSError, ValueError, RuntimeError):
+        readback["state"] = "invalid_governance_profile"
+    else:
+        if binding == "root_bound" and (enable_memory_delivery or compact):
             try:
                 # The shared reader reuses this adapter's R2 verification.
                 from runtime_hooks.core.memory_delivery import build_memory_delivery, format_platform_envelope
@@ -437,15 +441,11 @@ def session_start(payload: dict, project_root: Path, *, enable_memory_delivery: 
                 working_state = envelope.get("hookSpecificOutput", {}).get("additionalContext", "")
             except Exception as exc:
                 readback["state"] = f"unexpected_error:{type(exc).__name__}"
-        context = _context(root, sid, source, binding, readback)
-        if working_state:
-            context = f"{context}\n\n{working_state}"
-    else:
-        readback = (build_readback(root, sid, source, now=datetime.now(timezone.utc))
-                    if binding == "root_bound" else
-                    {"state": "unverified_session_binding", "session_id": None,
-                     "summary": None, "source": None})
-        context = _context(root, sid, source, binding, readback)
+        elif binding == "root_bound":
+            readback = build_readback(root, sid, source, now=datetime.now(timezone.utc))
+    context = _context(root, sid, source, binding, readback)
+    if working_state:
+        context = f"{context}\n\n{working_state}"
     return {"session_id": sid, "source": source, "binding": binding, "identity_status": identity_status,
             "readback": readback, "additional_context": context}
 
