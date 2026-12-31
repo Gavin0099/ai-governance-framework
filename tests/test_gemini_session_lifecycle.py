@@ -8,6 +8,7 @@ start reads back the latest summary.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -204,7 +205,12 @@ def test_opt_in_startup_can_read_canonical_state_from_another_provider(repo):
                            "tools_used": [], "artifacts_referenced": ["evidence.txt"], "open_risks": []},
         existing_artifacts=frozenset({"evidence.txt"}), runtime_signals={},
     )
-    core.write_canonical_closeout(source, repo)
+    canonical_path = core.write_canonical_closeout(source, repo)
+    core.write_closeout_completion_marker(
+        SID_A, repo, [canonical_path],
+        canonical_closeout_sha256=hashlib.sha256(canonical_path.read_bytes()).hexdigest(),
+        session_binding_verified=True,
+    )
     result = start(repo, sid=SID_B, enable_memory_delivery=True)
     assert result["binding"] == "root_bound" and result["identity_status"] == "created"
     assert "source: canonical_closeout" in result["additional_context"]

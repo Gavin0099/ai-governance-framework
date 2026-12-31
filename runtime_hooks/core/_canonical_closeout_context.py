@@ -6,7 +6,7 @@ Reads the most recent canonical closeout artifact and assembles a
 continuity context block based on closeout_status injection rules.
 
 Trust boundary:
-  - Reads from artifacts/runtime/closeouts/ ONLY (canonical artifacts).
+  - Context requires a matching completion marker and root-bound session.
   - Never reads closeout_candidates/ or session-index.ndjson.
   - Graceful degradation: any failure returns a no-context result, never raises.
 
@@ -19,8 +19,27 @@ Injection rules by closeout_status (from docs/closeout-schema.md):
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
+
+from runtime_hooks.core._canonical_closeout import (
+    _UnverifiedCanonicalCloseout,
+    _check_canonical_completion_content,
+    _parse_aware_utc,
+    _read_canonical_marker,
+    _verified_canonical_digest,
+    read_session_envelope,
+)
+
+
+class _CanonicalSnapshot(NamedTuple):
+    path: Path
+    data: dict[str, Any]
+    raw: bytes
+    marker: dict[str, Any] | None
+    closed_at: datetime
+    completed_at: datetime
 
 
 # ---------------------------------------------------------------------------
@@ -48,9 +67,29 @@ def load_closeout_context(project_root: Path) -> dict[str, Any]:
         }
     """
     try:
-        canonical = _load_latest_canonical(project_root)
-        if canonical is None:
+        root = project_root.absolute()
+        closeouts_dir = root / "artifacts/runtime/closeouts"
+        if not closeouts_dir.is_dir():
             return _no_context()
+        records = []
+        for path in closeouts_dir.glob("*.json"):
+            if path.resolve(strict=True) != path:
+                return _no_context()
+            raw = path.read_bytes()
+            canonical = json.loads(raw.decode("utf-8"))
+            if not isinstance(canonical, dict):
+                return _no_context()
+            records.append((path, canonical, raw))
+        if not records:
+            return _no_context()
+        path, canonical, raw, marker, closed_at, completed_at = _select_latest_canonical(root, records)
+        session_id = canonical.get("session_id")
+        if session_id != path.stem:
+            return _no_context()
+        envelope = read_session_envelope(session_id, root)
+        if envelope is None or envelope["schema_version"] != "1.1":
+            return _no_context()
+        _verified_canonical_digest(root, path, raw, envelope, marker, closed_at, completed_at)
         return _build_context(canonical)
     except Exception:
         # Context is optional; reader failures must not break session_start.
@@ -61,38 +100,61 @@ def load_closeout_context(project_root: Path) -> dict[str, Any]:
 # Internal
 # ---------------------------------------------------------------------------
 
-def _load_latest_canonical(project_root: Path) -> dict[str, Any] | None:
-    """
-    Find and load the canonical closeout with the most recent closed_at timestamp.
+def _select_latest_canonical(
+    root: Path, records: list[tuple[Path, dict[str, Any], bytes]],
+) -> _CanonicalSnapshot:
+    """Require the newest marker and newest digest-backed closeout to agree."""
+    marked = []
+    unmarked = []
+    for path, data, raw in records:
+        closed_at = _parse_aware_utc(str(data.get("closed_at", "")))
+        if closed_at is None:
+            raise _UnverifiedCanonicalCloseout("invalid_timestamp")
+        marker = _read_canonical_marker(root, path)
+        if marker is None:
+            unmarked.append(_CanonicalSnapshot(path, data, raw, None, closed_at, closed_at))
+            continue
+        completed_at = _parse_aware_utc(str(marker.get("completed_at", "")))
+        if completed_at is None:
+            raise _UnverifiedCanonicalCloseout("unverified_closeout")
+        marked.append(_CanonicalSnapshot(path, data, raw, marker, closed_at, completed_at))
 
-    Selection is by closed_at field value (ISO-8601 string), not filename.
-    Returns None on any failure.
-    """
-    closeouts_dir = project_root / "artifacts" / "runtime" / "closeouts"
-    if not closeouts_dir.is_dir():
-        return None
+    marked.sort(key=lambda record: record.completed_at, reverse=True)
+    if marked:
+        latest = marked[0]
+        assert latest.marker is not None
+        if len(marked) > 1 and latest.completed_at == marked[1].completed_at:
+            raise _UnverifiedCanonicalCloseout("inconsistent")
+        if "canonical_closeout_sha256" not in latest.marker or "session_binding" not in latest.marker:
+            raise _UnverifiedCanonicalCloseout("unverified_closeout")
 
-    candidates: list[tuple[str, dict[str, Any]]] = []
-    for path in closeouts_dir.glob("*.json"):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return None
-            closed_at = data.get("closed_at")
-            if not isinstance(closed_at, str) or not closed_at:
-                # An unorderable record may be newer than every dated one.
-                return None
-            candidates.append((closed_at, data))
-        except Exception:
-            # Without a readable timestamp, an older result cannot be trusted
-            # to represent the latest state. Degrade the entire context.
-            return None
+        newest_verified_older = None
+        for record in marked[1:]:
+            assert record.marker is not None
+            if "canonical_closeout_sha256" in record.marker:
+                # A damaged digest-bearing record cannot disappear by backdating.
+                _check_canonical_completion_content(record.raw, record.closed_at, record.marker, record.completed_at)
+                if newest_verified_older is None or record.closed_at > newest_verified_older:
+                    newest_verified_older = record.closed_at
+            elif record.closed_at >= latest.closed_at:
+                # The marker ordering already establishes strictly older completion.
+                raise _UnverifiedCanonicalCloseout("unverified_closeout")
 
-    if not candidates:
-        return None
+        if newest_verified_older is not None and newest_verified_older >= latest.closed_at:
+            # Report a broken digest before comparing a timestamp it cannot vouch for.
+            _check_canonical_completion_content(latest.raw, latest.closed_at, latest.marker, latest.completed_at)
+            raise _UnverifiedCanonicalCloseout("inconsistent")
 
-    candidates.sort(key=lambda x: x[0], reverse=True)
-    return candidates[0][1]
+    # Unmarked records cannot authorize delivery, but an incomplete attempt
+    # at or after the chosen closeout still blocks a fallback to it.
+    unmarked.sort(key=lambda record: record.closed_at, reverse=True)
+    if unmarked and (not marked or unmarked[0].closed_at >= marked[0].closed_at):
+        if ((marked and unmarked[0].closed_at == marked[0].closed_at)
+                or (len(unmarked) > 1 and unmarked[0].closed_at == unmarked[1].closed_at)):
+            raise _UnverifiedCanonicalCloseout("inconsistent")
+        return unmarked[0]
+    # The caller verifies the selected digest and session binding before delivery.
+    return marked[0]
 
 
 def _build_context(canonical: dict[str, Any]) -> dict[str, Any]:

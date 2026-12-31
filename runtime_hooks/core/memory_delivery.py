@@ -34,9 +34,9 @@ from runtime_hooks.adapters.gemini import session_lifecycle as gemini
 from runtime_hooks.core import _canonical_closeout_context as closeout_context
 from runtime_hooks.core._bound_session_start import MAX_PROJECTION_CHARS, compact_projection_limit, git_toplevel
 from runtime_hooks.core._canonical_closeout import (
-    _InvalidCloseoutCompletionMarker,
+    _UnverifiedCanonicalCloseout,
     _parse_aware_utc,
-    _read_valid_closeout_completion,
+    _verified_canonical_digest,
     is_valid_session_id,
     read_session_envelope,
 )
@@ -207,57 +207,28 @@ def _verify_checkpoint(root: Path, path: Path, checkpoint: dict, now: datetime, 
             "artifact_refs": references, "pressure": "NOT_ASSESSED"}
 
 
-def _canonical_source(root: Path, sid: str | None, now: datetime, age: int, *,
-                      require_completion_digest: bool) -> dict | None:
+def _canonical_source(root: Path, sid: str | None, now: datetime, age: int) -> dict | None:
     paths = _json_paths(root, root / "artifacts/runtime/closeouts")
     if not paths:
         return None
     records = [(path, *_read_json(path)) for path in paths]
-    for _path, data, _raw in records:
-        if _parse_aware_utc(str(data.get("closed_at", ""))) is None:
-            raise _Reject("invalid_timestamp")
-    records.sort(key=lambda item: _parse_aware_utc(item[1]["closed_at"]), reverse=True)
-    if (len(records) > 1 and _parse_aware_utc(records[0][1]["closed_at"])
-            == _parse_aware_utc(records[1][1]["closed_at"])):
-        raise _Reject("inconsistent")
-    path, data, raw = records[0]
+    path, data, raw, marker, closed_at, completed_at = closeout_context._select_latest_canonical(root, records)
     _check_states(data)
-    # Keep the existing canonical-only loader as the source selection authority.
-    # Refuse ambiguous ordering or a changed snapshot rather than substituting it.
-    canonical = closeout_context._load_latest_canonical(root)
-    if canonical != data:
-        raise _Reject("inconsistent")
-    context = closeout_context._build_context(canonical)
+    context = closeout_context._build_context(data)
     if not context["inject"] or context["injection_level"] != "full":
         raise _Reject("unverified_closeout")
     target = data.get("session_id")
     if target != path.stem or (sid is not None and target != sid):
         raise _Reject("session_mismatch")
     envelope = _bound_envelope(root, target)
-    digest = hashlib.sha256(raw).hexdigest()
-    marker_path = root / "artifacts/runtime/closeout-completions" / f"{target}.json"
-    _check_path(root, marker_path)
-    if marker_path.exists():
-        try:
-            marker = _read_valid_closeout_completion(
-                target, root, marker_path, require_digest=require_completion_digest,
-            )
-        except _InvalidCloseoutCompletionMarker as exc:
-            raise _Reject("unverified_closeout") from exc
-        if marker is None and require_completion_digest:
-            raise _Reject("unverified_closeout")
-        if marker is None or ("canonical_closeout_sha256" in marker and marker["canonical_closeout_sha256"] != digest):
-            raise _Reject("canonical_closeout_mismatch")
-    elif require_completion_digest:
-        raise _Reject("unverified_closeout")
     _fresh(path, now, age, data["closed_at"])
-    closed_at = _parse_aware_utc(data["closed_at"])
     if closed_at < _parse_aware_utc(envelope["started_at"]):
         raise _Reject("session_mismatch")
     evidence = data.get("evidence_summary")
     if not isinstance(evidence, dict):
         raise _Reject("invalid_source")
     references = _references(evidence)
+    digest = _verified_canonical_digest(root, path, raw, envelope, marker, closed_at, completed_at)
     return {"source": "canonical_closeout", "source_sha256": digest,
             "recorded_at": closed_at,
             "state": "valid", "summary": f"Session closed at {closed_at.isoformat()}.",
@@ -451,9 +422,7 @@ def build_memory_delivery(
         bound_root = ReadPath(root)
         source, skipped = _checkpoint_source(bound_root, session_id, current_time, max_age_days)
         if source is None or skipped:
-            canonical = _canonical_source(
-                bound_root, session_id, current_time, max_age_days, require_completion_digest=skipped,
-            )
+            canonical = _canonical_source(bound_root, session_id, current_time, max_age_days)
             if canonical is not None and (source is None or canonical["recorded_at"] > source["recorded_at"]):
                 source = canonical
         if source is None:
@@ -462,7 +431,7 @@ def build_memory_delivery(
             source = _active_source(bound_root, active_task, session_id, current_time, max_age_days, reads)
         payload = _project(bound_root, source, max_chars, approved_paths)
         reason = "verified"
-    except _Reject as exc:
+    except (_Reject, _UnverifiedCanonicalCloseout) as exc:
         reason = str(exc)
     except (OSError, ValueError, OverflowError, TypeError, KeyError,
             RuntimeError, RecursionError, subprocess.SubprocessError):

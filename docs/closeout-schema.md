@@ -276,15 +276,9 @@ Path: `artifacts/session-index.ndjson`
 
 ### session_start（Slice 5）
 
-- 只能讀 `artifacts/runtime/closeouts/`
-- 不讀 `session-index.ndjson`
-- 依 `closeout_status` 套用 injection 規則：
-
-| closeout_status | Inject 行為 |
-|-----------------|-------------|
-| `valid` | 注入 `task_intent`、`work_summary`、`open_risks` |
-| `content_insufficient` | 只給 diagnostic warning，不注入摘要 |
-| `missing` / `schema_invalid` / `inconsistent` | 只給最小狀態 warning |
+- 從 `artifacts/runtime/closeouts/` 選取 canonical closeout，並以同一 session 的 completion marker 和 root-bound session envelope 驗證。
+- `valid` closeout 通過驗證後才可提供 context。Completion marker 必須包含原始位元組的 `canonical_closeout_sha256`，並記錄與 envelope 相符的 repo binding、provider 和 schema version。
+- 驗證失敗時回到原有讀取流程。既有 closeout 檔案可供人工查閱，SessionStart 不會重算 digest 來補發 receipt。
 
 ### closeout_audit（Slice 6）
 

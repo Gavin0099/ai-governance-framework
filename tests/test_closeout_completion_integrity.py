@@ -11,7 +11,8 @@ import sys
 
 import pytest
 
-from runtime_hooks.core import session_end as core
+from runtime_hooks.core import memory_delivery, session_end as core
+from runtime_hooks.core._canonical_closeout_context import load_closeout_context
 from runtime_hooks.core._canonical_closeout import (
     assess_session_closeout_binding,
     pick_latest_candidate,
@@ -334,6 +335,11 @@ def test_real_entry_refuses_changed_accepted_closeout(
     original = canonical.read_bytes()
     marker = json.loads(marker_path(root).read_bytes())
     assert marker["canonical_closeout_sha256"] == hashlib.sha256(original).hexdigest()
+    assert marker["session_binding"] == {
+        "schema_version": "1.1", "provider": provider, "repo_binding": envelope["repo_binding"],
+    }
+    assert memory_delivery.build_memory_delivery(root)["inject"] is True
+    assert load_closeout_context(root)["session_id"] == SESSION
     canonical.write_bytes(original + b"\n")
     assert json.loads(original) == json.loads(canonical.read_bytes())
     assert not (root / "artifacts/runtime/shared-closeout/owner.json").exists()
@@ -402,7 +408,7 @@ def test_real_entry_refuses_changed_accepted_closeout(
     "tampered", "intact", "legacy", "no-marker", "missing-trace", "missing-canonical-and-trace",
 ])
 def test_standalone_cli_completion_replay(repo, state):
-    write_session_envelope(SESSION, repo, provider="codex")
+    write_session_envelope(SESSION, repo, provider="codex", bound_consumer_root=repo)
     write_candidate(SESSION, repo, candidate())
     marker = marker_path(repo)
     canonical = repo / "artifacts/runtime/closeouts" / f"{SESSION}.json"
@@ -463,6 +469,11 @@ def test_standalone_cli_completion_replay(repo, state):
         assert json.loads(marker.read_bytes())["canonical_closeout_sha256"] == hashlib.sha256(
             canonical.read_bytes()
         ).hexdigest()
+        assert "session_binding" not in json.loads(marker.read_bytes())
+        delivery = memory_delivery.build_memory_delivery(repo)
+        assert delivery["inject"] is False
+        assert delivery["reason"] == "unverified_closeout"
+        assert load_closeout_context(repo)["inject"] is False
         if state == "legacy":
             assert canonical.read_bytes() != original + b"\n"
 

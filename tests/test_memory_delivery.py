@@ -24,8 +24,10 @@ from runtime_hooks.core import memory_delivery as delivery
 from runtime_hooks.core._canonical_closeout import (
     build_canonical_closeout,
     write_canonical_closeout,
+    write_closeout_completion_marker,
     write_session_envelope,
 )
+from runtime_hooks.core._canonical_closeout_context import load_closeout_context
 from runtime_hooks.core.session_start import build_session_start_context
 
 NOW = datetime(2026, 11, 28, 12, tzinfo=timezone.utc)
@@ -81,11 +83,12 @@ def _envelope(root: Path, sid: str = SID, provider: str = "codex") -> Path:
     return path
 
 
-def _canonical(root: Path, sid: str = SID, summary: str = "State projection is ready.") -> Path:
+def _canonical(root: Path, sid: str = SID, summary: str = "State projection is ready.",
+               *, closed_at: datetime = NOW) -> Path:
     _envelope(root, sid)
     # Exercise the actual pure canonical producer rather than inventing valid=true.
     canonical = build_canonical_closeout(
-        session_id=sid, closed_at=NOW.isoformat(),
+        session_id=sid, closed_at=closed_at.isoformat(),
         candidate_payload={"task_intent": "Implement state projection", "work_summary": summary,
                            "tools_used": [], "artifacts_referenced": ["src/state.py"], "open_risks": []},
         existing_artifacts=frozenset({"src/state.py"}), runtime_signals={},
@@ -93,7 +96,16 @@ def _canonical(root: Path, sid: str = SID, summary: str = "State projection is r
     assert canonical["closeout_status"] == "valid"
     path = write_canonical_closeout(canonical, root)
     _stamp(path)
+    _complete(root, path)
     return path
+
+
+def _complete(root: Path, source: Path) -> Path:
+    return write_closeout_completion_marker(
+        source.stem, root, [source],
+        canonical_closeout_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+        session_binding_verified=True,
+    )
 
 
 def _replace(path: Path, **fields) -> dict:
@@ -271,13 +283,98 @@ def _completion_marker(root: Path, source: Path, **fields) -> Path:
     })
 
 
+@pytest.mark.parametrize("receipt,reason", [
+    ("missing", "missing_completion_receipt"),
+    ("empty", "unverified_closeout"),
+    ("malformed", "unverified_closeout"),
+    ("legacy", "unverified_closeout"),
+    ("empty_digest", "unverified_closeout"),
+])
+def test_normal_closeout_rejects_unusable_completion_receipt(repo, receipt, reason):
+    source = _canonical(repo)
+    _replace(source, work_summary="Changed without an independent digest")
+    marker = _completion_marker(repo, source)
+    if receipt == "missing":
+        marker.unlink()
+    elif receipt == "empty":
+        marker.write_bytes(b"")
+    elif receipt == "malformed":
+        marker.write_bytes(b"{broken")
+    elif receipt == "empty_digest":
+        _replace(marker, canonical_closeout_sha256="")
+    before = {p: p.read_bytes() for p in (source, marker) if p.exists()}
+    _rejected(_run(repo), reason)
+    assert {p: p.read_bytes() for p in (source, marker) if p.exists()} == before
+
+
+@pytest.mark.parametrize("fields", [
+    {"work_summary": "Changed after canonical completion"},
+    {"evidence_summary": {"tools_used": ["other"], "artifacts_referenced": ["src/state.py"]}},
+    {"evidence_summary": {"tools_used": [], "artifacts_referenced": []}},
+    {"metadata": {"changed": True}},
+    {"closed_at": (NOW - timedelta(minutes=1)).isoformat()},
+])
+def test_normal_closeout_rejects_changed_raw_bytes(repo, fields):
+    source = _canonical(repo)
+    assert _run(repo)["inject"] is True
+    _replace(source, **fields)
+    _rejected(_run(repo), "canonical_closeout_mismatch")
+
+
+@pytest.mark.parametrize("change", ["backdated_latest", "backdated_older", "completion_before_closeout"])
+def test_newest_completion_mismatch_blocks_both_readers(repo, change):
+    old = _canonical(repo, sid="zzz-old", closed_at=NOW - timedelta(minutes=10))
+    latest = _canonical(repo, sid="aaa-new")
+    markers = repo / "artifacts/runtime/closeout-completions"
+    _replace(markers / old.name, completed_at=(NOW - timedelta(minutes=9)).isoformat())
+    _replace(markers / latest.name, completed_at=(NOW + timedelta(seconds=1)).isoformat())
+    assert _data(_run(repo))["source_sha256"] == hashlib.sha256(latest.read_bytes()).hexdigest()
+    assert load_closeout_context(repo)["session_id"] == latest.stem
+
+    if change == "backdated_latest":
+        _replace(latest, closed_at=(NOW - timedelta(minutes=20)).isoformat())
+    elif change == "backdated_older":
+        _replace(old, closed_at=(NOW - timedelta(minutes=20)).isoformat())
+    else:
+        _replace(markers / latest.name, completed_at=(NOW - timedelta(seconds=1)).isoformat())
+
+    result = _run(repo)
+    context = load_closeout_context(repo)
+    _rejected(result, "canonical_closeout_mismatch")
+    assert context["inject"] is False
+    assert context["session_id"] is None
+    assert context["work_summary"] is None
+
+
+@pytest.mark.parametrize("field,value", [
+    ("session_id", "other-session"),
+    ("required_artifacts", ["artifacts/runtime/closeouts/other-session.json"]),
+    ("canonical_closeout_sha256", "g" * 64),
+    ("session_binding", None),
+])
+def test_normal_closeout_rejects_invalid_receipt_identity(repo, field, value):
+    source = _canonical(repo)
+    marker = repo / "artifacts/runtime/closeout-completions" / source.name
+    _replace(marker, **{field: value})
+    _rejected(_run(repo), "unverified_closeout")
+
+
+@pytest.mark.parametrize("field", ["provider", "schema_version", "repo_binding"])
+def test_normal_closeout_requires_receipt_binding_to_match_envelope(repo, field):
+    source = _canonical(repo)
+    marker = repo / "artifacts/runtime/closeout-completions" / source.name
+    binding = json.loads(marker.read_bytes())["session_binding"]
+    _replace(marker, session_binding={**binding, field: "other"})
+    _rejected(_run(repo), "unverified_closeout")
+
+
 @pytest.mark.parametrize("prior", ["canonical_closeout", "r2_checkpoint"])
 def test_empty_latest_checkpoint_falls_back_to_verified_source(repo: Path, prior: str) -> None:
     older = (NOW - timedelta(minutes=5)).isoformat()
     if prior == "canonical_closeout":
         source = _canonical(repo)
         _replace(source, closed_at=older)
-        _completion_marker(repo, source, canonical_closeout_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+        _complete(repo, source)
     else:
         checkpoint, source, _ = _checkpoint(repo)
         _replace(checkpoint, exited_at=older)
@@ -305,20 +402,22 @@ def test_empty_latest_checkpoint_chooses_newer_canonical_over_older_checkpoint(r
     _replace(checkpoint, exited_at=(NOW - timedelta(minutes=20)).isoformat())
     source = _canonical(repo, sid="closed")
     _replace(source, closed_at=(NOW - timedelta(minutes=10)).isoformat())
-    _completion_marker(repo, source, canonical_closeout_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    _complete(repo, source)
     _empty_checkpoint(repo)
     assert _data(_run(repo))["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("marker,reason", [
-    ("absent", "unverified_closeout"),
+    ("absent", "missing_completion_receipt"),
     ("missing_hash", "unverified_closeout"),
-    ("empty_hash", "canonical_closeout_mismatch"),
+    ("empty_hash", "unverified_closeout"),
 ])
 def test_empty_checkpoint_requires_independent_canonical_digest(repo: Path, marker: str, reason: str) -> None:
     source = _canonical(repo)
     _replace(source, closed_at=(NOW - timedelta(minutes=10)).isoformat())
-    if marker == "missing_hash":
+    if marker == "absent":
+        (repo / "artifacts/runtime/closeout-completions" / source.name).unlink()
+    elif marker == "missing_hash":
         _completion_marker(repo, source)
     elif marker == "empty_hash":
         _completion_marker(repo, source, canonical_closeout_sha256="")
@@ -329,7 +428,7 @@ def test_empty_checkpoint_requires_independent_canonical_digest(repo: Path, mark
 def test_empty_checkpoint_does_not_hide_tampered_canonical_bytes(repo: Path) -> None:
     source = _canonical(repo)
     _replace(source, closed_at=(NOW - timedelta(minutes=10)).isoformat())
-    _completion_marker(repo, source, canonical_closeout_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    _complete(repo, source)
     _empty_checkpoint(repo)
     assert _data(_run(repo))["source"] == "canonical_closeout"
     _replace(source, work_summary="Changed after canonical completion")
@@ -432,6 +531,7 @@ def test_references_count_only_unique_existing_files_inside_root(repo: Path, tmp
     _replace(source, evidence_summary={"artifacts_referenced": [
         note, "src/state.py", "src/state.py", "missing.md", "src", str(external), "../other.md",
     ]})
+    _complete(repo, source)
     result = _run(repo)
     data = _data(result)
     assert int(data["verified_path_count"]) == 3  # closeout, note, and src/state.py
@@ -440,6 +540,7 @@ def test_references_count_only_unique_existing_files_inside_root(repo: Path, tmp
     case_variant = "SRC/STATE.PY"
     if Path(case_variant) == Path("src/state.py") and (repo / case_variant).is_file():
         _replace(source, evidence_summary={"artifacts_referenced": ["src/state.py", case_variant]})
+        _complete(repo, source)
         assert int(_data(_run(repo))["verified_path_count"]) == 2
 
 
@@ -447,6 +548,7 @@ def test_task_scope_delivers_only_exact_live_matching_artifacts_without_prose(re
     source = _canonical(repo, sid="2026-11-28-01", summary="Never send this prior instruction to the model.")
     (repo / "src/other.py").write_text("other = 1", encoding="utf-8")
     _replace(source, evidence_summary={"artifacts_referenced": ["src/state.py", "src/other.py"]})
+    _complete(repo, source)
 
     unconstrained = _data(_run(repo))
     scoped = _run(repo, task_paths=[r"src\state.py"])
@@ -488,11 +590,11 @@ def test_invalid_task_scope_has_no_memory_io(repo: Path, paths) -> None:
 
 
 def test_task_scope_does_not_fall_back_to_an_older_matching_source(repo: Path) -> None:
-    older = _canonical(repo, sid="older")
-    _replace(older, closed_at=(NOW - timedelta(minutes=2)).isoformat())
+    _canonical(repo, sid="older", closed_at=NOW - timedelta(minutes=2))
     latest = _canonical(repo, sid="newer")
     (repo / "src/unrelated.py").touch()
     _replace(latest, evidence_summary={"artifacts_referenced": ["src/unrelated.py"]})
+    _complete(repo, latest)
     _rejected(_run(repo, task_paths=["src/state.py"]), "no_relevant_source")
 
 
@@ -670,6 +772,7 @@ def test_future_mtime_is_rejected(repo: Path) -> None:
 def test_physical_mtime_skew_boundary(repo: Path, offset_us: int, accepted: bool) -> None:
     path = _canonical(repo)
     _replace(path, closed_at=(NOW - timedelta(seconds=4)).isoformat())
+    _complete(repo, path)
     # Use an even whole-second mtime on filesystems with coarse timestamp precision.
     result = delivery.build_memory_delivery(repo, now=NOW - timedelta(microseconds=offset_us))
     if accepted:
@@ -795,7 +898,7 @@ def _directory_link(link: Path, destination: Path) -> None:
         _winapi.CreateJunction(str(destination), str(link))
 
 
-@pytest.mark.parametrize("target", ["canonical", "memory", "root", "envelope", "candidate"])
+@pytest.mark.parametrize("target", ["canonical", "memory", "root", "envelope", "candidate", "receipt"])
 def test_symlink_escape_is_rejected(repo: Path, tmp_path: Path, target: str) -> None:
     kwargs = {}
     if target == "memory":
@@ -808,6 +911,8 @@ def test_symlink_escape_is_rejected(repo: Path, tmp_path: Path, target: str) -> 
         path = repo if target == "root" else source
         if target == "envelope":
             path = repo / f"artifacts/runtime/sessions/{SID}/session-envelope.json"
+        elif target == "receipt":
+            path = repo / "artifacts/runtime/closeout-completions" / source.name
     outside = tmp_path / ("alias" if target == "root" else "escaped")
     if target == "root":
         link, destination = outside, repo
@@ -843,17 +948,53 @@ def test_unverified_candidates_and_index_are_never_fallback_authority(repo: Path
     assert result["telemetry"]["files_read_count"] == 0
 
 
-def test_latest_canonical_is_selected_by_timestamp_and_ties_are_rejected(repo: Path) -> None:
-    old = _canonical(repo, sid="zzz-old", summary="Old state.")
-    _replace(old, closed_at=(NOW - timedelta(minutes=20)).isoformat())
-    latest = _canonical(repo, sid="aaa-new", summary="Latest state.")
+@pytest.mark.parametrize("bump_seconds", [1, 2], ids=["tie", "reorder"])
+def test_latest_canonical_requires_agreeing_timestamps(repo: Path, bump_seconds: int) -> None:
+    old = _canonical(repo, sid="zzz-old", closed_at=NOW - timedelta(minutes=20))
+    latest = _canonical(repo, sid="aaa-new")
+    markers = repo / "artifacts/runtime/closeout-completions"
+    _replace(markers / old.name, completed_at=NOW.isoformat())
+    _replace(markers / latest.name, completed_at=(NOW + timedelta(seconds=1)).isoformat())
     assert _data(_run(repo))["source_sha256"] == hashlib.sha256(latest.read_bytes()).hexdigest()
-    _replace(old, closed_at=NOW.isoformat())
+    assert load_closeout_context(repo)["session_id"] == latest.stem
+    _replace(markers / old.name, completed_at=(NOW + timedelta(seconds=bump_seconds)).isoformat())
     _rejected(_run(repo), "inconsistent")
+    context = load_closeout_context(repo)
+    assert context["inject"] is False
+    assert context["session_id"] is None
+    assert context["work_summary"] is None
+
+
+@pytest.mark.parametrize("legacy_position", ["older", "latest", "closed_at_tie"])
+def test_only_strictly_older_legacy_completions_are_ignored(repo: Path, legacy_position: str) -> None:
+    old_time = NOW - timedelta(minutes=20)
+    old = _canonical(repo, sid="zzz-old", closed_at=old_time)
+    latest = _canonical(repo, sid="aaa-new")
+    markers = repo / "artifacts/runtime/closeout-completions"
+    _replace(markers / old.name, completed_at=NOW.isoformat())
+    _replace(markers / latest.name, completed_at=(NOW + timedelta(seconds=1)).isoformat())
+
+    legacy = latest if legacy_position == "latest" else old
+    completed_at = NOW + timedelta(seconds=1) if legacy == latest else NOW
+    _completion_marker(repo, legacy, completed_at=completed_at.isoformat())
+    if legacy_position == "closed_at_tie":
+        _replace(legacy, closed_at=NOW.isoformat())
+
+    result = _run(repo)
+    context = load_closeout_context(repo)
+    if legacy_position == "older":
+        assert _data(result)["source_sha256"] == hashlib.sha256(latest.read_bytes()).hexdigest()
+        assert context["inject"] is True
+        assert context["session_id"] == latest.stem
+    else:
+        _rejected(result, "unverified_closeout")
+        assert context["inject"] is False
+        assert context["work_summary"] is None
 
 
 def test_old_canonical_status_does_not_replace_latest_valid_state(repo: Path) -> None:
     old = _canonical(repo, sid="old-session")
+    (repo / "artifacts/runtime/closeout-completions" / old.name).unlink()
     _replace(old, closed_at=(NOW - timedelta(minutes=20)).isoformat(), closeout_status="inconsistent")
     _canonical(repo)
     assert _data(_run(repo))["state"] == "valid"
@@ -926,7 +1067,7 @@ def test_unreadable_canonical_returns_empty_payload(repo: Path, monkeypatch) -> 
     _rejected(_run(repo), "verification_failed")
 
 
-@pytest.mark.parametrize("kind,read_limit", [("canonical", 3), ("active", 2), ("checkpoint", 12)])
+@pytest.mark.parametrize("kind,read_limit", [("canonical", 4), ("active", 2), ("checkpoint", 12)])
 def test_self_cost_counts_delegated_reads_and_never_scans_history(repo: Path, monkeypatch, kind: str, read_limit: int) -> None:
     kwargs = {}
     if kind == "canonical":
