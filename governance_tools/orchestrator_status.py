@@ -774,13 +774,6 @@ def _reconcile_receipt(packet_path, attempt_id):
     return receipt
 
 
-def _reconcile_recovery(operation):
-    requires = ["confirm_no_live_advance", "owner_approved_new_task_packet"]
-    if operation == "test_candidate":
-        return "inspect_worktree", [*requires, "worktree_without_candidate_changes"]
-    return "relaunch_with_new_run_state", requires
-
-
 def reconcile_report(task_packet):
     """Inspect held reservations without changing the packet, state, or receipts."""
     packet_path = Path(task_packet).resolve(strict=True)
@@ -812,11 +805,13 @@ def reconcile_report(task_packet):
             raise ValueError("malformed Run State advance reservation")
         route = routes[key]
         operation = route.get("operation")
-        next_step, requires = _reconcile_recovery(operation)
+        requires = ["confirm_no_live_advance", "owner_approved_new_task_packet"]
+        if operation == "test_candidate":
+            requires.append("worktree_without_candidate_changes")
         reserved.append({**{field: attempt[field] for field in ("stage", "role", "attempt_id", "profile", "reserved_at")},
                          "operation": operation, "receipt": receipt,
                          "dependents_blocked": _downstream(packet["routes"], key),
-                         "next_step": next_step,
+                         "next_step": "inspect_worktree" if operation == "test_candidate" else "relaunch_with_new_run_state",
                          "requires": requires})
     return {"task_id": task_id,
             "packet_matches_ledger": None if ledger is None else hashlib.sha256(payload).hexdigest() == ledger["packet_sha256"],
@@ -1306,75 +1301,97 @@ def inspect_inventory(expected):
 def _handoff_identity(document):
     fields = re.findall(r"^- (worktree|branch|base_commit):[ \t]*(.+?)[ \t]*\r?$",
                         _section_match(document, "identity")[1], re.MULTILINE)
-    if len(fields) != 3 or len(dict(fields)) != 3:
+    if len(fields) != 3 or len(identity := dict(fields)) != 3:
         raise ValueError("missing or duplicate worktree, branch or base in identity")
-    identity = dict(fields)
-    if identity["worktree"].startswith('"'):
-        identity["worktree"] = json.loads(identity["worktree"])
+    worktree = identity["worktree"]
+    identity["worktree"] = json.loads(worktree) if worktree.startswith('"') else worktree
     if not Path(identity["worktree"]).is_absolute() or not TARGET.fullmatch(identity["base_commit"]):
         raise ValueError("identity requires an absolute worktree and an exact base commit")
     return identity
 
 
-def _handoff_receipt(path, task_id, route, item, row, observations):
-    receipt = path.parent / f"dispatch-{item['attempt_id']}.json"
-    item["receipt"] = {"path": receipt.name, "state": "UNKNOWN"}
+def _handoff_git(row):
+    from governance_tools.orchestrator_packet import _git, _git_identity
+
+    controller, worktree = Path(row["packet"]["worktree"]), Path(row["worktree"])
+    base = row["base_commit"]
+    if not worktree.exists():
+        row.update(worktree_exists=False, git_reason="recorded worktree is missing")
+        return
+    head, branch = _git_identity(worktree, None)
+    row.update(worktree_exists=True, head=head, branch=branch, matches_packet=dict(
+        worktree=worktree == controller, branch=branch == row["packet"]["branch"], head_at_base=head == base))
+    controller_head, controller_branch = (head, branch) if worktree == controller else _git_identity(controller, None)
+    common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if worktree != controller and _git(worktree, *common) != _git(controller, *common):
+        raise ValueError("current checkout is unrelated to the Packet controller")
+    row["git_drift"] = (head, controller_head, controller_branch) != (base, base, row["packet"]["branch"])
+    controller_ref = f" (controller {controller_branch} @ {controller_head})" if worktree != controller else ""
+    row["git_reason"] = "HEAD or branch differs from the Packet" + controller_ref if row["git_drift"] else ""
+    try:
+        row["head_descends_from_base"] = head == base or _git(worktree, "merge-base", base, head) == [base]
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise ValueError("Git could not determine ancestry from the Packet base") from error
+        row["head_descends_from_base"] = False
+
+
+def _handoff_receipt(path, item, operation, row, sessions):
+    from governance_tools.orchestrator_delivery import _read_receipt
+
+    receipt = path.with_name(f"dispatch-{item['attempt_id']}.json")
+    bound = "receipt_sha256" in item
+    settled = item["status"] in {"COMPLETED", "FAILED"}
+    item["receipt"] = {"path": receipt.name, "state": UNKNOWN}
     try:
         info = receipt.lstat()
     except FileNotFoundError:
         item["receipt"]["state"] = "absent"
-        if item["status"] not in {"RESERVED", "HOLD"} or "receipt_sha256" in item:
-            raise ValueError(f"{receipt.name} is missing for the recorded outcome")
+        if settled or bound:
+            raise ValueError(f"{receipt.name} is missing for the recorded outcome") from None
         return {}
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or receipt.resolve() != receipt:
+    if not stat.S_ISREG(info.st_mode) or not bound and (info.st_nlink != 1 or receipt.resolve() != receipt):
         raise ValueError(f"{receipt.name} is redirected or linked")
-    raw = receipt.read_bytes()
-    data = json.loads(raw)
-    for key, expected in (("attempt_id", item["attempt_id"]), ("task_id", task_id),
-                          ("stage", item["stage"]), ("role", item["role"])):
-        if data.get(key) != expected:
-            raise ValueError(f"{receipt.name} has a different {key}")
+    if bound:
+        digest = item["receipt_sha256"]
+        data = _read_receipt(receipt, digest)
+    else:
+        raw = receipt.read_bytes()
+        data, digest = json.loads(raw), hashlib.sha256(raw).hexdigest()
+    for field in ("task_id", "attempt_id", "stage", "role"):
+        if data.get(field) != (row["task_id"] if field == "task_id" else item[field]):
+            raise ValueError(f"{receipt.name} has a different {field}")
     legacy = "dispatch" in data and "operation" not in data
-    if not legacy and ("operation" not in data or data["operation"] != route.get("operation")):
+    outcome = (data["dispatch"] or {}).get("status") if legacy else data["status"]
+    ref = receipt.relative_to(row["packet"]["worktree"]).as_posix()
+    if not legacy and data.get("operation") != operation:
         raise ValueError(f"{receipt.name} has a different operation")
-    if (legacy or "worktree" in data) and Path(data["worktree"]) != Path(row["worktree"]):
+    if Path(data["worktree"] if legacy else data.get("worktree", row["worktree"])) != Path(row["worktree"]):
         raise ValueError(f"{receipt.name} belongs to another worktree")
     if data.get("base_commit", data.get("expected_head", row["base_commit"])) != row["base_commit"]:
         raise ValueError(f"{receipt.name} belongs to another base")
-    native = data.get("native", {})
-    session = native.get("session_id")
-    observed = observations.get(item["attempt_id"])
-    if (observed and session != observed["thread_id"]) or (session and session in
-            {row["invocation"]["thread_id"], *(o["thread_id"] for o in observations.values() if o is not observed)}):
+    session = data.get("native", {}).get("session_id")
+    if session != sessions.get(item["attempt_id"], session) or (
+            session is not None and any(other == session and owner != item["attempt_id"] for owner, other in sessions.items())):
         raise ValueError(f"{receipt.name} belongs to another session")
-    digest = hashlib.sha256(raw).hexdigest()
-    outcome = (data["dispatch"] or {}).get("status") if legacy else data["status"]
-    expected_ref = receipt.relative_to(Path(row["packet"]["worktree"]).resolve()).as_posix()
-    if (outcome not in ADVANCE_RESULTS and not (legacy and outcome is None)
-            or item.get("receipt_sha256", digest) != digest
-            or item.get("evidence_ref", expected_ref) != expected_ref
-            or item["status"] in {"COMPLETED", "FAILED"} and outcome not in {item["status"], None}
-            or not legacy and item["status"] in {"COMPLETED", "FAILED"} and "receipt_sha256" not in item):
-        raise ValueError(f"{receipt.name} outcome, reference or digest differs from the Run State")
+    if (item.get("evidence_ref", ref) != ref or (outcome not in ADVANCE_RESULTS and not (legacy and outcome is None))
+            or settled and (outcome not in {item["status"], None} or not legacy and not bound)):
+        raise ValueError(f"{receipt.name} outcome or reference differs from the Run State")
     item["receipt"].update(state="present", sha256=digest, outcome=outcome or UNKNOWN)
     return data
 
 
 def _handoff_row(row, path, now):
     from governance_tools.mission_grant import packet_section, parse_reference
-    from governance_tools.orchestrator_packet import _git, _git_identity
 
     path = Path(path).resolve(strict=True)
     raw = path.read_bytes()
     document = raw.decode("utf-8")
     task, packet = _packet(document)
-    if task != row["task_id"]:
-        raise ValueError(f"Task Packet identifies {task}")
     identity = _handoff_identity(document)
+    controller = Path(identity["worktree"])
     row.update(packet=identity, packet_sha256=hashlib.sha256(raw).hexdigest(),
-               roles=sorted({route["role"] for route in packet["routes"]}), base_commit=identity["base_commit"])
-    if section := packet_section(document):
-        row.update(mission=parse_reference(section))
+               base_commit=identity["base_commit"], worktree=str(controller))
     state_path = path.parent.joinpath(*_relative_parts(packet["run_state"]))
     if state_path == path or state_path.resolve(strict=True) != state_path or state_path.stat().st_nlink != 1:
         raise ValueError("invalid linked Run State path")
@@ -1382,161 +1399,145 @@ def _handoff_row(row, path, now):
     state_document = source.decode("utf-8")
     state = _json_block(_section_match(state_document, "routing observations")[1])
     ledger = state.get("advance", {})
-    if "advance" in state and (not isinstance(ledger, dict) or not ledger):
-        raise ValueError("malformed Run State advance ledger")
-    row.update(invocation=state["main"], packet_matches_ledger=(
-        ledger["packet_sha256"] == row["packet_sha256"] if ledger else UNKNOWN))
+    recorded = ledger.get("attempts", [])
+    if not isinstance(recorded, list):
+        raise ValueError("Run State attempts must be a list")
+    attempts = row["attempts"] = [dict(item) for item in recorded if isinstance(item, dict)]
+    row.update(invocation=state.get("main", UNKNOWN),
+               packet_matches_ledger=ledger.get("packet_sha256") == row["packet_sha256"] if ledger else UNKNOWN)
+    if task != row["task_id"]:
+        raise ValueError(f"Task Packet identifies {task}")
     authority = ledger.get("authority") or {}
-    if ledger.get("attempts") and not {"worktree", "head"} <= authority.keys():
-        raise ValueError("recorded attempts lack a worktree and HEAD binding")
-    packet_tree = Path(identity["worktree"]).resolve(strict=True)
-    worktree = Path(authority.get("worktree", packet_tree))
-    row["worktree"] = str(worktree)
-    packet_head, packet_branch = _git_identity(packet_tree, None)
-    head, branch = (packet_head, packet_branch) if worktree == packet_tree else _git_identity(worktree, None)
-    row.update(head=head, branch=branch, matches_packet={
-        "worktree": worktree == packet_tree, "branch": branch == identity["branch"],
-        "head_at_base": head == identity["base_commit"],
-    })
-    bound_controller = Path(authority.get("controller", worktree))
-    if (bound_controller != packet_tree or not path.is_relative_to(packet_tree)
-            or re.search(r"^## identity\s*$", state_document, re.MULTILINE)
-            and _handoff_identity(state_document) != identity):
-        raise ValueError("Packet, Run State or dispatch authority names another worktree or identity")
-    if worktree != packet_tree and _git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir") != _git(
-            packet_tree, "rev-parse", "--path-format=absolute", "--git-common-dir"):
-        raise ValueError("dispatch authority names an unrelated Git worktree")
-    if (head != identity["base_commit"] or packet_head != head or packet_branch != identity["branch"]
-            or authority.get("head", head) != head):
-        raise ValueError("Git branch, current HEAD or dispatch base differs from the Packet")
+    worktree = Path(authority.get("worktree", controller))
+    if (not path.is_relative_to(controller) or Path(authority.get("controller", worktree)) != controller
+            or not worktree.is_absolute() or ".." in worktree.parts
+            or recorded and (authority.get("head") != identity["base_commit"] or "worktree" not in authority)
+            or re.search(r"^## identity\s*$", state_document, re.MULTILINE) and _handoff_identity(state_document) != identity):
+        raise ValueError("Packet, Run State or dispatch authority names another worktree or base/branch identity")
+    row.update(worktree=str(worktree), roles=sorted({route["role"] for route in packet["routes"]}))
+    row["mission"] = parse_reference(section) if (section := packet_section(document)) else UNKNOWN
     routes = {_route_key(route): route for route in packet["routes"]}
     dependencies = _dependencies([{"write_paths": [], **route} for route in packet["routes"]])
-    evaluated, by_route = _checked_advance(state, task, packet, row["packet_sha256"], dependencies, ledger.get("authority"))
-    attempts = [dict(item) for item in by_route.values()]
-    row["attempts"] = attempts
-    observations = {item["dispatch_id"]: item for item in state.get("dispatches", [])}
+    evaluated, _ = _checked_advance(state, task, packet, row["packet_sha256"], dependencies, ledger.get("authority"))
+    review = evaluated["review"]
+    decision = review.get("decision")
     observed = {item["dispatch_id"]: item for item in evaluated["dispatches"]}
+    observations = {item["dispatch_id"]: item for item in state.get("dispatches", [])}
     if observations.keys() - {item["attempt_id"] for item in attempts}:
         raise ValueError("Run State has dispatch observations without bound attempts")
-    receipts, reservations, settlements = {}, [], []
-    cutoff = _timestamp(state["as_of"])
+    sessions = {None: state["main"]["thread_id"], **{key: item["thread_id"] for key, item in observed.items()}}
+    reservations, settlements, pending = [], [], []
+    start, cutoff = _timestamp(state["main"]["started_at"]), _timestamp(state["as_of"])
     for item in attempts:
-        key = _route_key(item)
+        key, attempt_id = _route_key(item), item["attempt_id"]
+        operation = routes[key].get("operation")
         reserved = _timestamp(item["reserved_at"])
-        finished = _timestamp(item["finished_at"]) if item["status"] != "RESERVED" else None
-        if not _timestamp(state["main"]["started_at"]) <= reserved <= (finished or reserved) <= cutoff:
+        finished = _timestamp(item["finished_at"]) if "finished_at" in item else None
+        if (item["status"] == "RESERVED") != (finished is None) or not (
+                start <= reserved <= (finished or reserved) <= cutoff):
             raise ValueError("Run State has inconsistent reservation or settlement timestamps")
-        if (finished is None) != ("finished_at" not in item):
-            raise ValueError("reserved attempt already has a settlement timestamp")
-        if result := observed.get(item["attempt_id"]):
-            native = observations[item["attempt_id"]]
-            if (finished is None or _route_key(result) != key or not result["result_received"]
+        if result := observed.get(attempt_id):
+            native = observations[attempt_id]
+            if (not finished or _route_key(result) != key or not result["result_received"]
                     or not reserved <= _timestamp(native["started_at"]) <= _timestamp(native["result"]["observed_at"]) <= finished):
                 raise ValueError("carrier observation conflicts with its reservation or settlement")
         reservations.append(reserved)
-        if finished is not None:
+        if finished:
             settlements.append(finished)
         else:
-            step, requires = _reconcile_recovery(routes[key].get("operation"))
-            item.update(finished_at=UNKNOWN, next_step=step, requires=requires,
-                        dependents_blocked=_downstream(packet["routes"], key))
-        receipts[key] = _handoff_receipt(path, task, routes[key], item, row, observations)
-    review = evaluated["review"]
-    decision = review.get("decision")
-    for item in attempts:
-        key = _route_key(item)
-        target = receipts[key].get("candidate_sha256")
-        frozen = item.get("review_candidate")
-        if frozen and (target != frozen["target"] or frozen["evidence_refs"] != [item["evidence_ref"]]):
+            item.update(finished_at=UNKNOWN, dependents_blocked=_downstream(packet["routes"], key))
+            pending.append(item)
+        data = _handoff_receipt(path, item, operation, row, sessions)
+        target = data.get("candidate_sha256")
+        if "review_candidate" in item and (
+                target is None or item["review_candidate"] != {"target": target, "evidence_refs": [item["evidence_ref"]]}):
             raise ValueError("frozen patch candidate differs from its test receipt")
         if target is not None:
-            if routes[key].get("operation") != "test_candidate" or not SHA256.fullmatch(target):
+            if operation != "test_candidate" or not SHA256.fullmatch(target):
                 raise ValueError("test receipt has an invalid patch candidate digest")
             row["candidate"] = {"kind": "uncommitted patch", "sha256": target,
                                 "evidence_ref": item.get("evidence_ref", item["receipt"]["path"])}
+        if review.get("evidence_ref") == item.get("evidence_ref", "") + "#/native/review":
+            verdict, native_result = data["native"]["review"], observations[attempt_id]["result"]
+            if (any(verdict[field] != native_result[field] for field in ("target", "verdict", "inspected_evidence_refs"))
+                    or item.get("review_decision") != decision):
+                raise ValueError("review receipt differs from the recorded non-author review")
+            row["review"] = review
+    if decision and ("review" not in row or row["candidate"] == UNKNOWN or row["candidate"]["sha256"] != review["target"]):
+        raise ValueError("recorded non-author review lacks a matching receipt or frozen patch")
     if not decision and any("review_decision" in item for item in attempts):
         raise ValueError("recorded verdict lacks a qualifying non-author review")
-    if decision:
-        item, = (item for item in attempts if item.get("evidence_ref", "") + "#/native/review" == review["evidence_ref"])
-        verdict = receipts[_route_key(item)]["native"]["review"]
-        if (item.get("review_decision") != decision or verdict["target"] != review["target"]
-                or REVIEW_DECISIONS.get(verdict["verdict"].casefold()) != decision
-                or verdict["inspected_evidence_refs"] != observations[item["attempt_id"]]["result"]["inspected_evidence_refs"]
-                or not isinstance(row["candidate"], dict) or row["candidate"]["sha256"] != review["target"]):
-            raise ValueError("review receipt differs from the recorded non-author review or frozen patch")
     batch, _ = _batch_progress(packet, state, evaluated, path)
     if path.read_bytes() != raw or state_path.read_bytes() != source:
         raise ValueError("Packet or Run State changed during handover read")
-    pending = [item for item in attempts if item["status"] == "RESERVED"]
-    held = [item["reason"] for item in attempts if item["status"] == "HOLD"]
-    last = max(settlements, default=None)
-    if last is not None:
-        if last > now:
-            raise ValueError("last settlement is later than the observation clock")
-        row["last_settled_at"] = last.isoformat()
-        if not pending and max(reservations) < last:
-            row["time_without_a_recorded_start_seconds"] = int((now - last).total_seconds())
+    if last := max(settlements, default=None):
+        elapsed = int((now - last).total_seconds()) if not pending and max(reservations) < last <= now else UNKNOWN
+        row.update(last_settled_at=last.isoformat(), time_without_a_recorded_start_seconds=elapsed)
+    reasons = ([item["reason"] for item in attempts if item.get("reason")] if attempts
+               else [item["reason"] for item in evaluated["routes"] if "reason" in item])
+    row["reason"] = " | ".join(reasons)
     if pending:
-        row["reason"] = " | ".join([*(f"{item['stage']} receipt {item['receipt']['state']}" for item in pending), *held])
-        return ("reserved with receipt present" if all(item["receipt"]["state"] == "present" for item in pending)
-                else "reserved with receipt absent"), "reconcile existing reservations", "confirm no live advance before recovery"
-    if held:
-        row["reason"] = " | ".join(held)
+        receipt_state = "present" if all(item["receipt"]["state"] == "present" for item in pending) else "absent"
+        detail = "finished, result not yet recorded" if receipt_state == "present" else "liveness UNKNOWN"
+        row["reason"] = " | ".join([detail, *(f"{item['stage']} receipt {item['receipt']['state']}" for item in pending), *reasons])
+        return f"reserved with receipt {receipt_state}", "reconcile existing reservations", "confirm no live advance before recovery"
+    if any(item["status"] == "HOLD" for item in attempts):
         return "held", "resolve recorded hold", "owner decision or reconcile"
+    repair = decision == "CHANGES_REQUESTED" or any(item.get("failure_kind") for item in attempts)
     if decision == "ACCEPT_FOR_COMMIT" and batch == "COMPLETED":
         return "accepted by a non-author review", "consider accepting a Git checkpoint", "separate Git evidence and owner decision"
-    if decision == "CHANGES_REQUESTED" or any(item.get("failure_kind") for item in attempts):
-        if batch == "READY":
-            return "needs repair", "consider the declared repair route", "fresh WIP observation and applicable grant"
-        return "needs repair", "resolve repair prerequisites", "owner decision or reconcile"
+    status = "needs repair" if repair else "settled" if attempts else "not started"
     if batch == "READY":
-        return ("settled" if attempts else "not started"), "consider next route", "fresh WIP observation and applicable grant"
-    if not attempts:
-        row["reason"] = " | ".join(item["reason"] for item in evaluated["routes"] if "reason" in item)
-        return "not started", "resolve routing prerequisites", "owner decision or reconcile"
-    return "settled", "read recorded outcomes", "owner decision for further work"
+        action = "consider the declared repair route" if repair else "consider next route"
+        return status, action, "fresh WIP observation and applicable grant"
+    if repair or not attempts:
+        return status, "resolve recorded prerequisites", "owner decision or reconcile"
+    return status, "read recorded outcomes", "owner decision for further work"
 
 
 def handoff_inventory(expected, *, now=None):
     now = now or datetime.now(timezone.utc)
     for task_id, path in expected.items():
-        row = dict.fromkeys(("roles", "worktree", "branch", "base_commit", "head", "matches_packet",
-                             "mission", "invocation", "candidate", "accepted_git_checkpoint",
-                             "last_settled_at", "time_without_a_recorded_start_seconds", "liveness"), UNKNOWN)
-        row.update(task_id=task_id, task_packet=path, attempts=[], reason="", do_not_repeat="recorded attempts")
+        row = dict.fromkeys(
+            ("roles worktree branch base_commit head matches_packet mission invocation candidate accepted_git_checkpoint "
+             "last_settled_at liveness time_without_a_recorded_start_seconds worktree_exists head_descends_from_base git_drift").split(), UNKNOWN)
+        row.update(task_id=task_id, task_packet=path, attempts=[], reason="", do_not_repeat="recorded attempts",
+                   git_reason="recorded Git identity unavailable")
         try:
             if path is None:
                 raise ValueError("no Task Packet assigned")
             status, action, needs = _handoff_row(row, path, now)
-        except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError, subprocess.SubprocessError) as error:
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError) as error:
             row["reason"] = str(error)
             status, action, needs = UNKNOWN, "resolve missing or conflicting evidence", "reconcile or owner decision"
+        if "packet" in row:
+            try:
+                _handoff_git(row)
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                row["git_reason"] = str(error)
+        if row["git_drift"] is not False or status == UNKNOWN:
+            row["do_not_repeat"] += " or start a route from this Packet"
+            if status == "accepted by a non-author review" and row["head"] != UNKNOWN:
+                action, needs = "compare the present commit with the accepted candidate", "separate Git evidence"
+            elif status in {"not started", "settled", "needs repair", "accepted by a non-author review"}:
+                action, needs = "resolve current Git state", "fresh Packet and authorization before any new start"
         yield dict(row, state=status, next_action=action, requires=needs)
 
 
 def _handoff_output(rows, plain):
     notice = "This view grants no authority."
     if not plain:
-        print(json.dumps({"notice": notice, "tasks": rows, "unknown_reasons": {
-            "liveness": "Run State has no durable process liveness observation",
-            "finished_at": "the reservation has no recorded settlement time",
-            "candidate": "no matching test receipt identifies an integrated patch",
-            "accepted_git_checkpoint": "no separate Git acceptance evidence is bound to this view",
-        }}, indent=2))
+        print(json.dumps({"notice": notice, "tasks": rows}, indent=2))
         return
-    print(notice + " Preserve recorded attempts.")
-    for row in rows[:23]:
-        gap = row["time_without_a_recorded_start_seconds"]
-        detail = row["reason"]
-        if row["state"].startswith("reserved"):
-            status = "finished, result not yet recorded" if row["state"].endswith("present") else "liveness UNKNOWN"
-            detail = f"{status} | {detail}"
-        timing = f" | time without a recorded start: {gap}s" if isinstance(gap, int) else ""
-        line = f"{row['task_id']} | {row['state']} | {detail + ' | ' if detail else ''}{row['next_action']} ({row['requires']}){timing}"
+    print(notice)
+    for row in rows:
+        count = len(row["attempts"])
+        recorded = f"{row['state']} ({count} attempt{'s' if count != 1 else ''})"
+        reason = f" | {row['reason']}" if row["reason"] else ""
+        drift = row["git_reason"] or "matches recorded base and controller branch"
+        line = (f"{row['task_id']} | recorded: {recorded}{reason} | Git: {row['branch']} @ {row['head']} ({drift})"
+                f" | next: {row['next_action']} ({row['requires']}) | do not repeat: {row['do_not_repeat']}")
         print(" ".join(line.splitlines()))
-    if len(rows) > 23:
-        print(f"{len(rows) - 23} more tasks in JSON.")
-
 
 def _read_native_events(path, approved_digest, provenance):
     if path is None:

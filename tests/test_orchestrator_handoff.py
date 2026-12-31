@@ -13,7 +13,6 @@ from governance_tools.orchestrator_status import handoff_inventory, main
 START = "2026-12-30T00:00:00Z"
 FINISH = "2026-12-30T00:01:00Z"
 NOW = datetime(2026, 12, 30, 0, 19, 15, tzinfo=timezone.utc)
-PATCH = "b" * 64
 
 
 def git(repo, *args):
@@ -89,15 +88,24 @@ class Run:
         return next(handoff_inventory({self.task: str(self.packet)}, now=NOW))
 
 
-@pytest.fixture(scope="module")
-def checkout(tmp_path_factory):
-    root = tmp_path_factory.mktemp("handoff")
+def commit(repo, message):
+    git(repo, "add", "tracked")
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def snapshot(*roots):
+    return {p: p.read_bytes() for root in roots for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.fixture
+def checkout(tmp_path):
+    root = tmp_path
     repo = root / "repo"
     repo.mkdir()
     git(repo, "init", "-b", "controller")
     (repo / "tracked").write_text("base\n", encoding="utf-8")
-    git(repo, "add", "tracked")
-    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "test base")
+    commit(repo, "test base")
     worker = root / "worker"
     git(repo, "worktree", "add", "-b", "worker", str(worker))
     return repo.resolve(), worker.resolve()
@@ -123,10 +131,7 @@ def test_handoff_reports_absent_and_published_receipts_without_writing(checkout,
 
     (worker / "tracked").write_text("candidate\n", encoding="utf-8")
 
-    def snapshot():
-        return {p: p.read_bytes() for root in (repo, worker) for p in root.rglob("*") if p.is_file()}
-
-    before = snapshot()
+    before = snapshot(repo, worker)
     args = ["--handoff", "--unit", f"reserved={run.packet}"]
     assert main(args) == 0
     report = json.loads(capsys.readouterr().out)
@@ -140,7 +145,7 @@ def test_handoff_reports_absent_and_published_receipts_without_writing(checkout,
     cmd = [sys.executable, "-m", "governance_tools.orchestrator_status", *args]
     assert json.loads(subprocess.check_output(cmd, text=True)) == report
     assert "finished, result not yet recorded" in subprocess.check_output([*cmd, "--text"], text=True)
-    assert snapshot() == before
+    assert snapshot(repo, worker) == before
 
 
 def test_handoff_keeps_unstarted_and_held_units_visible_when_one_is_unknown(checkout, capsys):
@@ -158,7 +163,9 @@ def test_handoff_keeps_unstarted_and_held_units_visible_when_one_is_unknown(chec
     extra = [argument for i in range(30) for argument in ("--unit", f"extra{i}")]
     assert main([*args, "--text", *extra]) == 2
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 25 and lines[-1] == "10 more tasks in JSON."
+    assert len(lines) == 34 and lines[-1].startswith("extra29 | recorded: UNKNOWN")
+    assert "no Task Packet assigned" in lines[2]
+    assert "owner chose to pause" in lines[3]
 
 
 def test_handoff_reports_settlement_gap_until_new_reservation(checkout):
@@ -179,17 +186,18 @@ def test_handoff_reports_settlement_gap_until_new_reservation(checkout):
     ("attempt", "different attempt_id"), ("packet", "different approved packet"),
     ("session", "different approved packet or invocation"), ("worker_session", "another session"),
     ("receipt_tree", "another worktree"), ("ledger_tree", "another worktree"),
-    ("digest", "digest differs"), ("malformed", "Expecting property name"), ("timestamp", "timezone"),
-    ("branch", "Git branch"), ("missing_receipt", "missing for the recorded outcome"),
+    ("digest", "receipt bytes differ"), ("malformed", "Expecting property name"), ("timestamp", "timezone"),
+    ("missing_receipt", "missing for the recorded outcome"),
 ])
-def test_handoff_rejects_stale_or_conflicting_sources(checkout, change, reason):
+def test_handoff_rejects_conflicting_sources_but_keeps_attempts(checkout, capsys, change, reason):
     repo, worker = checkout
-    run = Run(repo, f"bad-{change}", [route("check")])
+    run = Run(repo, f"bad-{change}", [route("check"), route("later")])
     settled = change in {"digest", "missing_receipt"}
     attempt = run.attempt(0, "COMPLETED" if settled else "RESERVED")
     fields = {"attempt": {"attempt_id": "f" * 32}, "receipt_tree": {"worktree": str(worker)},
               "worker_session": {"native": {"session_id": run.state["main"]["thread_id"]}}}
     receipt = run.receipt(attempt, **fields.get(change, {}))
+    later = run.attempt(1, "RESERVED")
     if change == "packet":
         run.packet.write_bytes(run.packet.read_bytes() + b"\n")
     elif change == "session":
@@ -202,49 +210,109 @@ def test_handoff_rejects_stale_or_conflicting_sources(checkout, change, reason):
         receipt.write_bytes(receipt.read_bytes() + b"\n")
     elif change == "timestamp":
         attempt["reserved_at"] = "2026-12-30T00:00:00"
-    elif change == "branch":
-        run.identity = run.identity.replace("- branch: controller", "- branch: wrong")
-        run.packet.write_bytes(run.packet.read_bytes().replace(b"- branch: controller", b"- branch: wrong"))
     elif change == "missing_receipt":
         receipt.unlink()
     run.save()
+    git(repo, "branch", "-m", "moved")
     row = run.read()
-    assert row["state"] == "UNKNOWN" and reason in row["reason"]
+    assert row["state"] == "UNKNOWN" and reason in row["reason"] and row["git_drift"] is True
+    assert [item["attempt_id"] for item in row["attempts"]] == [attempt["attempt_id"], later["attempt_id"]]
     if change == "packet":
         assert row["packet_matches_ledger"] is False
-    if change == "branch":
+    assert main(["--handoff", "--text", "--unit", f"{run.task}={run.packet}"]) == 2
+    line = capsys.readouterr().out.splitlines()[1]
+    assert f"recorded: UNKNOWN (2 attempts) | " in line and reason in line and "Git: moved @" in line
+
+
+@pytest.mark.parametrize("change", ["rename", "switch", "remove"])
+def test_handoff_preserves_reservations_when_git_changes(checkout, capsys, change):
+    repo, worker = checkout
+    original_head = git(repo, "rev-parse", "HEAD")
+    if change == "switch":
+        (repo / "tracked").write_text("new base\n", encoding="utf-8")
+        commit(repo, "new base")
+    run = Run(repo, "pending", [route("check"), route("later")], worker if change == "remove" else repo)
+    run.attempt(0, "HOLD", reason="owner chose to pause")
+    run.attempt(1, "RESERVED")
+    if change == "rename":
+        git(repo, "branch", "-m", "renamed")
+    elif change == "switch":
+        git(repo, "switch", "-c", "older", original_head)
+    else:
+        git(repo, "worktree", "remove", str(worker))
+    row = run.read()
+    assert row["state"] == "reserved with receipt absent"
+    assert [item["status"] for item in row["attempts"]] == ["HOLD", "RESERVED"]
+    assert "owner chose to pause" in row["reason"]
+    assert row["next_action"] == "reconcile existing reservations"
+    assert "start a route from this Packet" in row["do_not_repeat"]
+    if change == "remove":
+        assert row["worktree_exists"] is False
+        assert row["head"] == row["branch"] == row["head_descends_from_base"] == row["git_drift"] == "UNKNOWN"
+        assert "recorded worktree is missing" in row["git_reason"]
+    else:
+        assert row["worktree_exists"] and row["git_drift"] is True
         assert row["matches_packet"]["branch"] is False
+        assert row["branch"] == ("renamed" if change == "rename" else "older")
+        assert row["head_descends_from_base"] is (change == "rename")
+        assert row["head"] == original_head
+    assert main(["--handoff", "--text", "--unit", f"{run.task}={run.packet}"]) == 0
+    line = capsys.readouterr().out.splitlines()[1]
+    assert "recorded: reserved with receipt absent (2 attempts)" in line
+    assert row["git_reason"] in line and "next: reconcile existing reservations" in line
+    assert "do not repeat: recorded attempts or start a route from this Packet" in line
 
 
-@pytest.mark.parametrize(("verdict", "expected"), [("ACCEPT", "accepted by a non-author review"),
-                                                   ("CHANGES_REQUESTED", "needs repair")])
-def test_handoff_binds_review_to_patch_and_keeps_checkpoint_unknown(checkout, verdict, expected):
-    repo, _ = checkout
+@pytest.mark.parametrize(("verdict", "committed", "expected"), [
+    ("ACCEPT", False, "accepted by a non-author review"),
+    ("ACCEPT", True, "accepted by a non-author review"),
+    ("CHANGES_REQUESTED", False, "needs repair"),
+])
+def test_handoff_binds_review_to_patch_and_keeps_checkpoint_unknown(checkout, capsys, verdict, committed, expected):
+    repo, worker = checkout
     test = route("test", "test_candidate")
     review = route("review", "review_candidate", role="reviewer", parent="test")
     review["freeze_from"] = {"stage": "test", "role": "worker"}
     correction = route("correction", "implement_patch", parent="review")
     correction["depends_on"] = [correction["depends_on"][0] | {"role": "reviewer"}]
     correction["repair_for"] = correction["depends_on"][0]
-    run = Run(repo, f"review-{verdict}", [test, review, correction])
+    run = Run(repo, f"review-{verdict}", [test, review, correction], worker)
+    (worker / "tracked").write_text("reviewed candidate\n", encoding="utf-8")
+    patch = hashlib.sha256(git(worker, "diff", "--binary").encode("utf-8")).hexdigest()
     test_attempt = run.attempt(0, "COMPLETED")
-    run.receipt(test_attempt, candidate_sha256=PATCH)
+    run.receipt(test_attempt, candidate_sha256=patch)
     refs = [test_attempt["evidence_ref"]]
-    test_attempt["review_candidate"] = {"target": PATCH, "evidence_refs": refs}
+    test_attempt["review_candidate"] = {"target": patch, "evidence_refs": refs}
     item = run.attempt(1, "COMPLETED", review_decision="ACCEPT_FOR_COMMIT" if verdict == "ACCEPT" else verdict)
-    result = {"target": PATCH, "verdict": verdict, "inspected_evidence_refs": refs}
+    result = {"target": patch, "verdict": verdict, "inspected_evidence_refs": refs}
     run.receipt(item, status=item["status"], native={"session_id": "other", "review": result})
     event = {"dispatch_id": item["attempt_id"], "parent_id": "controller-session", "observed_at": FINISH}
     run.state["dispatches"] = [{**event, "role": "reviewer", "stage": "review", "thread_id": "other",
-                               "started_at": START, "fresh_context": True, "target": PATCH,
+                               "started_at": START, "fresh_context": True, "target": patch,
                                "ack": {**event, "thread_id": "other", "evidence_ref": "native acknowledgement"},
                                "result": {**event, **result, "source_thread_id": "other",
                                           "evidence_ref": item["evidence_ref"] + "#/native/review"}}]
     run.save()
+    before_commit = run.read()
+    assert before_commit["state"] == expected
+    head = commit(worker, "accepted candidate") if committed else run.head
+    before_view = snapshot(repo, worker)
     row = run.read()
     assert row["state"] == expected, row
-    assert row["candidate"] == {"kind": "uncommitted patch", "sha256": PATCH, "evidence_ref": refs[0]}
+    assert before_commit["git_drift"] is False
+    assert row["candidate"] == {"kind": "uncommitted patch", "sha256": patch, "evidence_ref": refs[0]}
+    assert row["attempts"] == before_commit["attempts"]
+    assert row["review"] == before_commit["review"]
     assert row["accepted_git_checkpoint"] == "UNKNOWN"
+    assert row["head"] == head and row["head_descends_from_base"] is True
+    assert row["git_drift"] is committed
+    if committed:
+        assert row["next_action"] == "compare the present commit with the accepted candidate"
+        assert main(["--handoff", "--text", "--unit", f"{run.task}={run.packet}"]) == 0
+        line = capsys.readouterr().out.splitlines()[1]
+        assert "recorded: accepted by a non-author review (2 attempts)" in line and head in line
+        assert row["next_action"] in line and "start a route from this Packet" in line
+    assert snapshot(repo, worker) == before_view
     run.state["dispatches"][0]["fresh_context"] = False
     run.save()
     assert run.read()["state"] == "UNKNOWN"
