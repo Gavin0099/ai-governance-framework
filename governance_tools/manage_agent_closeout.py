@@ -454,8 +454,8 @@ class ClaudeAdapter(AgentAdapter):
     Claude Code (claude.ai/code, VS Code extension, CLI).
 
     Integration surface: .claude/settings.json or ~/.claude/settings.json
-    Hook events: SessionStart, SessionEnd, PreToolUse and, where supported,
-    PostToolBatch.
+    Hook events: SessionStart, SessionEnd, PreToolUse and either PostToolBatch
+    or PostToolUse, depending on the host.
 
     Claude Code's Stop fires every time Claude finishes a response, not at
     session end, so governance no longer closes out on Stop (a legacy
@@ -469,8 +469,9 @@ class ClaudeAdapter(AgentAdapter):
     RECOVERY_SCRIPT = "runtime_hooks/adapters/claude_code/compact_recovery_guard.py"
     RECOVERY_EVENTS = ("PreToolUse", "PostToolBatch")
     BATCH_EVENT = "PostToolBatch"
+    SINGLE_EVENT = "PostToolUse"
     SESSION_END_TIMEOUT = 5
-    MANAGED_EVENTS = ("SessionStart", "SessionEnd", *RECOVERY_EVENTS, "Stop")
+    MANAGED_EVENTS = ("SessionStart", "SessionEnd", *RECOVERY_EVENTS, SINGLE_EVENT, "Stop")
 
     @property
     def agent_id(self) -> str:
@@ -517,7 +518,7 @@ class ClaudeAdapter(AgentAdapter):
 
     @classmethod
     def _expected_hooks(cls, project_root: Path, framework_root: Path, *,
-                        batch_supported: bool = True) -> dict[str, dict[str, Any]]:
+                        completion_event: str = BATCH_EVENT) -> dict[str, dict[str, Any]]:
         recovery = {
             "type": "command", "timeout": 5,
             "command": cls._command(project_root, framework_root),
@@ -529,12 +530,12 @@ class ClaudeAdapter(AgentAdapter):
             "SessionEnd": {"type": "command",
                            "command": cls._command(project_root, framework_root, "session_end"),
                            "timeout": cls.SESSION_END_TIMEOUT},
-            **{event: recovery for event in cls.RECOVERY_EVENTS
-               if batch_supported or event != cls.BATCH_EVENT},
+            "PreToolUse": recovery,
+            completion_event: recovery,
         }
 
     @classmethod
-    def _batch_limitation(cls) -> str:
+    def _completion_binding(cls) -> tuple[str | None, str]:
         from governance_tools.hook_host_probe import parse_version, probe_host
 
         host = probe_host("claude")
@@ -545,9 +546,11 @@ class ClaudeAdapter(AgentAdapter):
         # Keep the existing layout for offline installs and other versions
         # unless a host probe can positively identify an unsupported event.
         if (parsed and parsed[0] == (2, 1, 55)) or (events is not None and cls.BATCH_EVENT not in events):
-            return (f" PostToolBatch unavailable on Claude Code {version or '(version unknown)'}. "
-                    "PreToolUse alone cannot confirm compact recovery rereads.")
-        return ""
+            unavailable = f" PostToolBatch unavailable on Claude Code {version or '(version unknown)'}."
+            if events is not None and cls.SINGLE_EVENT not in events:
+                return None, unavailable + " PostToolUse is also unavailable."
+            return cls.SINGLE_EVENT, unavailable + " PostToolUse tracks compact recovery rereads."
+        return cls.BATCH_EVENT, ""
 
     @classmethod
     def _is_governance_hook(cls, hook: Any) -> bool:
@@ -580,8 +583,8 @@ class ClaudeAdapter(AgentAdapter):
                 or target.endswith("/" + cls.RECOVERY_SCRIPT))
 
     def _binding_state(self, project_root: Path, framework_root: Path, *,
-                       batch_supported: bool) -> tuple[str, str | None]:
-        expected = self._expected_hooks(project_root, framework_root, batch_supported=batch_supported)
+                       completion_event: str) -> tuple[str, str | None]:
+        expected = self._expected_hooks(project_root, framework_root, completion_event=completion_event)
         found: dict[str, list[tuple[bool, str]]] = {event: [] for event in self.MANAGED_EVENTS}
         unsupported_batch_loc: str | None = None
         for path in (project_root / ".claude/settings.json",
@@ -593,7 +596,7 @@ class ClaudeAdapter(AgentAdapter):
                 raise _ClaudeSettingsReadError(path, exc) from exc
             if not isinstance(hooks, dict):
                 continue
-            if not batch_supported and self.BATCH_EVENT in hooks and unsupported_batch_loc is None:
+            if completion_event != self.BATCH_EVENT and self.BATCH_EVENT in hooks and unsupported_batch_loc is None:
                 unsupported_batch_loc = str(path)
             for event in self.MANAGED_EVENTS:
                 for group in hooks.get(event, []) if isinstance(hooks.get(event), list) else []:
@@ -607,15 +610,17 @@ class ClaudeAdapter(AgentAdapter):
                                    and hook.get("command") == want["command"]
                                    and "args" not in hook
                                    and hook.get("timeout") == want.get("timeout")
-                                   and (event not in self.RECOVERY_EVENTS or "onFailure" not in hook)
+                                   and (event not in ("PreToolUse", completion_event) or "onFailure" not in hook)
                                    and not hook.get("async", False)
                                    and not hook.get("asyncRewake", False)
                                    and not hook.get("if") and not group.get("matcher"))
                         found[event].append((current, str(path)))
         if unsupported_batch_loc is not None:
             return "STALE_OR_WRONG_BINDING", unsupported_batch_loc
-        complete = (not found["Stop"] and all(
-            len(found[event]) == 1 and found[event][0][0] for event in expected))
+        complete = all(
+            entries == [] if event not in expected else len(entries) == 1 and entries[0][0]
+            for event, entries in found.items()
+        )
         if complete:
             return "CORRECTLY_INSTALLED", found["SessionStart"][0][1]
         for event in self.MANAGED_EVENTS:
@@ -624,8 +629,10 @@ class ClaudeAdapter(AgentAdapter):
         return "NOT_INSTALLED", None
 
     def _find_installed(self, project_root: Path, framework_root: Path) -> tuple[bool, str | None]:
-        state, location = self._binding_state(project_root, framework_root,
-                                              batch_supported=not self._batch_limitation())
+        completion_event, _ = self._completion_binding()
+        if completion_event is None:
+            return False, None
+        state, location = self._binding_state(project_root, framework_root, completion_event=completion_event)
         return state == "CORRECTLY_INSTALLED", location
 
     @classmethod
@@ -682,8 +689,11 @@ class ClaudeAdapter(AgentAdapter):
         from governance_tools.hook_installer import install_claude_instructions
         from governance_tools.hook_install_validator import is_self_hosted_framework
 
-        limitation = self._batch_limitation()
+        completion_event, limitation = self._completion_binding()
         settings_path = project_root / ".claude/settings.json"
+        if completion_event is None:
+            return {"status": "blocked", "location": str(settings_path),
+                    "message": "Compact recovery needs a supported read completion hook." + limitation}
         path = settings_path
         try:
             data = self._read_settings_for_install(settings_path)
@@ -696,7 +706,7 @@ class ClaudeAdapter(AgentAdapter):
         except (OSError, ValueError, RecursionError) as exc:
             return {"status": "blocked", "location": str(path),
                     "message": f"Unable to safely read Claude settings; not modified: {exc}"}
-        state, loc = self._binding_state(project_root, framework_root, batch_supported=not limitation)
+        state, loc = self._binding_state(project_root, framework_root, completion_event=completion_event)
         if state != "CORRECTLY_INSTALLED":
             for path in (project_root / ".claude/settings.local.json",
                          Path.home() / ".claude/settings.json"):
@@ -742,7 +752,7 @@ class ClaudeAdapter(AgentAdapter):
                     "message": "Governance lifecycle and compact recovery hooks match the requested binding."
                                + limitation + guidance + _readiness_note(readiness)}
         for event, hook in self._expected_hooks(project_root, framework_root,
-                                                 batch_supported=not limitation).items():
+                                                 completion_event=completion_event).items():
             hooks.setdefault(event, []).append({"hooks": [hook]})
         _write_json(settings_path, data)
         return {"status": "installed", "previous_binding_state": state,
@@ -752,15 +762,19 @@ class ClaudeAdapter(AgentAdapter):
                             + limitation + guidance + _readiness_note(readiness))}
 
     def verify(self, project_root: Path, framework_root: Path) -> dict[str, Any]:
-        limitation = self._batch_limitation()
+        completion_event, limitation = self._completion_binding()
+        readiness = closeout_execution_readiness(project_root, framework_root, self_hosted_supported=True)
+        if completion_event is None:
+            return {"installed": False, "manual_only": False, "status": "blocked",
+                    "binding_state": "UNSUPPORTED_EVENTS", "location": None, "closeout_readiness": readiness,
+                    "note": "Compact recovery needs a supported read completion hook." + limitation}
         try:
-            state, loc = self._binding_state(project_root, framework_root, batch_supported=not limitation)
+            state, loc = self._binding_state(project_root, framework_root, completion_event=completion_event)
         except _ClaudeSettingsReadError as exc:
             return {"installed": False, "manual_only": False, "status": "blocked",
                     "binding_state": "STALE_OR_WRONG_BINDING", "location": str(exc.path),
-                    "closeout_readiness": closeout_execution_readiness(project_root, framework_root, self_hosted_supported=True),
+                    "closeout_readiness": readiness,
                     "note": f"Unable to safely read Claude settings: {exc}"}
-        readiness = closeout_execution_readiness(project_root, framework_root, self_hosted_supported=True)
         return {"installed": state == "CORRECTLY_INSTALLED", "manual_only": False,
                 "binding_state": state, "location": loc, "closeout_readiness": readiness,
                 # No pending-hook note: Claude's SessionEnd hook only writes a

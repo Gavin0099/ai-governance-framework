@@ -11,6 +11,7 @@ import json
 import shlex
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,56 @@ def read_call(path, text=None, **tool_input):
 
 def finish_batch(root, *calls, sid=SID, **extra):
     return guard(root, {"hook_event_name": "PostToolBatch", "tool_calls": list(calls), **extra}, sid)
+
+
+def post_read_payload(root, name, content=None):
+    path = root / name
+    if content is None:
+        content = FILES[name]
+    return {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_input": {"file_path": str(path)},
+        "tool_response": {"type": "text", "file": {
+            "filePath": str(path), "content": content, "startLine": 1,
+            "numLines": len(content.splitlines()), "totalLines": len(FILES[name].splitlines()),
+        }},
+    }
+
+
+def test_post_tool_use_releases_only_completed_recovery_reads(armed):
+    prompt, plan, active_task = FILES
+    execute = {"command": "echo hi"}
+    for name in FILES:
+        assert name in refusal(armed, "Edit")
+        assert name in refusal(armed, "Bash", execute)
+    assert refusal(armed, "Read", {"file_path": str(armed / prompt)}) is None
+    guard(armed, post_read_payload(armed, prompt, "# SYSTEM_PROMPT\nintro\n"))
+    assert prompt in refusal(armed, "Edit")
+
+    guard(armed, post_read_payload(armed, prompt))
+    reason = refusal(armed, "Edit")
+    assert prompt not in reason and plan in reason and active_task in reason
+
+    call = post_read_payload(armed, plan)
+    call["tool_response"]["file"]["filePath"] = str(armed / active_task)
+    guard(armed, call)
+    assert plan in refusal(armed, "Edit")
+
+    guard(armed, post_read_payload(armed, plan))
+    reason = refusal(armed, "Bash", execute)
+    assert plan not in reason and active_task in reason
+    guard(armed, post_read_payload(armed, active_task))
+    assert refusal(armed, "Edit") is None
+    assert refusal(armed, "Bash", execute) is None
+
+
+def test_overlapping_post_tool_use_hooks_keep_all_completed_reads(armed):
+    with ThreadPoolExecutor(max_workers=len(FILES)) as pool:
+        pending = [pool.submit(guard, armed, post_read_payload(armed, name)) for name in FILES]
+        for result in pending:
+            assert result.result() == {}
+    assert refusal(armed, "Edit") is None
 
 
 def recover(root, base=None):

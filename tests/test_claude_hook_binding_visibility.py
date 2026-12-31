@@ -2,8 +2,8 @@
 
 Claude Code's Stop fires after every response, not at session end (a real
 session here ran the old Stop closeout 44 times). The installer manages
-SessionStart and SessionEnd for lifecycle, plus PreToolUse and PostToolBatch
-for compact recovery. It removes any legacy governance Stop hook. The safety properties of
+SessionStart and SessionEnd for lifecycle, plus PreToolUse and a supported
+post-tool event for compact recovery. It removes any legacy governance Stop hook. The safety properties of
 the previous installer are kept: unreadable settings are never rewritten,
 installation is idempotent, user hooks are preserved, and a governance hook in
 another settings scope blocks installation.
@@ -46,7 +46,7 @@ def governance_hooks(data, event):
 
 
 @pytest.mark.parametrize("prior_install", [False, True])
-def test_claude_2155_omits_unsupported_batch_hook(adapter, tmp_path, monkeypatch, prior_install):
+def test_claude_2155_installs_and_verifies_post_tool_use(adapter, tmp_path, monkeypatch, capsys, prior_install):
     repo, framework = consumer_layout(tmp_path)
     settings = repo / ".claude/settings.json"
     if prior_install:
@@ -57,19 +57,35 @@ def test_claude_2155_omits_unsupported_batch_hook(adapter, tmp_path, monkeypatch
 
     monkeypatch.setattr(hook_host_probe, "probe_host",
                         lambda platform: {"version": "2.1.55", "events": None})
+    monkeypatch.setattr(manage_agent_closeout, "_resolve_framework_root", lambda: framework)
+
+    def cli(operation, exit_code=0):
+        monkeypatch.setattr(sys, "argv", [
+            "manage_agent_closeout", "--project-root", str(repo), "--format", "json",
+            operation, "--agent", "claude",
+        ])
+        assert manage_agent_closeout.main() == exit_code
+        return json.loads(capsys.readouterr().out)
+
     if prior_install:
         assert not adapter.verify(repo, framework)["installed"]
-    result = adapter.install(repo, framework)
+    result = cli("install")
     assert result["status"] == "installed"
     assert "2.1.55" in result["message"]
-    assert set(json.loads(settings.read_bytes())["hooks"]) == {"SessionStart", "SessionEnd", "PreToolUse"}
-    binding = adapter.verify(repo, framework)
+    data = json.loads(settings.read_bytes())
+    assert set(data["hooks"]) == {"SessionStart", "SessionEnd", "PreToolUse", "PostToolUse"}
+    (post,) = governance_hooks(data, "PostToolUse")
+    assert post["command"] == adapter._command(repo, framework)
+    binding = cli("verify")
     assert binding["installed"]
     assert "PostToolBatch unavailable" in binding["note"]
     assert "native execution is not verified" in binding["note"]
     before = settings.read_bytes()
     assert adapter.install(repo, framework)["status"] == "already_installed"
     assert settings.read_bytes() == before
+    del data["hooks"]["PostToolUse"]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    assert not cli("verify", exit_code=1)["installed"]
 
 
 @pytest.mark.parametrize("scope", ["settings.json", "settings.local.json"])
@@ -92,7 +108,7 @@ def test_claude_install_and_verify_respect_detected_event_list(adapter, tmp_path
     repo, framework = consumer_layout(tmp_path)
     monkeypatch.setattr(manage_agent_closeout, "_resolve_framework_root", lambda: framework)
     monkeypatch.setattr(hook_host_probe, "probe_host", lambda platform: {
-        "version": "2.1.335", "events": {"SessionStart", "SessionEnd", "PreToolUse"},
+        "version": "2.1.335", "events": {"SessionStart", "SessionEnd", "PreToolUse", "PostToolUse"},
     })
     for operation in ("install", "verify"):
         monkeypatch.setattr(sys, "argv", [
@@ -104,7 +120,19 @@ def test_claude_install_and_verify_respect_detected_event_list(adapter, tmp_path
         assert "PostToolBatch unavailable" in (result.get("message") or result["note"])
     assert result["installed"]
     settings = repo / ".claude/settings.json"
-    assert set(json.loads(settings.read_bytes())["hooks"]) == {"SessionStart", "SessionEnd", "PreToolUse"}
+    assert set(json.loads(settings.read_bytes())["hooks"]) == {
+        "SessionStart", "SessionEnd", "PreToolUse", "PostToolUse",
+    }
+
+
+def test_claude_install_blocks_when_no_read_completion_event_is_supported(adapter, tmp_path, monkeypatch):
+    repo, framework = consumer_layout(tmp_path)
+    monkeypatch.setattr(hook_host_probe, "probe_host", lambda platform: {
+        "version": "2.1.335", "events": {"SessionStart", "SessionEnd", "PreToolUse"},
+    })
+    assert adapter.install(repo, framework)["status"] == "blocked"
+    assert not (repo / ".claude/settings.json").exists()
+    assert not adapter.verify(repo, framework)["installed"]
 
 
 @pytest.mark.parametrize("hooks_already_installed", [False, True])
