@@ -781,3 +781,37 @@ result does not establish merge eligibility.
 Exit 0 requires the bound run to report both `completed` and `success`. Exit 1
 means the run completed with another conclusion. Exit 2 means the observation
 failed or the time limit expired. In those cases keep the log for diagnosis.
+
+## 4. Read a controller handover
+
+From the Framework root, supply the approved task inventory, including IDs
+that lack a Packet. JSON is the default. Add `--text` for one line per task
+with its recorded state, current Git state, next action and what to avoid.
+Exit 2 means at least one task has missing or conflicting records. Other rows
+remain usable, and incomplete rows retain any attempts the view could read.
+
+```bash
+python -B -m governance_tools.orchestrator_status --handoff --unit build=memory/build/packet.md --unit local-check --text
+```
+
+Use `-B` to prevent Python from caching Framework modules on disk. The view
+reads Git without lazy fetching or optional locks.
+
+The view grants no authority. The Packet, Run State and receipts establish
+the recorded outcome. The Git fields show whether the execution worktree
+exists, its branch and HEAD, and whether HEAD descends from the recorded
+base. A Delivery can name a linked execution worktree whose branch differs
+from the Packet's controller branch. A moved HEAD, a changed controller
+branch or a missing worktree leaves the recorded outcome and reasons visible.
+When Git has drifted, compare the present commit with the accepted patch
+candidate if both are available. Do not start a route from that Packet.
+
+A receipt beside a reservation means an adapter result is available and its
+settlement is still unrecorded. Keep the reservation and use
+[reconciliation](#reconcile-a-held-reservation) before recovery, including
+when Git has drifted. Liveness and any absent finish timestamp are `UNKNOWN`.
+
+Review acceptance requires a passing, executed test from the attempt the
+review froze. The accepted Git checkpoint stays `UNKNOWN` without independent
+Git acceptance evidence. Confirm any named PR merge prerequisite and check
+current WIP and the applicable grant before a new start.
