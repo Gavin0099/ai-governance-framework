@@ -31,7 +31,7 @@ from governance_tools.orchestrator_status import (
 _ROUTE_FIELDS = frozenset({
     "stage", "role", "operation", "tier", "provider", "budget_remaining", "required_effort",
     "candidates", "preferred", "authorized_fallback", "write_paths", "depends_on", "task",
-    "risk_level", "attempts", "repair_for", "repair_on_test_failure",
+    "risk_level", "attempts", "repair_for", "repair_on_test_failure", "resume_from", "review_evidence",
 })
 _PROFILE_FIELDS = frozenset({
     "id", "provider", "model", "effort", "tier", "allowed", "available", "estimated_cost",
@@ -129,10 +129,10 @@ def _reference(value: object, field: str) -> dict:
 def _set_review_dependencies(compiled: list[dict], dependencies: dict) -> dict:
     by_key = {_route_key(row): row for row in compiled}
     reviewers = [row for row in compiled if row["operation"] == "review_candidate"]
+    ordinary = [row for row in reviewers if "repair_for" not in row and "resume_from" not in row]
     repairs = [row for row in compiled if "repair_for" in row]
     review = {"target": "", "evidence_refs": []}
     if repairs:
-        ordinary = [row for row in reviewers if "repair_for" not in row]
         if (len(ordinary) != 1 or len(repairs) != 3
                 or {row["operation"] for row in repairs} != {"implement_patch", "test_candidate", "review_candidate"}):
             raise ValueError("one correction may contain one implementer, candidate test, and independent reviewer")
@@ -144,7 +144,7 @@ def _set_review_dependencies(compiled: list[dict], dependencies: dict) -> dict:
                 or ordered["implement_patch"] not in dependencies[ordered["test_candidate"]]
                 or ordered["test_candidate"] not in dependencies[ordered["review_candidate"]]):
             raise ValueError("correction dependencies must follow primary review, repair, test, and re-review")
-    elif len(reviewers) > 1:
+    elif len(ordinary) > 1:
         raise ValueError("a second reviewer must belong to the bounded correction flow")
     for row in reviewers:
         parents = dependencies[_route_key(row)]
@@ -223,11 +223,18 @@ def _routing(
         row.update(write_paths=paths, depends_on=[_reference(dep, "dependency") for dep in depends_on])
         if "repair_for" in row:
             row["repair_for"] = _reference(row["repair_for"], "repair_for")
+        if "resume_from" in row:
+            row["resume_from"] = _reference(row["resume_from"], "resume_from")
         _profiles(row, allowed_profiles)
         compiled.append(row)
 
-    dependencies = _dependencies(compiled)
+    # Derive freeze_from from the checked dependency graph before validating
+    # the staged and resume routes against their exact test predecessor.
+    dependency_inputs = [{key: value for key, value in row.items() if key not in {"resume_from", "review_evidence"}}
+                         for row in compiled]
+    dependencies = _dependencies(dependency_inputs)
     review = _set_review_dependencies(compiled, dependencies)
+    _dependencies(compiled)
     validate_test_repair_sources(compiled, dependencies)
     _validate_primary_implementations(compiled, dependencies)
     return {"run_state": "run-state.md", "review": review, "routes": compiled}

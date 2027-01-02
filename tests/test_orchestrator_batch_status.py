@@ -337,15 +337,23 @@ def test_units_reject_ambiguous_input_and_unrelated_evidence(extra):
 
 
 def test_inventory_reads_one_shared_packet_and_state_once(batch, monkeypatch):
+    from governance_tools import review_evidence
+
     packet = batch["ready-d"]
     calls = []
-    original = Path.read_text
+    read_text = Path.read_text
+    read_controller_file = review_evidence.read_controller_file
 
-    def counted(path, *args, **kwargs):
+    def counted_packet(path, *args, **kwargs):
         calls.append(path)
-        return original(path, *args, **kwargs)
+        return read_text(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", counted)
+    def counted_state(path, root):
+        calls.append(path)
+        return read_controller_file(path, root)
+
+    monkeypatch.setattr(Path, "read_text", counted_packet)
+    monkeypatch.setattr(review_evidence, "read_controller_file", counted_state)
     rows = list(orchestrator_status.inspect_inventory({"wrong": str(packet), "ready-d": packet}))
     assert [row[1] for row in rows] == ["UNKNOWN", "READY"]
     assert calls == [packet, packet.with_name("run-state.md")]

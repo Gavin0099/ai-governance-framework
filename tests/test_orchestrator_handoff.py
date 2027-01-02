@@ -282,7 +282,7 @@ def reviewed_run(checkout, verdict="ACCEPT", *, checks=None, synthetic=False, ta
     refs = [test_attempt["evidence_ref"]]
     test_attempt["review_candidate"] = {"target": patch, "evidence_refs": refs}
     item = run.attempt(1, "COMPLETED", review_decision="ACCEPT_FOR_COMMIT" if verdict == "ACCEPT" else verdict)
-    result = {"target": patch, "verdict": verdict, "inspected_evidence_refs": refs}
+    result = {"task_id": run.task, "target": patch, "verdict": verdict, "inspected_evidence_refs": refs}
     run.receipt(item, status=item["status"], native={"session_id": "other", "review": result})
     event = {"dispatch_id": item["attempt_id"], "parent_id": "controller-session", "observed_at": FINISH}
     run.state["dispatches"] = [{**event, "role": "reviewer", "stage": "review", "thread_id": "other",

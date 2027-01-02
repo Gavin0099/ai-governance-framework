@@ -539,7 +539,7 @@ def _packet_spawn_route(data, args, packet_name, approved_sha):
     from governance_tools.composed_hook import _git_environment
     from governance_tools.orchestrator_status import (
         _advance_state, _dependencies, _json_block_match, _packet, _relative_parts, _route_key,
-        _route_status, _section_match, validate_test_repair_sources,
+        _review_attempt_holds, _route_status, _section_match, validate_test_repair_sources,
     )
     from governance_tools.model_select_dispatch import classify_task_tier
     from governance_tools.model_select_router import profile_records, select_route
@@ -597,19 +597,22 @@ def _packet_spawn_route(data, args, packet_name, approved_sha):
     dependencies = _dependencies(packet["routes"])
     validate_test_repair_sources(packet["routes"], dependencies)
     state_bytes, _, state, evaluated, attempts = _advance_state(
-        state_path, task_id, packet, approved_sha, dependencies, authority)
+        state_path, task_id, packet, approved_sha, dependencies, authority, packet_path=packet_path)
     if state_bytes != inspected_state:
         return None
     observed = {_route_key(item) for item in evaluated["dispatches"]}
+    held = _review_attempt_holds(packet, state, attempts, evaluated, packet_path)
     ready = []
     for route, selected in zip(packet["routes"], evaluated["routes"], strict=True):
         key = _route_key(route)
-        status, _ = _route_status(key, dependencies[key], attempts, observed, route, packet, selected)
+        status, _ = _route_status(key, dependencies[key], attempts, observed, route, packet, selected, held)
         if status == "READY":
             ready.append((route, selected))
     if len(ready) != 1:
         return None
     route, selected = ready[0]
+    if "resume_from" in route:
+        return None  # Evidence continuation requires controller preflight and a live grant.
     tier = route.get("tier")
     if (tier not in ("T1", "T2") or route.get("provider") != "openai"
             or route.get("risk_level") not in ("L0", "L1")):

@@ -158,8 +158,8 @@ def test_head_change_between_dependent_routes_holds_later_route(worktree, monkey
     finish_attempt = orchestrator_status._finish_attempt
     advanced = []
 
-    def finish_then_advance_head(state, attempt, outcome, packet_data):
-        finish_attempt(state, attempt, outcome, packet_data)
+    def finish_then_advance_head(state, attempt, outcome, packet_data, *, packet_path):
+        finish_attempt(state, attempt, outcome, packet_data, packet_path=packet_path)
         # The dependent route cannot start until this completed attempt is recorded.
         if attempt["stage"] == "first" and outcome["status"] == "COMPLETED":
             _git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",

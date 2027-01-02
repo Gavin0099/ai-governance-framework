@@ -87,10 +87,10 @@ def run(tmp_path):
             encoding="utf-8",
         )
 
-    def invoke(events=None, approve=False, changed_digest=False):
+    def invoke(events=None, approve=False, changed_digest=False, extra_routes=()):
         packet_path = tmp_path / "task.md"
         packet = {
-            "run_state": "run-state.md", "routes": [route],
+            "run_state": "run-state.md", "routes": [route, *extra_routes],
             "review": {"target": TARGET, "evidence_refs": ["exact-diff", "test-receipt"]},
         }
         write(packet_path, "routing", packet,
@@ -132,6 +132,84 @@ def test_normal_packet_and_linked_state_progress_from_ack_to_review_candidate(ru
     assert accepted["review"]["decision"] == "ACCEPT_FOR_COMMIT"
     assert accepted["commit_authorized"] is False
     assert accepted["push_authorized"] is False
+
+
+def test_persisted_accept_with_explicit_hold_is_not_a_commit_candidate(run):
+    invoke, _, _, review, _ = run
+    review["result"]["reason"] = "Human security decision required."
+    result = status(invoke)["review"]
+    assert result["status"] == "HOLD"
+    assert result["candidate_for_commit"] is False
+    assert "decision" not in result
+
+
+@pytest.mark.parametrize(("reason", "candidate"), [
+    ("temporary worker timeout", True),
+    ("Worker requires human-readable logs after temporary worker timeout.", True),
+    ("Worker on hold after security scan timed out.", True),
+    ("Human security decision required.", False),
+    ("Mission grant revoked.", False),
+])
+def test_independent_review_respects_only_authority_holds_from_other_routes(run, reason, candidate):
+    invoke, route, state, _, _ = run
+    worker = {**route, "stage": "independent", "role": "worker"}
+    state["advance"] = {"attempts": [{"stage": worker["stage"], "role": worker["role"],
+                                     "attempt_id": "worker-1", "status": "HOLD", "reason": reason}]}
+
+    assert status(invoke, extra_routes=[worker])["review"]["candidate_for_commit"] is candidate
+
+
+def test_completed_review_without_attempt_evidence_is_not_a_commit_candidate(run):
+    invoke, _, state, review, _ = run
+    state["advance"] = {"attempts": [{"stage": review["stage"], "role": review["role"],
+                                     "attempt_id": review["dispatch_id"], "status": "COMPLETED",
+                                     "review_decision": "ACCEPT_FOR_COMMIT", "evidence_ref": "fixture:review"}]}
+    assert status(invoke)["review"]["candidate_for_commit"] is True
+
+    del state["advance"]["attempts"][0]["evidence_ref"]
+    assert status(invoke)["review"]["candidate_for_commit"] is False
+
+
+@pytest.mark.parametrize("alias", ["file symlink", "directory redirect"])
+def test_relative_unit_rejects_run_state_redirect_outside_controller_memory(tmp_path, monkeypatch, capsys, alias):
+    from governance_tools.orchestrator_status import main
+
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    packet = memory / "task.md"
+    state_name = "run-state.md"
+    state_ref = state_name if alias == "file symlink" else f"redirect/{state_name}"
+    routing = {"run_state": state_ref, "routes": []}
+    packet.write_text(f"## identity\n\n- task_id: task\n\n## routing\n\n```json\n{json.dumps(routing)}\n```\n",
+                      encoding="utf-8")
+    outside = tmp_path / state_name
+    state = {"task_id": "task", "as_of": NOW, "dispatches": [],
+             "main": {"thread_id": "main", "invocation_id": "main-1", "started_at": START}}
+    outside.write_text(f"## routing observations\n\n```json\n{json.dumps(state)}\n```\n", encoding="utf-8")
+    redirect = memory / "redirect"
+    if alias == "file symlink":
+        try:
+            (memory / state_name).symlink_to(outside)
+        except OSError as error:
+            pytest.skip(f"cannot create a file symlink: {error}")
+    elif sys.platform == "win32":
+        # A junction exercises the reparse-point guard without symlink privileges.
+        # Point to a sibling so test cleanup never walks a directory cycle.
+        target = tmp_path / "external"
+        target.mkdir()
+        outside.rename(target / state_name)
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(redirect), str(target)],
+                       check=True, capture_output=True)
+    else:
+        target = tmp_path / "external"
+        target.mkdir()
+        outside.rename(target / state_name)
+        redirect.symlink_to(target, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    assert main(["--unit", "task=memory/task.md"]) == 2
+    [[task, status_name, reason]] = json.loads(capsys.readouterr().out)
+    assert (task, status_name) == ("task", "UNKNOWN")
+    assert "redirected or uncontained controller file" in reason
 
 
 @pytest.mark.parametrize(
@@ -539,14 +617,22 @@ def test_advance_rejects_noncanonical_attempt_identity(advance_flow):
         execute(lambda *_: pytest.fail("forged attempt identifier reached adapter"), approved)
 
 
-@pytest.mark.parametrize("issue", [None, "wrong-parent", "wrong-target", "missing", "held"])
+@pytest.mark.parametrize("issue", [None, "wrong-parent", "wrong-target", "missing", "held", "controller-security"])
 def test_advance_review_requires_accepted_native_observation(advance_flow, issue):
-    create, execute, _ = advance_flow
+    create, execute, state_path = advance_flow
     approved = create([advance_route("review", role="reviewer")])
+    if issue == "controller-security":
+        from governance_tools.orchestrator_status import _json_block, _save_advance_state, _section_match
 
-    def dispatcher(*_):
+        source = state_path.read_bytes()
+        section = _section_match(source.decode(), "routing observations")
+        state = _json_block(section[1])
+        state["block_class"] = "security"
+        _save_advance_state(state_path, source, section, state)
+
+    def dispatcher(_task, _route, _profile, attempt_id):
         stamp = datetime.now(timezone.utc).isoformat()
-        binding = {"dispatch_id": "native-dispatch", "parent_id": "main"}
+        binding = {"dispatch_id": attempt_id, "parent_id": "main"}
         target = "e" * 40 if issue == "wrong-target" else TARGET
         observation = {**binding, "stage": "review", "role": "reviewer", "thread_id": "review-child",
                        "started_at": stamp, "fresh_context": True, "target": target,
@@ -566,6 +652,61 @@ def test_advance_review_requires_accepted_native_observation(advance_flow, issue
     assert result["commit_authorized"] is False
 
 
+@pytest.mark.parametrize("decision", ["ACCEPT_FOR_COMMIT", None])
+def test_completed_review_without_dispatch_holds_review_and_dependent(advance_flow, decision):
+    create, execute, state_path = advance_flow
+    after = advance_route("after")
+    after["depends_on"] = [{"stage": "review", "role": "reviewer"}]
+    digest = create([advance_route("review", role="reviewer"), after])
+    from governance_tools.orchestrator_status import _json_block, _save_advance_state, _section_match
+
+    source = state_path.read_bytes()
+    section = _section_match(source.decode(), "routing observations")
+    state = _json_block(section[1])
+    state["advance"] = {
+        "packet_sha256": digest,
+        "main": state["main"],
+        "authority": None,
+        "attempts": [{"stage": "review", "role": "reviewer", "attempt_id": "a" * 32,
+                      "status": "COMPLETED", "evidence_ref": "fixture:review"}],
+    }
+    if decision is not None:
+        state["advance"]["attempts"][0]["review_decision"] = decision
+    _save_advance_state(state_path, source, section, state)
+    saved = state_path.read_bytes()
+    dispatched = []
+    result = execute(lambda *args: dispatched.append(args), digest)
+    assert advance_statuses(result) == {"review": "HOLD", "after": "HOLD"}
+    assert not result["review"]["candidate_for_commit"]
+    assert dispatched == []
+    assert state_path.read_bytes() == saved
+
+
+def test_advance_uses_trusted_run_state_reader_before_saving(advance_flow, monkeypatch):
+    from governance_tools import review_evidence
+
+    create, execute, state_path = advance_flow
+    digest = create([advance_route("work")])
+    source = state_path.read_bytes()
+    safe_read = review_evidence.read_controller_file
+    roots = []
+
+    def reject_second_read(path, root):
+        assert path == state_path
+        roots.append(root)
+        if len(roots) == 2:
+            raise ValueError("Run State no longer safe to open")
+        return safe_read(path, root)
+
+    monkeypatch.setattr(review_evidence, "read_controller_file", reject_second_read)
+    dispatched = []
+    with pytest.raises(ValueError, match="Run State no longer safe to open"):
+        execute(lambda *args: dispatched.append(args), digest)
+    assert roots == [state_path.parent, state_path.parent]
+    assert dispatched == []
+    assert state_path.read_bytes() == source
+
+
 def _carrier_result(route, attempt_id, thread, *, target=None, refs=(), verdict=None):
     t = datetime.now(timezone.utc).isoformat()
     binding = {"dispatch_id": attempt_id, "parent_id": "main"}
@@ -578,6 +719,86 @@ def _carrier_result(route, attempt_id, thread, *, target=None, refs=(), verdict=
                    "target": target, "verdict": verdict, "inspected_evidence_refs": list(refs)},
     }
     return {"status": "COMPLETED", "evidence_ref": ref, "observation": observation}
+
+
+def test_advance_validates_both_completed_reviews_by_attempt_id(advance_flow):
+    create, execute, _ = advance_flow
+    first = advance_route("first-review", role="reviewer")
+    second = advance_route("second-review", role="reviewer")
+    second["depends_on"] = [{"stage": first["stage"], "role": first["role"]}]
+    digest = create([first, second])
+
+    def dispatch(_, route, _profile, attempt_id):
+        return _carrier_result(route, attempt_id, route["stage"] + "-child", target=TARGET,
+                               refs=("exact-diff", "test-receipt"), verdict="pass")
+
+    result = execute(dispatch, digest)
+    assert advance_statuses(result) == {"first-review": "COMPLETED", "second-review": "COMPLETED"}
+
+
+def test_independent_reviews_can_settle_in_reverse_acknowledgement_order(advance_flow):
+    create, execute, state_path = advance_flow
+    early = advance_route("early", role="reviewer")
+    late = advance_route("late", role="reviewer")
+    digest = create([early, late])
+    packet_path = state_path.with_name("task.md")
+    task, packet = orchestrator_status._packet(packet_path.read_text(encoding="utf-8"))
+    source, section, state, _, _ = orchestrator_status._advance_state(
+        state_path, task, packet, digest, orchestrator_status._dependencies(packet["routes"]),
+        None, packet_path=packet_path,
+    )
+    pending = []
+    for route, identifier, acknowledged in [(early, "a" * 32, ACK), (late, "b" * 32, END)]:
+        attempt = {"stage": route["stage"], "role": "reviewer", "attempt_id": identifier,
+                   "status": "RESERVED", "reserved_at": START}
+        state["advance"]["attempts"].append(attempt)
+        result = _carrier_result(route, identifier, route["stage"] + "-child", target=TARGET,
+                                 refs=("exact-diff", "test-receipt"), verdict="pass")
+        observation = result["observation"]
+        observation["started_at"] = START
+        observation["ack"]["observed_at"] = acknowledged
+        observation["result"]["observed_at"] = NOW
+        pending.append((attempt, result))
+
+    for attempt, result in reversed(pending):
+        orchestrator_status._finish_attempt(state, attempt, result, packet, packet_path=packet_path)
+        assert attempt["status"] == "COMPLETED"
+    orchestrator_status._save_advance_state(state_path, source, section, state, packet_path)
+
+    result = execute(lambda *_: pytest.fail("completed review was dispatched again"), digest)
+    assert [row["stage"] for row in result["dispatches"]] == ["late", "early"]
+    assert advance_statuses(result) == {"early": "COMPLETED", "late": "COMPLETED"}
+
+
+@pytest.mark.parametrize(("stage", "expected"), [("review", "HOLD"), ("independent", None)])
+def test_advance_missing_completed_evidence_is_local_to_reviewer(advance_flow, stage, expected):
+    create, execute, state_path = advance_flow
+    after = advance_route("after")
+    after["depends_on"] = [{"stage": "review", "role": "reviewer"}]
+    digest = create([advance_route("review", role="reviewer"), after, advance_route("independent")])
+
+    def dispatch(_, route, _profile, attempt_id):
+        return _carrier_result(route, attempt_id, route["stage"] + "-child", target=TARGET,
+                               refs=("exact-diff", "test-receipt"), verdict="pass")
+
+    assert set(advance_statuses(execute(dispatch, digest)).values()) == {"COMPLETED"}
+    source = state_path.read_bytes()
+    section = orchestrator_status._section_match(source.decode(), "routing observations")
+    state = orchestrator_status._json_block(section[1])
+    attempt = next(row for row in state["advance"]["attempts"] if row["stage"] == stage)
+    del attempt["evidence_ref"]
+    orchestrator_status._save_advance_state(state_path, source, section, state)
+
+    def no_dispatch(*_):
+        pytest.fail("completed route was dispatched again")
+
+    if expected is None:
+        with pytest.raises(ValueError, match="malformed"):
+            execute(no_dispatch, digest)
+    else:
+        assert advance_statuses(execute(no_dispatch, digest)) == {
+            "review": expected, "after": expected, "independent": "COMPLETED",
+        }
 
 
 def test_advance_rejects_two_concurrent_authors_reusing_one_carrier_thread(advance_flow):

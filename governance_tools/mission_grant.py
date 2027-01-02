@@ -163,6 +163,8 @@ def _validate_grant(grant):
             or not set(fallback["tools"]) <= set(grant["tools"])):
         raise ValueError("fallback must explicitly list subsets of allowed models and tools")
     _budget(grant["mission_budget"])
+    if grant.get("budget_mode", "hard") not in ("hard", "monitor"):
+        raise ValueError("budget_mode must be hard or monitor")
     lifecycle = grant["lifecycle"]
     if not isinstance(lifecycle, dict) or any(
             not _strings(lifecycle.get(key), empty=False) for key in ("stop", "revocation", "resume", "local_hold")):
@@ -209,10 +211,16 @@ def _validate_grant(grant):
     return grant
 
 
+def _observed_usage(cap, usage):
+    if (isinstance(usage, dict) and usage.get("unit") == cap["unit"]
+            and _number(usage.get("used")) and _text(usage.get("evidence_ref"))
+            and usage.get("complete") is True):
+        return usage["used"]
+    return "UNKNOWN"
+
+
 def _budget_reason(cap, usage):
-    if (not isinstance(usage, dict) or usage.get("unit") != cap["unit"]
-            or not _number(usage.get("used")) or not _text(usage.get("evidence_ref"))
-            or usage.get("complete") is not True):
+    if _observed_usage(cap, usage) == "UNKNOWN":
         return "budget usage unknown (no complete attributable existing record)"
     if _amount(usage["used"]) >= _amount(cap["limit"]):
         return "budget exhausted"
@@ -266,6 +274,8 @@ def _request_reason(grant, item, request, dependencies_merged, usage):
         return "repair or retry outside grant"
     if request.get("conditions_satisfied") is not True:
         return "slice conditions or lifecycle not verified by Controller"
+    if _monitors_tokens(grant, item["budget"]):
+        return None
     reason = _budget_reason(item["budget"], usage)
     if reason:
         return reason
@@ -276,6 +286,10 @@ def _request_reason(grant, item, request, dependencies_merged, usage):
     if _amount(usage["used"]) + _amount(estimate) > _amount(item["budget"]["limit"]):
         return "slice budget would be exceeded"
     return None
+
+
+def _monitors_tokens(grant, cap):
+    return grant.get("budget_mode") == "monitor" and cap["unit"] == "tokens"
 
 
 def evaluate_grant(grant_bytes, packet_missions, *, now, approved_grant_sha256=None,
@@ -311,19 +325,30 @@ def evaluate_grant(grant_bytes, packet_missions, *, now, approved_grant_sha256=N
             raise ValueError("grant revoked or revocation status unknown")
         if global_hold is not False:
             raise ValueError("global HOLD or global HOLD status unknown")
-        reason = _budget_reason(grant["mission_budget"], mission_usage)
+        mission_cap = grant["mission_budget"]
+        monitor_shared = _monitors_tokens(grant, mission_cap)
+        reason = None if monitor_shared else _budget_reason(mission_cap, mission_usage)
         if reason:
             raise ValueError("shared Mission " + reason)
         approved = {item["slice_id"]: item for item in grant["slices"]}
         bound = {ref["slice_id"] for ref in references}
         if not bound <= approved.keys() or any(request["slice_id"] not in bound for request in requests):
             raise ValueError("packet names an unapproved or unbound slice")
+        if grant.get("budget_mode") == "monitor":
+            caps = {key: approved[key]["budget"] for key in sorted(bound)}
+            result["budget_mode"] = "monitor"
+            result["observed_usage"] = {
+                "mission": {"unit": mission_cap["unit"], "used": _observed_usage(mission_cap, mission_usage)},
+                "slices": {key: {"unit": cap["unit"], "used": _observed_usage(cap, (slice_usage or {}).get(key))}
+                           for key, cap in caps.items()},
+            }
         request_ids = [request["request_id"] for request in requests]
         if not all(_text(value) for value in request_ids) or len(set(request_ids)) != len(request_ids):
             raise ValueError("duplicate or malformed request identity")
         shared_estimate = 0
         for slice_id in sorted(bound, key=lambda key: (approved[key]["priority"], key)):
             item = approved[slice_id]
+            monitor_local = _monitors_tokens(grant, item["budget"])
             outcomes = []
             slice_estimate = 0
             slice_shared_estimate = 0
@@ -335,16 +360,19 @@ def evaluate_grant(grant_bytes, packet_missions, *, now, approved_grant_sha256=N
                 estimates = request.get("estimated_usage", {})
                 shared = estimates.get(grant["mission_budget"]["unit"]) if isinstance(estimates, dict) else None
                 local = estimates.get(item["budget"]["unit"]) if isinstance(estimates, dict) else None
-                if not reason and not _number(shared):
+                if not reason and not monitor_shared and not _number(shared):
                     reason = "requested shared budget usage unknown"
-                if not reason and (_amount(slice_usage[slice_id]["used"]) + slice_estimate + _amount(local) > _amount(item["budget"]["limit"])):
+                if not reason and not monitor_local and (
+                        _amount(slice_usage[slice_id]["used"]) + slice_estimate + _amount(local) > _amount(item["budget"]["limit"])):
                     reason = "slice budget would be exceeded by simultaneous requests"
-                if not reason and (_amount(mission_usage["used"]) + shared_estimate + slice_shared_estimate
+                if not reason and not monitor_shared and (_amount(mission_usage["used"]) + shared_estimate + slice_shared_estimate
                                    + _amount(shared) > _amount(grant["mission_budget"]["limit"])):
                     reason = "shared Mission budget would be exceeded"
                 if not reason:
-                    slice_shared_estimate += _amount(shared)
-                    slice_estimate += _amount(local)
+                    if not monitor_shared:
+                        slice_shared_estimate += _amount(shared)
+                    if not monitor_local:
+                        slice_estimate += _amount(local)
                 outcomes.append({"request_id": request["request_id"], "decision": "LOCAL_HOLD" if reason else "START",
                                  "reason": reason or "within current grant"})
             held = next((row["reason"] for row in outcomes if row["decision"] == "LOCAL_HOLD"), None)
@@ -367,6 +395,18 @@ def evaluate_grant(grant_bytes, packet_missions, *, now, approved_grant_sha256=N
 
 _MAX_DRAFT_MINUTES = 720
 _REVOCATION_MARKER = Path("memory/codex-mission.revoked")
+
+
+def verify_no_revocation_marker(repo):
+    """Presence revokes dispatch, including an empty marker or dangling link."""
+    marker = repo / _REVOCATION_MARKER
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        if marker.parent.resolve(strict=True) == marker.parent and marker.parent.is_dir():
+            return
+        raise ValueError("cannot verify the repository revocation marker")
+    raise ValueError("Codex Mission revoked by repository marker")
 _PENDING_OWNER = "pending-owner-confirmation:"
 
 
@@ -523,6 +563,10 @@ def _draft(args):
             for priority, slice_id in enumerate(args.slices, start=1)
         ],
     }
+    if args.budget_mode == "monitor":
+        grant["budget_mode"] = "monitor"
+        grant["lifecycle"]["stop"] = ["Stop at expiry or when no eligible slice remains."]
+    budget_label = "monitoring reference" if args.budget_mode == "monitor" else "cap"
     payload = ("## mission grant\n\n```json\n" + json.dumps(grant, ensure_ascii=False, indent=2) + "\n```\n").encode("utf-8")
     parse_grant(payload)
     digest = hashlib.sha256(payload).hexdigest()
@@ -537,7 +581,7 @@ def _draft(args):
         f"Mission {args.mission_id} in {args.repo} | slices: {', '.join(args.slices)}",
         f"Paths: {', '.join(args.allowed_paths)} | max rework per slice: {args.max_rework}",
         f"Operations: {', '.join(operations)} | model: {args.model} ({', '.join(args.capabilities)})",
-        f"Tools: {', '.join(args.tools)} | shared and per-slice cap: {args.token_budget} tokens | no fallback",
+        f"Tools: {', '.join(args.tools)} | shared and per-slice {budget_label}: {args.token_budget} tokens | no fallback",
         f"Expires: {grant['expires_at']} | Owner source reference: {grant['owner_statement']}",
         f"Confirm once, after reviewing the exact document: I approve mission_id={args.mission_id} "
         f"grant_sha256={digest}.",
@@ -590,6 +634,8 @@ def main(argv=None):
     draft.add_argument("--output", type=Path, help="New file for exact bytes; defaults to stdout")
     draft.add_argument("--owner-statement", help="Reference for the Controller to resolve to independent Owner approval")
     draft.add_argument("--token-budget", type=int, default=0, help="Shared and per-slice token cap (default: 0, holds execution)")
+    draft.add_argument("--budget-mode", choices=("hard", "monitor"), default="hard",
+                       help="Enforce or monitor token budgets (default: hard)")
     draft.add_argument("--model", default="pending-owner-model", help="Exact Controller model name")
     draft.add_argument("--capabilities", type=_csv, default=["code"])
     draft.add_argument("--tools", type=_csv, default=["git", "python"])
