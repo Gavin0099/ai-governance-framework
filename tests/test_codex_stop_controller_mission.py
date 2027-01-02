@@ -59,7 +59,7 @@ def add_grant(path, payload, *, edit=None):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def active_check(repo, head, task, payload, *, effort=None, session="controller"):
+def active_check(repo, head, task, payload, *, effort=None, session="controller", depends_on=()):
     folder = repo / "memory" / task
     folder.mkdir(parents=True)
     state = {"task_id": task, "as_of": "2025-12-04T10:10:00Z", "dispatches": [],
@@ -68,6 +68,8 @@ def active_check(repo, head, task, payload, *, effort=None, session="controller"
                                     json.dumps(state) + "\n```\n", encoding="utf-8")
     route = _route("head", "read_git_head")
     route["candidates"][0]["effort"] = effort
+    if depends_on:
+        route["depends_on"] = list(depends_on)
     path = folder / "packet.md"
     path.write_text(f"## identity\n\n- task_id: {task}\n\n## routing\n\n```json\n" +
                     json.dumps({"run_state": "state.md", "routes": [route]}) + "\n```\n", encoding="utf-8")
@@ -408,6 +410,70 @@ def test_verified_receipt_advances_next_packet_once(worktree, monkeypatch):
     assert restarted.continue_mission(event, mission_context=context) == {"status": "no_change", "wakeups": 0}
     assert checks == []
     assert len(list((repo / "memory").rglob("dispatch-*.json"))) == 2
+
+
+@pytest.mark.parametrize("recorded_result", [False, True])
+def test_same_state_review_replay_holds_mismatched_wip_claim(worktree, monkeypatch, recorded_result):
+    repo, head = worktree
+    payload, context, checks = mission(monkeypatch, repo)
+    peer = active_check(repo, head, "peer", payload)
+    stop = launch(repo, {"reviewed": None, "peer": peer})
+    event = controller.VerifiedCompletion("reviewed", repo, "controller", None, "verified:review",
+                                          "REVIEW_ACCEPTED", "REVIEW_ACCEPTED")
+    ticket = stop._mission_ticket(event.task_id, event.current, event.evidence_ref)
+    ticket.write_text(json.dumps({"task_id": "reviewed", "outcome": "REVIEW_ACCEPTED",
+                                  "evidence_ref": "verified:review", "packet_sha256": None}), encoding="utf-8")
+    binding = {"task_id": "peer", "ticket": ticket.name, "packet_sha256": peer.digest}
+    if recorded_result:
+        result_path = ticket.with_suffix(ticket.suffix + ".result")
+        result_path.write_text(json.dumps({"status": "carrier_returned", "task_id": "peer",
+                                           "continuation": binding}), encoding="utf-8")
+    marker = repo / "memory" / "wip-claim.json"
+    marker.write_text(json.dumps({**binding, "packet_sha256": "0" * 64}), encoding="utf-8")
+
+    result = stop.continue_mission(event, mission_context=context, wip_marker=marker)
+    assert result["status"] == "HOLD"
+    assert result["reason"] == "WIP claim belongs to a different continuation"
+    assert checks == []
+    assert not list((repo / "memory").rglob("dispatch-*.json"))
+
+
+@pytest.mark.parametrize("recorded_result", [False, True])
+@pytest.mark.parametrize("case", ["valid", "self", "delivery", "changed_packet", "wrong_effort",
+                                  "undeclared_dependency"])
+def test_mission_replay_requires_eligible_wip_successor(worktree, monkeypatch, recorded_result, case):
+    repo, head = worktree
+    payload, context, checks = mission(monkeypatch, repo)
+    source = active_check(repo, head, "source", payload)
+    peer = active_check(repo, head, "peer", payload, effort="high" if case == "wrong_effort" else None,
+                        depends_on=[{"stage": "missing", "role": "worker"}] if case == "undeclared_dependency" else ())
+    successor = "source" if case == "self" else "peer"
+    if case == "changed_packet":
+        peer.packet.write_bytes(peer.packet.read_bytes() + b"\n")
+    elif case == "delivery":
+        peer = controller.Delivery(peer.packet, peer.digest, head, repo, "counter.txt", "test_counter.py",
+                                   "gpt-6.1-terra", lambda: True, peer.admission)
+    stop = launch(repo, {"source": source, "peer": peer})
+    event = controller.VerifiedCompletion("source", repo, "controller", source.digest, "verified:review",
+                                          "REVIEW_ACCEPTED", "REVIEW_ACCEPTED")
+    ticket = stop._mission_ticket(event.task_id, event.current, event.evidence_ref)
+    ticket.write_text(json.dumps({"task_id": event.task_id, "outcome": event.current,
+                                  "evidence_ref": event.evidence_ref, "packet_sha256": source.digest}),
+                      encoding="utf-8")
+    binding = {"task_id": successor, "ticket": ticket.name, "packet_sha256": stop.inventory[successor].digest}
+    if recorded_result:
+        ticket.with_suffix(ticket.suffix + ".result").write_text(
+            json.dumps({"status": "carrier_returned", "task_id": successor, "continuation": binding}),
+            encoding="utf-8")
+    marker = repo / "memory" / "wip-claim.json"
+    marker.write_text(json.dumps(binding), encoding="utf-8")
+
+    result = stop.continue_mission(event, mission_context=context, wip_marker=marker)
+    assert result["status"] == ("no_change" if case == "valid" else "HOLD")
+    if case == "undeclared_dependency":
+        assert result["reason"] == "route graph references an undeclared dependency"
+    assert checks == []
+    assert not list((repo / "memory").rglob("dispatch-*.json"))
 
 
 @pytest.mark.parametrize(("case", "outcome", "wakeups", "count"), [

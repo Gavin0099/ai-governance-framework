@@ -904,7 +904,8 @@ class TestBlockingRereview:
         def edit(routes):
             if len(operations) == 3:
                 routes.append(dict(routes[1], stage="third", write_paths=["out/third"]))
-            for index, (route, operation) in enumerate(zip(routes, operations, strict=True)):
+            assert len(routes) == len(operations)
+            for index, (route, operation) in enumerate(zip(routes, operations)):
                 route.update(operation=operation, retry=0)
                 if serial and index:
                     route["depends_on"] = [{"stage": routes[index - 1]["stage"], "role": "worker"}]

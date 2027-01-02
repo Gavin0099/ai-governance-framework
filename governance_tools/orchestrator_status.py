@@ -198,7 +198,7 @@ def _model_status(task_id, invocation, start, cutoff, report, approved):
     }
 
 
-def _review_input(packet, state, route=None):
+def _review_input(packet, state, route=None, dispatch_id=None):
     configured = packet.get("review", {})
     source = route.get("freeze_from") if route is not None else None
     if source is None and route is not None and route.get("operation") == "review_candidate":
@@ -213,10 +213,15 @@ def _review_input(packet, state, route=None):
     ]
     if len(matches) != 1:
         return {}
-    return matches[0]
+    rule = matches[0]
+    staged = next((item.get("review_evidence") for item in state.get("advance", {}).get("attempts", [])
+                   if item.get("attempt_id") == dispatch_id), None)
+    if staged is not None:
+        return {**rule, "evidence_refs": [*rule["evidence_refs"], *staged["refs"]]}
+    return rule
 
 
-def evaluate(task_id, packet, state, report=(), approved=False):
+def evaluate(task_id, packet, state, report=(), approved=False, *, packet_path=None, review_dispatch_id=None):
     if not _nonempty(task_id) or state["task_id"] != task_id:
         raise ValueError("Task Packet and Run State task_id must match")
     review_input = packet.get("review", {})
@@ -277,14 +282,17 @@ def evaluate(task_id, packet, state, report=(), approved=False):
         for dispatch, accepted, received in reviewers if accepted
     ]
     latest = []
-    if acknowledged:
+    if review_dispatch_id is not None:
+        latest = [item for item in acknowledged if item[1]["dispatch_id"] == review_dispatch_id]
+    elif acknowledged:
         last_ack = max(item[0] for item in acknowledged)
         latest = [item for item in acknowledged if item[0] == last_ack]
     if len(latest) > 1:
         review["reason"] = "review acknowledgement order is ambiguous"
     if len(latest) == 1:
         _, dispatch, received = latest[0]
-        rule = _review_input(packet, state, declarations.get((dispatch["stage"], dispatch["role"])))
+        rule = _review_input(packet, state, declarations.get((dispatch["stage"], dispatch["role"])),
+                             dispatch["dispatch_id"])
         target = rule.get("target", "")
         required = rule.get("evidence_refs", [])
         if (target and not TARGET.fullmatch(target)) or not isinstance(required, list):
@@ -292,7 +300,8 @@ def evaluate(task_id, packet, state, report=(), approved=False):
         result = dispatch.get("result", {})
         inspected = result.get("inspected_evidence_refs", [])
         exact = (
-            received and target and dispatch.get("target") == result.get("target") == target
+            received and not dispatch.get("synthetic") and target
+            and dispatch.get("target") == result.get("target") == target
             and dispatch["thread_id"] not in authors and dispatch.get("fresh_context") is True
             and not any(other is not dispatch and other["thread_id"] == dispatch["thread_id"]
                         for _, other, _ in acknowledged)
@@ -305,12 +314,25 @@ def evaluate(task_id, packet, state, report=(), approved=False):
         if exact and decision:
             review = {
                 "status": "RECEIVED", "decision": decision,
-                "candidate_for_commit": decision == "ACCEPT_FOR_COMMIT",
+                "candidate_for_commit": False,
                 "target": target, "evidence_ref": result["evidence_ref"],
+                "dispatch_id": dispatch["dispatch_id"],
             }
+            if decision == "ACCEPT_FOR_COMMIT" or (decision == "CHANGES_REQUESTED" and review_dispatch_id is not None):
+                reason = _review_replay_hold(state, dispatch, declarations.get(_route_key(dispatch), {}), packet_path, review)
+                if reason:
+                    review.update(status="HOLD", candidate_for_commit=False, reason=reason)
+                    del review["decision"]
+                else:
+                    review["candidate_for_commit"] = decision == "ACCEPT_FOR_COMMIT"
             if decision == "BLOCKED":
                 reason = result.get("reason")
                 review["reason"] = reason.strip() if _nonempty(reason) else "Reviewer reported a blocker."
+                from governance_tools.review_evidence import evidence_gap
+                missing = evidence_gap(result)
+                if missing and _nonempty(reason):
+                    review["evidence_gap"] = {"reason_code": "evidence_required", "missing_evidence": missing,
+                                              "target": target}
         else:
             review = {"status": "PENDING" if not received else "UNVERIFIED",
                       "candidate_for_commit": False, "target": target}
@@ -326,6 +348,36 @@ def evaluate(task_id, packet, state, report=(), approved=False):
         "commit_authorized": False,
         "push_authorized": False,
     }
+
+
+def _review_replay_hold(state, dispatch, route, packet_path, review):
+    from governance_tools.review_evidence import review_acceptance_hold
+
+    ledger = state.get("advance", {})
+    bound = [item for item in ledger.get("attempts", [])
+             if item.get("attempt_id") == dispatch["dispatch_id"] and _route_key(item) == _route_key(dispatch)]
+    if review["decision"] == "ACCEPT_FOR_COMMIT":
+        reason = review_acceptance_hold(state, *bound, dispatch, dispatch["result"])
+        if reason:
+            return reason
+        if any(item.get("status") == "COMPLETED" and not _nonempty(item.get("evidence_ref")) for item in bound):
+            return "completed review attempt lacks an evidence reference"
+    authority = ledger.get("authority") or {}
+    if not (any("receipt_sha256" in item for item in bound)
+            or route.get("operation") == "review_candidate" and (
+                "controller" in authority or "resume_from" in route
+                or review["evidence_ref"].endswith("#/native/review"))):
+        return None
+    if packet_path is None:
+        return "native review requires its approved Task Packet"
+    from governance_tools.orchestrator_delivery import verify_recorded_review
+
+    try:
+        if len(bound) != 1:
+            raise ValueError("review does not bind a unique attempt")
+        return verify_recorded_review(packet_path, authority, state, dispatch, route, bound[0], review)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return str(error)
 
 
 def _section(path, heading):
@@ -417,6 +469,22 @@ def _relative_parts(value):
     return tuple(parts)
 
 
+def _controller_memory(packet_path):
+    # Standalone status packets use their own directory as the read boundary.
+    return next((parent for parent in packet_path.parents if parent.name.casefold() == "memory"),
+                packet_path.parent)
+
+
+def _read_run_state(packet_path, routing):
+    from governance_tools.review_evidence import read_controller_file
+
+    state_path = packet_path.parent.joinpath(*_relative_parts(routing["run_state"]))
+    if state_path == packet_path:
+        raise ValueError("Run State must be separate from its Task Packet")
+    source = read_controller_file(state_path, _controller_memory(packet_path))
+    return _json_block(_section_match(source.decode("utf-8"), "routing observations")[1])
+
+
 def _dependencies(routes):
     direct = {}
     writes = {}
@@ -446,8 +514,26 @@ def _dependencies(routes):
                    for one in writes[key] for two in writes[previous]):
                 raise ValueError(f"unordered routes have overlapping write paths: {previous}, {key}")
     declared = {_route_key(route): route for route in routes}
+    resumed = set()
     for key, route in declared.items():
         freeze_from = route.get("freeze_from")
+        if "review_evidence" in route or "resume_from" in route:
+            from governance_tools.review_evidence import evidence_refs
+            evidence_refs(route.get("review_evidence", []))
+            if (route.get("operation") != "review_candidate" or route["role"] != "reviewer"
+                    or freeze_from is None or route["write_paths"] or len(_relative_parts(route["stage"])) != 1):
+                raise ValueError("staged review evidence requires an independent read-only frozen review")
+        if "resume_from" in route:
+            predecessor = _route_key(route["resume_from"])
+            original = declared.get(predecessor, {})
+            if (predecessor in resumed or original.get("operation") != "review_candidate"
+                    or original.get("role") != "reviewer" or "resume_from" in original
+                    or "repair_for" in route or "repair_for" in original
+                    or freeze_from != original.get("freeze_from")
+                    or direct[key] != {predecessor, _route_key(freeze_from)}
+                    or not set(original.get("review_evidence", [])) < set(route.get("review_evidence", []))):
+                raise ValueError("evidence resume requires one bounded route on the original frozen review")
+            resumed.add(predecessor)
         if freeze_from is not None and (
             route.get("operation") != "review_candidate"
             or _route_key(freeze_from) not in direct[key]
@@ -555,14 +641,19 @@ def _current_time(state):
     return max(datetime.now(timezone.utc), _timestamp(state["as_of"])).isoformat()
 
 
-def _advance_state(path, task_id, packet, digest, dependencies, authority_binding):
-    if path.resolve(strict=True) != path or path.stat().st_nlink != 1:
-        raise ValueError("redirected or linked Run State")
-    source = path.read_bytes()
+def _advance_memory(state_path, authority, packet_path):
+    return (Path(authority["controller"]) / "memory" if authority and "controller" in authority
+            else _controller_memory(packet_path or state_path))
+
+
+def _advance_state(path, task_id, packet, digest, dependencies, authority_binding, *, packet_path=None):
+    from governance_tools.review_evidence import read_controller_file
+
+    source = read_controller_file(path, _advance_memory(path, authority_binding, packet_path))
     document = source.decode("utf-8")
     section = _section_match(document, "routing observations")
     state = _json_block(section[1])
-    evaluated = evaluate(task_id, packet, state)
+    evaluated = evaluate(task_id, packet, state, packet_path=packet_path)
     accepted_threads = [item["thread_id"] for item in evaluated["dispatches"] if item["acknowledged"]]
     if len(accepted_threads) != len(set(accepted_threads)):
         raise ValueError("Run State has duplicate accepted carrier thread identities")
@@ -580,11 +671,13 @@ def _advance_state(path, task_id, packet, digest, dependencies, authority_bindin
     for attempt in ledger["attempts"]:
         route, identifier = _route_key(attempt), attempt["attempt_id"]
         status = attempt["status"]
+        missing_review_ref = status == "COMPLETED" and route[1] == "reviewer" and "evidence_ref" not in attempt
         if (route not in dependencies or route in attempts or not isinstance(identifier, str)
                 or not re.fullmatch(r"[a-f0-9]{32}", identifier)
                 or identifier in seen_ids or not isinstance(status, str)
                 or status not in (ADVANCE_RESULTS | {"RESERVED"})
-                or (status in {"COMPLETED", "FAILED"} and not _nonempty(attempt.get("evidence_ref")))
+                or (status in {"COMPLETED", "FAILED"} and not missing_review_ref
+                    and not _nonempty(attempt.get("evidence_ref")))
                 or (status == "HOLD" and not _nonempty(attempt.get("reason")))):
             raise ValueError("malformed or duplicate Run State advance reservation")
         if "failure_kind" in attempt and (route not in test_routes or not _has_product_test_failure(attempt)):
@@ -594,7 +687,9 @@ def _advance_state(path, task_id, packet, digest, dependencies, authority_bindin
     return source, section, state, evaluated, attempts
 
 
-def _save_advance_state(path, source, section, state):
+def _save_advance_state(path, source, section, state, packet_path=None):
+    from governance_tools.review_evidence import read_controller_file
+
     state["as_of"] = _current_time(state)
     start, end = _json_block_match(section[1]).span(1)
     offset = section.start(1)
@@ -609,7 +704,8 @@ def _save_advance_state(path, source, section, state):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        if path.resolve(strict=True) != path or path.read_bytes() != source:
+        memory = _advance_memory(path, state.get("advance", {}).get("authority"), packet_path)
+        if read_controller_file(path, memory) != source:
             raise ValueError("Run State changed during advance; nothing replaced")
         os.replace(temporary, path)
     finally:
@@ -617,7 +713,31 @@ def _save_advance_state(path, source, section, state):
             temporary.unlink(missing_ok=True)
 
 
-def _route_status(key, depends_on, attempts, observed, route, packet, selection):
+def _review_attempt_holds(packet, state, attempts, evaluated, packet_path):
+    dispatches = {row["dispatch_id"]: row for row in evaluated["dispatches"]}
+    held = {}
+    for key, attempt in attempts.items():
+        if key[1] != "reviewer" or attempt["status"] != "COMPLETED":
+            continue
+        decision = attempt.get("review_decision")
+        dispatch = dispatches.get(attempt["attempt_id"])
+        review = {}
+        if (decision in ("ACCEPT_FOR_COMMIT", "CHANGES_REQUESTED") and _nonempty(attempt.get("evidence_ref"))
+                and dispatch and _route_key(dispatch) == key and dispatch["result_received"]):
+            review = evaluate(state["task_id"], packet, state, packet_path=packet_path,
+                              review_dispatch_id=attempt["attempt_id"])["review"]
+            if review.get("decision") == decision:
+                continue
+        reason = review.get("reason") or "completed review lacks a qualified dispatch and result"
+        held[key] = reason
+        for downstream in _downstream(packet["routes"], key):
+            held[downstream] = reason
+    return held
+
+
+def _route_status(key, depends_on, attempts, observed, route, packet, selection, held):
+    if key in held:
+        return "HOLD", held[key]
     if "repair_for" in route:
         decision = attempts.get(_route_key(route["repair_for"]), {}).get("review_decision")
         if decision == "ACCEPT_FOR_COMMIT":
@@ -636,7 +756,23 @@ def _route_status(key, depends_on, attempts, observed, route, packet, selection)
         return attempt["status"], attempt.get("reason", "")
     if key in observed:
         return "HOLD", "existing carrier dispatch needs explicit reconciliation"
-    pending = [parent for parent in depends_on if attempts.get(parent, {}).get("status") != "COMPLETED"]
+    if "resume_from" in route:
+        previous = _route_key(route["resume_from"])
+        original = attempts.get(previous, {})
+        if original.get("review_decision") == "ACCEPT_FOR_COMMIT":
+            return "SKIPPED", "original review accepted"
+        if original.get("status") == "COMPLETED":
+            return "SKIPPED", "original review requires the existing correction route"
+        from governance_tools.review_evidence import evidence_only_attempt
+
+        if not evidence_only_attempt(original):
+            return ("HOLD", "original review has no controller-qualified evidence-only blocker") if original else (
+                "WAITING", "independently verified evidence gap required")
+        # Bypass only the explicit BLOCKED review edge. Its tester and all
+        # existing authorization and dispatch gates still apply.
+        depends_on = depends_on - {previous}
+    pending = [parent for parent in depends_on
+               if parent in held or attempts.get(parent, {}).get("status") != "COMPLETED"]
     if pending:
         return "WAITING", "dependencies are not completed"
     if selection["status"] != "SELECT":
@@ -644,7 +780,9 @@ def _route_status(key, depends_on, attempts, observed, route, packet, selection)
     return "READY", ""
 
 
-def _finish_attempt(state, attempt, result, packet):
+def _finish_attempt(state, attempt, result, packet, *, packet_path):
+    from governance_tools.review_evidence import EVIDENCE_ONLY_BLOCK, authority_hold, recovery_hold, review_acceptance_hold
+
     route = next(route for route in packet["routes"] if _route_key(route) == _route_key(attempt))
     status, ref = result.get("status"), result.get("evidence_ref")
     if not isinstance(status, str) or status not in ADVANCE_RESULTS or (status != "HOLD" and not _nonempty(ref)):
@@ -666,7 +804,23 @@ def _finish_attempt(state, attempt, result, packet):
         else:
             attempt["review_candidate"] = {"target": target, "evidence_refs": list(refs)}
     observation = result.get("observation") if status == "COMPLETED" else None
+    proposed_decision = None
+    if attempt["role"] == "reviewer" and isinstance(observation, dict):
+        review_result = observation.get("result", {})
+        verdict = review_result.get("verdict") if isinstance(review_result, dict) else None
+        if isinstance(verdict, str):
+            proposed_decision = REVIEW_DECISIONS.get(verdict.strip().casefold())
+        if proposed_decision == "ACCEPT_FOR_COMMIT":
+            hold_reason = review_acceptance_hold(state, attempt, result, observation, review_result)
+            if hold_reason:
+                status, observation = "HOLD", None
+                result = {**result, "reason": hold_reason}
+    receipt_digest = result.get("receipt_sha256")
+    if isinstance(receipt_digest, str) and SHA256.fullmatch(receipt_digest):
+        attempt["receipt_sha256"] = receipt_digest
     accepted = False
+    decision = None
+    review = {}
     if observation is not None:
         try:
             if (observation.get("synthetic") or _route_key(observation) != _route_key(attempt)
@@ -674,7 +828,17 @@ def _finish_attempt(state, attempt, result, packet):
                 raise ValueError("carrier observation does not bind this reservation")
             candidate = {**state, "as_of": _current_time(state),
                          "dispatches": [*state.get("dispatches", []), observation]}
-            evaluated = evaluate(state["task_id"], packet, candidate)
+            if proposed_decision in {"ACCEPT_FOR_COMMIT", "CHANGES_REQUESTED"}:
+                if observation.get("dispatch_id") != attempt["attempt_id"]:
+                    raise ValueError("review observation does not bind this reservation")
+                completed = {**attempt, "status": "COMPLETED", "evidence_ref": ref,
+                             "review_decision": proposed_decision}
+                candidate["advance"] = {
+                    **state["advance"],
+                    "attempts": [completed if row is attempt else row for row in state["advance"]["attempts"]],
+                }
+            evaluated = evaluate(state["task_id"], packet, candidate, packet_path=packet_path,
+                                 review_dispatch_id=attempt["attempt_id"])
             last = evaluated["dispatches"][-1]
             if not last["acknowledged"] or (status == "COMPLETED" and not last["result_received"]):
                 raise ValueError("carrier evidence lacks an accepted acknowledgement or result")
@@ -683,10 +847,14 @@ def _finish_attempt(state, attempt, result, packet):
                 raise ValueError("carrier thread identity was already accepted for this Run State")
             state["dispatches"] = candidate["dispatches"]
             review = evaluated["review"]
-            decision = review.get("decision") if review.get("evidence_ref") == last["result_evidence"] else None
+            decision = review.get("decision") if review.get("dispatch_id") == last["dispatch_id"] else None
             accepted = decision == "ACCEPT_FOR_COMMIT"
             if attempt["role"] == "reviewer" and decision:
                 attempt["review_decision"] = decision
+                if (decision == "BLOCKED" and "evidence_gap" in review
+                        and not recovery_hold(state) and not authority_hold(result, observation)):
+                    attempt["block_class"] = EVIDENCE_ONLY_BLOCK
+                    attempt["evidence_gap"] = review["evidence_gap"]
                 # Receipt completion is separate from acceptance of the patch.
                 # Only the declared repair lane can act on a rejected candidate.
                 if (route.get("operation") == "review_candidate" and status == "COMPLETED"
@@ -699,11 +867,14 @@ def _finish_attempt(state, attempt, result, packet):
             result, accepted = {"reason": "carrier observation failed Run State validation"}, False
     if attempt["role"] == "reviewer" and status == "COMPLETED" and not accepted:
         status = "HOLD"
-        result = {"reason": "reviewer outcome does not satisfy the exact-target review contract"}
+        reason = "reviewer outcome does not satisfy the exact-target review contract"
+        if "evidence_gap" in attempt:
+            result = {**result, "reason": "independent reviewer requires supplemental evidence"}
+        else:
+            result = {**result, "reason": recovery_hold(state) or authority_hold(result, observation or {})
+                      or (review.get("reason") if decision == "BLOCKED" or review.get("status") == "HOLD" else None)
+                      or reason}
     attempt.update(status=status, finished_at=_current_time(state))
-    receipt_digest = result.get("receipt_sha256")
-    if isinstance(receipt_digest, str) and SHA256.fullmatch(receipt_digest):
-        attempt["receipt_sha256"] = receipt_digest
     if status == "FAILED" and "failure_kind" in result:
         attempt["failure_kind"] = result["failure_kind"]
     if _nonempty(ref):
@@ -712,6 +883,8 @@ def _finish_attempt(state, attempt, result, packet):
         attempt["reason"] = result["reason"]
     elif status == "HOLD":
         attempt["reason"] = "dispatch adapter held the route without a qualified reason"
+    if status == "HOLD" and attempt["role"] == "reviewer" and attempt.get("block_class") != EVIDENCE_ONLY_BLOCK:
+        attempt.update(block_class="non_recoverable", hold_reason=attempt["reason"])
 
 
 def _authorization_status(authorize, task_id, route, profile):
@@ -736,7 +909,7 @@ def _advance_summary(evaluated, outputs, attempts, dependencies):
 
 
 def _downstream(routes, key):
-    """Stages, in packet order, that directly or transitively depend on ``key``."""
+    """Route keys, in packet order, that directly or transitively depend on ``key``."""
     blocked = {key}
     changed = True
     while changed:
@@ -745,7 +918,7 @@ def _downstream(routes, key):
             if _route_key(route) not in blocked and any(_route_key(dep) in blocked for dep in route.get("depends_on", [])):
                 blocked.add(_route_key(route))
                 changed = True
-    return [route["stage"] for route in routes if _route_key(route) in blocked - {key}]
+    return [_route_key(route) for route in routes if _route_key(route) in blocked - {key}]
 
 
 def _reconcile_receipt(packet_path, attempt_id):
@@ -767,13 +940,10 @@ def _reconcile_receipt(packet_path, attempt_id):
 
 def reconcile_report(task_packet):
     """Inspect held reservations without changing the packet, state, or receipts."""
-    packet_path = Path(task_packet).resolve(strict=True)
+    packet_path = Path(task_packet).absolute()
     payload = packet_path.read_bytes()
     task_id, packet = _packet(payload.decode("utf-8"))
-    state_path = packet_path.parent.joinpath(*_relative_parts(packet["run_state"]))
-    if state_path == packet_path or state_path.resolve(strict=True) != state_path:
-        raise ValueError("invalid linked Run State path")
-    state = _json_block(_section_match(state_path.read_bytes().decode("utf-8"), "routing observations")[1])
+    state = _read_run_state(packet_path, packet)
     ledger = state.get("advance")
     routes = {_route_key(route): route for route in packet["routes"]}
     reserved = []
@@ -801,7 +971,7 @@ def reconcile_report(task_packet):
             requires.append("worktree_without_candidate_changes")
         reserved.append({**{field: attempt[field] for field in ("stage", "role", "attempt_id", "profile", "reserved_at")},
                          "operation": operation, "receipt": receipt,
-                         "dependents_blocked": _downstream(packet["routes"], key),
+                         "dependents_blocked": [stage for stage, _ in _downstream(packet["routes"], key)],
                          "next_step": "inspect_worktree" if operation == "test_candidate" else "relaunch_with_new_run_state",
                          "requires": requires})
     return {"task_id": task_id,
@@ -916,7 +1086,7 @@ def _mission_retry_count(packet, state, facts, slice_id):
         seen_ids.add(identifier)
         seen_routes.add(key)
         route = routes[key]
-        if route.get("operation") in {"retry", "repair"} or "repair_for" in route:
+        if route.get("operation") in {"retry", "repair"} or "repair_for" in route or "resume_from" in route:
             count += 1
     return count
 
@@ -942,6 +1112,7 @@ def _mission_grant_report(document, packet, mission_context, eligible=None, *, s
             raise ValueError("Controller Mission facts unavailable")
         reference = grant.parse_reference(section)
         requests = []
+        estimates = facts.get("estimated_usage")
         for route in packet["routes"]:
             if eligible is not None and _route_key(route) not in eligible:
                 continue
@@ -955,10 +1126,10 @@ def _mission_grant_report(document, packet, mission_context, eligible=None, *, s
                 "capabilities": route.get("required_capabilities"), "operation": route.get("operation"),
                 "dependencies": [packet["depends_on_merged"]] if "depends_on_merged" in packet else [],
                 "fallback": profile.get("id") == route.get("authorized_fallback"),
-                "repair": "repair_for" in route,
+                "repair": "repair_for" in route or "resume_from" in route,
                 "own_branch": facts.get("own_branch") is True,
                 "conditions_satisfied": facts.get("conditions_satisfied", {}).get(reference["slice_id"]) is True,
-                "estimated_usage": facts.get("estimated_usage", {}).get(request_id),
+                "estimated_usage": estimates.get(request_id) if isinstance(estimates, dict) else None,
             }
             requests.append(request)
         retry_requests = [request for request in requests if request["repair"] or request["operation"] in {"retry", "repair"}]
@@ -1002,7 +1173,7 @@ def _mission_grant_report(document, packet, mission_context, eligible=None, *, s
 
 
 def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authority_binding: dict | None = None,
-            o300=None, mission_context=None, require_mission_grant=False):
+            o300=None, mission_context=None, require_mission_grant=False, prepare_review=None):
     """Advance an approved packet in the foreground, with two workers per Run State.
 
     The caller owns the trusted Run State directory and authority for every
@@ -1019,6 +1190,8 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     ``mission_context()`` supplies fresh, trusted grant and existing budget
     facts (see mission_grant). With a readable default-old PLAN it affects shadow only.
     Event-driven continuation requires enabled mode at every reservation cycle.
+    The delivery adapter preflights any staged review evidence before reservation
+    and carries the verified snapshot to the reviewer.
     """
     if authority_binding is not None:
         if not isinstance(authority_binding, dict):
@@ -1090,7 +1263,7 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
             scheduled, outputs = [], {}
             with _state_lock(state_path):
                 source, section, state, evaluated, attempts = _advance_state(
-                    state_path, task_id, packet, approved_packet_sha256, dependencies, authority_binding,
+                    state_path, task_id, packet, approved_packet_sha256, dependencies, authority_binding, packet_path=packet_path,
                 )
                 if (not entered and attempts and admission is not None and admission.get("mode") == "dual"
                         and admission.get("decision") == "start"):
@@ -1103,35 +1276,43 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 grant_mode = _mission_grant_mode(document)
                 live_grant = grant_mode is not None and grant_mode[0] == "enabled"
                 preflight = {}
+                staged_reviews = {}
                 slots = ADVANCE_PARALLELISM - reserved
-                if live_grant:
-                    for route, selected in zip(packet["routes"], evaluated["routes"], strict=True):
-                        key = _route_key(route)
-                        status, reason = _route_status(key, dependencies[key], attempts, observed, route, packet, selected)
-                        if status == "READY":
-                            status, reason = _authorization_status(authorize, task_id, route, selected.get("profile"))
-                        if status == "READY":
-                            if slots > 0:
-                                slots -= 1
-                            else:
-                                status, reason = "HOLD", "Run State capacity is occupied by reserved attempts"
-                        preflight[key] = (status, reason)
-                eligible = {_route_key(route) for route, selected in zip(packet["routes"], evaluated["routes"], strict=True)
-                            if (preflight[_route_key(route)] if live_grant else
-                                _route_status(_route_key(route), dependencies[_route_key(route)], attempts,
-                                              observed, route, packet, selected))[0] == "READY"}
+                if len(packet["routes"]) != len(evaluated["routes"]):
+                    raise ValueError("route selections do not match the approved route count")
+                route_selections = list(zip(packet["routes"], evaluated["routes"]))
+                held = _review_attempt_holds(packet, state, attempts, evaluated, packet_path)
+                for route, selected in route_selections:
+                    key = _route_key(route)
+                    status, reason = _route_status(key, dependencies[key], attempts, observed, route, packet, selected, held)
+                    if status == "READY" and not live_grant and ("resume_from" in route or require_mission_grant):
+                        status, reason = "HOLD", "Mission grant must be enabled for continuation"
+                    if status == "READY" and live_grant:
+                        status, reason = _authorization_status(authorize, task_id, route, selected.get("profile"))
+                        if status == "READY" and slots <= 0:
+                            status, reason = "HOLD", "Run State capacity is occupied by reserved attempts"
+                    if status == "READY" and ("review_evidence" in route or any(
+                            candidate.get("resume_from") == {"stage": key[0], "role": key[1]}
+                            for candidate in packet["routes"])):
+                        try:
+                            if prepare_review is None:
+                                raise ValueError("review evidence preflight is unavailable")
+                            staged_reviews[key] = prepare_review(route, attempts, evaluated, state)
+                        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+                            status, reason = "HOLD", f"review evidence preflight: {error}"
+                    if status == "READY" and live_grant:
+                        slots -= 1
+                    preflight[key] = (status, reason)
+                eligible = {key for key, (status, _) in preflight.items() if status == "READY"}
                 grant_report = _mission_grant_report(document, packet, mission_context, eligible, state=state, mode=grant_mode)
                 grant_outcomes = {}
                 if grant_report is not None:
                     grant_outcomes = {row["request_id"]: row for item in grant_report["shadow"]["slices"]
                                       for row in item["requests"]}
-                for route, selected in zip(packet["routes"], evaluated["routes"], strict=True):
+                for route, selected in route_selections:
                     key = _route_key(route)
-                    status, reason = (preflight[key] if live_grant else
-                                      _route_status(key, dependencies[key], attempts, observed, route, packet, selected))
+                    status, reason = preflight[key]
                     profile = selected.get("profile")
-                    if status == "READY" and require_mission_grant and not live_grant:
-                        status, reason = "HOLD", "Mission grant must be enabled for continuation"
                     if status == "READY" and grant_report is not None and grant_report["mode"] != "old":
                         outcome = grant_outcomes.get(f"{key[0]}/{key[1]}", {})
                         if grant_report["mode"] == UNKNOWN or outcome.get("decision") != "START":
@@ -1144,8 +1325,13 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                         reservation = {"stage": key[0], "role": key[1], "status": "RESERVED",
                                        "attempt_id": uuid4().hex, "profile": profile["id"],
                                        "reserved_at": _current_time(state)}
+                        staged = staged_reviews.get(key)
+                        if staged is not None:
+                            reservation["review_evidence"] = {**staged["binding"], "refs": list(staged["text"])}
+                        if live_grant and "observed_usage" in grant_report["shadow"]:
+                            reservation["observed_usage"] = grant_report["shadow"]["observed_usage"]
                         state["advance"]["attempts"].append(reservation)
-                        scheduled.append((key, profile, reservation["attempt_id"]))
+                        scheduled.append((key, profile, reservation["attempt_id"], staged))
                         reserved += 1
                         status = "RESERVED"
                     if status == "READY" and reserved >= ADVANCE_PARALLELISM:
@@ -1154,9 +1340,12 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 if scheduled:
                     if packet_path.read_bytes() != payload:
                         raise ValueError("approved Task Packet changed during advance")
-                    _save_advance_state(state_path, source, section, state)
-            for key, profile, attempt_id in scheduled:
-                future = executor.submit(dispatch, task_id, deepcopy(route_inputs[key]), deepcopy(profile), attempt_id)
+                    _save_advance_state(state_path, source, section, state, packet_path)
+            for key, profile, attempt_id, staged in scheduled:
+                route = deepcopy(route_inputs[key])
+                if staged is not None:
+                    route["_staged_review_evidence"] = staged
+                future = executor.submit(dispatch, task_id, route, deepcopy(profile), attempt_id)
                 jobs[future] = (key, attempt_id)
             if not jobs:
                 result = _advance_summary(evaluated, outputs, attempts, dependencies)
@@ -1176,17 +1365,19 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 results.append((key, attempt_id, outcome))
             with _state_lock(state_path):
                 source, section, state, _, attempts = _advance_state(
-                    state_path, task_id, packet, approved_packet_sha256, dependencies, authority_binding,
+                    state_path, task_id, packet, approved_packet_sha256, dependencies, authority_binding, packet_path=packet_path,
                 )
                 for key, attempt_id, outcome in results:
                     attempt = attempts.get(key, {})
                     if attempt.get("attempt_id") != attempt_id or attempt["status"] != "RESERVED":
                         raise ValueError("durable Run State reservation changed during dispatch")
-                    _finish_attempt(state, attempt, outcome, packet)
-                _save_advance_state(state_path, source, section, state)
+                    _finish_attempt(state, attempt, outcome, packet, packet_path=packet_path)
+                _save_advance_state(state_path, source, section, state, packet_path)
 
 
 def _batch_progress(routing, state, evaluated, packet_path):
+    if evaluated["review"]["status"] == "HOLD":
+        return "HOLD", False
     routes = routing["routes"]
     # Manual status packets may omit write_paths. Reading them grants no write authority.
     dependencies = _dependencies([{"write_paths": [], **route} for route in routes])
@@ -1195,20 +1386,41 @@ def _batch_progress(routing, state, evaluated, packet_path):
     by_route = {_route_key(attempt): attempt for attempt in attempts}
     if len(by_route) != len(attempts):
         raise ValueError("Run State advance ledger has duplicate route attempts")
+    held = _review_attempt_holds(routing, state, by_route, evaluated, packet_path)
+    if held:
+        return "HOLD", False
     if any(key not in dependencies or attempt["status"] not in (ADVANCE_RESULTS | {"RESERVED"})
            for key, attempt in by_route.items()):
         raise ValueError("unrecognized Run State advance attempt")
 
     observed = {_route_key(dispatch) for dispatch in evaluated["dispatches"]}
     statuses = []
-    for route, selection in zip(routes, evaluated["routes"], strict=True):
+    if len(routes) != len(evaluated["routes"]):
+        raise ValueError("route selections do not match the approved route count")
+    for route, selection in zip(routes, evaluated["routes"]):
         key = _route_key(route)
-        status, _ = _route_status(key, dependencies[key], by_route, observed, route, routing, selection)
-        statuses.append(status)
+        status, _ = _route_status(key, dependencies[key], by_route, observed, route, routing, selection, held)
+        # A read-only dashboard cannot reserve or preflight newly staged
+        # material. Keep the original HOLD visible until review actually runs.
+        statuses.append("HOLD" if "resume_from" in route and status == "READY" else status)
 
     # Keep the failed test and the bypassed first review in history. Only a
     # fully accepted, receipt-backed correction resolves this work item.
     if evaluated["review"].get("decision") == "ACCEPT_FOR_COMMIT":
+        for index, route in enumerate(routes):
+            if "resume_from" not in route or statuses[index] != "COMPLETED":
+                continue
+            if not all(phase in {"COMPLETED", "SKIPPED"} or route["resume_from"] == {
+                    "stage": row["stage"], "role": row["role"]}
+                    or row.get("repair_for") == route["resume_from"]
+                    for row, phase in zip(routes, statuses)):
+                continue
+            from governance_tools.orchestrator_delivery import verify_evidence_review
+
+            binding = state["advance"]["authority"]
+            if verify_evidence_review(packet_path, Path(binding["controller"]), evaluated["task_id"],
+                                      binding["head"], route, by_route, evaluated, state=state):
+                return "COMPLETED", True
         for route in routes:
             if route.get("operation") != "implement_patch" or not route.get("repair_on_test_failure"):
                 continue
@@ -1241,11 +1453,10 @@ def evaluate_many(paths):
         path_text = str(path)
         summary["total"] += 1
         try:
-            packet_path = Path(path)
+            packet_path = Path(path).absolute()
             task_id, routing = _packet(packet_path.read_text(encoding="utf-8"))
-            run_state = packet_path.parent / routing["run_state"]
-            state = _json_block(_section(run_state, "routing observations"))
-            result = evaluate(task_id, routing, state)
+            state = _read_run_state(packet_path, routing)
+            result = evaluate(task_id, routing, state, packet_path=packet_path)
             status, terminal = _batch_progress(routing, state, result, packet_path)
             packets.append({**result, "task_packet": path_text, "status": status})
             counts = summary["by_status"]
@@ -1286,7 +1497,8 @@ def inspect_inventory(expected):
         elif row["task_id"] != task_id:
             yield task_id, "UNKNOWN", f"packet identifies {row['task_id']}"
         else:
-            yield task_id, row["status"], ""
+            reason = row["review"]["reason"] if row["review"]["status"] == "HOLD" else ""
+            yield task_id, row["status"], reason
 
 
 def _handoff_identity(document):
@@ -1389,8 +1601,9 @@ def _handoff_receipt(receipt, item, route, row, sessions, pairs):
 def _handoff_row(row, path):
     from governance_tools.mission_grant import packet_section, parse_reference
     from governance_tools.orchestrator_packet import _unique_keys
+    from governance_tools.review_evidence import read_controller_file
 
-    document = (raw := (path := Path(path).resolve(strict=True)).read_bytes()).decode("utf-8")
+    document = (raw := (path := Path(path).absolute()).read_bytes()).decode("utf-8")
     json.loads(_json_block_match(_section_match(document, "routing")[1])[1], object_pairs_hook=_unique_keys)
     task, packet = _packet(document)
     identity = _handoff_identity(document)
@@ -1400,7 +1613,7 @@ def _handoff_row(row, path):
     state_path = path.parent.joinpath(*_relative_parts(packet["run_state"]))
     if state_path == path or state_path.resolve(strict=True) != state_path or state_path.stat().st_nlink != 1:
         raise ValueError("invalid linked Run State path")
-    state_document = (source := state_path.read_bytes()).decode("utf-8")
+    state_document = (source := read_controller_file(state_path, _controller_memory(path))).decode("utf-8")
     state = json.loads(_json_block_match(_section_match(state_document, "routing observations")[1])[1], object_pairs_hook=_unique_keys)
     recorded = (ledger := state.get("advance", {})).get("attempts", [])
     if not isinstance(recorded, list):
@@ -1421,7 +1634,8 @@ def _handoff_row(row, path):
     dependencies = _dependencies([{"write_paths": [], **route} for route in packet["routes"]])
     conflicts, evaluated = [], {"review": {}}
     try:
-        verified, _, state, evaluated, _ = _advance_state(state_path, task, packet, row["packet_sha256"], dependencies, ledger.get("authority"))
+        verified, _, state, evaluated, _ = _advance_state(
+            state_path, task, packet, row["packet_sha256"], dependencies, ledger.get("authority"), packet_path=path)
     except _HANDOFF_ERRORS as error:
         conflicts.append(str(error))
     decision = (review := evaluated["review"]).get("decision")
@@ -1456,7 +1670,8 @@ def _handoff_row(row, path):
                 raise ValueError("synthetic or conflicting carrier observation")
             data = _handoff_receipt(receipt, item, routes[key], row, sessions, _unique_keys)
             if not finished:
-                item.update(finished_at=UNKNOWN, dependents_blocked=_downstream(packet["routes"], key))
+                item.update(finished_at=UNKNOWN,
+                            dependents_blocked=[stage for stage, _ in _downstream(packet["routes"], key)])
                 pending.append(item)
             target = data.get("candidate_sha256")
             if "review_candidate" in item and (not target or item["review_candidate"] != {"target": target, "evidence_refs": [ref]}):
@@ -1494,7 +1709,8 @@ def _handoff_row(row, path):
     elif not decision and any("review_decision" in item for item in attempts):
         raise ValueError("recorded verdict lacks a qualifying non-author review")
     batch, _ = _batch_progress(packet, state, evaluated, path)
-    if task != row["task_id"] or verified != source or path.read_bytes() != raw or state_path.read_bytes() != source:
+    if (task != row["task_id"] or verified != source or path.read_bytes() != raw
+            or read_controller_file(state_path, _controller_memory(path)) != source):
         raise ValueError("Task Packet identifies another task or the Packet or Run State changed during handover read")
     reasons = [item["reason"] for item in (attempts or evaluated["routes"]) if item.get("reason")]
     if pending:
@@ -1615,15 +1831,14 @@ def main(argv=None):
         status = evaluate_many(args.task_packet)
         print(json.dumps(status, indent=2))
         return 2 if status["summary"]["errors"] else 0
-    packet_path = Path(args.task_packet[0])
+    packet_path = Path(args.task_packet[0]).absolute()
     try:
         task_id, routing = _packet(packet_path.read_text(encoding="utf-8"))
-        run_state = packet_path.parent / routing["run_state"]
-        state = _json_block(_section(run_state, "routing observations"))
+        state = _read_run_state(packet_path, routing)
         report, provenance = _read_native_events(
             args.native_events, args.approved_native_sha256, args.approved_native_provenance,
         )
-        status = evaluate(task_id, routing, state, report, provenance is not None)
+        status = evaluate(task_id, routing, state, report, provenance is not None, packet_path=packet_path)
         if provenance is not None:
             status["controller_approved_native_provenance"] = provenance
     except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:

@@ -19,13 +19,18 @@ from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 
 from governance_tools.composed_hook import _git_environment
 from governance_tools.dispatch_support import implementation_support_by_stage
+from governance_tools.mission_grant import verify_no_revocation_marker
 from governance_tools.model_select_dispatch import _NativeProcessTreeUnconfirmed, _run_bounded_codex, _unique_fields, dispatch_task
 from governance_tools.model_select_router import select_route
 from governance_tools.orchestrator_dispatch import _codex_sandbox_command, _git_root
-from governance_tools.orchestrator_native_work import _MAX_EVIDENCE_BYTES, request_patch, review_patch
+from governance_tools.orchestrator_native_work import _MAX_EVIDENCE_BYTES, _evidence_contents, request_patch, review_patch
+from governance_tools.review_evidence import (
+    authority_hold, evidence_digest, evidence_gap, evidence_only_attempt, evidence_request, preflight,
+    read_controller_file, recovery_hold, review_acceptance_hold,
+)
 from governance_tools.orchestrator_status import (
-    TARGET, _dependencies, _json_block, _json_block_match, _packet, _relative_parts, _route_key, _section, _section_match, _state_lock,
-    advance, choose_route, repair_trigger,
+    TARGET, _controller_memory, _dependencies, _dispatch_snapshot, _json_block, _json_block_match, _packet,
+    _relative_parts, _route_key, _section_match, _state_lock, _timestamp, advance, choose_route, repair_trigger,
 )
 from governance_tools.test_result_ingestor import classify_product_test_failure, ingest_node_junit, ingest_pytest_text
 from runtime_hooks.core._bound_session_start import has_memory_delivery_opt_in
@@ -330,16 +335,13 @@ def _apply(worktree: Path, patch: str, writable: set[str], *, check_only: bool =
         _git(worktree, "apply", "-", stdin=patch)
 
 
-def _read_state(state_path: Path) -> dict:
-    if state_path.resolve(strict=True) != state_path or state_path.stat().st_nlink != 1:
-        raise ValueError("invalid controller Run State")
-    return _json_block(_section(state_path, "routing observations"))
+def _read_state(state_path: Path, *, memory=None) -> dict:
+    raw = read_controller_file(state_path, memory or _controller_memory(state_path))
+    return _json_block(_section_match(raw.decode("utf-8"), "routing observations")[1])
 
 
 def _read_receipt(path: Path, expected_digest: str) -> dict:
-    if path.resolve(strict=True) != path or path.stat().st_nlink != 1:
-        raise ValueError("invalid dispatch receipt")
-    raw = path.read_bytes()
+    raw = read_controller_file(path, path.parent)
     if hashlib.sha256(raw).hexdigest() != expected_digest:
         raise ValueError("dispatch receipt bytes differ from Run State")
     return json.loads(raw)
@@ -380,6 +382,9 @@ def _native_observation(state, route, profile, attempt_id, outcome, ref, started
         observation["result"].update(target=review["target"], verdict=review["verdict"],
                                       inspected_evidence_refs=review["inspected_evidence_refs"],
                                       reason=review.get("reason", ""))
+        if evidence_request(review):
+            observation["result"].update(reason_code=review["reason_code"],
+                                         missing_evidence=review["missing_evidence"], findings=review["findings"])
     return observation
 
 
@@ -807,7 +812,7 @@ def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str |
 def _validate_graph(routing: dict, approved: set[str], allow_repair: bool) -> dict:
     routes = {_route_key(route): route for route in routing["routes"]}
     graph = _dependencies(routing["routes"])
-    primary = [route for route in routes.values() if "repair_for" not in route]
+    primary = [route for route in routes.values() if "repair_for" not in route and "resume_from" not in route]
     repair = [route for route in routes.values() if "repair_for" in route]
     if repair and not allow_repair:
         raise ValueError("a bounded repair lane requires controller authorization")
@@ -856,6 +861,122 @@ def _bound_receipt(packet, task_id, item, operation):
         raise ValueError("dispatch receipt belongs to another stage or outcome")
     return entry
 
+
+def _completed_review_receipt(packet, root, state, dispatch, attempt, *, decision="ACCEPT_FOR_COMMIT"):
+    """Bind a completed verdict to the approved Packet, attempt, and native review."""
+    if hashlib.sha256(read_controller_file(packet, root / "memory")).hexdigest() != state["advance"]["packet_sha256"]:
+        raise ValueError("approved Task Packet differs from the review ledger")
+    if (attempt["status"] != "COMPLETED" or attempt.get("review_decision") != decision
+            or attempt["attempt_id"] != dispatch["dispatch_id"] or _route_key(attempt) != _route_key(dispatch)
+            or dispatch.get("synthetic") or not all(_dispatch_snapshot(dispatch, state["main"], _timestamp(state["as_of"])))):
+        raise ValueError("review observation does not bind a completed controller attempt")
+    if not re.fullmatch(r"[a-f0-9]{64}", attempt.get("receipt_sha256", "")):
+        raise ValueError("completed review lacks a bound dispatch receipt digest")
+    receipt = _bound_receipt(packet, state["task_id"], attempt, "review_candidate")
+    native = receipt["native"]
+    review = native["review"]
+    if decision == "ACCEPT_FOR_COMMIT":
+        reason = review_acceptance_hold(state, attempt, receipt, native, review)
+        if reason:
+            raise ValueError(f"review acceptance contradicts a hold: {reason}")
+    ref = _receipt_path(packet, attempt["attempt_id"]).relative_to(root).as_posix()
+    observation = dispatch["result"]
+    if (attempt["evidence_ref"] != ref or observation["evidence_ref"] != ref + "#/native/review"
+            or native["session_id"] != dispatch["thread_id"] or review["task_id"] != state["task_id"]
+            or review["verdict"] != ("ACCEPT" if decision == "ACCEPT_FOR_COMMIT" else "CHANGES_REQUESTED")
+            or any(review[key] != observation[key] for key in ("target", "verdict", "inspected_evidence_refs"))):
+        raise ValueError("review observation differs from the bound native receipt")
+    return receipt, ref
+
+
+def verify_recorded_review(packet, authority, state, dispatch, route, attempt, evaluated_review):
+    root = Path(authority["controller"])
+    if "resume_from" in route:
+        attempts = {_route_key(item): item for item in state["advance"]["attempts"]}
+        verify_evidence_review(packet, root, state["task_id"], authority["head"],
+                               route, attempts, {"review": evaluated_review}, state=state)
+    else:
+        _completed_review_receipt(packet, root, state, dispatch, attempt, decision=evaluated_review["decision"])
+
+
+def _frozen_test_receipt(packet, task, route, attempts, snapshot, test_files):
+    test = attempts[_route_key(route["freeze_from"])]
+    frozen = test["review_candidate"]
+    target, files = snapshot
+    evidence = _bound_receipt(packet, task, test, "test_candidate")
+    if (test["status"] != "COMPLETED" or frozen["target"] != target
+            or frozen["evidence_refs"] != [test["evidence_ref"]]):
+        raise ValueError("frozen test does not bind this candidate")
+    if (evidence["candidate_sha256"] != target or evidence.get("scoped_files_sha256") != files
+            or evidence.get("test_files") != list(test_files) or evidence["checks"]["status"] != "COMPLETED"):
+        raise ValueError("test receipt does not bind this candidate")
+    return test, frozen, evidence
+
+
+def verify_evidence_review(packet, root, task, head, resume, attempts, evaluated, *, state, snapshot=None):
+    """Verify the immutable BLOCKED receipt and, when present, its independent successor."""
+    packet = packet.absolute()
+    if (not root.is_absolute() or not packet.is_relative_to(root / "memory")
+            or packet.resolve(strict=True) != packet or packet.stat().st_nlink != 1
+            or not TARGET.fullmatch(head)):
+        raise ValueError("review receipts must be confined to controller memory and bound to HEAD")
+    original = attempts.get(_route_key(resume["resume_from"]), {})
+    if (hold_reason := recovery_hold(state)):
+        raise ValueError(f"controller held evidence recovery: {hold_reason}")
+    if not evidence_only_attempt(original):
+        raise ValueError("review does not have a structured evidence-only BLOCKED outcome")
+
+    def receipt(attempt):
+        path = _receipt_path(packet, attempt["attempt_id"])
+        ref = path.relative_to(root).as_posix()
+        data = _read_receipt(path, attempt["receipt_sha256"])
+        if (attempt["evidence_ref"] != ref or data["status"] != "COMPLETED"
+                or data["task_id"] != task or data["attempt_id"] != attempt["attempt_id"]
+                or data["operation"] != "review_candidate" or _route_key(data) != _route_key(attempt)
+                or data["review_evidence"] != attempt["review_evidence"]):
+            raise ValueError("independent review receipt differs from the bound reservation")
+        return data, ref
+
+    blocked, blocked_ref = receipt(original)
+    gap = original["evidence_gap"]
+    blocked_review = blocked["native"]["review"]
+    if (authority_hold(blocked["native"]) or evidence_gap(blocked_review) != gap["missing_evidence"]
+            or blocked_review["task_id"] != task or blocked_review["target"] != gap["target"]
+            or (snapshot is not None and snapshot != (gap["target"], blocked["scoped_files_sha256"]))
+            or original["review_evidence"]["head"] != head or original["review_evidence"]["target"] != gap["target"]):
+        raise ValueError("original review or candidate differs from the verified evidence blocker")
+    test, _, _ = _frozen_test_receipt(
+        packet, task, resume, attempts, (gap["target"], blocked["scoped_files_sha256"]),
+        state["advance"]["authority"]["test_files"],
+    )
+    if test["evidence_ref"] != _receipt_path(packet, test["attempt_id"]).relative_to(root).as_posix():
+        raise ValueError("frozen test receipt differs from the controller reference")
+    reviewed = attempts.get(_route_key(resume))
+    if reviewed is None:
+        if (evaluated["review"].get("evidence_gap") != gap
+                or evaluated["review"].get("evidence_ref") != blocked_ref + "#/native/review"):
+            raise ValueError("original BLOCKED outcome lacks independent review evidence")
+        return None
+    if reviewed["status"] != "COMPLETED" or reviewed.get("review_decision") != "ACCEPT_FOR_COMMIT":
+        raise ValueError("the bounded evidence resume attempt did not produce acceptance")
+    dispatches = [row for row in state["dispatches"] if row["dispatch_id"] == reviewed["attempt_id"]]
+    if len(dispatches) != 1:
+        raise ValueError("resumed review lacks a unique confirmed dispatch")
+    accepted, ref = _completed_review_receipt(packet, root, state, dispatches[0], reviewed)
+    review = accepted["native"]["review"]
+    staged = reviewed["review_evidence"]
+    if (accepted["review_evidence"] != staged or staged["resumes"] != original["attempt_id"]
+            or staged["blocked_receipt_sha256"] != original["receipt_sha256"]
+            or staged["target"] != gap["target"] or staged["head"] != head
+            or staged["sha256"] == original["review_evidence"]["sha256"]
+            or not set(gap["missing_evidence"]) <= set(staged["refs"])
+            or accepted["scoped_files_sha256"] != blocked["scoped_files_sha256"]
+            or review["verdict"] != "ACCEPT" or review["task_id"] != task or review["target"] != gap["target"]
+            or evaluated["review"].get("dispatch_id") != reviewed["attempt_id"]
+            or evaluated["review"].get("evidence_ref") != ref + "#/native/review"
+            or evaluated["review"].get("decision") != "ACCEPT_FOR_COMMIT"):
+        raise ValueError("resumed review does not accept the exact recovered candidate")
+    return ref
 
 def _repair_authority(packet, document, routing, state):
     """Check the recorded delivery boundary, without accessing the recorded worktree."""
@@ -940,6 +1061,7 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
     state_file = packet.parent.joinpath(*_relative_parts(routing["run_state"]))
     source, _, current, _, attempts = _advance_state(
         state_file, task_id, routing, hashlib.sha256(raw).hexdigest(), _dependencies(routing["routes"]), authority,
+        packet_path=packet,
     )
     primary = _route_key(correction["repair_for"])
     if (current != state or set(attempts) != set(routes) - {primary}
@@ -1008,6 +1130,8 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
     target = test["candidate_sha256"]
     refs = [attempts[test_key]["evidence_ref"]]
     verdict = review["native"]["review"]
+    if reason := review_acceptance_hold(state, attempts[review_key], review, review["native"], verdict):
+        raise ValueError(f"repair review acceptance contradicts a hold: {reason}")
     if (target == first["candidate_sha256"] or first["scoped_files_sha256"] == test["scoped_files_sha256"]
             or evaluated["review"]["evidence_ref"] != attempts[review_key]["evidence_ref"] + "#/native/review"
             or checks["status"] != "COMPLETED" or checks["executed"] is not True
@@ -1020,7 +1144,7 @@ def _verify_test_repair(packet_path, routing, state, evaluated, correction, fail
             or target != evaluated["review"]["target"] or target != verdict["target"]
             or verdict["task_id"] != task_id or verdict["verdict"] != "ACCEPT"
             or verdict["inspected_evidence_refs"] != refs or attempts[review_key]["review_decision"] != "ACCEPT_FOR_COMMIT"
-            or packet.read_bytes() != raw or state_file.read_bytes() != source):
+            or packet.read_bytes() != raw or read_controller_file(state_file, root / "memory") != source):
         raise ValueError("unverified or stale repair acceptance")
 
 
@@ -1182,6 +1306,49 @@ def advance_delivery(
     def bound_snapshot():
         return _bound_snapshot(worktree, expected_head, scope, test_files=test_files)
 
+    def review_input(route, items, patch, files, contents):
+        test, frozen, evidence = _frozen_test_receipt(
+            packet, task_id, route, items, (_digest(patch), files), test_files,
+        )
+        proposals = _review_join_provenance(routes[_route_key(test)], items, evidence, bound_receipt)
+        summary = _review_test_evidence(worktree, evidence, scope, test_files, files, proposals,
+                                        patch=patch, node=node_binding)
+        reference = frozen["evidence_refs"][0]
+        if reference in contents:
+            raise ValueError("staged evidence collides with the frozen test reference")
+        text = {reference: summary, **contents}
+        return _evidence_contents(worktree, tuple(text), text)
+
+    def prepare_review(route, items, evaluated, state):
+        frozen = items[_route_key(route["freeze_from"])]["review_candidate"]
+        target = frozen["target"]
+        patch, files = bound_snapshot()
+        if _digest(patch) != target:
+            raise ValueError("candidate differs from the original tested patch")
+        refs = route.get("review_evidence", [])
+        hashes, contents = {}, {}
+        if refs:
+            stage = _relative_parts(route["stage"])
+            if len(stage) != 1:
+                raise ValueError("invalid review evidence staging directory")
+            hashes, contents = preflight(packet.parent / "review-evidence" / stage[0], root=root,
+                                         required=refs, target=target, head=expected_head)
+        digest = evidence_digest(hashes)
+        binding = {"sha256": digest, "target": target, "head": expected_head}
+        if "resume_from" in route:
+            verify_no_revocation_marker(root)
+            verify_evidence_review(packet, root, task_id, expected_head, route, items, evaluated,
+                                   snapshot=(target, files), state=state)
+            prior = items[_route_key(route["resume_from"])]
+            prior_evidence = prior["review_evidence"]
+            previous_refs = set(prior_evidence["refs"])
+            missing = set(prior["evidence_gap"]["missing_evidence"])
+            if (not missing <= set(refs) - previous_refs or prior_evidence["sha256"] == digest
+                    or prior_evidence["sha256"] != evidence_digest({ref: hashes[ref] for ref in previous_refs})):
+                raise ValueError("new evidence does not resolve the independently verified blocker")
+            binding.update(resumes=prior["attempt_id"], blocked_receipt_sha256=prior["receipt_sha256"])
+        return {"binding": binding, "text": contents, "input": review_input(route, items, patch, files, contents)}
+
     def check_sandbox(record):
         probe = _run_t0(worktree, _sandbox(worktree, git_exe), timeout=15, expected=expected_head)
         record["codex_sandbox_preflight"] = probe
@@ -1269,7 +1436,7 @@ def advance_delivery(
 
     def dispatch(submitted_task, route, profile, attempt_id):
         started = datetime.now(timezone.utc).isoformat()
-        state = _read_state(state_file)
+        state = _read_state(state_file, memory=root / "memory")
         items = {_route_key(item): item for item in state["advance"]["attempts"]}
         path = _receipt_path(packet, attempt_id)
         ref = path.relative_to(root).as_posix()
@@ -1334,7 +1501,8 @@ def advance_delivery(
                 task = route["task"] + "\n" + done
                 common = {"cwd": worktree, "task_id": task_id, "task": task, "tier": route["tier"],
                           "profile": profile["model"], "excluded_sessions": tuple(sorted(excluded))}
-                if require_mission_grant or before_model is not None or dispatch_guard is not None:
+                if (require_mission_grant or before_model is not None
+                        or dispatch_guard is not None or "resume_from" in route):
                     # Mission retries must come through a separately granted reservation.
                     common["allow_same_tier_retry"] = False
                 if operation == "implement_patch":
@@ -1419,51 +1587,65 @@ def advance_delivery(
                                            + ". Return the complete change again as one valid unified diff.")
                         result.pop("reason", None)
                 else:
-                    test = items[_route_key(route["freeze_from"])]
-                    frozen = test["review_candidate"]
-                    if _digest(patch) != frozen["target"]:
-                        raise ValueError("candidate no longer matches the tested review target")
-                    evidence = bound_receipt(test, "test_candidate")
-                    if (evidence["candidate_sha256"] != frozen["target"]
-                            or evidence.get("scoped_files_sha256") != file_digest
-                            or evidence.get("test_files") != list(test_files)
-                            or evidence["checks"]["status"] != "COMPLETED"):
-                        raise ValueError("test receipt does not bind this candidate")
-                    proposals = _review_join_provenance(routes[_route_key(test)], items, evidence, bound_receipt)
-                    summary = _review_test_evidence(worktree, evidence, scope, test_files, file_digest, proposals,
-                                                    patch=patch, node=node_binding)
+                    target = _digest(patch)
+                    staged = route.get("_staged_review_evidence")
+                    if staged is None:
+                        review_text = review_input(route, items, patch, file_digest, {})
+                    else:
+                        _frozen_test_receipt(packet, task_id, route, items, (target, file_digest), test_files)
+                        if target != staged["binding"]["target"]:
+                            raise ValueError("candidate changed after review evidence preflight")
+                        review_text = staged["input"]
+                        record["review_evidence"] = items[_route_key(route)]["review_evidence"]
+                    for candidate in routes.values():
+                        if candidate.get("resume_from") == {"stage": route["stage"], "role": route["role"]}:
+                            common["recoverable_evidence"] = sorted(
+                                set(candidate["review_evidence"]) - set(route.get("review_evidence", [])))
                     if before_model is not None and before_model() is not True:
                         raise ValueError("review budget unavailable")
                     if dispatch_guard is not None and dispatch_guard() is not True:
                         raise ValueError("review admission expired or revoked")
-                    outcome = review_patch(**common, target=frozen["target"], patch=patch,
-                                           evidence_refs=tuple(frozen["evidence_refs"]),
-                                           evidence_text={frozen["evidence_refs"][0]: summary})
-                    if (not require_mission_grant and outcome["status"] == "HOLD"
+                    if "resume_from" in route:
+                        verify_no_revocation_marker(root)
+                        if hold_reason := recovery_hold(_read_state(state_file, memory=root / "memory")):
+                            raise ValueError(f"controller held evidence recovery: {hold_reason}")
+                    outcome = review_patch(**common, target=target, patch=patch,
+                                           evidence_refs=tuple(review_text), evidence_text=review_text)
+                    if (not require_mission_grant and "resume_from" not in route and outcome["status"] == "HOLD"
                             and outcome["reason"] == "review result did not account for the exact supplied evidence"
                             and route["budget_remaining"] >= 2 * profile["estimated_cost"]):
                         record["review_evidence_retry"] = {"attempts": 2, "first_error": outcome["reason"]}
                         retry_common = dict(common)
                         retry_common["task"] += ("\ninspected_evidence_refs must list exactly these refs: "
-                                                 + ", ".join(frozen["evidence_refs"]) + ".")
+                                                 + ", ".join(review_text) + ".")
                         record["native"] = outcome
                         previous_outcome = outcome
                         if before_model is not None and before_model() is not True:
                             raise ValueError("review retry budget unavailable")
                         if dispatch_guard is not None and dispatch_guard() is not True:
                             raise ValueError("review retry admission expired or revoked")
-                        outcome = review_patch(**retry_common, target=frozen["target"], patch=patch,
-                                               evidence_refs=tuple(frozen["evidence_refs"]),
-                                               evidence_text={frozen["evidence_refs"][0]: summary})
+                        outcome = review_patch(**retry_common, target=target, patch=patch,
+                                               evidence_refs=tuple(review_text), evidence_text=review_text)
                         record.setdefault("superseded_native", []).append(
                             {"session_id": previous_outcome.get("session_id"), "audit": previous_outcome.get("audit")})
                     record.update(native=outcome, scoped_files_sha256=file_digest)
                     if before != bound_snapshot():
                         raise ValueError("candidate drifted during independent review")
                     if outcome["status"] == "COMPLETED":
+                        review = outcome["review"]
+                        if review["verdict"] == "ACCEPT":
+                            current = _read_state(state_file, memory=root / "memory")
+                            attempt = next((item for item in current["advance"]["attempts"]
+                                            if item["attempt_id"] == attempt_id), {})
+                            if attempt.get("status") != "RESERVED" or _route_key(attempt) != _route_key(route):
+                                raise ValueError("review no longer binds the current reservation")
+                            if hold_reason := review_acceptance_hold(current, attempt, record, outcome, review):
+                                raise ValueError(f"review acceptance contradicts a hold: {hold_reason}")
                         result.update(status="COMPLETED", observation=_native_observation(
-                            state, route, profile, attempt_id, outcome, ref, started, target=frozen["target"],
+                            state, route, profile, attempt_id, outcome, ref, started, target=target,
                         ))
+                        if hold_reason := authority_hold(outcome):
+                            result["hold_reason"] = hold_reason
                     else:
                         result["reason"] = outcome["reason"]
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
@@ -1476,7 +1658,7 @@ def advance_delivery(
 
     with _state_lock(git_dir / "cf-delivery"):
         verify_tests()
-        state = _read_state(state_file)
+        state = _read_state(state_file, memory=root / "memory")
         node_binding = None if node is None else _node_identity(Path(node), root)
         if "advance" in state and state["advance"]["authority"].get("node") != node_binding:
             raise ValueError("Run State is already bound to different Node dispatch authority")
@@ -1539,5 +1721,6 @@ def advance_delivery(
             authority["node"] = node_binding
         return advance(packet, approved_packet_sha256=approved_packet_sha256,
                        authorize=authorize, dispatch=dispatch, o300=o300, authority_binding=authority,
+                       prepare_review=prepare_review,
                        **({"mission_context": mission_context} if mission_context is not None else {}),
                        **({"require_mission_grant": True} if require_mission_grant else {}))
