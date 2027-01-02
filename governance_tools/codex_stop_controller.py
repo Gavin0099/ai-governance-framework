@@ -73,12 +73,16 @@ class _WipDispatchAdmission:
     reuse_claim: bool = False
     admitted: bool = False
     claimed: bool = False
+    carrier_started: bool = False
     reason: str | None = None
 
     def admit(self, task, packet):
         result = self.observation.admit(task, packet)
         self.admitted = result["allowed"] is True
         return result
+
+    def mark_carrier_started(self):
+        self.carrier_started = True
 
     def allow_dispatch(self):
         # The carrier also calls its guard during the initial HEAD preflight.
@@ -97,21 +101,28 @@ class _WipDispatchAdmission:
             return True
         try:
             # Record the exact continuation before the carrier can reserve it.
-            if self.reuse_claim and self.marker.resolve(strict=True) != self.marker:
-                raise ValueError("WIP claim is redirected")
-            with self.marker.open("r+" if self.reuse_claim else "x", encoding="utf-8") as stream:
-                if self.reuse_claim:
+            if self.reuse_claim:
+                if self.marker.resolve(strict=True) != self.marker:
+                    raise ValueError("WIP claim is redirected")
+                with self.marker.open("r+", encoding="utf-8") as stream:
                     opened = os.fstat(stream.fileno())
                     if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                             or not os.path.samestat(opened, self.marker.lstat())
                             or json.load(stream, object_pairs_hook=mission_grant._unique_json) != self.binding):
                         raise ValueError("WIP claim changed before dispatch admission")
-                else:
-                    json.dump(self.binding, stream)
-                    stream.flush()
-                os.fsync(stream.fileno())
-                if self.reuse_claim and not os.path.samestat(opened, self.marker.lstat()):
-                    raise ValueError("WIP claim changed during dispatch admission")
+                    os.fsync(stream.fileno())
+                    if not os.path.samestat(opened, self.marker.lstat()):
+                        raise ValueError("WIP claim changed during dispatch admission")
+            else:
+                stream = self.marker.open("x", encoding="utf-8")
+                try:
+                    with stream:
+                        json.dump(self.binding, stream)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                except BaseException:
+                    self.marker.unlink(missing_ok=True)
+                    raise
         except FileExistsError:
             self.reason = _WIP_REUSED
             return False
@@ -427,7 +438,7 @@ class StopController:
             for parent in parents:
                 if paths.get(parent) is None or not isinstance(self.inventory[parent], Delivery):
                     return False
-                _read_product_review(self, parent)
+                _read_product_review(self, parent, verify_snapshot=True)
             return True
         if replay:
             # A carrier always reserves in Run State before dispatch. Check all
@@ -484,9 +495,10 @@ class StopController:
             parents = routings[task].get("depends_on_reviewed", ())
 
             def guard():
+                if product and not reviewed_dependencies(parents):
+                    return False
                 mode = status._mission_grant_mode(document)
-                return (self.allowed() and mode is not None and mode[0] == "enabled"
-                        and (not product or reviewed_dependencies(parents))
+                return (mode is not None and mode[0] == "enabled" and self.allowed()
                         and (wip is None or product or wip.allow_dispatch()))
 
             if not guard() or check.admission is None:
@@ -518,8 +530,23 @@ class StopController:
                     wip = _WipDispatchAdmission(check.admission, wip_marker, claim, reuse_claim=prior_claim is not None)
                     context = product_continuation_context(self.repo, mission_context)
                     continuation = {"wip": wip, "reviewed_dependencies": reviewed_dependencies,
-                                    "before_reserve": wip.allow_dispatch}
-                result = check.run(self.repo, guard, mission_context=context, require_mission_grant=True, **continuation)
+                                    "before_reserve": wip.allow_dispatch,
+                                    "on_carrier_started": wip.mark_carrier_started}
+                try:
+                    result = check.run(self.repo, guard, mission_context=context, require_mission_grant=True,
+                                       **continuation)
+                except Exception as error:
+                    if not product or wip.carrier_started:
+                        raise
+                    reason = str(error) or type(error).__name__
+                    result = {"status": "HOLD", "reason": reason, "launch_hold": reason, "carrier_started": False}
+                finally:
+                    if product and wip.claimed and wip.carrier_started is not True:
+                        # Execution exclusion is still held, so release only our claim.
+                        if self._read_wip_claim(wip.marker) != claim:
+                            raise ValueError("WIP claim changed before release")
+                        wip.marker.unlink()
+                        wip.claimed = False
             else:
                 if wip_marker is not None:
                     wip = _WipDispatchAdmission(check.admission, wip_marker, claim, reuse_claim=prior_claim is not None)
@@ -531,7 +558,8 @@ class StopController:
                 )
             advance = result.get("advance", {})
             prior = {attempt["attempt_id"] for attempt in state.get("advance", {}).get("attempts", [])}
-            if not any(attempt["attempt_id"] not in prior for attempt in advance.get("attempts", [])):
+            if not result.get("launch_hold") and not any(
+                    attempt["attempt_id"] not in prior for attempt in advance.get("attempts", [])):
                 holds[task] = (result.get("reason") or result.get("wip")
                                or result.get("mission_grant") or advance.get("routes"))
                 if wip is not None and (wip.reason is not None or wip.claimed):
@@ -542,7 +570,8 @@ class StopController:
             if product and result.get("status") == "HOLD":
                 holds[task] = result["reason"]
                 return {"status": "HOLD", "wakeups": 1, "inventory": inventory, "holds": holds,
-                        "reason": result["reason"], "continuation": claim, "carrier": result}
+                        "reason": result["reason"], "carrier": result,
+                        **({"continuation": claim} if wip.claimed else {})}
             return {"status": "carrier_returned", "wakeups": 1, "task_id": task,
                     "continuation": claim,
                     "decision_to_dispatch_ms": decision_to_dispatch_ms, "inventory": inventory,
@@ -956,7 +985,7 @@ def _run_launcher(repo: Path, context_path: Path, digest: str, completed_task: s
 
     def permitted():
         try:
-            return launcher_current() and completion() == event
+            return completion() == event and launcher_current()
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return False
 

@@ -189,7 +189,10 @@ def _bound_snapshot(
     worktree: Path, head: str, scope: set[str], *, test_files: tuple[str, ...] = (),
 ) -> tuple[str, str]:
     patch = _snapshot(worktree, head, scope)
-    return patch, _files_digest(_scoped_files(worktree, scope.union(test_files)))
+    files = _files_digest(_scoped_files(worktree, scope.union(test_files)))
+    if _git(worktree, "rev-parse", "--verify", "HEAD").strip() != head:
+        raise ValueError("engineering worktree HEAD changed")
+    return patch, files
 
 
 def _preview_files(
@@ -1196,7 +1199,7 @@ def advance_delivery(
     dispatch_guard=None, before_model=None, node: Path | None = None,
     implementation_dispatch_support: Mapping[str, dict] | None = None,
     mission_context=None, require_mission_grant=False,
-    reviewed_dependencies=None, before_reserve=None,
+    reviewed_dependencies=None, before_reserve=None, on_carrier_started=None,
 ) -> dict:
     """Execute an approved packet using a controller-owned checkout and existing Run State.
 
@@ -1322,16 +1325,34 @@ def advance_delivery(
         if reason:
             raise ValueError(reason)
 
+    launch_hold = None
+    carrier_started = False
+
     @contextmanager
-    def continuation_spawn():
-        with _state_lock(state_file):
-            try:
+    def continuation_spawn(*, carrier=True):
+        nonlocal launch_hold, carrier_started
+        try:
+            with _state_lock(state_file):
+                if launch_hold is not None:
+                    raise _ProcessLaunchHeld(launch_hold)
                 require_continuation_authority()
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                raise _ProcessLaunchHeld(str(error)) from error
-            yield
+                if dispatch_guard is not None and dispatch_guard() is not True:
+                    raise ValueError("delivery admission expired or revoked")
+                yield  # Only Popen runs inside this context.
+                if carrier:
+                    carrier_started = True
+                    if on_carrier_started is not None:
+                        on_carrier_started()
+        except _ProcessLaunchHeld:
+            raise
+        except Exception as error:
+            launch_hold = str(error) or type(error).__name__
+            raise _ProcessLaunchHeld(launch_hold) from error
 
     spawn_options = {"spawn_context": continuation_spawn} if before_reserve is not None else {}
+    # Sandbox verification is read-only and does not consume the carrier's WIP slot.
+    preflight_spawn_options = ({"spawn_context": lambda: continuation_spawn(carrier=False)}
+                               if spawn_options else {})
 
     def review_input(route, items, patch, files, contents):
         test, frozen, evidence = _frozen_test_receipt(
@@ -1378,11 +1399,14 @@ def advance_delivery(
 
     def check_sandbox(record):
         probe = _run_t0(worktree, _sandbox(worktree, git_exe), timeout=15, expected=expected_head,
-                        **spawn_options)
+                        **preflight_spawn_options)
         record["codex_sandbox_preflight"] = probe
         if probe["status"] != "COMPLETED":
             raise ValueError("Codex read-only sandbox cannot verify approved HEAD")
-        if dispatch_guard is not None and dispatch_guard() is not True:
+        if preflight_spawn_options:
+            with continuation_spawn(carrier=False):
+                pass
+        elif dispatch_guard is not None and dispatch_guard() is not True:
             raise ValueError("delivery admission expired or revoked")
 
     def run_product_tests(test_cmd, scratch):
@@ -1467,6 +1491,7 @@ def advance_delivery(
         )
 
     def dispatch(submitted_task, route, profile, attempt_id):
+        nonlocal launch_hold
         started = datetime.now(timezone.utc).isoformat()
         state = _read_state(state_file, memory=root / "memory")
         items = {_route_key(item): item for item in state["advance"]["attempts"]}
@@ -1493,7 +1518,9 @@ def advance_delivery(
                 try:
                     audit = run_product_tests(test_cmd, scratch)
                 finally:
-                    record["test_scratch_removed"] = _clear_scratch(worktree, git_exe, python_exe, scratch, **spawn_options)
+                    record["test_scratch_removed"] = _clear_scratch(
+                        worktree, git_exe, python_exe, scratch, **preflight_spawn_options,
+                    )
                 # Record each audit before its drift check so a held receipt keeps the evidence.
                 record.update(checks=audit, test_files=list(test_files))
                 if before != bound_snapshot():
@@ -1685,6 +1712,8 @@ def advance_delivery(
         record["status"] = result["status"]
         if result.get("reason"):
             record["reason"] = result["reason"]
+            if spawn_options and result["status"] == "HOLD" and not carrier_started:
+                launch_hold = launch_hold or result["reason"]
         result["receipt_sha256"] = _write_receipt(path, record)
         return result
 
@@ -1751,9 +1780,20 @@ def advance_delivery(
                      "materialize_at": "test_candidate"}
         if node_binding is not None:
             authority["node"] = node_binding
-        return advance(packet, approved_packet_sha256=approved_packet_sha256,
-                       authorize=authorize, dispatch=dispatch, o300=o300, authority_binding=authority,
-                       prepare_review=prepare_review,
-                       reviewed_dependencies=reviewed_dependencies, before_reserve=before_reserve,
-                       **({"mission_context": mission_context} if mission_context is not None else {}),
-                       **({"require_mission_grant": True} if require_mission_grant else {}))
+        result = advance(
+            packet, approved_packet_sha256=approved_packet_sha256,
+            authorize=authorize, dispatch=dispatch, o300=o300, authority_binding=authority,
+            prepare_review=prepare_review,
+            reviewed_dependencies=reviewed_dependencies, before_reserve=before_reserve,
+            **({"mission_context": mission_context} if mission_context is not None else {}),
+            **({"require_mission_grant": True} if require_mission_grant else {}),
+        )
+        if spawn_options:
+            result["carrier_started"] = carrier_started
+            if launch_hold is None and not carrier_started and result.get("advance", {}).get("attempts"):
+                launch_hold = next((row["reason"] for row in result["advance"]["routes"]
+                                    if row["status"] == "HOLD" and row.get("reason")),
+                                   "delivery did not start a carrier")
+        if launch_hold is not None:
+            result.update(status="HOLD", reason=launch_hold, launch_hold=launch_hold)
+        return result

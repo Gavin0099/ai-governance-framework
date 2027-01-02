@@ -1,6 +1,7 @@
 """Exercise the formal C13 launcher with real Delivery and review receipts."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -19,6 +20,24 @@ from tests.test_codex_stop_controller_mission import add_grant, mission
 from tests.test_orchestrator_delivery import git, patch, product, route
 
 
+def test_new_wip_marker_fsync_failure_removes_marker(tmp_path, monkeypatch):
+    marker = tmp_path / "codex-mission.wip-test.used"
+    observation = O300(complete_at=datetime.now(timezone.utc).isoformat())
+    admission = controller._WipDispatchAdmission(
+        observation, marker, {"task_id": "TaskB"}, admitted=True,
+    )
+
+    def fail_fsync(_fd):
+        assert marker.is_file()
+        raise OSError("fixture new marker fsync failure")
+
+    monkeypatch.setattr(controller.os, "fsync", fail_fsync)
+    assert admission.allow_dispatch() is False
+    assert "fixture new marker fsync failure" in admission.reason
+    assert not admission.claimed
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize("case", [
     "chain", "omitted", "false", "invalid", "unreviewed", "blocked", "changes",
     "authority_hold", "missing_test", "merged", "out_of_scope", "expired", "revoked",
@@ -26,6 +45,9 @@ from tests.test_orchestrator_delivery import git, patch, product, route
     "crash_after_claim", "crash_after_dispatch", "mismatched_claim", "replay_fsync_failure",
     "hold_at_sandbox_preflight", "hold_at_test_launch", "hold_at_native_launch",
     "hold_after_implementation", "hold_after_reservation", "missing_recorded_claim", "mismatched_recorded_claim",
+    "revoked_at_native_launch", "expired_at_native_launch", "revoked_after_sandbox_probe",
+    "revoked_during_launch_snapshot", "carrier_spawn_failure", "prerequisite_head_changed",
+    "prerequisite_head_changed_during_snapshot",
 ])
 def test_formal_product_continuation(product, monkeypatch, capsys, case):
     repo, first_worktree, head = product
@@ -48,7 +70,8 @@ def test_formal_product_continuation(product, monkeypatch, capsys, case):
                 "audit": {"final_profile": "gpt-6.1-terra", "final_effort": "medium", "model_verified": True}}
 
     def implement(*, task_id, **kwargs):
-        return {**response(task_id, "implementer"), "patch": patch(1, values[task_id])}
+        with kwargs.get("spawn_context", nullcontext)():
+            return {**response(task_id, "implementer"), "patch": patch(1, values[task_id])}
 
     def review(*, task_id, target, evidence_refs, excluded_sessions, **kwargs):
         assert f"{task_id}-implementer" in excluded_sessions
@@ -85,6 +108,8 @@ def test_formal_product_continuation(product, monkeypatch, capsys, case):
             dependency = json.dumps([task if case == "self" and task == "TaskB" else parent])
             if case == "all_dependencies" and task == "TaskB":
                 dependency = f"[{parent}, UnapprovedTask]"
+            if case.startswith("prerequisite_head_changed") and task == "TaskC":
+                dependency = json.dumps(["TaskA", "TaskB"])
             line = f"- depends_on_reviewed: {dependency}"
             if case == "merged" and task == "TaskB":
                 line += "\n- depends_on_merged: owner/repo#123"
@@ -163,10 +188,28 @@ def test_formal_product_continuation(product, monkeypatch, capsys, case):
         return code, json.loads(capsys.readouterr().out)
 
     manifest = context("launcher-a")
-    if case in {"hold_at_sandbox_preflight", "hold_at_test_launch", "hold_at_native_launch"}:
+    revoked_at_launch = case in {"revoked_at_native_launch", "expired_at_native_launch",
+                                 "revoked_after_sandbox_probe", "revoked_during_launch_snapshot"}
+    if revoked_at_launch or case in {"hold_at_sandbox_preflight", "hold_at_test_launch", "hold_at_native_launch",
+                                     "carrier_spawn_failure"}:
         _, routing = status._packet(packets["TaskB"].read_text(encoding="utf-8"))
         state_file = packets["TaskB"].parent / routing["run_state"]
         triggered = []
+        carrier_results = []
+        continue_mission = controller.StopController.continue_mission
+
+        def capture_result(self, *args, **kwargs):
+            result = continue_mission(self, *args, **kwargs)
+            carrier_results.append(result.get("carrier"))
+            return result
+
+        monkeypatch.setattr(controller.StopController, "continue_mission", capture_result)
+
+        def revoke():
+            claim, = (repo / "memory").glob("codex-mission.wip-*.used")
+            assert json.loads(claim.read_bytes())["task_id"] == "TaskB"
+            (repo / "memory" / "codex-mission.revoked").touch()
+            triggered.append(True)
 
         def hold_at_launch():
             with status._state_lock(state_file):
@@ -183,16 +226,44 @@ def test_formal_product_continuation(product, monkeypatch, capsys, case):
         def run_t0_with_hold(cwd, command, **kwargs):
             if case == "hold_at_sandbox_preflight" or case == "hold_at_test_launch" and "-m" in command:
                 hold_at_launch()
-            return run_t0(cwd, command, **kwargs)
+            result = run_t0(cwd, command, **kwargs)
+            if case == "revoked_after_sandbox_probe" and kwargs.get("expected") == head:
+                assert result["status"] == "COMPLETED"
+                revoke()
+            return result
 
-        if case == "hold_at_native_launch":
+        if case in {"revoked_at_native_launch", "expired_at_native_launch", "revoked_during_launch_snapshot",
+                    "hold_at_native_launch", "carrier_spawn_failure"}:
             monkeypatch.setattr(delivery, "request_patch", request_patch)
             monkeypatch.setattr(dispatcher, "_cli", lambda name: "fixture-codex")
             run_native = dispatcher._run_bounded_codex
+            in_native_launch = False
+            scoped_files = delivery._scoped_files
+
+            def read_files_during_launch(worktree, paths):
+                files = scoped_files(worktree, paths)
+                if in_native_launch and worktree == first_worktree and not triggered:
+                    revoke()
+                return files
+
+            if case == "revoked_during_launch_snapshot":
+                monkeypatch.setattr(delivery, "_scoped_files", read_files_during_launch)
 
             def run_native_with_hold(*args, **kwargs):
-                hold_at_launch()
-                return run_native(*args, **kwargs)
+                nonlocal in_native_launch
+                if case == "revoked_at_native_launch":
+                    revoke()
+                elif case == "expired_at_native_launch":
+                    expiry = controller.mission_grant._time(spec["expires_at"]).timestamp()
+                    monkeypatch.setattr(controller, "time", lambda: expiry)
+                    triggered.append(True)
+                elif case == "hold_at_native_launch":
+                    hold_at_launch()
+                in_native_launch = True
+                try:
+                    return run_native(*args, **kwargs)
+                finally:
+                    in_native_launch = False
 
             monkeypatch.setattr(dispatcher, "_run_bounded_codex", run_native_with_hold)
         else:
@@ -201,15 +272,30 @@ def test_formal_product_continuation(product, monkeypatch, capsys, case):
         popen = dispatcher.subprocess.Popen
 
         def watch_spawn(command, *args, **kwargs):
-            if triggered and hasattr(kwargs.get("stdin"), "read"):
-                pytest.fail(f"Carrier started after security HOLD: {command}")
+            if case == "carrier_spawn_failure" and command[0] == "fixture-codex":
+                triggered.append(True)
+                raise OSError("fixture carrier launch failed")
+            if triggered and (command[0] == "fixture-codex" or "pytest" in command
+                              or command[1:] == ["rev-parse", "HEAD"]):
+                pytest.fail(f"Carrier started after launch authority was withdrawn: {command}")
             return popen(command, *args, **kwargs)
 
         monkeypatch.setattr(dispatcher.subprocess, "Popen", watch_spawn)
         code, receipt = stop("TaskA", manifest)
         assert triggered == [True]
         assert code == 2 and receipt["action"] == "hold", receipt
-        assert receipt["stop_reason"] == "security_hold"
+        if case != "hold_at_test_launch":
+            carrier, = carrier_results
+            assert carrier["status"] == "HOLD" and carrier["carrier_started"] is False
+            assert carrier["launch_hold"] == receipt["stop_reason"]
+            assert receipt["dispatched_task_id"] is None
+            assert not list((repo / "memory").glob("codex-mission.wip-*.used"))
+        if revoked_at_launch:
+            assert "expired or revoked" in receipt["stop_reason"]
+        elif case == "carrier_spawn_failure":
+            assert receipt["stop_reason"] == "fixture carrier launch failed"
+        else:
+            assert receipt["stop_reason"] == "security_hold"
         state = status._read_run_state(packets["TaskB"], routing)
         expected = ([("implement", "COMPLETED"), ("test", "HOLD")] if case == "hold_at_test_launch"
                     else [("implement", "HOLD")])
@@ -294,9 +380,11 @@ def test_formal_product_continuation(product, monkeypatch, capsys, case):
         return
     if case in {"crash_after_claim", "mismatched_claim", "replay_fsync_failure"}:
         original = controller._WipDispatchAdmission.allow_dispatch
+        reserved = []
 
         def crash(admission):
             if original(admission) and admission.claimed:
+                reserved.append((admission.marker, admission.marker.read_bytes()))
                 raise KeyboardInterrupt("after WIP claim, before reservation")
             return False
 
@@ -304,7 +392,10 @@ def test_formal_product_continuation(product, monkeypatch, capsys, case):
             interruption.setattr(controller._WipDispatchAdmission, "allow_dispatch", crash)
             with pytest.raises(KeyboardInterrupt):
                 stop("TaskA", manifest)
-        marker, = (repo / "memory").glob("*.used")
+        (marker, claim_bytes), = reserved
+        assert not marker.exists()
+        # Recreate the durable claim left by termination without Python cleanup.
+        marker.write_bytes(claim_bytes)
         assert not list(packets["TaskB"].parent.glob("dispatch-*.json"))
         if case == "mismatched_claim":
             claim = json.loads(marker.read_bytes())
@@ -334,7 +425,7 @@ def test_formal_product_continuation(product, monkeypatch, capsys, case):
         assert not state.get("advance", {}).get("attempts")
         assert launches == [("TaskA", "implementer"), ("TaskA", "reviewer")]
 
-    if case not in {"chain", "crash_after_claim"}:
+    if case not in {"chain", "crash_after_claim"} and not case.startswith("prerequisite_head_changed"):
         assert code == 2 and receipt["action"] == "hold", receipt
         assert not list(packets["TaskB"].parent.glob("dispatch-*.json"))
         assert not list(packets["TaskC"].parent.glob("dispatch-*.json"))
@@ -356,6 +447,41 @@ def test_formal_product_continuation(product, monkeypatch, capsys, case):
 
     assert_dispatched(code, receipt, "TaskB")
     assert stop("TaskA", manifest)[1]["action"] == "no_change"
+    if case.startswith("prerequisite_head_changed"):
+        # Preserve the reviewed patch bytes while moving the non-source prerequisite's HEAD.
+        moved = []
+
+        def move_head():
+            git(first_worktree, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                "commit", "--allow-empty", "-m", "Move prerequisite HEAD")
+            assert git(first_worktree, "rev-parse", "HEAD").strip() != head
+            moved.append(True)
+
+        if case == "prerequisite_head_changed":
+            move_head()
+        else:
+            scoped_files = delivery._scoped_files
+            verify_receipt = status.verified_review_completion
+
+            def verify_receipt_without_drift(packet, *args, **kwargs):
+                assert packet != packets["TaskA"] or not moved
+                return verify_receipt(packet, *args, **kwargs)
+
+            def move_head_after_read(worktree, paths):
+                files = scoped_files(worktree, paths)
+                if worktree == first_worktree and not moved:
+                    move_head()
+                return files
+
+            monkeypatch.setattr(delivery, "_scoped_files", move_head_after_read)
+            monkeypatch.setattr(status, "verified_review_completion", verify_receipt_without_drift)
+        assert dict((task, phase) for task, phase, _ in status.inspect_inventory(packets))["TaskC"] == "READY"
+        code, receipt = stop("TaskB", context("launcher-b", offset=1))
+        assert moved == [True]
+        assert code == 2 and receipt["action"] == "hold", receipt
+        assert receipt["stop_reason"] == "engineering worktree HEAD changed"
+        assert not list(packets["TaskC"].parent.glob("dispatch-*.json"))
+        assert all(task != "TaskC" for task, _ in launches)
     if case == "chain":
         second = context("launcher-b", offset=1)
         assert_dispatched(*stop("TaskB", second), "TaskC")
