@@ -414,9 +414,24 @@ def _packet(document):
             continue
         key = re.split(r"[:\s]", bullet[1], maxsplit=1)[0].strip("`*_")
         key = key.casefold()
-        if key not in {"target_repository", "depends_on_merged"}:
+        if key not in {"target_repository", "depends_on_merged", "depends_on_reviewed"}:
             continue
         field = re.fullmatch(r"[^:\s]+[ \t]*:[ \t]*(.*)", bullet[1])
+        if key == "depends_on_reviewed":
+            if key in declarations or field is None:
+                raise ValueError("Task Packet must declare depends_on_reviewed at most once")
+            value = field[1].strip()
+            # Accept the identity section's inline task-ID list without a YAML dependency.
+            if re.fullmatch(r"\[\s*[\w.-]+(?:\s*,\s*[\w.-]+)*\s*\]", value):
+                parents = [parent.strip() for parent in value[1:-1].split(",")]
+            else:
+                parents = json.loads(value)
+            if (not isinstance(parents, list) or not all(
+                    _nonempty(parent) and not any(char.isspace() for char in parent) for parent in parents)
+                    or len(set(parents)) != len(parents) or task_ids[0] in parents):
+                raise ValueError("depends_on_reviewed must list distinct prerequisite task IDs other than this task")
+            declarations[key] = parents
+            continue
         pattern = r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+" + (r"#[1-9][0-9]*" if key == "depends_on_merged" else "")
         if key in declarations or field is None or not re.fullmatch(pattern, field[1].strip()):
             raise ValueError(f"Task Packet {key} must be " + ("OWNER/REPO#N" if key == "depends_on_merged" else "OWNER/REPO"))
@@ -424,6 +439,8 @@ def _packet(document):
     routing = _json_block(_section_match(document, "routing")[1])
     for key in ("target_repository", "depends_on_merged"):
         routing.pop(key, None)
+    if "depends_on_reviewed" in routing:
+        raise ValueError("depends_on_reviewed must be declared in Task Packet identity")
     routing.update(declarations)
     return task_ids[0], routing
 
@@ -1173,7 +1190,8 @@ def _mission_grant_report(document, packet, mission_context, eligible=None, *, s
 
 
 def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authority_binding: dict | None = None,
-            o300=None, mission_context=None, require_mission_grant=False, prepare_review=None):
+            o300=None, mission_context=None, require_mission_grant=False, prepare_review=None,
+            reviewed_dependencies=None, before_reserve=None):
     """Advance an approved packet in the foreground, with two workers per Run State.
 
     The caller owns the trusted Run State directory and authority for every
@@ -1190,9 +1208,13 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     ``mission_context()`` supplies fresh, trusted grant and existing budget
     facts (see mission_grant). With a readable default-old PLAN it affects shadow only.
     Event-driven continuation requires enabled mode at every reservation cycle.
+    A trusted Controller must verify any reviewed prerequisites. The optional
+    reservation guard records continuation admission after route and grant checks.
     The delivery adapter preflights any staged review evidence before reservation
     and carries the verified snapshot to the reviewer.
     """
+    from governance_tools.review_evidence import recovery_hold
+
     if authority_binding is not None:
         if not isinstance(authority_binding, dict):
             raise ValueError("dispatch authority binding must be a JSON object")
@@ -1220,6 +1242,11 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
     if dependency is not None and not dependency["satisfied"]:
         return annotate({"task_id": task_id, "status": "HOLD", "reason": dependency["reason"],
                          "dependency": dependency, "commit_authorized": False, "push_authorized": False})
+    reviewed = packet.get("depends_on_reviewed")
+    if reviewed and (reviewed_dependencies is None or reviewed_dependencies(reviewed) is not True):
+        return annotate({"task_id": task_id, "status": "HOLD",
+                         "reason": "reviewed prerequisite lacks verified acceptance",
+                         "commit_authorized": False, "push_authorized": False})
     # Both dispatch adapters converge here. Check once per approved candidate,
     # before the first reservation, never once per worker or retry.
     admission = None
@@ -1265,6 +1292,10 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 source, section, state, evaluated, attempts = _advance_state(
                     state_path, task_id, packet, approved_packet_sha256, dependencies, authority_binding, packet_path=packet_path,
                 )
+                if not entered and before_reserve is not None and (attempts or state["dispatches"]):
+                    return annotate({"task_id": task_id, "status": "HOLD",
+                                     "reason": "continuation already has dispatch evidence",
+                                     "commit_authorized": False, "push_authorized": False})
                 if (not entered and attempts and admission is not None and admission.get("mode") == "dual"
                         and admission.get("decision") == "start"):
                     return annotate({"task_id": task_id, "status": "HOLD", "wip": {
@@ -1282,9 +1313,14 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                     raise ValueError("route selections do not match the approved route count")
                 route_selections = list(zip(packet["routes"], evaluated["routes"]))
                 held = _review_attempt_holds(packet, state, attempts, evaluated, packet_path)
+                # Product continuation uses the successor's state from this
+                # locked cycle, including HOLDs recorded after a prior route.
+                continuation_hold = recovery_hold(state) if before_reserve is not None else None
                 for route, selected in route_selections:
                     key = _route_key(route)
                     status, reason = _route_status(key, dependencies[key], attempts, observed, route, packet, selected, held)
+                    if status == "READY" and continuation_hold:
+                        status, reason = "HOLD", continuation_hold
                     if status == "READY" and not live_grant and ("resume_from" in route or require_mission_grant):
                         status, reason = "HOLD", "Mission grant must be enabled for continuation"
                     if status == "READY" and live_grant:
@@ -1321,6 +1357,8 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                                      else outcome.get("reason", grant_report["shadow"]["reason"]))
                     if status == "READY" and not live_grant:
                         status, reason = _authorization_status(authorize, task_id, route, profile)
+                    if status == "READY" and before_reserve is not None and before_reserve() is not True:
+                        status, reason = "HOLD", "continuation WIP reservation admission unavailable"
                     if status == "READY" and reserved < ADVANCE_PARALLELISM:
                         reservation = {"stage": key[0], "role": key[1], "status": "RESERVED",
                                        "attempt_id": uuid4().hex, "profile": profile["id"],
@@ -1349,6 +1387,8 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
                 jobs[future] = (key, attempt_id)
             if not jobs:
                 result = _advance_summary(evaluated, outputs, attempts, dependencies)
+                if continuation_hold:
+                    result.update(status="HOLD", reason=continuation_hold)
                 if admission is not None:
                     result["wip"] = admission
                 return annotate(result, grant_report)
@@ -1376,7 +1416,9 @@ def advance(task_packet, *, approved_packet_sha256, authorize, dispatch, authori
 
 
 def _batch_progress(routing, state, evaluated, packet_path):
-    if evaluated["review"]["status"] == "HOLD":
+    from governance_tools.review_evidence import recovery_hold
+
+    if evaluated["review"]["status"] == "HOLD" or recovery_hold(state):
         return "HOLD", False
     routes = routing["routes"]
     # Manual status packets may omit write_paths. Reading them grants no write authority.
@@ -1445,29 +1487,97 @@ def _batch_progress(routing, state, evaluated, packet_path):
     return "WAITING", False
 
 
-def evaluate_many(paths):
+def verified_review_completion(packet_path, routing, state, evaluated, *, snapshot=None):
+    """Return a controller receipt only for a settled, tested Delivery acceptance."""
+    from governance_tools.orchestrator_delivery import _bound_receipt, _frozen_test_receipt, _receipt_path
+    from governance_tools.review_evidence import review_acceptance_hold
+
+    review = evaluated["review"]
+    if (review.get("decision") != "ACCEPT_FOR_COMMIT" or not review.get("candidate_for_commit")
+            or not re.fullmatch(r"[a-f0-9]{64}", review.get("target", ""))):
+        raise ValueError("independent ACCEPT_FOR_COMMIT receipt required")
+    ledger = state["advance"]
+    authority = ledger["authority"]
+    root = Path(authority["controller"])
+    if root / "memory" != _controller_memory(packet_path):
+        raise ValueError("acceptance is outside its controller memory")
+    attempts = {_route_key(item): item for item in ledger["attempts"]}
+    accepted, = (item for item in attempts.values() if item["attempt_id"] == review["dispatch_id"])
+    route, = (route for route in routing["routes"] if _route_key(route) == _route_key(accepted))
+    if route.get("operation") != "review_candidate" or _batch_progress(
+            routing, state, evaluated, packet_path) != ("COMPLETED", True):
+        raise ValueError("Delivery has unresolved routes or HOLDs")
+    receipt = _bound_receipt(packet_path, evaluated["task_id"], accepted, "review_candidate")
+    frozen_snapshot = (review["target"], receipt["scoped_files_sha256"])
+    if snapshot is not None and snapshot != frozen_snapshot:
+        raise ValueError("Delivery worktree differs from the accepted candidate and tests")
+    test, _, test_receipt = _frozen_test_receipt(
+        packet_path, evaluated["task_id"], route, attempts, frozen_snapshot, authority["test_files"],
+    )
+    if test["evidence_ref"] != _receipt_path(packet_path, test["attempt_id"]).relative_to(root).as_posix():
+        raise ValueError("frozen test receipt differs from the controller reference")
+    if reason := review_acceptance_hold(state, test_receipt, test_receipt["checks"]):
+        raise ValueError(f"frozen test receipt contradicts a hold: {reason}")
+    return accepted["evidence_ref"]
+
+
+def evaluate_many(paths, *, expected_ids=None):
     """Evaluate packet statuses without changing their linked Run States."""
     packets = []
     summary = {"total": 0, "by_status": {}, "next": [], "terminal": [], "errors": []}
+    observations = {}
     for path in paths:
         path_text = str(path)
         summary["total"] += 1
         try:
             packet_path = Path(path).absolute()
             task_id, routing = _packet(packet_path.read_text(encoding="utf-8"))
+            if expected_ids is not None and task_id not in expected_ids[path_text]:
+                raise ValueError(f"packet identifies {task_id}")
             state = _read_run_state(packet_path, routing)
             result = evaluate(task_id, routing, state, packet_path=packet_path)
             status, terminal = _batch_progress(routing, state, result, packet_path)
-            packets.append({**result, "task_packet": path_text, "status": status})
-            counts = summary["by_status"]
-            counts[status] = counts.get(status, 0) + 1
-            if status == "READY":
-                summary["next"].append(task_id)
-            if terminal:
-                summary["terminal"].append(task_id)
+            row = {**result, "task_packet": path_text, "status": status}
+            packets.append(row)
+            observations.setdefault(task_id, []).append((row, packet_path, routing, state, terminal))
         except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
             packets.append({"task_packet": path_text, "error": str(error)})
             summary["errors"].append(path_text)
+
+    def accepted(task, ancestry):
+        matches = observations.get(task, ())
+        if task in ancestry or len(matches) != 1:
+            return False
+        row, path, routing, state, _ = matches[0]
+        try:
+            if not verified_review_completion(path, routing, state, row):
+                return False
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            return False
+        return not blocked_dependency(task, routing, ancestry)
+
+    def blocked_dependency(task, routing, ancestry):
+        for parent in routing.get("depends_on_reviewed", ()):
+            if not accepted(parent, ancestry | {task}):
+                return f"reviewed prerequisite {parent} lacks verified acceptance"
+        merged = _merged_dependency(routing)
+        if merged is not None and not merged["satisfied"]:
+            return merged["reason"]
+        return None
+
+    for group in observations.values():
+        for row, _, routing, _, terminal in group:
+            reason = blocked_dependency(row["task_id"], routing, set())
+            if reason:
+                row.update(status="HOLD", dependency_reason=reason)
+                terminal = False
+            status = row["status"]
+            counts = summary["by_status"]
+            counts[status] = counts.get(status, 0) + 1
+            if status == "READY":
+                summary["next"].append(row["task_id"])
+            if terminal:
+                summary["terminal"].append(row["task_id"])
     return {"packets": packets, "summary": summary}
 
 
@@ -1484,8 +1594,11 @@ def unit_inventory(values):
 
 def inspect_inventory(expected):
     """Report each approved ID once, without inferring scope from packet paths."""
-    paths = dict.fromkeys(str(p) for p in expected.values() if p is not None)
-    batch = evaluate_many(paths)
+    paths = {}
+    for task, path in expected.items():
+        if path is not None:
+            paths.setdefault(str(path), set()).add(task)
+    batch = evaluate_many(paths, expected_ids=paths)
     packets = {row["task_packet"]: row for row in batch["packets"]}
     for task_id, path in expected.items():
         if path is None:
@@ -1497,7 +1610,8 @@ def inspect_inventory(expected):
         elif row["task_id"] != task_id:
             yield task_id, "UNKNOWN", f"packet identifies {row['task_id']}"
         else:
-            reason = row["review"]["reason"] if row["review"]["status"] == "HOLD" else ""
+            reason = row.get("dependency_reason") or (
+                row["review"]["reason"] if row["review"]["status"] == "HOLD" else "")
             yield task_id, row["status"], reason
 
 

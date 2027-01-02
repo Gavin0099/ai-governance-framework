@@ -34,6 +34,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from fractions import Fraction
 from decimal import Decimal
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -1469,14 +1470,20 @@ def _read_native_output(stream, limit=_NATIVE_OUTPUT_LIMIT):
     return stream.read(size).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None, output_limit=_NATIVE_OUTPUT_LIMIT):
+class _ProcessLaunchHeld(ValueError):
+    """The controller withheld authority before any process was started."""
+
+
+def _run_bounded_codex(command, prompt, cwd, timeout, *, env=None, output_limit=_NATIVE_OUTPUT_LIMIT,
+                       spawn_context=nullcontext):
     # On Windows a descendant may hold inherited output pipes open even
     # after the parent has been killed. Files avoid an unbounded pipe drain.
     with TemporaryFile() as stdin, TemporaryFile() as stdout, TemporaryFile() as stderr:
         stdin.write(prompt.encode("utf-8"))
         stdin.seek(0)
-        proc = subprocess.Popen(command, stdin=stdin, stdout=stdout, stderr=stderr,
-                                cwd=cwd, shell=False, env=env, start_new_session=os.name != "nt")
+        with spawn_context():
+            proc = subprocess.Popen(command, stdin=stdin, stdout=stdout, stderr=stderr,
+                                    cwd=cwd, shell=False, env=env, start_new_session=os.name != "nt")
         try:
             rc = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
@@ -1754,7 +1761,7 @@ def cli_acceptance_check(patterns=(), command=None, *, format_patterns=(), cwd=N
 
 def _live_executor(route, task_description, *, cwd, deterministic_cmd,
                    codex_sessions_root=None, copilot_state_root=None, antigravity_conversations_root=None, timeout=None,
-                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
+                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS, spawn_context=None):
     """Invoke only the selected adapter, without shell interpolation."""
     profile = route["effective_profile"]
     effort = route.get("effective_effort")
@@ -1834,7 +1841,8 @@ def _live_executor(route, task_description, *, cwd, deterministic_cmd,
             completed = subprocess.CompletedProcess(command, 124, _text(exc.stdout), _text(exc.stderr))
     else:
         try:
-            completed = _run_bounded_codex(command, prompt, cwd, timeout)
+            spawn_options = {} if spawn_context is None else {"spawn_context": spawn_context}
+            completed = _run_bounded_codex(command, prompt, cwd, timeout, **spawn_options)
         except subprocess.TimeoutExpired as exc:
             return {"rc": 1, "stderr": "native dispatch timed out", "dispatch_uncertain": True,
                     "process_tree_stopped": not isinstance(exc, _NativeProcessTreeUnconfirmed)}
@@ -1932,6 +1940,8 @@ def _attempt(route, task_description, cwd, deterministic_cmd, executor, acceptan
                     "process_tree_stopped"):
             if key in result:
                 attempt[key] = copy.deepcopy(result[key])
+    except _ProcessLaunchHeld:
+        raise
     except Exception as exc:
         rc, stdout, stderr = 1, "", f"{type(exc).__name__}: {exc}"
         model, usage = None, dict.fromkeys(_USAGE_ALIASES)
@@ -2049,7 +2059,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                   antigravity_conversations_root=None, vscode_profiles=None, codex_timeout=None,
                   timeout_seconds=DEFAULT_TIMEOUT_SECONDS, tool_grant=None, allowed_commands=(),
                   allow_code_execution=False, invocation_source="operator", dry_run=False,
-                  allow_same_tier_retry=True, dispatch_support=None) -> dict:
+                  allow_same_tier_retry=True, dispatch_support=None, spawn_context=None) -> dict:
     """Select before execution; replace failed/rejected attempts within the cap.
 
     Invalid caller arguments raise ValueError. Executor/check failures become
@@ -2075,7 +2085,7 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
     if dispatch_support is not None and invocation_source != "operator":
         raise ValueError("agent dispatch reserves operator briefing support")
     filesystem_overrides = (cwd, codex_sessions_root, copilot_state_root, antigravity_conversations_root)
-    operator_inputs = (executor, acceptance_check, deterministic_cmd, codex_timeout, *filesystem_overrides)
+    operator_inputs = (executor, acceptance_check, deterministic_cmd, codex_timeout, spawn_context, *filesystem_overrides)
     if invocation_source == "agent" and (
         policy_path != DEFAULT_POLICY_PATH or any(value is not None for value in operator_inputs)
     ):
@@ -2090,6 +2100,10 @@ def dispatch_task(task_description, *, platform, cwd=None, task_kind=None, risk_
                                       or type(codex_timeout) is not int or codex_timeout < 1):
         raise ValueError("codex_timeout requires a positive integer and the built-in Codex model executor")
     executor_limits = {"timeout_seconds": timeout_seconds}
+    if spawn_context is not None:
+        if codex_timeout is None or tool_grant is not None or not callable(spawn_context):
+            raise ValueError("spawn_context requires bounded built-in Codex execution")
+        executor_limits["spawn_context"] = spawn_context
     if codex_timeout is not None:
         executor_limits["timeout"] = codex_timeout
     for name, callback in (("executor", executor), ("acceptance_check", acceptance_check)):

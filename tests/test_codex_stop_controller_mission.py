@@ -470,6 +470,10 @@ def test_mission_replay_requires_eligible_wip_successor(worktree, monkeypatch, r
 
     result = stop.continue_mission(event, mission_context=context, wip_marker=marker)
     assert result["status"] == ("no_change" if case == "valid" else "HOLD")
+    if case == "delivery" and recorded_result:
+        result = stop.continue_mission(event, mission_context=context)
+        assert result["status"] == "HOLD"
+        assert result["reason"] == "recorded continuation requires its on-disk WIP claim"
     if case == "undeclared_dependency":
         assert result["reason"] == "route graph references an undeclared dependency"
     assert checks == []

@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+import os
+import stat
 import subprocess
 from time import monotonic, time
 from pathlib import Path
@@ -19,7 +21,7 @@ from typing import Callable
 
 from governance_tools import mission_grant, orchestrator_status as status, shared_closeout_ownership as ownership
 from governance_tools.composed_hook import _git_environment
-from governance_tools.orchestrator_dispatch import advance_codex, _git_root
+from governance_tools.orchestrator_dispatch import advance_codex, _git_root, product_continuation_context
 from governance_tools.plan_current_state import O300, _publication_entry
 from runtime_hooks.core._canonical_closeout import is_valid_session_id
 
@@ -68,6 +70,7 @@ class _WipDispatchAdmission:
     observation: O300
     marker: Path
     binding: dict
+    reuse_claim: bool = False
     admitted: bool = False
     claimed: bool = False
     reason: str | None = None
@@ -94,12 +97,25 @@ class _WipDispatchAdmission:
             return True
         try:
             # Record the exact continuation before the carrier can reserve it.
-            with self.marker.open("x", encoding="utf-8") as stream:
-                json.dump(self.binding, stream)
+            if self.reuse_claim and self.marker.resolve(strict=True) != self.marker:
+                raise ValueError("WIP claim is redirected")
+            with self.marker.open("r+" if self.reuse_claim else "x", encoding="utf-8") as stream:
+                if self.reuse_claim:
+                    opened = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                            or not os.path.samestat(opened, self.marker.lstat())
+                            or json.load(stream, object_pairs_hook=mission_grant._unique_json) != self.binding):
+                        raise ValueError("WIP claim changed before dispatch admission")
+                else:
+                    json.dump(self.binding, stream)
+                    stream.flush()
+                os.fsync(stream.fileno())
+                if self.reuse_claim and not os.path.samestat(opened, self.marker.lstat()):
+                    raise ValueError("WIP claim changed during dispatch admission")
         except FileExistsError:
             self.reason = _WIP_REUSED
             return False
-        except OSError as error:
+        except (OSError, ValueError) as error:
             self.reason = f"cannot record WIP dispatch admission: {error}"
             return False
         self.claimed = True
@@ -133,7 +149,8 @@ class Delivery:
             return False
         document = data.decode("utf-8")
         identity, routing = status._packet(document)
-        if identity != task or routing.get("depends_on_merged") or status._mission_grant_mode(document):
+        if (identity != task or routing.get("depends_on_merged") or routing.get("depends_on_reviewed")
+                or status._mission_grant_mode(document)):
             return False
         routes = delivery._validate_graph(routing, {self.path}, True)
         delivery._packet_implementation_support(document, self.packet.relative_to(repo).as_posix(), routes)
@@ -145,16 +162,18 @@ class Delivery:
         admitted = self.admission.admit(task, self.packet)
         return admitted.get("allowed") is True and admitted.get("decision") == "finish"
 
-    def run(self, repo, guard, *, mission_context=None, require_mission_grant=False):
+    def run(self, repo, guard, *, mission_context=None, require_mission_grant=False, wip=None,
+            **continuation):
         from governance_tools.orchestrator_delivery import advance_delivery
 
         return advance_delivery(
             self.packet, repo_root=repo, worktree=self.worktree, expected_head=self.head,
             approved_packet_sha256=self.digest, approved_paths=(self.path,),
             approved_profiles=(self.profile,), test_files=(self.test,), allow_repair=True,
-            dispatch_guard=guard, before_model=self.before_model, o300=self.admission,
+            dispatch_guard=guard, before_model=self.before_model, o300=wip if wip is not None else self.admission,
             **({"mission_context": mission_context} if mission_context is not None else {}),
             **({"require_mission_grant": True} if require_mission_grant else {}),
+            **continuation,
         )
 
 
@@ -171,7 +190,8 @@ def eligible(check, task, repo, session):
         return False
     document = raw.decode("utf-8")
     identity, routing = status._packet(document)
-    if identity != task or routing.get("depends_on_merged") or status._mission_grant_mode(document):
+    if (identity != task or routing.get("depends_on_merged") or routing.get("depends_on_reviewed")
+            or status._mission_grant_mode(document)):
         return False
     route, = routing["routes"]
     if (route["tier"] != "T0" or route["operation"] != "verify_git_head"
@@ -231,7 +251,8 @@ class StopController:
         key = sha256(json.dumps([self.session, task, *transition]).encode()).hexdigest()
         return self.request.with_suffix(f".completion-{key}")
 
-    def continue_mission(self, event: VerifiedCompletion, *, mission_context, wip_marker=None):
+    def continue_mission(self, event: VerifiedCompletion, *, mission_context, wip_marker=None,
+                         product_continuation=False):
         """Consume one verified transition, with no prompt or polling.
 
         Keep invocation exclusion through the ticket, admission and carrier
@@ -246,10 +267,15 @@ class StopController:
         check = self.inventory[event.task_id]
         if event.packet_sha256 != (check.digest if check is not None else None):
             return {**hold, "reason": "completion differs from the approved Packet"}
+        if (isinstance(check, Delivery) and event.current in _TASK_COMPLETE and not product_continuation
+                and (event.previous, event.current) != ("HOLD", "REVIEW_ACCEPTED")):
+            return {**hold, "reason": "Delivery completion requires an explicit product continuation grant"}
         ticket = self._mission_ticket(event.task_id, event.current, event.evidence_ref)
         same_state = event.previous == event.current
         if not same_state and not callable(mission_context):
             return {**hold, "reason": "trusted Mission Grant facts required"}
+        if product_continuation and wip_marker is None:
+            return {**hold, "reason": "product continuation requires a durable WIP claim"}
         try:
             if _git_root(self.repo) != self.repo:
                 return {**hold, "reason": "controller repository root mismatch"}
@@ -273,10 +299,15 @@ class StopController:
                         selected = recorded.get("continuation")
                         if selected is not None or recorded["status"] == "carrier_returned":
                             task = recorded.get("task_id") if recorded["status"] == "carrier_returned" else selected["task_id"]
-                            if task == event.task_id or selected != self._continuation_binding(ticket, task):
+                            if task == event.task_id or selected != self._continuation_binding(
+                                    ticket, task, product_continuation):
                                 raise ValueError("completion result does not bind the selected continuation")
+                            # Legacy ActiveCheck callers can omit the marker entirely.
+                            if prior_claim is None and (
+                                    wip_marker is not None or isinstance(self.inventory[task], Delivery)):
+                                raise ValueError("recorded continuation requires its on-disk WIP claim")
                         if prior_claim is not None:
-                            self._validate_replay_claim(ticket, event.task_id, prior_claim)
+                            self._validate_replay_claim(ticket, event.task_id, prior_claim, product_continuation)
                             if prior_claim != selected:
                                 raise ValueError("WIP claim belongs to a different continuation")
                         return no_change
@@ -286,7 +317,7 @@ class StopController:
                     return {**hold, "reason": _WIP_REUSED}
                 if same_state:
                     if prior_claim is not None:
-                        self._validate_replay_claim(ticket, event.task_id, prior_claim)
+                        self._validate_replay_claim(ticket, event.task_id, prior_claim, product_continuation)
                     return no_change
                 if not self.allowed():
                     return {**hold, "reason": "controller ownership or admission unavailable"}
@@ -294,7 +325,8 @@ class StopController:
                     with ticket.open("x", encoding="utf-8") as stream:
                         json.dump(expected, stream)
                 result = self._continue_ready(event.task_id, mission_context, wip_marker,
-                                              ticket=ticket, replay=replay, prior_claim=prior_claim)
+                                              ticket=ticket, replay=replay, prior_claim=prior_claim,
+                                              product_continuation=product_continuation)
                 if replay and result["status"] != "carrier_returned":
                     return result
                 carrier = result.get("carrier", {})
@@ -313,24 +345,37 @@ class StopController:
             raise ValueError("WIP claim does not establish a continuation binding")
         return claim
 
-    def _continuation_binding(self, ticket, task):
+    def _continuation_binding(self, ticket, task, product_continuation=False):
         check = self.inventory.get(task)
         if check is None:
             raise ValueError("completion result does not name an approved continuation")
-        return {"ticket": ticket.name, "task_id": task, "packet_sha256": check.digest}
+        binding = {"ticket": ticket.name, "task_id": task, "packet_sha256": check.digest}
+        if product_continuation and isinstance(check, Delivery):
+            binding["delivery"] = {"worktree": str(check.worktree), "head": check.head,
+                                   "path": check.path, "test": check.test, "profile": check.profile}
+        return binding
 
-    def _validate_replay_claim(self, ticket, source_task, claim):
+    def _validate_replay_claim(self, ticket, source_task, claim, product_continuation=False):
         task = claim.get("task_id")
         check = self.inventory.get(task)
-        if (task == source_task or not isinstance(check, ActiveCheck) or check.admission is None
-                or claim != self._continuation_binding(ticket, task)):
+        allowed_types = (ActiveCheck, Delivery) if product_continuation else (ActiveCheck,)
+        if (task == source_task or not isinstance(check, allowed_types) or check.admission is None
+                or claim != self._continuation_binding(ticket, task, product_continuation)):
             raise ValueError("WIP claim belongs to a different continuation")
         # Replay consumes the prior claim without asking O300 for a new slot.
         raw = _launcher_file(check.packet, self.repo / "memory")
         identity, routing = status._packet(raw.decode("utf-8"))
         if identity != task or sha256(raw).hexdigest() != check.digest:
-            raise ValueError("WIP claim does not identify an eligible ActiveCheck Packet")
+            raise ValueError("WIP claim does not identify the approved Packet")
         status._dependencies(routing["routes"])
+        state = status._read_run_state(check.packet, routing)
+        if state["task_id"] != task or state["main"]["thread_id"] != self.session:
+            raise ValueError("WIP claim does not identify a task for this session")
+        if isinstance(check, Delivery):
+            from governance_tools.orchestrator_delivery import _validate_graph
+
+            _validate_graph(routing, {check.path}, True)
+            return
         for route in routing["routes"]:
             if (route["tier"] != "T0" or route.get("operation") not in {"verify_git_head", "read_git_head"}
                     or route["write_paths"] or route["role"] == "reviewer" or route["provider"] != "openai"):
@@ -341,11 +386,9 @@ class StopController:
                 break
         else:
             raise ValueError("WIP claim does not identify an eligible ActiveCheck route")
-        state = status._read_run_state(check.packet, routing)
-        if state["task_id"] != task or state["main"]["thread_id"] != self.session:
-            raise ValueError("WIP claim does not identify an ActiveCheck for this session")
 
-    def _continue_ready(self, source_task, mission_context, wip_marker, *, ticket, replay=False, prior_claim=None):
+    def _continue_ready(self, source_task, mission_context, wip_marker, *, ticket, replay=False, prior_claim=None,
+                        product_continuation=False):
         excluded = {source_task, *(task for task, _, _ in self._history())}
         paths, documents, routings, holds = {}, {}, {}, {}
         for task, check in self.inventory.items():
@@ -377,15 +420,23 @@ class StopController:
                 holds[task] = str(error)
 
         inventory = list(status.inspect_inventory(paths))
+        if prior_claim is not None:
+            self._validate_replay_claim(ticket, source_task, prior_claim, product_continuation)
+
+        def reviewed_dependencies(parents):
+            for parent in parents:
+                if paths.get(parent) is None or not isinstance(self.inventory[parent], Delivery):
+                    return False
+                _read_product_review(self, parent)
+            return True
         if replay:
             # A carrier always reserves in Run State before dispatch. Check all
             # possible successors before considering a READY packet on replay.
             successors = [(task, check) for task, check in self.inventory.items()
                           if task not in excluded and check is not None]
-            if prior_claim is not None and not any(
-                    isinstance(check, ActiveCheck) and prior_claim == self._continuation_binding(ticket, task)
-                    for task, check in successors):
+            if prior_claim is not None and prior_claim["task_id"] not in {task for task, _ in successors}:
                 raise ValueError("WIP claim belongs to a different continuation")
+            completed_delivery = False
             for task, check in successors:
                 if task in holds:
                     raise ValueError("cannot prove successor dispatch state: " + holds[task])
@@ -402,27 +453,41 @@ class StopController:
                 receipts = {entry.name for entry in check.packet.parent.iterdir() if entry.match("dispatch-*.json")}
                 if dispatches or attempts or receipts:
                     recorded = {f"dispatch-{row['attempt_id']}.json" for row in attempts}
-                    if (len(successors) == 1 and isinstance(check, ActiveCheck) and receipts == recorded
+                    if (product_continuation and isinstance(check, Delivery) and receipts == recorded
+                            and prior_claim == self._continuation_binding(ticket, task, product_continuation)):
+                        _read_product_review(self, task)
+                        completed_delivery = True
+                        continue
+                    if (isinstance(check, ActiveCheck) and receipts == recorded and len(successors) == 1
                             and (wip_marker is None or prior_claim == self._continuation_binding(ticket, task))
                             and _read_completed_check(self, task)):
                         return {"status": "no_change", "wakeups": 0}
                     raise ValueError("successor already has dispatch evidence requiring reconciliation")
-        for task, phase, _ in inventory:
-            if task in excluded or phase != "READY":
+            if completed_delivery:
+                return {"status": "no_change", "wakeups": 0}
+        for task, phase, reason in inventory:
+            if task in excluded:
+                continue
+            if phase != "READY":
+                if product_continuation and phase == "HOLD":
+                    holds[task] = reason or "task has unresolved HOLDs"
                 continue
             check = self.inventory[task]
-            claim = self._continuation_binding(ticket, task)
-            if prior_claim is not None and (prior_claim != claim or not isinstance(check, ActiveCheck)):
+            claim = self._continuation_binding(ticket, task, product_continuation)
+            if prior_claim is not None and prior_claim != claim:
                 holds[task] = "WIP claim belongs to a different continuation"
                 continue
             document = documents[task]
             decided = monotonic()
             wip = None
+            product = product_continuation and isinstance(check, Delivery)
+            parents = routings[task].get("depends_on_reviewed", ())
 
             def guard():
                 mode = status._mission_grant_mode(document)
                 return (self.allowed() and mode is not None and mode[0] == "enabled"
-                        and (wip is None or wip.allow_dispatch()))
+                        and (not product or reviewed_dependencies(parents))
+                        and (wip is None or product or wip.allow_dispatch()))
 
             if not guard() or check.admission is None:
                 holds[task] = "live Mission Grant and WIP admission required"
@@ -434,6 +499,12 @@ class StopController:
                 state = status._read_run_state(check.packet, routings[task])
                 if state["main"]["thread_id"] != self.session:
                     raise ValueError("Run State belongs to a different controller session")
+                if product:
+                    from governance_tools.review_evidence import recovery_hold
+
+                    reason = recovery_hold(state)
+                    if reason or state.get("dispatches") or state.get("advance", {}).get("attempts"):
+                        raise ValueError(reason or "Delivery has prior dispatch evidence")
                 if status.reconcile_report(check.packet)["reserved_count"]:
                     raise ValueError("existing reservation requires reconciliation")
             except (OSError, ValueError, KeyError, TypeError) as error:
@@ -441,10 +512,17 @@ class StopController:
                 continue
             decision_to_dispatch_ms = (monotonic() - decided) * 1000
             if isinstance(check, Delivery):
-                result = check.run(self.repo, guard, mission_context=mission_context, require_mission_grant=True)
+                continuation = {}
+                context = mission_context
+                if product:
+                    wip = _WipDispatchAdmission(check.admission, wip_marker, claim, reuse_claim=prior_claim is not None)
+                    context = product_continuation_context(self.repo, mission_context)
+                    continuation = {"wip": wip, "reviewed_dependencies": reviewed_dependencies,
+                                    "before_reserve": wip.allow_dispatch}
+                result = check.run(self.repo, guard, mission_context=context, require_mission_grant=True, **continuation)
             else:
                 if wip_marker is not None:
-                    wip = _WipDispatchAdmission(check.admission, wip_marker, claim, claimed=prior_claim is not None)
+                    wip = _WipDispatchAdmission(check.admission, wip_marker, claim, reuse_claim=prior_claim is not None)
                 result = advance_codex(
                     check.packet, repo_root=self.repo, expected_head=check.head,
                     approved_packet_sha256=check.digest, o300=wip if wip is not None else check.admission,
@@ -461,6 +539,10 @@ class StopController:
                             "reason": wip.reason or "WIP inventory consumed during dispatch admission",
                             **({"continuation": claim} if wip.claimed else {})}
                 continue
+            if product and result.get("status") == "HOLD":
+                holds[task] = result["reason"]
+                return {"status": "HOLD", "wakeups": 1, "inventory": inventory, "holds": holds,
+                        "reason": result["reason"], "continuation": claim, "carrier": result}
             return {"status": "carrier_returned", "wakeups": 1, "task_id": task,
                     "continuation": claim,
                     "decision_to_dispatch_ms": decision_to_dispatch_ms, "inventory": inventory,
@@ -754,6 +836,35 @@ def _read_evidence_review(stop, task):
     return VerifiedCompletion(task, stop.repo, stop.session, check.digest, ref, "HOLD", "REVIEW_ACCEPTED")
 
 
+def _read_product_review(stop, task, *, verify_snapshot=False):
+    """Read a Delivery completion bound to this launcher's Packet and authority."""
+    from governance_tools import orchestrator_delivery as delivery
+
+    check = stop.inventory[task]
+    raw = _launcher_file(check.packet, stop.repo / "memory")
+    identity, packet = status._packet(raw.decode("utf-8"))
+    if identity != task or sha256(raw).hexdigest() != check.digest:
+        raise ValueError("Delivery completion differs from the approved Packet")
+    declared = {path for route in packet["routes"] for path in route["write_paths"]}
+    if declared != {check.path}:
+        raise ValueError("Delivery completion differs from the approved write path")
+    delivery._validate_graph(packet, declared, True)
+    state_path = check.packet.parent.joinpath(*status._relative_parts(packet["run_state"]))
+    binding = {"controller": str(stop.repo), "worktree": str(check.worktree), "head": check.head,
+               "paths": [check.path], "profiles": [check.profile], "test_files": [check.test],
+               "allow_repair": True, "materialize_at": "test_candidate"}
+    _, _, state, evaluated, _ = status._advance_state(
+        state_path, task, packet, check.digest, status._dependencies(packet["routes"]), binding, packet_path=check.packet)
+    if state_path == check.packet or state["main"]["thread_id"] != stop.session:
+        raise ValueError("Delivery completion belongs to a different Run State or session")
+    snapshot = None
+    if verify_snapshot:
+        patch, files = delivery._bound_snapshot(check.worktree, check.head, declared, test_files=(check.test,))
+        snapshot = (delivery._digest(patch), files)
+    ref = status.verified_review_completion(check.packet, packet, state, evaluated, snapshot=snapshot)
+    return VerifiedCompletion(task, stop.repo, stop.session, check.digest, ref, "RUNNING", "REVIEW_ACCEPTED")
+
+
 def _run_launcher(repo: Path, context_path: Path, digest: str, completed_task: str) -> dict:
     if _git_root(repo) != repo:
         raise ValueError("--repo must name the Git worktree root")
@@ -775,6 +886,7 @@ def _run_launcher(repo: Path, context_path: Path, digest: str, completed_task: s
         raise ValueError("Mission Grant bytes unavailable")
     grant_bytes = grant.encode("utf-8")
     spec = mission_grant.parse_grant(grant_bytes)
+    product_continuation = spec.get("allow_product_continuation") is True
     issued_at = mission_grant._time(spec["issued_at"]).timestamp()
     expires_at = mission_grant._time(spec["expires_at"]).timestamp()
     if not issued_at <= time() < expires_at:
@@ -788,13 +900,27 @@ def _run_launcher(repo: Path, context_path: Path, digest: str, completed_task: s
     wip_digest = sha256(json.dumps(wip, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     wip_marker = memory / f"codex-mission.wip-{wip_digest}.used"
     inventory = {}
+    product_tasks = set()
     for task, approved in context["inventory"].items():
         packet = repo.joinpath(*status._relative_parts(approved["packet"]))
         raw = _launcher_file(packet, memory)
         identity, _ = status._packet(raw.decode("utf-8"))
         if identity != task or sha256(raw).hexdigest() != approved["sha256"]:
             raise ValueError("inventory Packet differs from approved identity or bytes")
-        if "evidence_recovery" in approved:
+        if "delivery" in approved:
+            if not product_continuation or "evidence_recovery" in approved:
+                raise ValueError("formal Delivery requires an explicit product continuation grant")
+            target = approved["delivery"]
+            worktree = Path(target["worktree"])
+            delivery_head = target.get("head", head)
+            if (not worktree.is_absolute() or worktree.resolve(strict=True) != worktree
+                    or worktree == repo or not status.TARGET.fullmatch(delivery_head)):
+                raise ValueError("Delivery requires a canonical linked worktree and exact HEAD")
+            inventory[task] = Delivery(packet, approved["sha256"], delivery_head, worktree,
+                                       target["path"], target["test"], target["profile"], launcher_current,
+                                       O300(start=task, qualified_by=approved["qualified_by"], **wip))
+            product_tasks.add(task)
+        elif "evidence_recovery" in approved:
             if task != completed_task:
                 raise ValueError("evidence recovery is confined to the approved source task")
             recovery = approved["evidence_recovery"]
@@ -811,7 +937,19 @@ def _run_launcher(repo: Path, context_path: Path, digest: str, completed_task: s
     def mission_context():
         return {**read_context()["mission_facts"], "grant_bytes": grant_bytes}
 
-    def completion():
+    def completion(*, verify_snapshot=False):
+        if completed_task in product_tasks:
+            approved = inventory[completed_task]
+            document = _launcher_file(approved.packet, memory).decode("utf-8")
+            _, routing = status._packet(document)
+            context = product_continuation_context(repo, mission_context)
+            mode = status._mission_grant_mode(document)
+            if mode is None or mode[0] != "enabled":
+                raise ValueError("Delivery completion requires an enabled Mission Grant")
+            report = status._mission_grant_report(document, routing, context, set(), mode=mode)["shadow"]
+            if report["decision"] == "MISSION_HOLD":
+                raise ValueError(report["reason"])
+            return _read_product_review(stop, completed_task, verify_snapshot=verify_snapshot)
         if isinstance(inventory[completed_task], Delivery):
             return _read_evidence_review(stop, completed_task)
         return _read_completed_check(stop, completed_task)
@@ -825,7 +963,7 @@ def _run_launcher(repo: Path, context_path: Path, digest: str, completed_task: s
     session_key = sha256(session.encode()).hexdigest()
     stop = StopController(repo, session, memory / f"codex-mission-{session_key}", inventory, permitted,
                           expires_at=expires_at)
-    event = completion()
+    event = completion(verify_snapshot=True)
     if event is None:
         with ownership.execution_exclusion(repo) as lease:
             if not stop._owns(lease) or not launcher_current() or not stop.allowed():
@@ -848,7 +986,8 @@ def _run_launcher(repo: Path, context_path: Path, digest: str, completed_task: s
                                if row["status"] == "HOLD" and row["reason"].startswith(("review evidence", "Mission grant"))), None)
                 raise ValueError(resume["reason"] if resume else "evidence resume did not pass admission")
     ticket = stop._mission_ticket(event.task_id, event.current, event.evidence_ref)
-    result = stop.continue_mission(event, mission_context=mission_context, wip_marker=wip_marker)
+    result = stop.continue_mission(event, mission_context=mission_context, wip_marker=wip_marker,
+                                   product_continuation=product_continuation)
     action = {"carrier_returned": "dispatched", "HOLD": "hold", "STOP": "stop",
               "no_change": "no_change"}[result["status"]]
     reason = {"hold": "no READY task passed live Mission Grant and WIP admission",
@@ -873,6 +1012,8 @@ def main(argv: list[str] | None = None) -> int:
                "For evidence recovery, the source inventory entry must include evidence_recovery "
                "(worktree, path, test, profile) and the exact active Packet must appear in WIP units. "
                "Stage the candidate-bound files and manifest in review-evidence/<review stage> beside the Packet. "
+               "For an explicitly opted-in product Mission, Delivery entries use delivery "
+               "(worktree, path, test, profile and optional head). "
                "Keep the context under worktree memory and pass its approved digest independently. "
                "Replacing or removing the context revokes that invocation. A worktree marker "
                "at memory/codex-mission.revoked pauses dispatch for this command. "

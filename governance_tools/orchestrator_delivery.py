@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Mapping
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
 from itertools import groupby
@@ -20,7 +21,9 @@ from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 from governance_tools.composed_hook import _git_environment
 from governance_tools.dispatch_support import implementation_support_by_stage
 from governance_tools.mission_grant import verify_no_revocation_marker
-from governance_tools.model_select_dispatch import _NativeProcessTreeUnconfirmed, _run_bounded_codex, _unique_fields, dispatch_task
+from governance_tools.model_select_dispatch import (
+    _NativeProcessTreeUnconfirmed, _ProcessLaunchHeld, _run_bounded_codex, _unique_fields, dispatch_task,
+)
 from governance_tools.model_select_router import select_route
 from governance_tools.orchestrator_dispatch import _codex_sandbox_command, _git_root
 from governance_tools.orchestrator_native_work import _MAX_EVIDENCE_BYTES, _evidence_contents, request_patch, review_patch
@@ -408,7 +411,7 @@ def _sandbox(worktree: Path, git_exe: str, command=None, *, scratch: Path | None
     return argv if command is None else [*argv[:-4], *command]
 
 
-def _clear_scratch(worktree: Path, git_exe: str, python_exe: str, scratch: Path) -> bool:
+def _clear_scratch(worktree: Path, git_exe: str, python_exe: str, scratch: Path, *, spawn_context=None) -> bool:
     # Files the sandbox user creates (e.g. pytest's owner-only 0o700 folders on
     # Python 3.13+) deny the controller, so the sandbox removes its own content
     # under the same single-directory grant; the controller removes the root.
@@ -419,8 +422,13 @@ def _clear_scratch(worktree: Path, git_exe: str, python_exe: str, scratch: Path)
                "    shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)",
                str(scratch)]
     try:
-        subprocess.run(_sandbox(worktree, git_exe, cleanup, scratch=scratch), stdin=subprocess.DEVNULL,
-                       capture_output=True, cwd=worktree, timeout=30, shell=False, env=_git_environment())
+        command = _sandbox(worktree, git_exe, cleanup, scratch=scratch)
+        env = _git_environment()
+        if spawn_context is None:
+            subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                           cwd=worktree, timeout=30, shell=False, env=env)
+        else:
+            _run_bounded_codex(command, "", worktree, 30, env=env, spawn_context=spawn_context)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     shutil.rmtree(scratch, ignore_errors=True)
@@ -750,7 +758,8 @@ def _dispatch_uncertain(audit: dict) -> bool:
 
 
 def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str | None = None,
-            scratch: Path | None = None, node: dict | None = None, node_argv: list[str] | None = None) -> dict:
+            scratch: Path | None = None, node: dict | None = None, node_argv: list[str] | None = None,
+            spawn_context=None) -> dict:
     report = None
     if node is not None:
         report = {"identity": node, "argv": node_argv, "summary": None,
@@ -769,7 +778,8 @@ def _run_t0(worktree: Path, command: list[str], *, timeout: int, expected: str |
             for key in ("TEMP", "TMP", "TMPDIR"):
                 env[key] = str(scratch)
         try:
-            proc = _run_bounded_codex(deterministic_cmd, "", cwd, timeout, env=env)
+            spawn_options = {} if spawn_context is None else {"spawn_context": spawn_context}
+            proc = _run_bounded_codex(deterministic_cmd, "", cwd, timeout, env=env, **spawn_options)
         except _NativeProcessTreeUnconfirmed as exc:
             return {"rc": 1, "stderr": str(exc), "dispatch_uncertain": True,
                     "timed_out": True, "process_tree_stopped": False}
@@ -1186,6 +1196,7 @@ def advance_delivery(
     dispatch_guard=None, before_model=None, node: Path | None = None,
     implementation_dispatch_support: Mapping[str, dict] | None = None,
     mission_context=None, require_mission_grant=False,
+    reviewed_dependencies=None, before_reserve=None,
 ) -> dict:
     """Execute an approved packet using a controller-owned checkout and existing Run State.
 
@@ -1306,6 +1317,22 @@ def advance_delivery(
     def bound_snapshot():
         return _bound_snapshot(worktree, expected_head, scope, test_files=test_files)
 
+    def require_continuation_authority():
+        reason = recovery_hold(_read_state(state_file, memory=root / "memory"))
+        if reason:
+            raise ValueError(reason)
+
+    @contextmanager
+    def continuation_spawn():
+        with _state_lock(state_file):
+            try:
+                require_continuation_authority()
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise _ProcessLaunchHeld(str(error)) from error
+            yield
+
+    spawn_options = {"spawn_context": continuation_spawn} if before_reserve is not None else {}
+
     def review_input(route, items, patch, files, contents):
         test, frozen, evidence = _frozen_test_receipt(
             packet, task_id, route, items, (_digest(patch), files), test_files,
@@ -1350,7 +1377,8 @@ def advance_delivery(
         return {"binding": binding, "text": contents, "input": review_input(route, items, patch, files, contents)}
 
     def check_sandbox(record):
-        probe = _run_t0(worktree, _sandbox(worktree, git_exe), timeout=15, expected=expected_head)
+        probe = _run_t0(worktree, _sandbox(worktree, git_exe), timeout=15, expected=expected_head,
+                        **spawn_options)
         record["codex_sandbox_preflight"] = probe
         if probe["status"] != "COMPLETED":
             raise ValueError("Codex read-only sandbox cannot verify approved HEAD")
@@ -1369,8 +1397,9 @@ def advance_delivery(
         if dispatch_guard is not None and dispatch_guard() is not True:
             raise ValueError("test admission expired or revoked")
         if node_binding is None:
-            return _run_t0(worktree, command, timeout=120, scratch=scratch)
-        return _run_t0(worktree, command, timeout=120, scratch=scratch, node=node_binding, node_argv=test_cmd)
+            return _run_t0(worktree, command, timeout=120, scratch=scratch, **spawn_options)
+        return _run_t0(worktree, command, timeout=120, scratch=scratch, node=node_binding, node_argv=test_cmd,
+                       **spawn_options)
 
     def integrate(route, items, before, record):
         patches = []
@@ -1396,7 +1425,10 @@ def advance_delivery(
         expected_files = _preview_files(worktree, git_dir, joined_patch, writable, base_files)
         if before != bound_snapshot():
             raise ValueError("worktree changed before controller integration")
-        _apply(worktree, joined_patch, writable)
+        with _state_lock(state_file) if before_reserve is not None else nullcontext():
+            if before_reserve is not None:
+                require_continuation_authority()
+            _apply(worktree, joined_patch, writable)
         after = bound_snapshot()
         if after[1] != expected_files:
             raise ValueError("integrated candidate differs from the approved proposals")
@@ -1461,7 +1493,7 @@ def advance_delivery(
                 try:
                     audit = run_product_tests(test_cmd, scratch)
                 finally:
-                    record["test_scratch_removed"] = _clear_scratch(worktree, git_exe, python_exe, scratch)
+                    record["test_scratch_removed"] = _clear_scratch(worktree, git_exe, python_exe, scratch, **spawn_options)
                 # Record each audit before its drift check so a held receipt keeps the evidence.
                 record.update(checks=audit, test_files=list(test_files))
                 if before != bound_snapshot():
@@ -1478,7 +1510,7 @@ def advance_delivery(
                         audit = run_product_tests(test_cmd, scratch)
                         record["checks"] = audit
                     finally:
-                        record["test_scratch_removed"] = (_clear_scratch(worktree, git_exe, python_exe, scratch)
+                        record["test_scratch_removed"] = (_clear_scratch(worktree, git_exe, python_exe, scratch, **spawn_options)
                                                           and record["test_scratch_removed"])
                         # The retry is checked for drift even when it ends in an exception.
                         if before != bound_snapshot():
@@ -1500,7 +1532,7 @@ def advance_delivery(
                 excluded = {state["main"]["thread_id"], *(item["thread_id"] for item in state["dispatches"])}
                 task = route["task"] + "\n" + done
                 common = {"cwd": worktree, "task_id": task_id, "task": task, "tier": route["tier"],
-                          "profile": profile["model"], "excluded_sessions": tuple(sorted(excluded))}
+                          "profile": profile["model"], "excluded_sessions": tuple(sorted(excluded)), **spawn_options}
                 if (require_mission_grant or before_model is not None
                         or dispatch_guard is not None or "resume_from" in route):
                     # Mission retries must come through a separately granted reservation.
@@ -1722,5 +1754,6 @@ def advance_delivery(
         return advance(packet, approved_packet_sha256=approved_packet_sha256,
                        authorize=authorize, dispatch=dispatch, o300=o300, authority_binding=authority,
                        prepare_review=prepare_review,
+                       reviewed_dependencies=reviewed_dependencies, before_reserve=before_reserve,
                        **({"mission_context": mission_context} if mission_context is not None else {}),
                        **({"require_mission_grant": True} if require_mission_grant else {}))
