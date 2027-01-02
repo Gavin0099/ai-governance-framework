@@ -159,7 +159,8 @@ def receipt_for(packet, result, stage):
 def batch_progress(packet):
     task_id, routing = status._packet(packet.read_text(encoding="utf-8"))
     state = delivery._read_state(packet.parent / routing["run_state"])
-    return status._batch_progress(routing, state, status.evaluate(task_id, routing, state), packet)
+    evaluated = status.evaluate(task_id, routing, state, packet_path=packet)
+    return status._batch_progress(routing, state, evaluated, packet)
 
 
 def test_node_pass_reviews_exact_target_and_counts(flow, node, monkeypatch, tmp_path):
