@@ -165,6 +165,8 @@ def _validate_grant(grant):
     _budget(grant["mission_budget"])
     if grant.get("budget_mode", "hard") not in ("hard", "monitor"):
         raise ValueError("budget_mode must be hard or monitor")
+    if type(grant.get("allow_product_continuation", False)) is not bool:
+        raise ValueError("allow_product_continuation must be a boolean")
     lifecycle = grant["lifecycle"]
     if not isinstance(lifecycle, dict) or any(
             not _strings(lifecycle.get(key), empty=False) for key in ("stop", "revocation", "resume", "local_hold")):

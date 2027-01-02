@@ -84,6 +84,21 @@ def _git_head_command(command: object) -> bool:
     return command in {"git rev-parse HEAD", "git rev-parse --verify HEAD"}
 
 
+def product_continuation_context(repo, mission_context):
+    """Restrict a fresh Controller grant snapshot to explicitly opted-in Delivery."""
+    from governance_tools import mission_grant
+
+    def current():
+        mission_grant.verify_no_revocation_marker(repo)
+        facts = mission_context()
+        spec = mission_grant.parse_grant(facts.get("grant_bytes"))
+        if spec.get("allow_product_continuation") is not True:
+            raise ValueError("Mission Grant does not allow product continuation")
+        return facts
+
+    return current
+
+
 def advance_codex(
     packet: Path, *, repo_root: Path, approved_packet_sha256: str,
     expected_head: str, approved_profiles: tuple[str, ...] = (), o300=None, dispatch_guard=None,

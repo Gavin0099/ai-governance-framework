@@ -438,7 +438,7 @@ def _dispatch(
     cwd: Path, prompt: str, *, tier: str, profile: str, task_kind: str,
     excluded_sessions: Collection[str], accept: Callable[[dict], str | dict], result_key: str,
     output_limit: int, timeout: int = _CODEX_TIMEOUT, allow_same_tier_retry: bool = True,
-    dispatch_support: Mapping | None = None,
+    dispatch_support: Mapping | None = None, spawn_context=None,
 ) -> dict:
     if tier not in ("T2", "T3"):
         raise ValueError("native implementation and review require an approved T2 or T3 route")
@@ -466,7 +466,8 @@ def _dispatch(
         requested_profile=profile, strict_profile=True, available_profiles=(profile,),
         codex_sessions_root=(cwd / codex_home / "sessions") if codex_home else None,
         acceptance_check=acceptance_check, max_escalations=0, codex_timeout=timeout,
-        allow_same_tier_retry=allow_same_tier_retry, **support_args,
+        allow_same_tier_retry=allow_same_tier_retry,
+        **({"spawn_context": spawn_context} if spawn_context is not None else {}), **support_args,
     )
     if audit["status"] == "COMPLETED" and accepted:
         return {"status": "COMPLETED", "reason": None, "audit": audit, **accepted}
@@ -482,7 +483,7 @@ def request_patch(
     *, cwd: Path, task_id: str, task: str, tier: str, profile: str,
     allowed_paths: Sequence[str], excluded_sessions: Collection[str] = (),
     exclusions: Sequence[str] = (), timeout: int = _CODEX_TIMEOUT, allow_same_tier_retry: bool = True,
-    dispatch_support: Mapping | None = None,
+    dispatch_support: Mapping | None = None, spawn_context=None,
 ) -> dict:
     """Ask a fresh read-only Codex worker for a candidate patch to allowed files."""
     support_args = {}
@@ -561,7 +562,8 @@ def request_patch(
         cwd, prompt, tier=tier, profile=profile, task_kind="implementation",
         excluded_sessions=excluded_sessions, accept=accept,
         result_key="proposal", output_limit=_MAX_PATCH_BYTES * 2, timeout=timeout,
-        allow_same_tier_retry=allow_same_tier_retry, **support_args,
+        allow_same_tier_retry=allow_same_tier_retry,
+        **({"spawn_context": spawn_context} if spawn_context is not None else {}), **support_args,
     )
     proposal = result.pop("proposal")
     result.update({key: proposal[key] if proposal is not None else None
@@ -573,7 +575,7 @@ def request_patch(
 def review_patch(
     *, cwd: Path, task_id: str, task: str, tier: str, profile: str, target: str, patch: str,
     evidence_refs: Sequence[str], excluded_sessions: Collection[str], evidence_text: Mapping[str, str] | None = None,
-    allow_same_tier_retry: bool = True, recoverable_evidence: Sequence[str] = (),
+    allow_same_tier_retry: bool = True, recoverable_evidence: Sequence[str] = (), spawn_context=None,
 ) -> dict:
     """Review the frozen UTF-8 patch and evidence through a distinct read-only session."""
     cwd = Path(cwd).resolve(strict=True)
@@ -620,4 +622,5 @@ def review_patch(
         cwd, prompt, tier=tier, profile=profile, task_kind="review",
         excluded_sessions=excluded_sessions, accept=lambda payload: _review(payload, task_id, target, references),
         result_key="review", output_limit=_MAX_REVIEW_BYTES, allow_same_tier_retry=allow_same_tier_retry,
+        spawn_context=spawn_context,
     )

@@ -460,6 +460,28 @@ def advance_statuses(result):
     return {item["stage"]: item["status"] for item in result["advance"]["routes"]}
 
 
+def test_inventory_holds_merge_only_dependency_with_open_pr(advance_flow, monkeypatch):
+    from governance_tools import t0_delivery_status
+
+    create, _, state_path = advance_flow
+    create([advance_route("implement")])
+    packet = state_path.with_name("task.md")
+    assert list(orchestrator_status.inspect_inventory({"task": packet}))[0][1] == "READY"
+    document = packet.read_text(encoding="utf-8").replace(
+        "- task_id: task", "- task_id: task\n- depends_on_merged: owner/repo#123", 1)
+    packet.write_text(document, encoding="utf-8")
+
+    def open_pull_request(command, *, timeout):
+        assert command == ["gh", "api", "repos/owner/repo/pulls/123"]
+        return json.dumps({"number": 123, "merged": False, "state": "open",
+                           "base": {"repo": {"full_name": "owner/repo"}}})
+
+    monkeypatch.setattr(t0_delivery_status, "_runner", open_pull_request)
+    assert list(orchestrator_status.inspect_inventory({"task": packet})) == [
+        ("task", "HOLD", "dependency has not merged"),
+    ]
+
+
 def test_advance_runs_newly_eligible_route_while_an_independent_worker_is_active(advance_flow):
     create, execute, state_path = advance_flow
     approved = create([advance_route("first"), advance_route("independent"), advance_route("next", "first")])
